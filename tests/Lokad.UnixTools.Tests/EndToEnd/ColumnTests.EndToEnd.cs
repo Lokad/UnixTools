@@ -1,0 +1,67 @@
+namespace Lokad.UnixTools.Tests.EndToEnd;
+
+public sealed class ColumnTestsEndToEnd
+{
+    [Fact]
+    public async Task Column_AlignsDelimitedUtf8Fields()
+    {
+        var tree = EndToEndHarness.BuildTree([("/table", "name,count\nx,12\nlong,3\n")]);
+
+        var result = await EndToEndHarness.RunScriptAsync("column -t -s , /table", tree);
+
+        Assert.Equal("name  count\nx     12\nlong  3\n", result.StdOut);
+        Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task Column_WithoutTableFlag_FillsColumns()
+    {
+        var tree = EndToEndHarness.BuildTree([("/items", "a\nb\nc\n")]);
+
+        var result = await EndToEndHarness.RunScriptAsync("column /items", tree);
+
+        Assert.Equal("a  b  c\n", result.StdOut);
+        Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("column -s ''", "column")]
+    [InlineData("column -s ,", "column")]
+    [InlineData("column -o /", "column")]
+    public async Task InvalidOperands_ReturnCommandDiagnostics(string script, string command)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.StartsWith(command + ":", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("column -t -s , -o ' | '", "a,,c\nlong,b,\n", "a    |   | c\nlong | b | \n")]
+    [InlineData("column -t", "\t a   b\nlong\tc\n", "a     b\nlong  c\n")]
+    public async Task Column_PreservesFieldAndSeparatorRules(string script, string input, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            script, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("a\r,b\nlong,c\r", "a\r    b\nlong  c\r\n")]
+    [InlineData("界,x\na,y\n", "界  x\na  y\n")]
+    [InlineData("e\u0301,x\nz,y\n", "e\u0301  x\nz   y\n")]
+    public async Task Column_UsesUtf16WidthsAndRetainsCrData(string input, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            "column -t -s ,", EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
+    }
+}

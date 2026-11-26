@@ -1,0 +1,113 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Text;
+using Lokad.UnixTools.Hosting.Memory;
+using PCRE;
+
+namespace Lokad.UnixTools.Examples;
+
+/// <summary>Sample PCRE.NET provider for the regex syntax supported by UnixTools.</summary>
+public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
+{
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+    private const uint HeapLimitKiB = 512;
+    private const long WorkspaceBytes = 2L * HeapLimitKiB * 1024;
+    private static readonly PcreMatchSettings MatchSettings = new() { MatchLimit = 100_000, HeapLimit = HeapLimitKiB };
+
+    /// <summary>The shared stateless provider.</summary>
+    public static PcreNetUnixRegexEngine Instance { get; } = new();
+
+    /// <inheritdoc />
+    public bool TryCompile(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
+        bool dotMatchesNewline, IMemoryBudget memoryBudget,
+        CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var workspace = memoryBudget.Reserve(WorkspaceBytes);
+        var transferred = false;
+        try
+        {
+            var encoding = textMode == UnixRegexTextMode.Utf8 ? StrictUtf8 : Encoding.Latin1;
+            var decoded = encoding.GetString(pattern);
+            var translated = syntax == UnixRegexSyntax.Extended
+                ? PosixRegexDialect.TranslateEreToNet(decoded)
+                : PosixRegexDialect.TranslateBreToNet(decoded);
+            var options = dotMatchesNewline ? PcreOptions.Singleline | PcreOptions.DollarEndOnly : PcreOptions.None;
+            if (textMode == UnixRegexTextMode.Utf8)
+                options |= PcreOptions.MatchInvalidUtf;
+            var regex = new PcreRegex8Bit(encoding.GetBytes(translated), encoding,
+                new PcreRegexSettings { NewLine = PcreNewLine.Lf, Options = options });
+            cancellationToken.ThrowIfCancellationRequested();
+            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace);
+            transferred = true;
+            return true;
+        }
+        catch (Exception e) when (e is PcrePatternException or DecoderFallbackException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            compiledPattern = null;
+            return false;
+        }
+        finally
+        {
+            if (!transferred)
+                workspace.Dispose();
+        }
+    }
+
+    private static bool IsMatchLimit(PcreMatchException exception) =>
+        exception.ErrorCode is PcreErrorCode.MatchLimit or PcreErrorCode.DepthLimit or PcreErrorCode.HeapLimit;
+
+    private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace) : IUnixCompiledRegex
+    {
+        public bool IsMatch(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var matched = buffer.IsMatch(subject);
+                cancellationToken.ThrowIfCancellationRequested();
+                return matched;
+            }
+            catch (PcreMatchException exception) when (IsMatchLimit(exception))
+            {
+                throw new UnixRegexMatchLimitException();
+            }
+        }
+
+        public void VisitMatches<TState>(ReadOnlyMemory<byte> subject, ref TState state,
+            UnixRegexMatchVisitor<TState> visitor, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Span<UnixRegexCapture> captures = stackalloc UnixRegexCapture[10];
+            try
+            {
+                foreach (var match in buffer.Matches(subject.Span))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    captures.Clear();
+                    captures[0] = new(true, match.Index, match.Length);
+                    var groupCount = Math.Min(captures.Length - 1, match.CaptureCount);
+                    for (var index = 1; index <= groupCount; index++)
+                    {
+                        var group = match[index];
+                        if (group.Success)
+                            captures[index] = new(true, group.Index, group.Length);
+                    }
+                    if (!visitor(captures, ref state))
+                        break;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (PcreMatchException exception) when (IsMatchLimit(exception))
+            {
+                throw new UnixRegexMatchLimitException();
+            }
+        }
+
+        public void Dispose()
+        {
+            try { buffer.Dispose(); }
+            finally { workspace.Dispose(); }
+        }
+    }
+}

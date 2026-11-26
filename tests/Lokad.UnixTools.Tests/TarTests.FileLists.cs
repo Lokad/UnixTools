@@ -1,0 +1,232 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.Bash.Evaluation;
+using Lokad.UnixTools.Tests.EndToEnd;
+using Lokad.UnixTools.Tools;
+using Lokad.UnixTools.Hosting;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class TarTests
+{
+    [Theory]
+    [InlineData("-T")]
+    [InlineData("--files-from")]
+    public async Task Tar_FileList_ResolvesLiteralPathsAgainstWorkingDirectory(string option)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/work/lists/sources.txt", "\na.txt\nfolder with spaces/été.txt\n padded.txt ");
+        host.AddFile("/work/a.txt", "alpha");
+        host.AddFile("/work/folder with spaces/été.txt", "bravo");
+        host.AddFile("/work/ padded.txt ", "charlie");
+        var command = Assert.IsType<Tar>(Tar.TryParse(InvocationAt(
+            "tar", ["-cf", "/archive.tar", option, "lists/sources.txt"], "/work")));
+
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        var target = new MockFileSystem();
+        target.AddFile("/archive.tar", host.ReadFileBytes("/archive.tar"));
+        var extract = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-xf", "/archive.tar")));
+        Assert.Equal(0, await extract.ExecuteAsync(target, CancellationToken.None));
+        Assert.Equal("alpha", target.ReadFile("/a.txt"));
+        Assert.Equal("bravo", target.ReadFile("/folder with spaces/été.txt"));
+        Assert.Equal("charlie", target.ReadFile("/ padded.txt "));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Tar_FileLists_CombineWithOperandsAndPruneOverlappingRoots()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/first.txt", "/input/nested/a\n/input-neighbor/b\n");
+        host.AddFile("/second.txt", "/input\n/input/nested/a\n");
+        host.AddFile("/input/nested/a", "alpha");
+        host.AddFile("/input-neighbor/b", "bravo");
+        host.AddFile("/extra", "extra");
+        var create = Assert.IsType<Tar>(Tar.TryParse(Invocation(
+            "tar", "-cf", "/archive.tar", "-T", "/first.txt", "--files-from=/second.txt", "/extra")));
+
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("extra\ninput-neighbor/b\ninput/\ninput/nested/\ninput/nested/a\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Tar_FileList_StreamsFromFindThroughArchivePipeline()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/input/a.txt", "alpha"),
+            ("/input/group with spaces/b.txt", "bravo")]);
+
+        var result = await EndToEndHarness.RunScriptAsync(
+            "find /input -type f | tar -czf - -T - | tar -tzf -", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("input/a.txt\ninput/group with spaces/b.txt\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tar_EmptyFileList_CreatesEmptyArchive(bool gzip)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/files.txt", "\n\n");
+        var create = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", gzip ? "-czf" : "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", gzip ? "-tzf" : "-tf", "/archive.tar")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-tf")]
+    [InlineData("-xf")]
+    public async Task Tar_FileLists_RejectUnsupportedModes(string mode)
+    {
+        var host = new MockFileSystem();
+        var command = Assert.IsType<Error>(Tar.TryParse(Invocation("tar", mode, "/archive.tar", "-T", "-")));
+
+        Assert.Equal(2, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("only supported with --create", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
+    [InlineData("/../escape\n", "invalid path")]
+    [InlineData("/input\r\n", "invalid path")]
+    [InlineData("/input\0\n", "invalid path")]
+    [InlineData("/archive.tar\n", "archive file is inside an input path")]
+    public async Task Tar_InvalidFileList_PreservesArchive(string contents, string error)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/files.txt", contents);
+        host.AddFile("/archive.tar", "preserve");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("preserve", host.ReadFile("/archive.tar"));
+        Assert.Contains(error, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Tar_MissingFileList_PreservesArchive()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/archive.tar", "preserve");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/missing")));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("preserve", host.ReadFile("/archive.tar"));
+        Assert.Contains("/missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Tar_InvalidUtf8FileList_PreservesArchive()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/files.txt", new byte[] { 0xFF, 10 });
+        host.AddFile("/archive.tar", "preserve");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("preserve", host.ReadFile("/archive.tar"));
+        Assert.Contains("invalid UTF-8", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Tar_FileList_ReportsReadFailureAndLeavesStdinOpen()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("/input\n");
+        host.AddFile("/input", "content");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "-")));
+
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.False((await host.ReadBytesAsync(FileDescriptor.StdIn, new byte[1], CancellationToken.None)).IsError);
+        Assert.Equal(0, host.OpenFileCount);
+
+        // An invalid descriptor returns a read failure rather than throwing an IOException.
+        var failure = Assert.IsType<Tar>(Tar.TryParse(new CommandInvocation(
+            "tar", [ShellValue.FromText("-cf"), ShellValue.FromText("/untouched.tar"), ShellValue.FromText("-T"), ShellValue.FromText("-")], currentDirectory: ShellPath.Root, [],
+            stdIn: new FileDescriptor(99), stdOut: null, stdErr: null)));
+        Assert.Equal(1, await failure.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("tar: -: Bad file descriptor\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/untouched.tar"));
+    }
+
+    [Fact]
+    public async Task Tar_FileList_RejectsOversizedPathsBeforeCreatingArchive()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/files.txt", new string('x', 4096));
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("path exceeds", host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/archive.tar"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tar_FileList_ReadFailureOrCancellationClosesInput(bool cancel)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var host = new MockFileSystem();
+        host.AddFile("/files.txt", "/input\n");
+        host.AddFile("/archive.tar", "preserve");
+        host.BeforeRead = () =>
+        {
+            if (cancel)
+                cancellation.Cancel();
+            else
+                throw new IOException("list read failed");
+        };
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.ExecuteAsync(host, cancellation.Token));
+        else
+        {
+            Assert.Equal(1, await command.ExecuteAsync(host, cancellation.Token));
+            Assert.Contains("list read failed", host.GetOutput(FileDescriptor.StdErr));
+        }
+        Assert.Equal("preserve", host.ReadFile("/archive.tar"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tar_FileList_BoundsLongRecordsAndManyPaths(bool longRecord)
+    {
+        const long MemoryBudgetBytes = 64L * 1024 * 1024;
+        var host = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(MemoryBudgetBytes) };
+        host.AddFile("/files.txt", longRecord
+            ? new string('x', 17 * 1024 * 1024)
+            : string.Concat(Enumerable.Repeat("/a\n", 130_000)));
+        host.AddFile("/archive.tar", "preserve");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/files.txt")));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("preserve", host.ReadFile("/archive.tar"));
+        Assert.Contains("memory budget", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+}

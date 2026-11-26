@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Lokad.UnixTools/Lokad.UnixTools.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lokad.UnixTools.Tests/Lokad.UnixTools.Tests.csproj" />
+  </Folder>
+</Solution>

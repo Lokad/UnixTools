@@ -1,0 +1,682 @@
+using System;
+using System.Collections.Generic;
+using System.Formats.Tar;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.Cli;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Hosting.Exceptions;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools;
+
+[Arguments("Archives files.")]
+public partial record TarArgs
+{
+    [Argument("Create an archive.", Short = 'c', Long = "create")] public bool Create { get; init; }
+    [Argument("Extract an archive.", Short = 'x', Long = "extract")] public bool Extract { get; init; }
+    [Argument("List an archive.", Short = 't', Long = "list")] public bool List { get; init; }
+    [Argument("Use gzip compression.", Short = 'z', Long = "gzip")] public bool Gzip { get; init; }
+    [Argument("Archive file.", Short = 'f', Long = "file")] public string? ArchiveFile { get; init; }
+    [Argument("Read paths to archive from FILE (or - for stdin).", Short = 'T', Long = "files-from")]
+    public RawShellPath[] FilesFrom { get; init; } = [];
+    [Argument("Files or archive members.", Name = "path")] public string[] Paths { get; init; } = [];
+}
+
+/// <summary> A host-backed implementation of the common tar create, list, and extract modes. </summary>
+public sealed class Tar : IShellTool
+{
+    private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
+        Usage: tar [OPTION]... [FILE]...
+        Archive files.
+
+          -c, --create       create an archive
+          -x, --extract      extract an archive
+          -t, --list         list archive contents
+          -z, --gzip         use gzip compression
+          -f, --file=FILE    use FILE as the archive
+          -T, --files-from=FILE
+                            read paths to archive from FILE (or - for stdin)
+              --help         display this help and exit
+
+        Use - as FILE to read from standard input or write to standard output.
+        File lists are supported with -c: one literal path per LF-delimited line;
+        empty lines are ignored. Relative paths use the current directory.
+        """);
+
+    private readonly Mode _mode;
+    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly IReadOnlyList<string> _memberFilters;
+    private readonly ResolvedPath? _archive;
+    private readonly ShellPath _destination;
+    private readonly bool _gzip;
+    private readonly IReadOnlyList<TextInputOperand> _filesFrom;
+    private readonly ShellPath _currentDirectory;
+    private readonly FileDescriptor _stdIn;
+    private readonly FileDescriptor _stdOut;
+    private readonly FileDescriptor _stdErr;
+
+    private readonly UnixToolOptions _options;
+
+    private Tar(
+        Mode mode,
+        IReadOnlyList<ResolvedPath> paths,
+        IReadOnlyList<string> memberFilters,
+        ResolvedPath? archive,
+        bool gzip,
+        IReadOnlyList<TextInputOperand> filesFrom,
+        CommandInvocation invocation,
+        UnixToolOptions options)
+    {
+        _options = options;
+        _mode = mode;
+        _paths = paths;
+        _memberFilters = memberFilters;
+        _archive = archive;
+        _destination = invocation.CurrentDirectory;
+        _gzip = gzip;
+        _filesFrom = filesFrom;
+        _currentDirectory = invocation.CurrentDirectory;
+        _stdIn = invocation.StdIn;
+        _stdOut = invocation.StdOut;
+        _stdErr = invocation.StdErr;
+    }
+
+    /// <summary> Parses a tar invocation, returning null for another command. </summary>
+    public static IShellTool? TryParse(CommandInvocation invocation) =>
+        TryParse(invocation, UnixToolOptions.Default);
+
+    internal static IShellTool? TryParse(CommandInvocation invocation, UnixToolOptions options)
+    {
+        if (!IsTarName(invocation.CommandName))
+            return null;
+
+        if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
+            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
+
+        TarArgs args;
+        try
+        {
+            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+                return new Error(decodeError, invocation, 2);
+            args = Parser.Parse<TarArgs>(textArguments);
+        }
+        catch (ParseException ex)
+        {
+            return Invalid(invocation, $"tar: {ex.Message}\n");
+        }
+
+        var selectedModes = (args.Create ? 1 : 0) + (args.Extract ? 1 : 0) + (args.List ? 1 : 0);
+        if (selectedModes > 1)
+            return Invalid(invocation, "tar: conflicting operation options\n");
+
+        var mode = args.Create ? Mode.Create : args.Extract ? Mode.Extract : args.List ? Mode.List : Mode.None;
+        if (mode == Mode.None)
+            return Invalid(invocation, "tar: You must specify one of -c, -t, or -x\n");
+        if (mode != Mode.Create && args.FilesFrom.Length != 0)
+            return Invalid(invocation, "tar: --files-from is only supported with --create\n");
+
+        ResolvedPath? archive = args.ArchiveFile is null || args.ArchiveFile == "-"
+            ? null
+            : mode == Mode.Create ? PathResolution.ResolveArgument(args.ArchiveFile, invocation.CurrentDirectory)
+            : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
+        var paths = mode == Mode.Create
+            ? args.Paths.Select(name => PathResolution.ResolveArgument(name, invocation.CurrentDirectory)).ToArray()
+            : [];
+        if (mode == Mode.Create && paths.Length == 0 && args.FilesFrom.Length == 0)
+            return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
+
+        return new Tar(mode, paths, args.Paths, archive, args.Gzip,
+            TextToolIO.ResolveOperands(args.FilesFrom, invocation.CurrentDirectory), invocation, options);
+
+    }
+
+    /// <summary> Executes tar through the shell host. </summary>
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        return _mode switch
+        {
+            Mode.Create => await CreateAsync(host, cancellationToken).ConfigureAwait(false),
+            Mode.Extract => await ExtractAsync(host, cancellationToken).ConfigureAwait(false),
+            Mode.List => await ListAsync(host, cancellationToken).ConfigureAwait(false),
+            _ => 2
+        };
+    }
+
+    private async Task<int> CreateAsync(IShellHost host, CancellationToken ct)
+    {
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var paths = _paths;
+        if (_filesFrom.Count != 0)
+        {
+            if (await ArchiveFileLists.TryLoadAsync(host, paths, _filesFrom, _currentDirectory,
+                    _stdIn, _stdOut, _stdErr, "tar", memory, ct).ConfigureAwait(false) is not { } listedPaths)
+                return 1;
+            paths = listedPaths;
+        }
+
+        try
+        {
+            paths = await PathResolution.PruneCreatePathsAsync(host, paths, pruneDescendants: true, ct).ConfigureAwait(false);
+        }
+        catch (IOException ex)
+        {
+            return await ReportAsync($"tar: {ex.Message}\n", ct).ConfigureAwait(false);
+        }
+
+        if (_archive is { } outputArchive)
+        {
+            if (await PathResolution.CheckMutationParentAsync(host, outputArchive.Lookup, outputArchive.Absolute, ct)
+                    .ConfigureAwait(false) is { } error)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", outputArchive.Display, error), ct).ConfigureAwait(false);
+                return 1;
+            }
+            if (paths.Any(path => path.Absolute.Path != "/"
+                                  && path.Absolute.IsEqualToOrParentOf(outputArchive.Absolute)))
+                return await ReportAsync("tar: archive file is inside an input path\n", ct).ConfigureAwait(false);
+        }
+
+        var descriptor = _stdOut;
+        if (_archive is { } archive)
+        {
+            var opened = await host.OpenWritableFileAsync(archive.Lookup, WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, ct).ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } output)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", archive.Display, opened.Error), ct).ConfigureAwait(false);
+                return 1;
+            }
+            descriptor = output;
+        }
+
+        var completed = false;
+        var hadError = false;
+        OperationError? inputReadError = null;
+        ReadOnlyMemory<byte> failedInputDisplay = default;
+        OperationError? closeError = null;
+        var exitCode = await ProcessArchiveAsync().ConfigureAwait(false);
+        if (closeError is { } closeFailure)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", _archive?.Display ?? ReadOnlyMemory<byte>.Empty, closeFailure), ct).ConfigureAwait(false);
+            return 1;
+        }
+        return exitCode;
+
+        async Task<int> ProcessArchiveAsync()
+        {
+            try
+            {
+                await using var output = diagnostics.CreateOutputStream(descriptor, ct);
+                var compressed = _gzip ? new GZipStream(output, CompressionLevel.Optimal, true) : null;
+                try
+                {
+                    Stream target = compressed ?? output;
+
+                    var writer = new TarWriter(target, leaveOpen: true);
+                    var wroteEntry = false;
+                    var members = new ArchiveMemberSelector(paths, _currentDirectory, recursive: true, _archive?.Absolute,
+                        ArchiveMemberNaming.PreservePaths);
+                    var entriesCompleted = false;
+                    try
+                    {
+                        var walked = paths.Count == 0 || await FileTreeWalker.WalkAsync(
+                            host,
+                            paths,
+                            AddEntryAsync,
+                            (path, error) => ReportAsync($"tar: {path.Path}: {error.Message}", ct),
+                            FileSizeRequest.Exact,
+                            ct).ConfigureAwait(false);
+
+                        hadError = !walked;
+                        if (!walked)
+                            return 1;
+                        // TarWriter emits nothing without entries, including when '.' is empty.
+                        // An empty TAR needs two 512-byte zero records.
+                        if (!wroteEntry)
+                            await target.WriteAsync(new byte[2 * 512], ct).ConfigureAwait(false);
+                        entriesCompleted = true;
+                    }
+                    finally
+                    {
+                        ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
+                    }
+                    completed = true;
+                    return 0;
+
+                    async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry)
+                    {
+                        var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, _currentDirectory);
+                        var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
+                        if (selection == ArchiveMemberSelection.Skip)
+                            return true;
+                        if (selection == ArchiveMemberSelection.Conflict)
+                        {
+                            await ReportAsync($"tar: conflicting archive member: {name}\n", ct).ConfigureAwait(false);
+                            return false;
+                        }
+
+                        if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
+                        {
+                            await ReportAsync($"tar: file excluded from archive: {entry.Path.Path}\n", ct).ConfigureAwait(false);
+                            return false;
+                        }
+
+                        if (entry.IsDirectory)
+                        {
+                            var directoryEntry = new PaxTarEntry(TarEntryType.Directory, string.Concat(name.Span, "/"))
+                            {
+                                ModificationTime = entry.Metadata.ModifiedAt
+                            };
+                            await writer.WriteEntryAsync(directoryEntry, ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var opened = await host.OpenFileAsync(entry.Lookup, entry.Captured, ct).ConfigureAwait(false);
+                            if (opened.FileDescriptor is not { } inputDescriptor)
+                            {
+                                hadError = true;
+                                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
+                                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), opened.Error), ct).ConfigureAwait(false);
+                                return false;
+                            }
+
+                            var inputFailed = true;
+                            using var source = new HostDescriptorReadStream(host, inputDescriptor, ct);
+                            try
+                            {
+                                await using var input = new LengthAwareReadStream(
+                                    source,
+                                    entry.Metadata.GetRequiredSize());
+                                var fileEntry = new PaxTarEntry(TarEntryType.RegularFile, name.ToString())
+                                {
+                                    DataStream = input,
+                                    ModificationTime = entry.Metadata.ModifiedAt
+                                };
+                                await writer.WriteEntryAsync(fileEntry, ct).ConfigureAwait(false);
+                                source.ReadFailure.ThrowIfError();
+                                inputFailed = false;
+                            }
+                            catch (ClosedPipeException) when (_archive is null && !hadError
+                                && !source.ReadFailure.IsError && !ct.IsCancellationRequested)
+                            {
+                                // Quiet stdout closure succeeds, so input cleanup failures remain visible.
+                                inputFailed = false;
+                                throw;
+                            }
+                            catch (ShellDescriptorReadException exception)
+                            {
+                                hadError = true;
+                                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar",
+                                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), exception.Error), ct).ConfigureAwait(false);
+                                return false;
+                            }
+                            finally
+                            {
+                                // Output can stop before the next read exposes a pending failure.
+                                if (source.ReadFailure.Error is { } error)
+                                {
+                                    inputReadError = error;
+                                    failedInputDisplay = entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path);
+                                }
+                                var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, inputDescriptor).ConfigureAwait(false);
+                                if (!inputFailed)
+                                {
+                                    // Check cancellation after cleanup, before propagating its failure.
+                                    ct.ThrowIfCancellationRequested();
+                                    close.Exception?.Throw();
+                                    if (close.Error is { } closeError)
+                                    {
+                                        hadError = true;
+                                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
+                                            entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), closeError), ct).ConfigureAwait(false);
+                                    }
+                                }
+                            }
+                        }
+
+                        wroteEntry = true;
+                        return !hadError;
+                    }
+                }
+                finally
+                {
+                    if (compressed is not null)
+                    {
+                        var archiveCompleted = completed;
+                        completed = false;
+                        await ResourceCleanup.DisposeAsync(compressed, operationFailed: !archiveCompleted).ConfigureAwait(false);
+                        completed = archiveCompleted;
+                    }
+                }
+            }
+            catch (ClosedPipeException)
+            {
+                completed = false;
+                ct.ThrowIfCancellationRequested();
+                if (_archive is not { } closedArchive)
+                {
+                    if (inputReadError is { } error)
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", failedInputDisplay, error), ct).ConfigureAwait(false);
+                    return hadError || inputReadError != null ? 1 : 0;
+                }
+                if (!hadError)
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", closedArchive.Display,
+                        new OperationError("Output closed before the file was written\n")), ct).ConfigureAwait(false);
+                return 1;
+            }
+            catch (ShellDescriptorWriteException) when (hadError)
+            {
+                completed = false;
+                ct.ThrowIfCancellationRequested();
+                return 1;
+            }
+            catch (ShellDescriptorWriteException exception)
+            {
+                completed = false;
+                if (_archive is null)
+                    diagnostics.Observe(_stdOut, DescriptorWriteResult.Failure(exception.Error));
+                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar",
+                    _archive?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), ct).ConfigureAwait(false);
+                return 1;
+            }
+            catch (InvalidOperationException ex)
+            {
+                completed = false;
+                return await ReportAsync(ex.Message, ct).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                completed = false;
+                return await ReportAsync($"tar: {ex.Message}\n", ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                completed = false;
+                throw;
+            }
+            finally
+            {
+                if (_archive is not null)
+                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
+            }
+        }
+
+        async Task<int> ReportAsync(string message, CancellationToken token)
+        {
+            await diagnostics.WriteAsync(message, token).ConfigureAwait(false);
+            return 1;
+        }
+    }
+
+    private Task<int> ExtractAsync(IShellHost host, CancellationToken ct) =>
+        ReadArchiveAsync(host, ExtractArchiveAsync, ct);
+
+    private Task<int> ListAsync(IShellHost host, CancellationToken ct) =>
+        ReadArchiveAsync(host, ListArchiveAsync, ct);
+
+    private async Task<int> ReadArchiveAsync(
+        IShellHost host,
+        Func<IShellHost, TarMetadataReader, ShellDiagnosticWriter, CancellationToken, Task<int>> operation,
+        CancellationToken ct)
+    {
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var opened = _archive is { } archive
+            ? await host.OpenFileAsync(archive.Lookup, ct).ConfigureAwait(false)
+            : FileOpenResult.Opened(_stdIn, readSize: null);
+
+        if (opened.FileDescriptor is not { } descriptor)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
+                _archive?.Display ?? ReadOnlyMemory<byte>.Empty, opened.Error), ct).ConfigureAwait(false);
+            return 1;
+        }
+
+        var completed = false;
+        await using var input = new HostDescriptorReadStream(host, descriptor, ct);
+        OperationError? closeError = null;
+        var exitCode = await ProcessArchiveAsync().ConfigureAwait(false);
+        if (closeError is { } closeFailure)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", _archive?.Display ?? ReadOnlyMemory<byte>.Empty, closeFailure), ct).ConfigureAwait(false);
+            return 1;
+        }
+        return exitCode;
+
+        async Task<int> ProcessArchiveAsync()
+        {
+            try
+            {
+                if (_archive is not null && !_gzip)
+                    await input.EnableRandomAccessAsync(host.MemoryBudget, ct).ConfigureAwait(false);
+                await using var decompressed = _gzip ? new GZipStream(input, CompressionMode.Decompress) : null;
+                var source = (Stream?)decompressed ?? input;
+
+                using var reader = new TarMetadataReader(source, host.MemoryBudget);
+                var result = await operation(host, reader, diagnostics, ct).ConfigureAwait(false);
+                input.ReadFailure.ThrowIfError();
+                completed = result == 0;
+                return result;
+            }
+            catch (ShellDescriptorReadException exception)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar",
+                    _archive?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), ct).ConfigureAwait(false);
+                return 1;
+            }
+            catch (MemoryBudgetExceededException)
+            {
+                return await ErrorAsync(diagnostics, "tar: shared memory budget exhausted\n", ct).ConfigureAwait(false);
+            }
+            catch (InvalidDataException ex)
+            {
+                await diagnostics.WriteAsync(input.ReadFailure.Error is { } error
+                    ? ShellToolErrors.FormatReadError("tar", _archive?.Display ?? ReadOnlyMemory<byte>.Empty, error)
+                    : Utf8Text.Encode($"tar: {ex.Message}\n"), ct).ConfigureAwait(false);
+                return 1;
+            }
+            catch (IOException ex) { return await ErrorAsync(diagnostics, $"tar: {ex.Message}\n", ct).ConfigureAwait(false); }
+            finally
+            {
+                if (_archive is not null)
+                    // Release the owned archive descriptor even after a canceled read.
+                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<int> ListArchiveAsync(IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+    {
+        TarEntry? entry;
+        while ((entry = await reader.GetNextEntryAsync(ct).ConfigureAwait(false)) is not null)
+        {
+            if (!ArchiveMemberPath.MatchesMember(entry.Name, _memberFilters))
+                continue;
+
+            if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
+                return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+
+            var write = await host.WriteAsync(_stdOut, Utf8Text.Encode(entry.Name + "\n"), ct).ConfigureAwait(false);
+            if (!write.CanAcceptMore)
+            {
+                await diagnostics.ReportOutputFailureAsync("tar", _stdOut, write, ct).ConfigureAwait(false);
+                return write.IsError ? 1 : 0;
+            }
+        }
+
+        return 0;
+    }
+
+    private async Task<int> ExtractArchiveAsync(IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+    {
+        TarEntry? entry;
+        while ((entry = await reader.GetNextEntryAsync(ct).ConfigureAwait(false)) is not null)
+        {
+            if (!ArchiveMemberPath.MatchesMember(entry.Name, _memberFilters))
+                continue;
+
+            if (!PathResolution.FitsPathLimits(_destination.Path, entry.Name))
+                return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+
+            var destination = ArchiveMemberPath.TryResolveMember(entry.Name, _destination);
+            if (destination is null)
+                return await ErrorAsync(diagnostics, $"tar: removing leading or embedded '..' from member name {entry.Name}\n", ct).ConfigureAwait(false);
+            if (entry.EntryType == TarEntryType.Directory)
+            {
+                var directoryError = await host.EnsureDirectoryAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
+                if (directoryError is { } error)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), error), ct)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                continue;
+            }
+
+            if (entry.EntryType != TarEntryType.RegularFile)
+                return await ErrorAsync(diagnostics, $"tar: unsupported member type for {entry.Name}\n", ct).ConfigureAwait(false);
+
+            if (destination.Parent is not { } parent)
+                return await ErrorAsync(diagnostics, $"tar: invalid member name {entry.Name}\n", ct).ConfigureAwait(false);
+
+            var parentDirectoryError = await host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
+            if (parentDirectoryError is { } parentError)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), parentError), ct)
+                    .ConfigureAwait(false);
+                return 1;
+            }
+
+            var data = entry.DataStream;
+            if (data is null && entry.Length != 0)
+                return await ErrorAsync(diagnostics, $"tar: missing data for {entry.Name}\n", ct).ConfigureAwait(false);
+
+            // TarReader represents empty regular files without a data stream.
+            OperationError? writeError;
+            try
+            {
+                writeError = await host.WriteFileAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), data ?? Stream.Null,
+                    FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+            }
+            catch (ShellDescriptorWriteException exception)
+            {
+                writeError = exception.Error;
+            }
+            catch (ClosedPipeException)
+            {
+                ct.ThrowIfCancellationRequested();
+                writeError = new OperationError("Output closed before the file was written\n");
+            }
+            if (writeError is { } failure)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), failure), ct)
+                    .ConfigureAwait(false);
+                return 1;
+            }
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> ErrorAsync(ShellDiagnosticWriter diagnostics, string message, CancellationToken ct)
+    {
+        await diagnostics.WriteAsync(message, ct).ConfigureAwait(false);
+        return 1;
+    }
+
+    private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);
+    private static bool IsTarName(string name) => name is "tar" || name.EndsWith("/tar", StringComparison.Ordinal);
+    private enum Mode { None, Create, Extract, List }
+
+    // TarWriter requires seekable entry streams when its archive output is not seekable.
+    // The host stream is forward-only, but the metadata gives TarWriter the length it needs.
+    private sealed class LengthAwareReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _length;
+        private long _position;
+
+        public LengthAwareReadStream(Stream inner, long length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            _inner = inner;
+            _length = length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _length;
+        public override long Position
+        {
+            get => _position;
+            set => Seek(value, SeekOrigin.Begin);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var remaining = _length - _position;
+            if (count == 0 || remaining == 0)
+                return 0;
+
+            var read = _inner.Read(buffer, offset, (int)Math.Min(count, remaining));
+            if (read == 0)
+                throw new EndOfStreamException("The file changed while it was being archived.");
+            _position += read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken)
+        {
+            var remaining = _length - _position;
+            if (buffer.IsEmpty || remaining == 0)
+                return 0;
+
+            var read = await _inner.ReadAsync(
+                    buffer[..(int)Math.Min(buffer.Length, remaining)],
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (read == 0)
+                throw new EndOfStreamException("The file changed while it was being archived.");
+            _position += read;
+            return read;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            var target = origin switch
+            {
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => _position + offset,
+                SeekOrigin.End => _length + offset,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin))
+            };
+            if (target != _position)
+                throw new NotSupportedException("The host-backed archive entry cannot seek.");
+            return _position;
+        }
+
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+}

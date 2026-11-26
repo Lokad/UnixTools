@@ -1,0 +1,62 @@
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.ContentAddr.Memory;
+using Lokad.Bash.Evaluation;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Tools;
+using Lokad.UnixTools.Tree;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed class SeqTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StreamsBoundedOutputAndStopsOnClosureOrFailure(bool appendFailed)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueAppendResult(!appendFailed
+            ? DescriptorWriteResult.Closed
+            : DescriptorWriteResult.Failure(new OperationError("Write failed\n")));
+        if (appendFailed)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Seq>(Seq.TryParse(new CommandInvocation(
+            "seq", [ShellValue.FromText("9223372036854775807")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+
+        var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(appendFailed ? 1 : 0, exitCode);
+        var output = Assert.Single(host.Appends, append => append.Descriptor == FileDescriptor.StdOut);
+        Assert.InRange(output.Content.Length, 1, 64 * 1024);
+        Assert.Equal(!appendFailed ? "" : "seq: Write failed\n",
+            System.Text.Encoding.UTF8.GetString(host.Appends
+                .Where(append => append.Descriptor == FileDescriptor.StdErr)
+                .SelectMany(append => append.Content).ToArray()));
+    }
+
+    [Fact]
+    public async Task CancellationStopsGenerationWhileThePipeIsFull()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var host = new BasicShellHost(TreeSource.Source(), StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+        var pipe = Assert.IsType<PipeDescriptors>((await host.CreatePipeAsync(lifetimeToken: CancellationToken.None, CancellationToken.None)).Descriptors);
+        var tool = Assert.IsType<Seq>(Seq.TryParse(new CommandInvocation(
+            "seq", [ShellValue.FromText("9223372036854775807")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: pipe.Write, stdErr: null)));
+
+        try
+        {
+            var execution = tool.ExecuteAsync(host, cancellation.Token);
+            Assert.False(execution.IsCompleted);
+            await cancellation.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        }
+        finally
+        {
+            await host.CloseDescriptorAsync(pipe.Read);
+            await host.CloseDescriptorAsync(pipe.Write);
+        }
+    }
+}

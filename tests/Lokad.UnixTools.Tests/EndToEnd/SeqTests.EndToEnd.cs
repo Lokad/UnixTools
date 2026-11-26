@@ -1,0 +1,105 @@
+namespace Lokad.UnixTools.Tests.EndToEnd;
+
+public sealed class SeqTestsEndToEnd
+{
+    [Theory]
+    [InlineData("seq 3", "1\n2\n3\n")]
+    [InlineData("seq 2 4", "2\n3\n4\n")]
+    [InlineData("seq 2 3 9", "2\n5\n8\n")]
+    [InlineData("seq 3 -2 -2", "3\n1\n-1\n")]
+    [InlineData("seq -2 0", "-2\n-1\n0\n")]
+    [InlineData("seq -- -2 -1", "-2\n-1\n")]
+    [InlineData("seq 0", "")]
+    [InlineData("seq 3 1", "")]
+    [InlineData("seq 1 -1 3", "")]
+    [InlineData("seq -w 8 10", "08\n09\n10\n")]
+    [InlineData("seq --equal-width -02 2", "-02\n-01\n000\n001\n002\n")]
+    [InlineData("seq -w +008 0010", "0008\n0009\n0010\n")]
+    [InlineData("seq -w 1 0002 5", "1\n3\n5\n")]
+    [InlineData("seq -w 9 100 10", "09\n")]
+    [InlineData("seq +008 10", "8\n9\n10\n")]
+    [InlineData("seq 9223372036854775806 9223372036854775807", "9223372036854775806\n9223372036854775807\n")]
+    [InlineData("seq -9223372036854775807 -1 -9223372036854775808", "-9223372036854775807\n-9223372036854775808\n")]
+    [InlineData("seq 0 -9223372036854775808 -9223372036854775808", "0\n-9223372036854775808\n")]
+    public async Task IntegerRangesAndPadding(string script, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("seq")]
+    [InlineData("seq 1 2 3 4")]
+    [InlineData("seq 1 0 3")]
+    [InlineData("seq 1.5")]
+    [InlineData("seq 1e3")]
+    [InlineData("seq 9223372036854775808")]
+    [InlineData("seq '1\r'")]
+    [InlineData("seq '1\0'")]
+    [InlineData("seq --unsupported 3")]
+    [InlineData("seq 1 -w 3")]
+    public async Task InvalidArgumentsDoNotProducePartialOutput(string script)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.StartsWith("seq: ", result.StdErr);
+    }
+
+    [Fact]
+    public async Task RecordedNumberedFileLoopRunsEveryIteration()
+    {
+        var result = await EvaluationTestHelper.RunAsync(
+            "count=0; for i in $(seq -w 8 10); do " +
+            "printf 'Items_%s.sample\\n' \"$i\"; count=$((count+1)); done; printf 'count=%s\\n' \"$count\"");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("Items_08.sample\nItems_09.sample\nItems_10.sample\ncount=3\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task LargeRangeStopsWhenHeadClosesThePipe()
+    {
+        var result = await EvaluationTestHelper.RunAsync("seq 9223372036854775807 | head -3");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1\n2\n3\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task RangeSpanningOutputBuffersReachesItsLastNumber()
+    {
+        var result = await EvaluationTestHelper.RunAsync("seq 13000 | tail -3");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("12998\n12999\n13000\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task RegisteredCommandSupportsCanonicalPathAndRedirection()
+    {
+        var result = await EvaluationTestHelper.RunAsync("which seq; /usr/bin/seq 2 > /numbers; cat /numbers");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("/usr/bin/seq\n1\n2\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task HelpDocumentsSupportedForms()
+    {
+        var result = await EvaluationTestHelper.RunAsync("seq --help");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("FIRST INCREMENT LAST", result.StdOut);
+        Assert.Contains("--equal-width", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+}

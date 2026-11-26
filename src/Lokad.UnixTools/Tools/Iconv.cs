@@ -1,0 +1,431 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.Cli;
+using Lokad.UnixTools.Hosting.Exceptions;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools;
+
+[Arguments("Converts text between character encodings.")]
+public partial record IconvArgs
+{
+    [Argument("Source encoding (default UTF-8).", Short = 'f', Long = "from-code")]
+    public string? FromCode { get; init; }
+
+    [Argument("Destination encoding (default UTF-8).", Short = 't', Long = "to-code")]
+    public string? ToCode { get; init; }
+
+    [Argument("Output file (default stdout).", Short = 'o', Long = "output")]
+    public string? Output { get; init; }
+
+    [Argument("List supported encoding names.", Short = 'l', Long = "list")]
+    public bool List { get; init; }
+
+    [Argument("Discard invalid or unrepresentable characters.", Short = 'c')]
+    public bool Discard { get; init; }
+
+    [Argument("Accepted for GNU/Linux compatibility; has no effect.", Short = 's', Long = "silent")]
+    public bool Silent { get; init; }
+
+    [Argument("Print input names on stderr.", Long = "verbose")]
+    public bool Verbose { get; init; }
+
+    [Argument("Display help.", Short = '?', Long = "help")]
+    public bool Help { get; init; }
+
+    [Argument("Display usage.", Long = "usage")]
+    public bool Usage { get; init; }
+
+    [Argument("Display the implementation version.", Short = 'V', Long = "version")]
+    public bool Version { get; init; }
+
+    [Argument("Input files; omitted or '-' reads stdin.", Name = "file")]
+    public RawShellPath[] Files { get; init; } = [];
+}
+
+/// <summary>Converts byte streams using only .NET codecs and host-owned I/O.</summary>
+/// <remarks>
+/// UTF-8 is the locale-independent default. Generic UTF-16/32 consume a matching
+/// BOM, default to little endian, and emit a little-endian BOM on nonempty output.
+/// Explicit LE/BE names preserve BOM characters. Conversion state resets per file.
+/// Only //IGNORE is supported; transliteration and custom codecs are excluded.
+/// Character mappings and malformed-sequence classification follow the .NET codecs.
+/// Diagnostics and partial output on conversion failure can differ from GNU iconv:
+/// a .NET decoder/encoder may reject a whole buffered block before it is written.
+/// </remarks>
+public sealed class Iconv : IShellTool
+{
+    private const int BufferSize = 64 * 1024;
+    // Explicit newlines keep help LF-only regardless of source-file line endings.
+    private static readonly ReadOnlyMemory<byte> HelpMessage = (
+        "Usage: iconv [OPTION]... [FILE]...\n"u8 +
+        "Convert text between character encodings; no FILE or '-' reads stdin.\n"u8 +
+        "\n"u8 +
+        "  -f, --from-code=NAME  source encoding (default UTF-8)\n"u8 +
+        "  -t, --to-code=NAME    destination encoding (default UTF-8)\n"u8 +
+        "  -o, --output=FILE     output file (default stdout)\n"u8 +
+        "  -l, --list            list supported encoding names\n"u8 +
+        "  -c                    discard invalid or unrepresentable characters\n"u8 +
+        "  -s, --silent          accepted for compatibility; has no effect\n"u8 +
+        "      --verbose         print input names on stderr\n"u8 +
+        "  -?, --help            display this help and exit\n"u8 +
+        "      --usage           display usage and exit\n"u8 +
+        "  -V, --version         display version information and exit\n"u8 +
+        "\n"u8 +
+        "UTF-8 defaults; generic UTF-16/32 use BOMs and otherwise little endian.\n"u8 +
+        "//IGNORE discards invalid/unrepresentable characters and exits 1 if any.\n"u8 +
+        "-c takes precedence and succeeds unless an input is entirely discarded.\n"u8 +
+        "Incomplete final sequences remain errors. //TRANSLIT is unsupported.\n"u8 +
+        "Use --list for supported names. Locale settings are ignored.\n"u8 +
+        "Conversion errors may omit the last buffered block from partial output.\n"u8 +
+        "Output must differ from input files; in-place conversion is unsupported.\n"u8).ToArray();
+
+    private readonly CommandInvocation _invocation;
+    private readonly IconvArgs _args;
+    private readonly Encoding _from;
+    private readonly Encoding _to;
+    private readonly bool _readBom;
+    private readonly bool _writeBom;
+    private readonly bool _ignore;
+    private readonly ResolvedPath? _output;
+    // An absent file operand denotes standard input.
+    private readonly IReadOnlyList<ResolvedPath?> _inputs;
+
+    private Iconv(CommandInvocation invocation, IconvArgs args, Encoding from, Encoding to,
+        bool readBom, bool writeBom, bool ignore, ResolvedPath? output, IReadOnlyList<ResolvedPath?> inputs)
+    {
+        _invocation = invocation;
+        _args = args;
+        _from = from;
+        _to = to;
+        _readBom = readBom;
+        _writeBom = writeBom;
+        _ignore = ignore;
+        _output = output;
+        _inputs = inputs;
+    }
+
+    public static IShellTool? TryParse(CommandInvocation invocation)
+    {
+        if (invocation.CommandName is not ("iconv" or "/usr/bin/iconv"))
+            return null;
+        try
+        {
+            if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
+                return new Error(decodeError, invocation, 1);
+            var args = Parser.Parse<IconvArgs>(arguments);
+            if (args.Help || args.Usage)
+                return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
+            if (args.Version)
+                return new TextToolHelp(Utf8Text.Encode($"iconv (Lokad.UnixTools) {typeof(Iconv).Assembly.GetName().Version}\n"), invocation.StdOut, failureExitCode: 1);
+            if (args.List)
+                return new TextToolHelp(Utf8Text.Encode(string.Join("\n", TextEncodingCatalog.Names.Order(StringComparer.Ordinal)) + "\n"), invocation.StdOut, failureExitCode: 1);
+
+            var fromName = args.FromCode ?? "UTF-8";
+            var toName = args.ToCode ?? "UTF-8";
+            var ignore = toName.EndsWith("//IGNORE", StringComparison.OrdinalIgnoreCase);
+            if (ignore)
+                toName = toName[..^8];
+            if (fromName.Contains("//", StringComparison.Ordinal) || toName.Contains("//", StringComparison.Ordinal))
+                return Failure("unsupported encoding suffix; only destination //IGNORE is supported");
+            if (!TextEncodingCatalog.TryGetEncoding(fromName, out var from))
+                return Failure($"unsupported source encoding '{fromName}'; use --list");
+            if (!TextEncodingCatalog.TryGetEncoding(toName, out var to))
+                return Failure($"unsupported destination encoding '{toName}'; use --list");
+            var inputs = new List<ResolvedPath?>();
+            foreach (var file in args.Files)
+            {
+                if (file.Raw == "-")
+                    inputs.Add(null);
+                else if (PathResolution.TryResolveReadArgument(file.Raw, invocation.CurrentDirectory, out var path))
+                    inputs.Add(path);
+                else
+                    return Failure($"invalid input path '{file.Raw}'");
+            }
+            if (inputs.Count == 0)
+                inputs.Add(null);
+            ResolvedPath? output = null;
+            if (args.Output is { } outputText)
+            {
+                if (!PathResolution.TryResolveReadArgument(outputText, invocation.CurrentDirectory, out var resolved))
+                    return Failure($"invalid output path '{outputText}'");
+                output = resolved;
+                if (inputs.Any(input => input is { } file && file.Absolute.Equals(resolved.Absolute)))
+                    return Failure("output file must differ from input files");
+            }
+            return new Iconv(invocation, args, from, to, HasBom(fromName), HasBom(toName), ignore, output, inputs);
+
+            IShellTool Failure(string message) => new Error(Utf8Text.Encode($"iconv: {message}\n"), invocation, 1);
+            static bool HasBom(string name) => name.Equals("UTF-16", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("UTF16", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("UTF-32", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("UTF32", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ParseException exception)
+        {
+            return new Error(Utf8Text.Encode($"iconv: {exception.Message}\n"), invocation, 1);
+        }
+    }
+
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        var hadError = false;
+        var discardedCharacters = false;
+        var reportDiscards = _ignore && !_args.Discard;
+        var inputName = "-";
+        ReadOnlyMemory<byte> inputDisplay = default;
+        var diagnostics = new ShellDiagnosticWriter(host, _invocation.StdErr);
+        ExceptionDispatchInfo? cleanupFailure = null;
+        OperationError? cleanupError = null;
+        ByteReadResult readFailure = default;
+        try
+        {
+            try
+            {
+                await using var source = new ShellChunkReadStream(ReadFilesAsync(cancellationToken).GetAsyncEnumerator());
+                if (_output is { } outputFile)
+                {
+                    // Only named inputs rely on canonical paths for collision checks.
+                    var error = _inputs.Any(static input => input is not null)
+                        ? await PathResolution.CheckMutationParentAsync(host, outputFile.Lookup, outputFile.Absolute, cancellationToken)
+                            .ConfigureAwait(false)
+                        : null;
+                    error ??= await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate, cancellationToken).ConfigureAwait(false);
+                    if (error != null)
+                    {
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", outputFile.Display, error),
+                            cancellationToken).ConfigureAwait(false);
+                        return 1;
+                    }
+                }
+                else
+                {
+                    using var output = diagnostics.CreateOutputStream(_invocation.StdOut, cancellationToken);
+                    await source.CopyToAsync(output, BufferSize, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (ClosedPipeException) when (_output == null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                diagnostics.Observe(_invocation.StdOut, DescriptorWriteResult.Closed);
+            }
+            // A consumer can stop at a yielded chunk before the stream throws its
+            // pending read error. Preserve that error after disposing the iterator.
+            readFailure.ThrowIfError();
+            // An early stdout consumer is successful, so it cannot hide failed cleanup.
+            // Real conversion, write and cancellation failures bypass this check and win.
+            if (!hadError && !(discardedCharacters && reportDiscards))
+            {
+                cleanupFailure?.Throw();
+                if (cleanupError is { } closeError)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("iconv", inputDisplay, closeError), cancellationToken).ConfigureAwait(false);
+                    return 1;
+                }
+            }
+        }
+        catch (DecoderFallbackException)
+        {
+            await ReportAsync($"{inputName}: invalid or incomplete input sequence").ConfigureAwait(false);
+            return 1;
+        }
+        catch (EncoderFallbackException)
+        {
+            await ReportAsync($"{inputName}: character cannot be represented in the destination encoding").ConfigureAwait(false);
+            return 1;
+        }
+        catch (ClosedPipeException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ReportAsync("write error").ConfigureAwait(false);
+            return 1;
+        }
+        catch (ShellDescriptorReadException exception)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("iconv", inputDisplay, exception.Error),
+                cancellationToken).ConfigureAwait(false);
+            return 1;
+        }
+        catch (ShellDescriptorWriteException exception)
+        {
+            if (_output == null)
+                diagnostics.Observe(_invocation.StdOut, DescriptorWriteResult.Failure(exception.Error));
+            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("iconv", _output?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error),
+                cancellationToken).ConfigureAwait(false);
+            return 1;
+        }
+        catch (IOException exception)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("iconv", ReadOnlyMemory<byte>.Empty,
+                OperationError.FromException(exception)), cancellationToken).ConfigureAwait(false);
+            return 1;
+        }
+        if (discardedCharacters && reportDiscards)
+            await ReportAsync("invalid or unrepresentable characters were discarded").ConfigureAwait(false);
+        return hadError || diagnostics.Result.IsError || (discardedCharacters && reportDiscards) ? 1 : 0;
+
+        async Task<int> ReportAsync(string message) => ((await diagnostics.WriteAsync(
+            Utf8Text.Encode($"iconv: {message}\n"), cancellationToken).ConfigureAwait(false)).IsError ? 1 : 0);
+
+        async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadFilesAsync([EnumeratorCancellation] CancellationToken cancel)
+        {
+            var bytes = new byte[BufferSize];
+            var outputBytes = new byte[BufferSize];
+            foreach (var operand in _inputs)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (_output == null && !diagnostics.CanWriteTo(_invocation.StdOut))
+                    yield break;
+                var descriptor = _invocation.StdIn;
+                inputName = operand is { } named ? Utf8Text.Decode(named.Display) : "-";
+                inputDisplay = operand?.Display ?? ReadOnlyMemory<byte>.Empty;
+                if (operand is { } inputFile)
+                {
+                    var path = inputFile;
+                    var opened = await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false);
+                    if (opened.FileDescriptor is not { } file)
+                    {
+                        hadError = true;
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", path.Display, opened.Error), cancel).ConfigureAwait(false);
+                        continue;
+                    }
+                    descriptor = file;
+                }
+                using var input = new HostDescriptorReadStream(host, descriptor, cancel);
+                try
+                {
+                    if (_args.Verbose)
+                        await diagnostics.WriteAsync(Utf8Text.Encode($"{inputName}:\n"), cancel).ConfigureAwait(false);
+                    if (_output == null && !diagnostics.CanWriteTo(_invocation.StdOut))
+                        yield break;
+                    var from = _from;
+                    var to = (Encoding)_to.Clone();
+                    // Read a complete BOM even when the host returns one byte at a time.
+                    var count = _readBom
+                        ? await input.ReadAtLeastAsync(bytes.AsMemory(0, 4), 4, throwOnEndOfStream: false, cancel).ConfigureAwait(false)
+                        : await input.ReadAsync(bytes, cancel).ConfigureAwait(false);
+                    var offset = 0;
+                    if (_readBom && TextEncodingCatalog.TryReadUnicodeBom(bytes.AsSpan(0, count),
+                            utf32: from.CodePage == 12000, out var bomEncoding, out var bomLength))
+                    {
+                        from = bomEncoding;
+                        offset = bomLength;
+                    }
+                    var discard = _args.Discard || _ignore;
+                    var discardedInFile = false;
+                    var wroteOutput = false;
+                    Action onDiscard = () => { discardedInFile = true; discardedCharacters = true; };
+                    from = (Encoding)from.Clone();
+                    from.DecoderFallback = discard
+                        ? new DiscardDecoderFallback(onDiscard)
+                        : DecoderFallback.ExceptionFallback;
+                    to.EncoderFallback = discard
+                        ? new DiscardEncoderFallback(onDiscard)
+                        : EncoderFallback.ExceptionFallback;
+                    var decoder = from.GetDecoder();
+                    var encoder = to.GetEncoder();
+                    var characters = new char[from.GetMaxCharCount(BufferSize)];
+                    var writeBom = _writeBom;
+                    while (true)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        var eof = count == 0;
+                        // -c and //IGNORE do not hide a truncated final multibyte sequence.
+                        if (eof)
+                            decoder.Fallback = DecoderFallback.ExceptionFallback;
+                        var charCount = decoder.GetChars(bytes.AsSpan(offset, count - offset), characters, flush: eof);
+                        var charOffset = 0;
+                        bool encoded;
+                        do
+                        {
+                            encoder.Convert(characters.AsSpan(charOffset, charCount - charOffset), outputBytes,
+                                flush: eof, out var charsUsed, out var bytesUsed, out encoded);
+                            charOffset += charsUsed;
+                            if (bytesUsed > 0)
+                            {
+                                wroteOutput = true;
+                                if (writeBom)
+                                {
+                                    writeBom = false;
+                                    yield return to.GetPreamble();
+                                }
+                                yield return outputBytes.AsMemory(0, bytesUsed);
+                            }
+                        } while (!encoded);
+                        if (eof)
+                            break;
+                        offset = 0;
+                        count = await input.ReadAsync(bytes, cancel).ConfigureAwait(false);
+                    }
+                    // GNU iconv reports failure when -c discards an entire nonempty input.
+                    hadError |= discardedInFile && !wroteOutput;
+                }
+                finally
+                {
+                    readFailure = input.ReadFailure;
+                    if (operand != null)
+                    {
+                        // Defer propagation until the consumer has reported its outcome.
+                        // Disposal at a yield point does not reveal why the consumer stopped.
+                        var closed = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
+                        cleanupFailure ??= closed.Exception;
+                        cleanupError ??= closed.Error;
+                    }
+                }
+                // //IGNORE finishes the affected file, then stops; -c still continues.
+                if (cleanupFailure != null || cleanupError != null || (discardedCharacters && reportDiscards))
+                    yield break;
+            }
+        }
+    }
+
+    private sealed class DiscardDecoderFallback(Action discarded) : DecoderFallback
+    {
+        public override int MaxCharCount => 0;
+        public override DecoderFallbackBuffer CreateFallbackBuffer() => new Buffer(discarded);
+
+        private sealed class Buffer(Action discarded) : DecoderFallbackBuffer
+        {
+            public override int Remaining => 0;
+            public override char GetNextChar() => '\0';
+            public override bool MovePrevious() => false;
+            public override bool Fallback(byte[] bytesUnknown, int index)
+            {
+                discarded();
+                return false;
+            }
+        }
+    }
+
+    private sealed class DiscardEncoderFallback(Action discarded) : EncoderFallback
+    {
+        public override int MaxCharCount => 0;
+        public override EncoderFallbackBuffer CreateFallbackBuffer() => new Buffer(discarded);
+
+        private sealed class Buffer(Action discarded) : EncoderFallbackBuffer
+        {
+            public override int Remaining => 0;
+            public override char GetNextChar() => '\0';
+            public override bool MovePrevious() => false;
+            public override bool Fallback(char charUnknown, int index)
+            {
+                discarded();
+                return false;
+            }
+            public override bool Fallback(char charUnknownHigh, char charUnknownLow, int index) => Fallback(charUnknownHigh, index);
+        }
+    }
+}

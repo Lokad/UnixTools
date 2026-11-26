@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    paths-ignore:
+      - '**/*.md'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: validate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.0.0
+        with:
+          global-json-file: global.json
+          dotnet-version: '10.0.x'
+      - name: Restore locked dependencies
+        run: dotnet restore Lokad.UnixTools.slnx --locked-mode
+      - name: Build Release
+        run: dotnet build Lokad.UnixTools.slnx -c Release --no-restore
+      - name: Test Release
+        run: dotnet test Lokad.UnixTools.slnx -c Release --no-build --no-restore --logger trx --results-directory TestResults
+      - name: Pack Release
+        run: dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-build --no-restore
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/
+          if-no-files-found: ignore
+      # Package the release candidate for validation. Publication is a separate action.
+      - name: Upload packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages-${{ matrix.os }}
+          path: artifacts/nuget/0.1.0/
+          if-no-files-found: error

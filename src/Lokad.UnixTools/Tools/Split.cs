@@ -1,0 +1,566 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.Cli;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Hosting.Exceptions;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools;
+
+[Arguments("Splits input into files containing a fixed number of lines or bytes.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
+public partial record SplitArgs
+{
+    [Argument("Lines per output file.", Short = 'l', Long = "lines", ConsumeNextValueVerbatim = true)]
+    public int[] Lines { get; init; } = [];
+
+    [Argument("Bytes per output file, optionally followed by a size unit.", Short = 'b', Long = "bytes", ConsumeNextValueVerbatim = true)]
+    public string[] Bytes { get; init; } = [];
+
+    [Argument("Suffix width; zero restores the default.", Short = 'a', Long = "suffix-length", ConsumeNextValueVerbatim = true)]
+    public int[] SuffixLengths { get; init; } = [];
+
+    [Argument("Use decimal suffixes starting at zero.", Short = 'd', AllowRepeated = true)]
+    public bool Numeric { get; init; }
+
+    [Argument("Starting decimal suffix.", Long = "numeric-suffixes")]
+    public IReadOnlyList<OptionalValue<string>> NumericStarts { get; init; } = [];
+
+    [Argument("Text appended after the generated suffix.", Long = "additional-suffix", ConsumeNextValueVerbatim = true)]
+    public string[] AdditionalSuffixes { get; init; } = [];
+
+    [Argument("Display help.", Long = "help")]
+    public bool Help { get; init; }
+
+    [Argument("Optional input file and output prefix.", Name = "operand")]
+    public string[] Operands { get; init; } = [];
+}
+
+/// <summary>Splits a byte stream into sequential VFS files with line or byte limits.</summary>
+public sealed class Split : IShellTool
+{
+    private const int BufferSize = 64 * 1024;
+    private const int DefaultLineCount = 1000;
+    private const int DefaultSuffixLength = 2;
+    private const int MaximumSuffixLength = 255;
+    private const int MaximumOutputFiles = 26 * 26;
+
+    private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
+        Usage: split [OPTION]... [FILE [PREFIX]]
+        Split FILE into sequential files; omitted FILE or '-' reads stdin.
+        Default: 1000 lines per file, prefix 'x', alphabetic suffixes starting at 'aa'.
+
+          -l, --lines=N                lines per output file
+          -b, --bytes=SIZE             bytes per output file
+          -a, --suffix-length=N        fixed suffix width; zero restores automatic width
+          -d, --numeric-suffixes[=FROM] decimal suffixes starting at FROM (default 0)
+              --additional-suffix=TEXT append TEXT after each generated suffix
+              --help                  display this help and exit
+
+        SIZE is a positive integer, optionally with b (512), K/M/G/T/P/E
+        (powers of 1024), KB/MB/... (powers of 1000), or KiB/MiB/... units.
+        Byte limits preserve raw data and may split a text character or line.
+        Line mode treats LF as the only delimiter and retains CR and final partial lines.
+        Automatic suffix width starts at 2 and grows; explicit FROM fixes the width.
+        Suffix width is limited to 255 characters; at most 676 files are created.
+        An exhausted suffix or output limit leaves completed files in place.
+
+        """.ReplaceLineEndings("\n"));
+
+    private readonly ResolvedPath? _input;
+    private readonly SplitPrefix _prefix;
+    private readonly ChunkLimit _limit;
+    private readonly SuffixOptions _suffixOptions;
+    private readonly FileDescriptor _stdIn;
+    private readonly FileDescriptor _stdErr;
+
+    private Split(
+        ResolvedPath? input,
+        SplitPrefix prefix,
+        ChunkLimit limit,
+        SuffixOptions suffixOptions,
+        FileDescriptor stdIn,
+        FileDescriptor stdErr)
+    {
+        _input = input;
+        _prefix = prefix;
+        _limit = limit;
+        _suffixOptions = suffixOptions;
+        _stdIn = stdIn;
+        _stdErr = stdErr;
+    }
+
+    public static IShellTool? TryParse(CommandInvocation invocation)
+    {
+        if (invocation.CommandName is not ("split" or "/usr/bin/split"))
+        {
+            return null;
+        }
+
+        SplitArgs args;
+        try
+        {
+            var arguments = new List<string>();
+            var count = ArgumentsThroughHelp();
+            for (var index = 0; index < count; index++)
+            {
+                if (!invocation.TryDecodeArgument(invocation.Arguments[index], out var text, out var decodeError))
+                    return new Error(decodeError, invocation, 2);
+                arguments.Add(text);
+            }
+            args = Parser.Parse<SplitArgs>(arguments);
+        }
+        catch (ParseException ex)
+        {
+            return new Error(Utf8Text.Encode($"split: {ex.Message}\n"), invocation, 1);
+        }
+
+        // Help ignores subsequent arguments; validate preceding option values first.
+        if (args.Lines.Length + args.Bytes.Length > 1)
+            return Failure("cannot split in more than one way");
+        var limit = new ChunkLimit(ChunkKind.Lines, args.Lines.Length == 0 ? DefaultLineCount : args.Lines[0]);
+        if (limit.Count <= 0)
+            return Failure("line count must be greater than zero");
+        if (args.Bytes.Length > 0)
+        {
+            if (!invocation.TryChargeArgumentCopies(System.Text.Encoding.UTF8.GetByteCount(args.Bytes[0]), out var copyError))
+                return new Error(copyError, invocation, 2);
+            if (!TryParseByteSize(Utf8Text.Encode(args.Bytes[0]).Span, out var bytes))
+                return Failure($"invalid byte count '{args.Bytes[0]}'");
+            limit = new ChunkLimit(ChunkKind.Bytes, bytes);
+        }
+
+        if (args.SuffixLengths.Any(length => length < 0))
+            return Failure("suffix length must be nonnegative");
+        var explicitStarts = args.NumericStarts.Where(start => start.HasValue).Select(start => start.Value).ToArray();
+        foreach (var start in explicitStarts)
+        {
+            if (start.Any(character => character is < '0' or > '9'))
+                return Failure($"invalid numeric suffix start '{start}'");
+        }
+        if (args.AdditionalSuffixes.Any(suffix => suffix.Contains('/', StringComparison.Ordinal)))
+            return Failure("additional suffix must not contain a directory separator");
+        if (args.Help)
+            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
+
+        if (args.Operands.Length > 2)
+            return new Error(Utf8Text.Encode($"split: extra operand '{args.Operands[2]}'\n"), invocation, 1);
+        if (args.SuffixLengths.Any(length => length > MaximumSuffixLength))
+            return Failure($"suffix length must be between 0 and {MaximumSuffixLength}");
+        var requestedWidth = args.SuffixLengths.LastOrDefault();
+        var width = requestedWidth == 0 ? DefaultSuffixLength : requestedWidth;
+        var numericStart = "0";
+        if (explicitStarts.Length > 0)
+        {
+            var start = explicitStarts[^1];
+            if (!invocation.TryChargeArgumentCopies(start.Length, out var copyError))
+                return new Error(copyError, invocation, 2);
+            numericStart = start.TrimStart('0');
+            if (numericStart.Length == 0)
+                numericStart = "0";
+        }
+        if (numericStart.Length > width)
+            return Failure("numeric suffix start is too large for the suffix length");
+        var additional = args.AdditionalSuffixes.LastOrDefault() ?? "";
+        var suffixOptions = new SuffixOptions(
+            args.Numeric || args.NumericStarts.Count > 0 ? SuffixKind.Numeric : SuffixKind.Alphabetic,
+            width,
+            requestedWidth == 0 && explicitStarts.Length == 0,
+            numericStart,
+            additional);
+
+        var inputText = args.Operands.Length > 0 ? args.Operands[0] : "-";
+        var prefixText = args.Operands.Length > 1 ? args.Operands[1] : "x";
+        try
+        {
+            var input = inputText == "-"
+                ? (ResolvedPath?)null
+                : RawShellPath.TryParse(inputText, out var rawInput)
+                    ? PathResolution.ResolveReadArgument(rawInput.Raw, invocation.CurrentDirectory)
+                    : throw new ShellPathException($"'{inputText}' is not a valid shell path.");
+            var prefixProbeText = prefixText + new string('a', width) + additional;
+            if (!RawShellPath.TryParse(prefixProbeText, out var prefixProbe))
+                return new Error(Utf8Text.Encode($"split: invalid output prefix '{prefixText}'\n"), invocation, 1);
+
+            var absoluteProbe = new FilePathLookup(prefixProbe, invocation.CurrentDirectory, FileLinkFollowing.Follow);
+            var prefix = new SplitPrefix(
+                prefixText,
+                absoluteProbe.Path[..^(width + additional.Length)]);
+            return new Split(
+                input,
+                prefix,
+                limit,
+                suffixOptions,
+                invocation.StdIn,
+                invocation.StdErr);
+        }
+        catch (ShellPathException ex)
+        {
+            return new Error(Utf8Text.Encode($"split: {ex.Message}\n"), invocation, 1);
+        }
+
+        IShellTool Failure(string message) => new Error(Utf8Text.Encode($"split: {message}\n"), invocation, 1);
+
+        // GNU byte counts differ from the signed, whitespace-trimming human-number
+        // parser used by sort and rg. Reuse decimal parsing and keep these units local.
+        static bool TryParseByteSize(ReadOnlySpan<byte> span, out long value)
+        {
+            value = 0;
+            var originalLength = span.Length;
+            span = span.TrimStart(" \t\n\r\f\v"u8);
+            if (span.IsEmpty)
+                return false;
+            var numberLength = span[0] == (byte)'+' ? 1 : 0;
+            var digitStart = numberLength;
+            while (numberLength < span.Length && span[numberLength] is >= (byte)'0' and <= (byte)'9')
+                numberLength++;
+            long parsed;
+            if (numberLength == digitStart)
+            {
+                if (numberLength != 0 || span.Length != originalLength)
+                    return false;
+                parsed = 1;
+            }
+            else if (!Integers.TryParseNumber(span[..numberLength], out parsed) || parsed <= 0)
+                return false;
+
+            var suffix = span[numberLength..];
+            var power = 0;
+            var scale = 1024;
+            if (suffix.SequenceEqual("b"u8))
+            {
+                power = 1;
+                scale = 512;
+            }
+            else if (!suffix.IsEmpty)
+            {
+                var unit = AsciiByte.ToLowerAscii(suffix[0]);
+                power = "kmgtpezy"u8.IndexOf(unit) + 1;
+                if (power == 0)
+                    return false;
+                var ending = suffix[1..];
+                if (ending.SequenceEqual("B"u8))
+                    scale = 1000;
+                else if (!ending.IsEmpty && !ending.SequenceEqual("iB"u8))
+                    return false;
+            }
+            for (var exponent = 0; exponent < power; exponent++)
+            {
+                if (parsed > long.MaxValue / scale)
+                    return false;
+                parsed *= scale;
+            }
+            value = parsed;
+            return true;
+        }
+
+        // Unlike schema help inspection, split validates only the prefix ending in
+        // --help. Keep that boundary; option binding and optional values are generated.
+        int ArgumentsThroughHelp()
+        {
+            var parser = new CommandLineOptionParser(invocation.Arguments, false);
+            while (parser.TryRead(out var item))
+            {
+                if (TextToolIO.TryReadUnicodeShortOption(item, parser, out var rune))
+                    throw new ParseException($"unknown short option '-{rune}'");
+                if (item.Kind == CommandLineOptionKind.LongOption)
+                {
+                    var name = item.LongName.Bytes.Span;
+                    if (!item.HasValue && name.SequenceEqual("help"u8))
+                    {
+                        var count = invocation.Arguments.Count;
+                        while (parser.TryReadRaw(out _))
+                            count--;
+                        return count;
+                    }
+                    if (!item.HasValue && (name.SequenceEqual("lines"u8)
+                        || name.SequenceEqual("bytes"u8) || name.SequenceEqual("suffix-length"u8)
+                        || name.SequenceEqual("additional-suffix"u8)))
+                        parser.TryReadRaw(out _);
+                }
+                else if (item.Kind == CommandLineOptionKind.ShortOption
+                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a')
+                {
+                    if (!parser.TryReadShortGroupRemainder(out _))
+                        parser.TryReadRaw(out _);
+                }
+            }
+            return invocation.Arguments.Count;
+        }
+    }
+
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        var inputDescriptor = _stdIn;
+        var closeInput = false;
+        if (_input is { } input)
+        {
+            var opened = await host.OpenFileAsync(input.Lookup, cancellationToken)
+                .ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
+            {
+                await ShellToolErrors.WritePathErrorAsync(
+                        host, _stdErr, "split", input.Display, opened.Error, cancellationToken)
+                    .ConfigureAwait(false);
+                return 1;
+            }
+
+            inputDescriptor = descriptor;
+            closeInput = true;
+        }
+
+        ExceptionDispatchInfo? executionError = null;
+        var exitCode = 1;
+        try
+        {
+            using var memory = host.MemoryBudget.Reserve(BufferSize);
+            var buffer = new byte[BufferSize];
+            using var chunks = new ChunkReadStream(host, inputDescriptor, buffer);
+            exitCode = await ExecuteCoreAsync(chunks).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            executionError = ExceptionDispatchInfo.Capture(exception);
+        }
+        finally
+        {
+            if (closeInput)
+            {
+                var closeError = await host.CloseOwnedDescriptorAsync(inputDescriptor,
+                    operationFailed: executionError != null || exitCode != 0).ConfigureAwait(false);
+                if (closeError is { } error)
+                {
+                    exitCode = 1;
+                    await host.WriteAsync(_stdErr, ShellToolErrors.FormatReadError("split",
+                        _input?.Display ?? ReadOnlyMemory<byte>.Empty, error), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        executionError?.Throw();
+        return exitCode;
+
+        async Task<int> ExecuteCoreAsync(ChunkReadStream chunks)
+        {
+            var outputIndex = 0;
+            var digits = new char[_suffixOptions.Width];
+            var firstDigit = _suffixOptions.Kind == SuffixKind.Numeric ? '0' : 'a';
+            var lastDigit = _suffixOptions.Kind == SuffixKind.Numeric ? '9' : 'z';
+            Array.Fill(digits, firstDigit);
+            if (_suffixOptions.Kind == SuffixKind.Numeric)
+                _suffixOptions.NumericStart.AsSpan().CopyTo(digits.AsSpan(digits.Length - _suffixOptions.NumericStart.Length));
+            var firstSuffix = true;
+            var growthPosition = 0;
+            while (await chunks.StartChunkAsync(_limit, cancellationToken).ConfigureAwait(false))
+            {
+                if (!TryCreateSuffix(out var suffix))
+                {
+                    await host.WriteAsync(_stdErr, "split: output file suffixes exhausted\n", cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                if (outputIndex >= MaximumOutputFiles)
+                {
+                    await host.WriteAsync(_stdErr, "split: output file limit of 676 exceeded\n", cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                var outputPath = new FilePathLookup(RawShellPath.Parse(suffix.AppendTo(_prefix.Absolute, _suffixOptions.Additional)),
+                    ShellPath.Root, FileLinkFollowing.Follow);
+
+                OperationError? error;
+                try
+                {
+                    error = await host.WriteFileAsync(
+                            outputPath, chunks, FileCreationMode.OpenOrCreate, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (ShellDescriptorReadException exception)
+                {
+                    await host.WriteAsync(_stdErr, ShellToolErrors.FormatReadError("split",
+                        _input?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), cancellationToken).ConfigureAwait(false);
+                    return 1;
+                }
+                catch (ClosedPipeException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    error = new OperationError("Output closed before the file was written\n");
+                }
+                catch (ShellDescriptorWriteException exception)
+                {
+                    error = exception.Error;
+                }
+                if (error is { } failure)
+                {
+                    await ShellToolErrors.WritePathErrorAsync(
+                            host, _stdErr, "split", Utf8Text.Encode(suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional)), failure, cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                outputIndex++;
+            }
+
+            if (chunks.ReadFailure.Error is { } readError)
+            {
+                await host.WriteAsync(_stdErr,
+                    ShellToolErrors.FormatReadError("split", _input?.Display ?? ReadOnlyMemory<byte>.Empty, readError),
+                    cancellationToken).ConfigureAwait(false);
+                return 1;
+            }
+            return 0;
+
+            bool TryCreateSuffix(out SplitSuffix suffix)
+            {
+                if (!firstSuffix)
+                {
+                    var position = digits.Length - 1;
+                    while (position >= 0 && digits[position] == lastDigit)
+                        digits[position--] = firstDigit;
+                    if (position < 0)
+                    {
+                        suffix = new SplitSuffix("");
+                        return false;
+                    }
+                    digits[position]++;
+                }
+                firstSuffix = false;
+                if (_suffixOptions.AutomaticWidth && digits[growthPosition] == lastDigit)
+                {
+                    if (digits.Length + 2 > MaximumSuffixLength)
+                    {
+                        suffix = new SplitSuffix("");
+                        return false;
+                    }
+                    var expanded = new char[digits.Length + 2];
+                    Array.Fill(expanded, firstDigit);
+                    digits.CopyTo(expanded, 0);
+                    digits = expanded;
+                    growthPosition++;
+                }
+                suffix = new SplitSuffix(new string(digits));
+                return true;
+            }
+        }
+    }
+
+    /// <summary>Exposes one chunk at a time, retaining only a borrowed read buffer between output files.</summary>
+    /// <remarks>The host borrows this stream for each write; neither it nor the input descriptor is owned here.</remarks>
+    private sealed class ChunkReadStream(IShellHost host, FileDescriptor input, Memory<byte> buffer) : Stream
+    {
+        private ReadOnlyMemory<byte> _remaining;
+        private bool _finished;
+        private ChunkLimit _limit;
+        private long _unitsRemaining;
+
+        public ByteReadResult ReadFailure { get; private set; }
+
+        public async ValueTask<bool> StartChunkAsync(ChunkLimit limit, CancellationToken cancellationToken)
+        {
+            _limit = limit;
+            _unitsRemaining = limit.Count;
+            return await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] destination, int offset, int count) =>
+            ReadAsync(destination.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (destination.IsEmpty || _unitsRemaining == 0 || !await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false))
+                return 0;
+
+            var available = _remaining[..Math.Min(destination.Length, _remaining.Length)];
+            int length;
+            if (_limit.Kind == ChunkKind.Bytes)
+            {
+                length = (int)Math.Min(available.Length, _unitsRemaining);
+                _unitsRemaining -= length;
+            }
+            else
+            {
+                length = GetWriteLength(available.Span, _unitsRemaining, out var newlineCount);
+                _unitsRemaining -= newlineCount;
+            }
+            available[..length].CopyTo(destination);
+            _remaining = _remaining[length..];
+            return length;
+
+            static int GetWriteLength(ReadOnlySpan<byte> content, long linesRemaining, out int newlineCount)
+            {
+                newlineCount = 0;
+                var offset = 0;
+                while (offset < content.Length)
+                {
+                    var newline = content[offset..].IndexOf((byte)'\n');
+                    if (newline < 0)
+                        return content.Length;
+
+                    newlineCount++;
+                    offset += newline + 1;
+                    if (newlineCount >= linesRemaining)
+                        return offset;
+                }
+
+                return content.Length;
+            }
+        }
+
+        private async ValueTask<bool> EnsureBufferedAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_remaining.IsEmpty)
+            {
+                if (_finished)
+                    return false;
+
+                var read = await host.ReadBytesAsync(input, buffer, cancellationToken).ConfigureAwait(false);
+                if (read.IsError)
+                    ReadFailure = read;
+                _finished = read.IsError || read.ReachedEoF;
+                // Drain any returned bytes, even across chunk boundaries, before reporting the read failure.
+                _remaining = buffer[..read.BytesRead];
+            }
+            return !_remaining.IsEmpty;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] source, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private readonly record struct SplitPrefix(string Raw, string Absolute);
+
+    private readonly record struct SplitSuffix(string Value)
+    {
+        public string AppendTo(string prefix, string additional) => string.Concat(prefix, Value, additional);
+    }
+
+    private enum ChunkKind { Lines, Bytes }
+    private readonly record struct ChunkLimit(ChunkKind Kind, long Count);
+    private enum SuffixKind { Alphabetic, Numeric }
+    private readonly record struct SuffixOptions(
+        SuffixKind Kind, int Width, bool AutomaticWidth, string NumericStart, string Additional);
+}

@@ -1,0 +1,214 @@
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.Bash.Evaluation;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Tests.EndToEnd;
+using Lokad.UnixTools.Tools;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed class CmpTests
+{
+    [Theory]
+    [InlineData("-l")]
+    [InlineData("--verbose")]
+    public async Task Verbose_ListsBytePositionsAndOctalValues(string option)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/left", [0, 7, 8, 63, 64, 255, 13, 10, 97]);
+        host.AddFile("/right", [1, 8, 9, 64, 65, 254, 10, 10, 98]);
+        var tool = Assert.IsType<Cmp>(Cmp.TryParse(new CommandInvocation("cmp", [ShellValue.FromText(option), ShellValue.FromText("/left"), ShellValue.FromText("/right")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+
+        var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal("1   0   1\n2   7  10\n3  10  11\n4  77 100\n5 100 101\n6 377 376\n7  15  12\n9 141 142\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(string.Empty, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("", "", 0, "", "")]
+    [InlineData("same", "same", 0, "", "")]
+    [InlineData("", "a", 1, "", "cmp: EOF on /left after byte 0\n")]
+    [InlineData("a\nb", "a\n", 1, "", "cmp: EOF on /right after byte 2\n")]
+    [InlineData("ax", "abc", 1, "2 170 142\n", "cmp: EOF on /left after byte 2\n")]
+    public async Task Verbose_PreservesEqualityAndReportsShorterInput(
+        string left, string right, int exitCode, string stdout, string stderr)
+    {
+        var tree = EndToEndHarness.BuildTree([("/left", left), ("/right", right)]);
+
+        var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right", tree);
+
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Equal(stdout, result.StdOut);
+        Assert.Equal(stderr, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("cmp -l - /file")]
+    [InlineData("/usr/bin/cmp --verbose - /file")]
+    public async Task Verbose_AcceptsStandardInput(string script)
+    {
+        var tree = EndToEndHarness.BuildTree([("/file", "axd\n")]);
+
+        var result = await EndToEndHarness.RunScriptAsync(script, tree, "abc\n"u8.ToArray());
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("2 142 170\n3 143 144\n", result.StdOut);
+        Assert.Equal(string.Empty, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-sl")]
+    [InlineData("-ls")]
+    [InlineData("--silent --verbose")]
+    public async Task Verbose_RejectsSilentModeBeforeOpeningInputs(string options)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            $"cmp {options} /missing /missing", EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(string.Empty, result.StdOut);
+        Assert.Equal("cmp: options -l and -s are incompatible\n", result.StdErr);
+    }
+
+    [Fact]
+    public async Task Verbose_StreamsIntoHead()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/left", new string('a', 256 * 1024)),
+            ("/right", new string('b', 256 * 1024))]);
+
+        var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right | head -3", tree);
+
+        // Shell pipelines preserve cmp's status 1 for different inputs.
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("1 141 142\n2 141 142\n3 141 142\n", result.StdOut);
+        Assert.Equal(string.Empty, result.StdErr);
+    }
+
+    [Fact]
+    public async Task Verbose_BatchesOutputAndKeepsReadsBounded()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/left", new string('a', 256 * 1024));
+        host.AddFile("/right", new string('b', 256 * 1024));
+        host.BeforeReadBuffer = buffer => Assert.InRange(buffer, 1, 64 * 1024);
+
+        var exitCode = await CreateVerboseTool().ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(1, exitCode);
+        Assert.StartsWith("1 141 142\n2 141 142\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.EndsWith("262144 141 142\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.InRange(host.AppendCallCount, 2, 100);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Verbose_AlignsShortReadsAcrossInputBufferBoundaries()
+    {
+        var host = CreateQueuedHost();
+        var prefix = new byte[64 * 1024];
+        prefix[^1] = 1;
+        host.EnqueueByteReadResult(prefix, ByteReadResult.Success(prefix.Length, reachedEoF: false));
+        host.EnqueueByteReadResult(prefix.AsMemory(0, 1), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueByteReadResult(new byte[prefix.Length - 1], ByteReadResult.Success(prefix.Length - 1, reachedEoF: false));
+        host.EnqueueByteReadResult(new byte[] { 2, 3 }, ByteReadResult.Success(2, reachedEoF: true));
+        host.EnqueueByteReadResult(new byte[] { 4 }, ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueByteReadResult(new byte[] { 5 }, ByteReadResult.Success(1, reachedEoF: true));
+        for (var index = 0; index < 3; index++)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var exitCode = await CreateVerboseTool().ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal("65536   1   0\n65537   2   4\n65538   3   5\n",
+            Utf8Text.Decode(host.Appends.SelectMany(append => append.Content.ToArray()).ToArray()));
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(5)], host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(7, 2)]
+    public async Task Verbose_StopsReadingWhenOutputClosesOrFails(int outputFailure, int expectedExitCode)
+    {
+        var host = CreateQueuedHost();
+        // No further reads are queued: a closed consumer must stop comparison immediately.
+        host.EnqueueByteReadResult("a"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueByteReadResult("b"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueAppendResult(outputFailure == 0
+            ? DescriptorWriteResult.Closed
+            : DescriptorWriteResult.Failure(new OperationError("Write failed\n")));
+
+        var exitCode = await CreateVerboseTool().ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(expectedExitCode, exitCode);
+        Assert.Single(host.Appends);
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(5)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task Verbose_PreservesListedDifferencesOnLaterReadFailure()
+    {
+        var host = CreateQueuedHost();
+        host.EnqueueByteReadResult("a"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueByteReadResult("b"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueByteReadResult("partial"u8.ToArray(), ByteReadResult.Failure(7, error: new OperationError("read error\n"), reachedEoF: false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var exitCode = await CreateVerboseTool().ExecuteAsync(host, CancellationToken.None);
+
+        Assert.Equal(2, exitCode);
+        Assert.Collection(host.Appends,
+            output =>
+            {
+                Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
+                Assert.Equal("1 141 142\n", Utf8Text.Decode(output.Content));
+            },
+            diagnostic =>
+            {
+                Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
+                Assert.Equal("cmp: /left: read error\n", Utf8Text.Decode(diagnostic.Content));
+            });
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(5)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task Verbose_CancellationClosesInputsAfterStreamingDifferences()
+    {
+        var host = CreateQueuedHost();
+        using var cancellation = new CancellationTokenSource();
+        host.BeforeReadBytes = () =>
+        {
+            if (host.Appends.Count != 0)
+                cancellation.Cancel();
+        };
+        host.EnqueueByteReadResult("a"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueByteReadResult("b"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CreateVerboseTool().ExecuteAsync(host, cancellation.Token));
+
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(5)], host.ClosedDescriptors);
+    }
+
+    private static Cmp CreateVerboseTool() => Assert.IsType<Cmp>(
+        Cmp.TryParse(new CommandInvocation("cmp", [ShellValue.FromText("-l"), ShellValue.FromText("/left"), ShellValue.FromText("/right")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+
+    private static TestOperationVisitor CreateQueuedHost()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(4);
+        host.EnqueueOpenFileDescriptor(5);
+        host.EnqueueCloseDescriptor();
+        host.EnqueueCloseDescriptor();
+        return host;
+    }
+}

@@ -1,0 +1,117 @@
+namespace Lokad.UnixTools.Tests.EndToEnd;
+
+public sealed class ExprTestsEndToEnd
+{
+    [Theory]
+    [InlineData("expr 0 + 1", "1\n", 0)]
+    [InlineData("expr 7 - 7", "0\n", 1)]
+    [InlineData("expr 10 - 3 - 2", "5\n", 0)]
+    [InlineData("expr 2 + 3 '*' 4", "14\n", 0)]
+    [InlineData("expr '(' 2 + 3 ')' '*' 4", "20\n", 0)]
+    [InlineData("expr -- -7 / 2", "-3\n", 0)]
+    [InlineData("expr -7 '%' 2", "-1\n", 0)]
+    [InlineData("expr 7 '%' -2", "1\n", 0)]
+    [InlineData("expr 08 + 01", "9\n", 0)]
+    [InlineData("expr 007", "007\n", 0)]
+    [InlineData("expr '(' -00 ')'", "-00\n", 1)]
+    [InlineData("expr 2147483647 + 1", "2147483648\n", 0)]
+    [InlineData("expr -9223372036854775808 '%' -1", "0\n", 1)]
+    public async Task Arithmetic_PreservesArgumentSemanticsAndExitStatus(
+        string script, string output, int status)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(output, result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(status, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("expr", "syntax error", 2)]
+    [InlineData("expr 1 +", "syntax error", 2)]
+    [InlineData("expr '(' 1 + 2", "syntax error", 2)]
+    [InlineData("expr 1 2", "syntax error", 2)]
+    [InlineData("expr 1 / 0", "division by zero", 2)]
+    [InlineData("expr 1 '%' 0", "division by zero", 2)]
+    [InlineData("expr 9223372036854775807 + 1", "integer overflow", 3)]
+    [InlineData("expr -9223372036854775808 - 1", "integer overflow", 3)]
+    [InlineData("expr 9223372036854775807 '*' 2", "integer overflow", 3)]
+    [InlineData("expr -9223372036854775808 / -1", "integer overflow", 3)]
+    [InlineData("expr 1 : 1", "syntax error", 2)]
+    [InlineData("expr 1 '<' 2", "syntax error", 2)]
+    public async Task InvalidArithmetic_ReportsFailureWithoutOutput(string script, string error, int status)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Empty(result.StdOut);
+        Assert.Equal($"expr: {error}\n", result.StdErr);
+        Assert.Equal(status, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("''")]
+    [InlineData("'1 + 2'")]
+    [InlineData("'+1'")]
+    [InlineData("' 1'")]
+    [InlineData("'1\r'")]
+    [InlineData("'1\0'")]
+    [InlineData("0x10")]
+    [InlineData("counter")]
+    [InlineData("9223372036854775808")]
+    public async Task Operands_RequireCompleteDecimalIntegers(string operand)
+    {
+        var result = await EvaluationTestHelper.RunAsync($"expr {operand} + 1");
+
+        Assert.Empty(result.StdOut);
+        Assert.Equal("expr: expected a signed 64-bit decimal integer\n", result.StdErr);
+        Assert.Equal(2, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task RecordedCounter_ProducesDistinctNumberedAnchors()
+    {
+        var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
+            "number=0",
+            "for file in first second third",
+            "do",
+            "number=`expr \"$number\" + 1`",
+            "anchor=`printf 'code-file-%03d' \"$number\"`",
+            "printf '%d. <a href=\"#%s\">%s</a>\\n' \"$number\" \"$anchor\" \"$file\"",
+            "done"));
+
+        Assert.Equal(
+            "1. <a href=\"#code-file-001\">first</a>\n" +
+            "2. <a href=\"#code-file-002\">second</a>\n" +
+            "3. <a href=\"#code-file-003\">third</a>\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task ExitStatusSubstitutionAndRedirection_PreserveResults()
+    {
+        var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
+            "expr 1 - 1",
+            "printf '%s\\n' \"$?\"",
+            "value=$(expr 2 + 4)",
+            "printf '%s\\n' \"$value\"",
+            "> /result expr 2 '*' 3",
+            "cat /result"));
+
+        Assert.Equal("0\n1\n6\n6\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task ExcessiveNesting_IsRejected()
+    {
+        var script = "expr " + string.Concat(Enumerable.Repeat("'(' ", 1000))
+            + "1 " + string.Concat(Enumerable.Repeat("')' ", 1000));
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Empty(result.StdOut);
+        Assert.Equal("expr: expression nesting limit exceeded\n", result.StdErr);
+        Assert.Equal(3, result.ExitCode);
+    }
+}

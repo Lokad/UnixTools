@@ -1,0 +1,689 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.Cli;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools;
+
+[Arguments("Compares two text files line by line.")]
+public partial record DiffArgs
+{
+    [Argument("Emit a unified diff.", Short = 'u', Long = "unified")]
+    public bool Unified { get; init; }
+
+    [Argument("Emit a unified diff with N context lines.", Short = 'U', Name = "N")]
+    public int? Context { get; init; }
+
+    [Argument("Report only whether files differ.", Short = 'q', Long = "brief")]
+    public bool Brief { get; init; }
+
+    [Argument("Use LABEL for an input name; repeat for the second input.", Short = 'L', Long = "label", Name = "LABEL")]
+    public string[] Labels { get; init; } = [];
+
+    [Argument("Strip a carriage return immediately before each input newline.", Long = "strip-trailing-cr")]
+    public bool StripTrailingCr { get; init; }
+
+    [Argument("Ignore changes in the amount of whitespace.", Short = 'b', Long = "ignore-space-change")]
+    public bool IgnoreSpaceChange { get; init; }
+
+    [Argument("Ignore all whitespace within each line.", Short = 'w', Long = "ignore-all-space")]
+    public bool IgnoreAllSpace { get; init; }
+
+    [Argument("Ignore whitespace at line ends.", Short = 'Z', Long = "ignore-trailing-space")]
+    public bool IgnoreTrailingSpace { get; init; }
+
+    [Argument("Input files.", Name = "file")]
+    public RawShellPath[] Files { get; init; } = [];
+}
+
+/// <summary>Compares two VFS-backed text inputs.</summary>
+public sealed class Diff : IShellTool
+{
+    // Keep option names aligned with Lokad.Cli's argument metadata.
+    private static readonly ReadOnlyMemory<byte>[] LongOptions = typeof(DiffArgs).GetProperties()
+        .Select(property => property.GetCustomAttribute<ArgumentAttribute>()?.Long)
+        .OfType<string>().Select(name => Utf8Text.Encode(name)).ToArray();
+    private static readonly byte[] ShortFlags = typeof(DiffArgs).GetProperties()
+        .Where(property => property.PropertyType == typeof(bool))
+        .Select(property => property.GetCustomAttribute<ArgumentAttribute>()?.Short)
+        .OfType<char>().Where(name => name != '\0').Select(name => (byte)name).ToArray();
+    private static readonly ReadOnlyMemory<byte> NormalSeparator = Utf8Text.Encode("---\n");
+    private static readonly ReadOnlyMemory<byte> NormalDeletedPrefix = Utf8Text.Encode("< ");
+    private static readonly ReadOnlyMemory<byte> NormalInsertedPrefix = Utf8Text.Encode("> ");
+    private static readonly ReadOnlyMemory<byte> UnifiedOriginalPrefix = Utf8Text.Encode("--- ");
+    private static readonly ReadOnlyMemory<byte> UnifiedCurrentPrefix = Utf8Text.Encode("+++ ");
+    private static readonly ReadOnlyMemory<byte> UnifiedHunkOriginalPrefix = Utf8Text.Encode("@@ -");
+    private static readonly ReadOnlyMemory<byte> UnifiedHunkCurrentPrefix = Utf8Text.Encode(" +");
+    private static readonly ReadOnlyMemory<byte> UnifiedHunkSuffix = Utf8Text.Encode(" @@\n");
+    private static readonly ReadOnlyMemory<byte> MissingNewlineMarker =
+        Utf8Text.Encode("\\ No newline at end of file\n");
+    private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
+        Usage: diff [OPTION]... FILES
+        Compare two files line by line.
+
+          -u, --unified  output a unified diff with 3 context lines
+          -U N, -UN     output a unified diff with N context lines (N >= 0)
+          -q, --brief    report only when files differ
+          -L, --label LABEL           use LABEL for an input name; repeat for the second input
+              --strip-trailing-cr     strip a carriage return before each input newline
+          -b, --ignore-space-change   ignore changes in the amount of whitespace
+          -w, --ignore-all-space      ignore all whitespace within each line
+          -Z, --ignore-trailing-space ignore whitespace at line ends
+              --help     display this help and exit
+        """);
+
+    private readonly IReadOnlyList<TextInputOperand> _operands;
+    private readonly FileDescriptor _stdIn;
+    private readonly FileDescriptor _stdOut;
+    private readonly FileDescriptor _stdErr;
+    private readonly DiffArgs _args;
+
+    private Diff(
+        IReadOnlyList<TextInputOperand> operands,
+        FileDescriptor stdIn,
+        FileDescriptor stdOut,
+        FileDescriptor stdErr,
+        DiffArgs args)
+    {
+        _operands = operands;
+        _stdIn = stdIn;
+        _stdOut = stdOut;
+        _stdErr = stdErr;
+        _args = args;
+    }
+
+    public static IShellTool? TryParse(CommandInvocation invocation)
+    {
+        if (invocation.CommandName is not "diff" && !invocation.CommandName.EndsWith("/diff"))
+        {
+            return null;
+        }
+
+        if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
+        {
+            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
+        }
+
+        DiffArgs args;
+        try
+        {
+            if (!TryTokenizeArguments(out var arguments, out var decodeError))
+                return new Error(decodeError, invocation, 2);
+            args = Parser.ParseTokenized<DiffArgs>(arguments);
+        }
+        catch (ParseException ex)
+        {
+            return new Error(Utf8Text.Encode($"diff: {ex.Message}\n"), invocation, 2);
+        }
+
+        if (args.Context < 0)
+        {
+            return new Error(Utf8Text.Encode("diff: context length must be non-negative\n"), invocation, 2);
+        }
+
+        if (args.Labels.Length > 2)
+            return new Error(Utf8Text.Encode("diff: too many file label options\n"), invocation, 2);
+
+        if (args.Files.Length != 2)
+        {
+            return new Error(Utf8Text.Encode("diff: expected exactly two file operands\n"), invocation, 2);
+        }
+
+        var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
+        return new Diff(
+            operands,
+            invocation.StdIn,
+            invocation.StdOut,
+            invocation.StdErr,
+            args with { Unified = args.Unified || args.Context.HasValue });
+
+        // Read label values verbatim, then let Lokad.Cli bind and validate the options.
+        bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
+        {
+            var tokens = new List<ITokenizedArguments>();
+            arguments = new TokenizedArguments(tokens);
+            error = ReadOnlyMemory<byte>.Empty;
+            var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
+            var shortOptions = new StringBuilder();
+            while (parser.TryRead(LongOptions, out var item))
+            {
+                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U'))
+                {
+                    if (!invocation.TryChargeArgumentCopies(1, out error))
+                        return false;
+                    shortOptions.Append((char)item.ShortName);
+                    continue;
+                }
+
+                FlushShortOptions();
+                if (item.Kind == CommandLineOptionKind.Argument)
+                {
+                    if (!invocation.TryDecodeArgument(item.ArgumentValue, out var operand, out error))
+                        return false;
+                    tokens.Add(new ValueArg(operand));
+                    continue;
+                }
+
+                var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
+                var rawValue = item.Value;
+                var hasValue = item.HasValue;
+                if (shortOption && item.ShortName is (byte)'L' or (byte)'U')
+                {
+                    hasValue = parser.TryReadShortGroupRemainder(out rawValue);
+                    // Let Lokad.Cli bind standalone -U and flag groups such as -Uq to the next value.
+                    if (item.ShortName == (byte)'U' && rawValue.Bytes.Span.IndexOfAnyExcept(ShortFlags) < 0)
+                    {
+                        if (!invocation.TryChargeArgumentCopies(1L + rawValue.Bytes.Length, out error))
+                            return false;
+                        shortOptions.Append('U');
+                        foreach (var name in rawValue.Bytes.Span)
+                            shortOptions.Append((char)name);
+                        FlushShortOptions();
+                        continue;
+                    }
+                    // Preserve Lokad.Cli's -U=N assignment without changing literal -L=LABEL values.
+                    if (hasValue && item.ShortName == (byte)'U' && rawValue.Bytes.Span[0] == (byte)'=')
+                        rawValue = ShellValue.FromBytes(rawValue.Bytes[1..]);
+                    if (!hasValue)
+                        hasValue = parser.TryReadRaw(out rawValue);
+                }
+                else if (!shortOption && !hasValue && item.LongName.Bytes.Span.SequenceEqual("label"u8))
+                    hasValue = parser.TryReadRaw(out rawValue);
+
+                var value = string.Empty;
+                if (hasValue && !invocation.TryDecodeArgument(rawValue, out value, out error))
+                    return false;
+
+                if (shortOption)
+                {
+                    var name = (char)item.ShortName;
+                    tokens.Add(hasValue ? new ShortArgWithValue(name, value) : new ShortArgSet(name.ToString()));
+                }
+                else
+                {
+                    if (!invocation.TryDecodeArgument(item.LongName, out var name, out error))
+                        return false;
+                    tokens.Add(hasValue ? new LongArgWithValue(name, value) : new LongArg(name));
+                }
+            }
+            FlushShortOptions();
+            return true;
+
+            void FlushShortOptions()
+            {
+                if (shortOptions.Length == 0)
+                    return;
+                tokens.Add(new ShortArgSet(shortOptions.ToString()));
+                shortOptions.Clear();
+            }
+        }
+    }
+
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        if (TextToolIO.ReferToSameStandardInput(_operands))
+            return 0;
+
+        var whitespaceComparison = _args.IgnoreAllSpace ? TextWhitespaceComparison.IgnoreAll
+            : _args.IgnoreSpaceChange ? TextWhitespaceComparison.IgnoreChange
+            : _args.IgnoreTrailingSpace ? TextWhitespaceComparison.IgnoreTrailing
+            : TextWhitespaceComparison.Exact;
+        var comparer = new DelimitedRecordEqualityComparer(whitespaceComparison, _args.StripTrailingCr);
+        using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
+        var inputs = await TextToolIO.OpenInputsAsync(
+                host,
+                _operands,
+                _stdIn,
+                _stdOut,
+                _stdErr,
+                "diff",
+                TextInputErrorMode.Report,
+                budget.Reserve,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (inputs == null)
+        {
+            return 2;
+        }
+
+        var failed = false;
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        if (_args.Brief && whitespaceComparison == TextWhitespaceComparison.Exact && !_args.StripTrailingCr)
+        {
+            ByteComparisonResult comparison;
+            TextInputFailure? briefCloseFailure = null;
+            try
+            {
+                comparison = await TextToolIO.CompareByteEqualityAsync(inputs[0], inputs[1], host.MemoryBudget).ConfigureAwait(false);
+                failed = comparison.ReadError != null;
+                if (comparison.ReadError is { } failure)
+                {
+                    await ShellToolErrors.WritePathErrorAsync(
+                            host, _stdErr, "diff", failure.Input.DisplayName, failure.Error, cancellationToken)
+                        .ConfigureAwait(false);
+                    return 2;
+                }
+            }
+            catch
+            {
+                failed = true;
+                throw;
+            }
+            finally
+            {
+                briefCloseFailure = await TextToolIO.CloseInputsAsync(host, inputs, operationFailed: failed).ConfigureAwait(false);
+            }
+            if (briefCloseFailure is { } briefClosed)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("diff", briefClosed.Input.DisplayName, briefClosed.Error), cancellationToken).ConfigureAwait(false);
+                return 2;
+            }
+
+            if (comparison.Kind == ByteComparisonKind.Equal)
+                return 0;
+
+            return await ReportBriefDifferenceAsync().ConfigureAwait(false);
+        }
+
+        var contextCount = !_args.Brief && _args.Unified ? _args.Context ?? 3 : 0;
+        List<DelimitedRecord> original = [];
+        List<DelimitedRecord> current = [];
+        var originalOffset = 0;
+        var currentOffset = 0;
+        TextInputFailure? closeFailure = null;
+        int? earlyExitCode;
+        try
+        {
+            earlyExitCode = await ReadInputsAsync().ConfigureAwait(false);
+        }
+        catch (MemoryBudgetExceededException exception)
+        {
+            failed = true;
+            await host.WriteAsync(_stdErr, Utf8Text.Encode(exception.Message), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+        catch
+        {
+            failed = true;
+            throw;
+        }
+        finally
+        {
+            closeFailure = await TextToolIO.CloseInputsAsync(host, inputs,
+                operationFailed: failed || TextToolIO.HasReadFailure(inputs)).ConfigureAwait(false);
+        }
+        if (closeFailure is { } closed)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("diff", closed.Input.DisplayName, closed.Error), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+
+        if (earlyExitCode is { } exitCode)
+            return exitCode;
+
+        async Task<int?> ReadInputsAsync()
+        {
+            var retainedContext = new Queue<DelimitedRecord>();
+            var retainedContextBytes = 0L;
+            var commonPrefixCount = 0;
+            var left = await inputs[0].ReadRecordAsync().ConfigureAwait(false);
+            var right = await inputs[1].ReadRecordAsync().ConfigureAwait(false);
+            while (left is { } leftRecord
+                   && right is { } rightRecord
+                   && comparer.Equals(leftRecord, rightRecord))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                commonPrefixCount++;
+                var retainedBytes = DelimitedRecordReader.GetRetainedMemoryBytes(rightRecord.Content);
+                var copyContext = contextCount > 0 && leftRecord.Content.Length < DelimitedRecordReader.RawReadBufferSize;
+                if (contextCount > 0)
+                {
+                    // Update the allowance incrementally so large context counts do not
+                    // rescan or shift the retained prefix on every input line.
+                    if (retainedContext.Count == contextCount)
+                        retainedContextBytes -= GetContextMemoryBytes(retainedContext.Dequeue());
+                    retainedContextBytes += GetContextMemoryBytes(leftRecord);
+                    retainedBytes += retainedContextBytes;
+                }
+                if (contextCount == 0 || copyContext)
+                    retainedBytes += DelimitedRecordReader.GetRetainedMemoryBytes(leftRecord.Content);
+                budget.ResetForStreamingPrefix(retainedBytes, contextCount > 0 ? retainedContext.Count + 1 : 0);
+                if (contextCount > 0)
+                {
+                    // Copy short slices without retaining a whole read buffer per line;
+                    // large records already have stable storage included in the allowance.
+                    retainedContext.Enqueue(copyContext
+                        ? leftRecord with { Content = leftRecord.Content.ToArray() }
+                        : leftRecord);
+                }
+
+                left = await inputs[0].ReadRecordAsync().ConfigureAwait(false);
+                right = await inputs[1].ReadRecordAsync().ConfigureAwait(false);
+            }
+
+            if (!left.HasValue && !right.HasValue)
+                return await TextToolIO.ReportRecordReadFailuresAsync(
+                    host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2 : 0;
+
+            if (_args.Brief)
+                return await TextToolIO.ReportRecordReadFailuresAsync(
+                    host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2
+                    : await ReportBriefDifferenceAsync().ConfigureAwait(false);
+
+            var retainedContextCount = retainedContext.Count;
+            originalOffset = commonPrefixCount - retainedContextCount;
+            currentOffset = originalOffset;
+            budget.ReserveRecords(2 * retainedContextCount);
+            original = [.. retainedContext];
+            current = [.. retainedContext];
+            await TextToolIO.ReadRemainingRecordsAsync(
+                    inputs[0],
+                    inputs[1],
+                    left,
+                    right,
+                    original,
+                    current,
+                    budget)
+                .ConfigureAwait(false);
+            if (await TextToolIO.ReportRecordReadFailuresAsync(
+                    host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false))
+                return 2;
+            return null;
+        }
+
+        var operations = SequenceDiff.BuildOperations(
+            original,
+            current,
+            comparer,
+            cancellationToken);
+
+        using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+        if (_args.Unified)
+        {
+            await FormatUnifiedAsync(
+                    output,
+                    operations,
+                    DisplayName(0),
+                    DisplayName(1),
+                    originalOffset,
+                    currentOffset,
+                    contextCount,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await FormatNormalAsync(
+                    output,
+                    operations,
+                    originalOffset,
+                    currentOffset,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        await output.FlushAsync().ConfigureAwait(false);
+        return output.Result.IsError ? 2 : 1;
+
+        ReadOnlyMemory<byte> DisplayName(int index) =>
+            index < _args.Labels.Length ? Utf8Text.Encode(_args.Labels[index]) : inputs[index].DisplayName;
+
+        async Task<int> ReportBriefDifferenceAsync()
+        {
+            var message = $"Files {Utf8Text.Decode(DisplayName(0))} and " +
+                          $"{Utf8Text.Decode(DisplayName(1))} differ\n";
+            var appended = await host.WriteAsync(
+                    _stdOut,
+                    Utf8Text.Encode(message),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            diagnostics.Observe(_stdOut, appended);
+            failed |= appended.IsError;
+            return appended.IsError ? 2 : 1;
+        }
+
+        static long GetContextMemoryBytes(DelimitedRecord record) =>
+            record.Content.Length < DelimitedRecordReader.RawReadBufferSize
+                ? record.Content.Length
+                : DelimitedRecordReader.GetRetainedMemoryBytes(record.Content);
+
+        async Task FormatNormalAsync(
+            ShellOutputBuffer output,
+            IReadOnlyList<SequenceDiffOperation<DelimitedRecord>> operations,
+            int originalOffset,
+            int currentOffset,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var index = 0;
+            while (output.IsOpen && index < operations.Count)
+            {
+                while (index < operations.Count && operations[index].Kind == SequenceDiffKind.Equal)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    index++;
+                }
+
+                if (index >= operations.Count)
+                {
+                    break;
+                }
+
+                var hunkStart = index;
+                while (index < operations.Count && operations[index].Kind != SequenceDiffKind.Equal)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    index++;
+                }
+
+                var deletedCount = 0;
+                var insertedCount = 0;
+                var firstDeletedIndex = -1;
+                var firstInsertedIndex = -1;
+                for (var operationIndex = hunkStart; operationIndex < index; operationIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var operation = operations[operationIndex];
+                    if (operation.Kind == SequenceDiffKind.Delete)
+                    {
+                        firstDeletedIndex = firstDeletedIndex < 0 ? operationIndex : firstDeletedIndex;
+                        deletedCount++;
+                    }
+                    else if (operation.Kind == SequenceDiffKind.Insert)
+                    {
+                        firstInsertedIndex = firstInsertedIndex < 0 ? operationIndex : firstInsertedIndex;
+                        insertedCount++;
+                    }
+                }
+
+                var first = operations[hunkStart];
+
+                if (deletedCount > 0 && insertedCount > 0)
+                {
+                    await WriteRangeAsync(
+                            operations[firstDeletedIndex].OriginalIndex + originalOffset + 1,
+                            deletedCount)
+                        .ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'c').ConfigureAwait(false);
+                    await WriteRangeAsync(
+                            operations[firstInsertedIndex].CurrentIndex + currentOffset + 1,
+                            insertedCount)
+                        .ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                    await WriteRecordsAsync(
+                            output,
+                            operations,
+                            hunkStart,
+                            index,
+                            SequenceDiffKind.Delete,
+                            NormalDeletedPrefix,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    await output.WriteAsync(NormalSeparator).ConfigureAwait(false);
+                    await WriteRecordsAsync(
+                            output,
+                            operations,
+                            hunkStart,
+                            index,
+                            SequenceDiffKind.Insert,
+                            NormalInsertedPrefix,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else if (deletedCount > 0)
+                {
+                    await WriteRangeAsync(
+                            operations[firstDeletedIndex].OriginalIndex + originalOffset + 1,
+                            deletedCount)
+                        .ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'d').ConfigureAwait(false);
+                    await output.WriteInt32Async(first.CurrentIndex + currentOffset).ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                    await WriteRecordsAsync(
+                            output,
+                            operations,
+                            hunkStart,
+                            index,
+                            SequenceDiffKind.Delete,
+                            NormalDeletedPrefix,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await output.WriteInt32Async(first.OriginalIndex + originalOffset).ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'a').ConfigureAwait(false);
+                    await WriteRangeAsync(
+                            operations[firstInsertedIndex].CurrentIndex + currentOffset + 1,
+                            insertedCount)
+                        .ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                    await WriteRecordsAsync(
+                            output,
+                            operations,
+                            hunkStart,
+                            index,
+                            SequenceDiffKind.Insert,
+                            NormalInsertedPrefix,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            async ValueTask WriteRangeAsync(int start, int count)
+            {
+                await output.WriteInt32Async(start).ConfigureAwait(false);
+                if (count == 1)
+                    return;
+
+                await output.WriteByteAsync((byte)',').ConfigureAwait(false);
+                await output.WriteInt32Async(start + count - 1).ConfigureAwait(false);
+            }
+        }
+
+        async Task FormatUnifiedAsync(
+            ShellOutputBuffer output,
+            IReadOnlyList<SequenceDiffOperation<DelimitedRecord>> operations,
+            ReadOnlyMemory<byte> originalName,
+            ReadOnlyMemory<byte> currentName,
+            int originalOffset,
+            int currentOffset,
+            int contextCount,
+            CancellationToken cancellationToken)
+        {
+            await output.WriteAsync(UnifiedOriginalPrefix).ConfigureAwait(false);
+            await output.WriteAsync(originalName).ConfigureAwait(false);
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            await output.WriteAsync(UnifiedCurrentPrefix).ConfigureAwait(false);
+            await output.WriteAsync(currentName).ConfigureAwait(false);
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+
+            var hunks = SequenceDiff.BuildHunks(
+                operations,
+                contextCount,
+                cancellationToken);
+            foreach (var range in hunks)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!output.IsOpen)
+                    break;
+
+                var end = range.Start + range.Length;
+                await output.WriteAsync(UnifiedHunkOriginalPrefix).ConfigureAwait(false);
+                await WriteRangeAsync(range.OriginalStart + originalOffset, range.OriginalCount)
+                    .ConfigureAwait(false);
+                await output.WriteAsync(UnifiedHunkCurrentPrefix).ConfigureAwait(false);
+                await WriteRangeAsync(range.CurrentStart + currentOffset, range.CurrentCount)
+                    .ConfigureAwait(false);
+                await output.WriteAsync(UnifiedHunkSuffix).ConfigureAwait(false);
+
+                for (var operationIndex = range.Start;
+                     output.IsOpen && operationIndex < end;
+                     operationIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var operation = operations[operationIndex];
+                    var prefix = operation.Kind switch
+                    {
+                        SequenceDiffKind.Equal => (byte)' ',
+                        SequenceDiffKind.Insert => (byte)'+',
+                        SequenceDiffKind.Delete => (byte)'-',
+                        _ => (byte)' '
+                    };
+                    await output.WriteByteAsync(prefix).ConfigureAwait(false);
+                    await WriteRecordAsync(output, operation.Value).ConfigureAwait(false);
+                }
+            }
+
+            async ValueTask WriteRangeAsync(int start, int count)
+            {
+                await output.WriteInt32Async(start).ConfigureAwait(false);
+                if (count == 1)
+                    return;
+
+                await output.WriteByteAsync((byte)',').ConfigureAwait(false);
+                await output.WriteInt32Async(count).ConfigureAwait(false);
+            }
+        }
+
+        async ValueTask WriteRecordsAsync(
+            ShellOutputBuffer output,
+            IReadOnlyList<SequenceDiffOperation<DelimitedRecord>> operations,
+            int start,
+            int end,
+            SequenceDiffKind kind,
+            ReadOnlyMemory<byte> prefix,
+            CancellationToken cancellationToken)
+        {
+            for (var index = start; output.IsOpen && index < end; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var operation = operations[index];
+                if (operation.Kind != kind)
+                    continue;
+
+                await output.WriteAsync(prefix).ConfigureAwait(false);
+                await WriteRecordAsync(output, operation.Value).ConfigureAwait(false);
+            }
+        }
+
+        async ValueTask WriteRecordAsync(ShellOutputBuffer output, DelimitedRecord record)
+        {
+            await output.WriteAsync(comparer.GetLineContent(record)).ConfigureAwait(false);
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            if (!record.HasTerminator)
+                await output.WriteAsync(MissingNewlineMarker).ConfigureAwait(false);
+        }
+    }
+}

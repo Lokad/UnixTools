@@ -1,0 +1,35 @@
+using System.Globalization;
+using System.Text;
+
+namespace Lokad.UnixTools.Helpers;
+
+/// <summary>Shared deterministic display widths for UTF-8 text tools, independent of host locale.</summary>
+internal static class TextDisplayWidth
+{
+    public static int GetWidth(Rune rune)
+    {
+        var category = Rune.GetUnicodeCategory(rune);
+        if (category is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.EnclosingMark
+            or UnicodeCategory.Format)
+        {
+            return 0;
+        }
+
+        var value = rune.Value;
+        return value >= 0x1100
+               && (value <= 0x115F
+                   || value is 0x2329 or 0x232A
+                   || value is >= 0x2E80 and <= 0xA4CF and not 0x303F
+                   || value is >= 0xAC00 and <= 0xD7A3
+                   || value is >= 0xF900 and <= 0xFAFF
+                   || value is >= 0xFE10 and <= 0xFE19
+                   || value is >= 0xFE30 and <= 0xFE6F
+                   || value is >= 0xFF00 and <= 0xFF60
+                   || value is >= 0xFFE0 and <= 0xFFE6
+                   || value is >= 0x1F300 and <= 0x1FAFF
+                   || value is >= 0x20000 and <= 0x3FFFD)
+            ? 2
+            : 1;
+    }
+}

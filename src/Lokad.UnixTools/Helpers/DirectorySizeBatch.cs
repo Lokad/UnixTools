@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+
+namespace Lokad.UnixTools.Helpers;
+
+/// <summary>Resolves missing sizes within a bounded run of entries in traversal order.</summary>
+internal static class DirectorySizeBatch
+{
+    public static async Task<IReadOnlyDictionary<int, FilePathResolutionResult>> ResolveAsync(
+        IShellHost host, ResolvedPath directory, DirectoryListingResult listing,
+        IReadOnlyList<int> order, int start, CancellationToken cancellationToken)
+    {
+        var indices = new List<int>();
+        var paths = new List<FilePathLookup>();
+        var end = start + Math.Min(256, order.Count - start);
+        for (var offset = start; offset < end; offset++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var index = order[offset];
+            var entry = listing.Entries[index];
+            // Visit a subtree before resolving sizes of its following siblings.
+            // A directory requiring its own size is resolved alone.
+            if (offset != start && entry.IsDirectory)
+                break;
+            if (listing.Metadata?[index]?.Size == null)
+            {
+                indices.Add(index);
+                paths.Add(directory.Child(entry.Name, FileLinkFollowing.NoFollow).Lookup);
+            }
+            if (entry.IsDirectory)
+                break;
+        }
+
+        var results = await host.ResolvePathsAsync(paths, FilePathInfoRequest.MetadataWithExactSize,
+            FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+        var byIndex = new Dictionary<int, FilePathResolutionResult>(indices.Count);
+        for (var index = 0; index < indices.Count; index++)
+            byIndex.Add(indices[index], results[index]);
+        return byIndex;
+    }
+}

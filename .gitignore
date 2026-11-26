@@ -1,0 +1,18 @@
+bin/
+obj/
+.vs/
+TestResults/
+BenchmarkDotNet.Artifacts/
+external/
+
+*.nupkg
+*.snupkg
+*.nettrace
+*.nettrace.etlx
+*.gcdump
+
+.claude/
+tmp/
+
+# Local planning and benchmark VM connection notes must remain untracked.
+/PLAN.md

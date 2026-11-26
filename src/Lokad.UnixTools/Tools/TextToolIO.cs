@@ -1,0 +1,1092 @@
+using Lokad.UnixTools.Hosting.Memory;
+using System;
+using System.Buffers;
+using System.Buffers.Text;
+using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.Cli;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools;
+
+/// <summary>Controls which ASCII whitespace differences a line comparison ignores.</summary>
+internal enum TextWhitespaceComparison
+{
+    Exact,
+    IgnoreTrailing,
+    IgnoreChange,
+    IgnoreAll
+}
+
+/// <summary>Compares byte-oriented text records without decoding or copying their contents.</summary>
+internal sealed class DelimitedRecordEqualityComparer(
+    TextWhitespaceComparison whitespaceComparison,
+    bool stripTrailingCr) : IEqualityComparer<DelimitedRecord>
+{
+    public static DelimitedRecordEqualityComparer Instance { get; } =
+        new(TextWhitespaceComparison.Exact, stripTrailingCr: false);
+
+    public bool Equals(DelimitedRecord left, DelimitedRecord right)
+    {
+        // GNU diff's whitespace options also ignore a missing final LF when the
+        // line contents match. Actual changes still retain newline diagnostics.
+        if (whitespaceComparison == TextWhitespaceComparison.Exact
+            && left.HasTerminator != right.HasTerminator)
+            return false;
+
+        var leftContent = GetComparisonContent(left);
+        var rightContent = GetComparisonContent(right);
+        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
+            return leftContent.SequenceEqual(rightContent);
+
+        var leftIndex = 0;
+        var rightIndex = 0;
+        while (true)
+        {
+            var leftByte = ReadComparisonByte(leftContent, ref leftIndex);
+            var rightByte = ReadComparisonByte(rightContent, ref rightIndex);
+            if (leftByte != rightByte)
+                return false;
+            if (leftByte < 0)
+                return true;
+        }
+    }
+
+    public int GetHashCode(DelimitedRecord record)
+    {
+        var hash = new HashCode();
+        var content = GetComparisonContent(record);
+        if (whitespaceComparison == TextWhitespaceComparison.Exact)
+            hash.Add(record.HasTerminator);
+        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
+        {
+            hash.AddBytes(content);
+        }
+        else
+        {
+            var index = 0;
+            int value;
+            while ((value = ReadComparisonByte(content, ref index)) >= 0)
+                hash.Add((byte)value);
+        }
+        return hash.ToHashCode();
+    }
+
+    /// <summary>Returns the line as displayed, stripping one CR only before an input LF.</summary>
+    public ReadOnlyMemory<byte> GetLineContent(DelimitedRecord record) =>
+        stripTrailingCr && record.HasTerminator && !record.Content.IsEmpty
+        && record.Content.Span[^1] == (byte)'\r'
+            ? record.Content[..^1]
+            : record.Content;
+
+    private ReadOnlySpan<byte> GetComparisonContent(DelimitedRecord record)
+    {
+        var content = GetLineContent(record).Span;
+        if (whitespaceComparison != TextWhitespaceComparison.Exact)
+        {
+            while (!content.IsEmpty && AsciiByte.IsPosixWhitespace(content[^1]))
+                content = content[..^1];
+        }
+        return content;
+    }
+
+    private int ReadComparisonByte(ReadOnlySpan<byte> content, ref int index)
+    {
+        while (index < content.Length)
+        {
+            var value = content[index++];
+            if (!AsciiByte.IsPosixWhitespace(value))
+                return value;
+            if (whitespaceComparison == TextWhitespaceComparison.IgnoreAll)
+                continue;
+
+            while (index < content.Length && AsciiByte.IsPosixWhitespace(content[index]))
+                index++;
+            return (byte)' ';
+        }
+        return -1;
+    }
+}
+
+/// <summary>Controls whether an input-opening failure is written to standard error.</summary>
+internal enum TextInputErrorMode
+{
+    Report,
+    Suppress
+}
+
+/// <summary>Identifies the relation between two byte streams, or an incomplete comparison.</summary>
+internal enum ByteComparisonKind
+{
+    Incomplete,
+    Equal,
+    Different,
+    LeftEndOfFile,
+    RightEndOfFile
+}
+
+/// <summary>Retains a provider failure and the input it concerns.</summary>
+internal readonly record struct TextInputFailure(TextInput Input, OperationError Error);
+
+/// <summary>
+/// Describes a byte comparison independently of read errors and output closure or failure.
+/// Positions are used for first-difference and EOF diagnostics; line numbers are tracked
+/// only in first-difference mode. A read error makes the comparison incomplete.
+/// </summary>
+internal readonly record struct ByteComparisonResult(
+    ByteComparisonKind Kind,
+    long ByteOffset,
+    long LineNumber,
+    TextInputFailure? ReadError,
+    DescriptorWriteResult Output);
+
+/// <summary>Shared input and byte-formatting helpers for Unix text-relation tools.</summary>
+internal static class TextToolIO
+{
+    /// <summary>Reads a complete Unicode scalar from a byte-valued unknown short option.</summary>
+    public static bool TryReadUnicodeShortOption(CommandLineOptionItem item, CommandLineOptionParser parser, out Rune rune)
+    {
+        rune = default;
+        if (item.Kind != CommandLineOptionKind.ShortOption || item.ShortName < 0x80)
+            return false;
+        parser.TryReadShortGroupRemainder(out var remainder);
+        Span<byte> bytes = stackalloc byte[4];
+        bytes[0] = item.ShortName;
+        var length = Math.Min(3, remainder.Bytes.Length);
+        remainder.Bytes.Span[..length].CopyTo(bytes[1..]);
+        return Rune.DecodeFromUtf8(bytes[..(length + 1)], out rune, out _) == OperationStatus.Done;
+    }
+
+    /// <summary>Tokenizes once, retaining complete Unicode option names in lexical errors.</summary>
+    public static TokenizedArguments TokenizeArguments<TArgs>(IReadOnlyList<string> arguments)
+        where TArgs : ICliParsed<TArgs>
+    {
+        var tracked = new TokenizerArguments(arguments);
+        try
+        {
+            return Parser.Tokenize<TArgs>(tracked);
+        }
+        catch (ParseException ex)
+        {
+            var message = ex.Message;
+            for (var index = 0; index < message.Length; index++)
+            {
+                if (!char.IsHighSurrogate(message[index]))
+                    continue;
+                if (index + 1 < message.Length && char.IsLowSurrogate(message[index + 1]))
+                {
+                    index++;
+                    continue;
+                }
+
+                // Lokad.Cli 1.1 truncates unknown supplementary short names to
+                // their high surrogate. The tokenizer identifies the failing raw
+                // argument; preceding values and literal boundaries stay its concern.
+                foreach (var rune in tracked.CurrentArgument.EnumerateRunes())
+                {
+                    if (rune.IsBmp)
+                        continue;
+                    var name = rune.ToString();
+                    if (name[0] == message[index])
+                        throw new ParseException(
+                            string.Concat(message.AsSpan(0, index), name, message.AsSpan(index + 1)), ex);
+                }
+                break;
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Retains the raw argument being classified without copying or replaying the input.</summary>
+    private sealed class TokenizerArguments(IReadOnlyList<string> arguments) : IReadOnlyList<string>
+    {
+        public string CurrentArgument { get; private set; } = "";
+        public int Count => arguments.Count;
+        public string this[int index] => CurrentArgument = arguments[index];
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            for (var index = 0; index < Count; index++)
+                yield return this[index];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>Tokenizes an ASCII flag-only schema, retaining legacy byte-valued errors.</summary>
+    /// <remarks>gzip ignores assigned long flag values; other callers reject them.</remarks>
+    public static bool TryTokenizeFlags<TArgs>(CommandInvocation invocation, string commandName, bool ignoreLongOptionValues,
+        out IReadOnlyList<ITokenizedArguments> arguments, out ReadOnlyMemory<byte> error)
+        where TArgs : ICliParsed<TArgs>
+    {
+        arguments = [];
+        error = ReadOnlyMemory<byte>.Empty;
+
+        // Keep malformed UTF-8 on the legacy error path, without decoding or
+        // charging the same operands twice.
+        var parsingOptions = true;
+        foreach (var value in invocation.Arguments)
+        {
+            if (System.Text.Unicode.Utf8.IsValid(Normalize(value, ref parsingOptions).Bytes.Span))
+                continue;
+            error = FindFlagError();
+            return false;
+        }
+
+        var decoded = new List<string>(invocation.Arguments.Count);
+        parsingOptions = true;
+        foreach (var value in invocation.Arguments)
+        {
+            if (!invocation.TryDecodeArgument(Normalize(value, ref parsingOptions), out var text, out error))
+                return false;
+            decoded.Add(text);
+        }
+
+        try
+        {
+            var cursor = Parser.Tokenize<TArgs>(decoded);
+            var tokens = new List<ITokenizedArguments>(decoded.Count);
+            while (cursor.Shift() is { } token)
+            {
+                // GroupedValues can reinterpret an unknown trailing flag as a
+                // value for the first flag. These schemas contain no value options.
+                if (token is ShortArgWithValue or LongArgWithValue)
+                {
+                    error = FindFlagError();
+                    return false;
+                }
+                tokens.Add(token);
+            }
+            arguments = tokens;
+            return true;
+        }
+        catch (ParseException)
+        {
+            error = FindFlagError();
+            return false;
+        }
+
+        ShellValue Normalize(ShellValue value, ref bool options)
+        {
+            var bytes = value.Bytes;
+            if (bytes.Span.SequenceEqual("--"u8))
+                options = false;
+            if (options && ignoreLongOptionValues && bytes.Span.StartsWith("--"u8))
+            {
+                var equals = bytes.Span.IndexOf((byte)'=');
+                // An empty option name must not become the "--" terminator.
+                if (equals > 2)
+                    return ShellValue.FromBytes(bytes[..equals]);
+            }
+            return value;
+        }
+
+        ReadOnlyMemory<byte> FindFlagError()
+        {
+            var knownShort = new HashSet<byte>();
+            var knownLong = new HashSet<ShellValue>();
+            var parser = new CommandLineOptionParser(invocation.Arguments, false);
+            while (parser.TryRead(out var item))
+            {
+                if (item.Kind == CommandLineOptionKind.Argument)
+                {
+                    if (!System.Text.Unicode.Utf8.IsValid(item.ArgumentValue.Bytes.Span))
+                    {
+                        invocation.TryDecodeArgument(item.ArgumentValue, out _, out var decodeError);
+                        return decodeError;
+                    }
+                    continue;
+                }
+
+                var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
+                var valid = shortOption ? knownShort.Contains(item.ShortName)
+                    : (!item.HasValue || ignoreLongOptionValues) && knownLong.Contains(item.LongName);
+                if (!valid && (!item.HasValue || ignoreLongOptionValues))
+                {
+                    if (!invocation.TryChargeArgumentCopies(shortOption ? 2 : item.LongName.Bytes.Length * 2L + 3, out var copyError))
+                        return copyError;
+                    var name = shortOption ? ((char)item.ShortName).ToString()
+                        : Encoding.Latin1.GetString(item.LongName.Bytes.Span);
+                    try
+                    {
+                        var candidate = Parser.Tokenize<TArgs>(new[] { (shortOption ? "-" : "--") + name });
+                        valid = shortOption ? candidate.HasShortOption((char)item.ShortName) : candidate.HasLongOption(name);
+                        if (valid)
+                        {
+                            if (shortOption) knownShort.Add(item.ShortName);
+                            else knownLong.Add(item.LongName);
+                        }
+                    }
+                    catch (ParseException)
+                    {
+                        // Preserve the original option bytes below.
+                    }
+                }
+                if (valid)
+                    continue;
+
+                var message = ByteMemoryBuilder.CreateUnaccounted(0).Append(Utf8Text.Encode(commandName))
+                    .Append(shortOption ? ": invalid option -- -"u8 : ": invalid option -- --"u8);
+                if (shortOption) message.Append(item.ShortName);
+                else message.Append(item.LongName.Bytes);
+                return message.Append((byte)'\n').ToMemory();
+            }
+            throw new InvalidOperationException("The flag-only tokenizer failed without an invalid flag or operand.");
+        }
+    }
+
+    private const int ByteComparisonBufferSize = 64 * 1024;
+
+    private enum ByteComparisonMode
+    {
+        EqualityOnly,
+        FirstDifferencePosition,
+        AllDifferences
+    }
+
+    public static IReadOnlyList<TextInputOperand> ResolveOperands(
+        IReadOnlyList<RawShellPath> paths,
+        ShellPath currentDirectory)
+    {
+        var operands = new List<TextInputOperand>(paths.Count);
+        for (var index = 0; index < paths.Count; index++)
+        {
+            var raw = paths[index].Raw;
+            operands.Add(raw == "-"
+                ? TextInputOperand.StandardInput
+                : new TextInputOperand(PathResolution.ResolveReadArgument(raw, currentDirectory)));
+        }
+
+        return operands;
+    }
+
+    public static bool ReferToSameStandardInput(IReadOnlyList<TextInputOperand> operands) =>
+        operands.Count == 2 && operands[0].IsStandardInput && operands[1].IsStandardInput;
+
+    public static async Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
+        IShellHost host,
+        IReadOnlyList<TextInputOperand> operands,
+        FileDescriptor standardInput,
+        FileDescriptor standardOutput,
+        FileDescriptor standardError,
+        string toolName,
+        TextInputErrorMode errorMode,
+        Action<long> reserveRecordMemory,
+        CancellationToken cancellationToken)
+    {
+        var inputs = new List<TextInput>(operands.Count);
+        TextInput? openedStandardInput = null;
+        try
+        {
+            for (var index = 0; index < operands.Count; index++)
+            {
+                var operand = operands[index];
+                if (operand.Path is not { } path)
+                {
+                    openedStandardInput ??= new TextInput(
+                        standardInput,
+                        Utf8Text.Encode("-"),
+                        ownsDescriptor: false,
+                        host,
+                        reserveRecordMemory,
+                        keepBorrow: standardInput != standardOutput && standardInput != standardError,
+                        cancellationToken);
+                    inputs.Add(openedStandardInput);
+                    continue;
+                }
+
+                var openedFile = await host.OpenFileAsync(
+                        path.Lookup, cancellationToken)
+                    .ConfigureAwait(false);
+                if (openedFile.FileDescriptor is not { } openedDescriptor)
+                {
+                    await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
+                    inputs.Clear();
+                    if (errorMode == TextInputErrorMode.Report)
+                    {
+                        await ShellToolErrors.WritePathErrorAsync(
+                            host, standardError, toolName, path.Display, openedFile.Error, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    return null;
+                }
+
+                inputs.Add(new TextInput(
+                    openedDescriptor,
+                    path.Display,
+                    ownsDescriptor: true,
+                    host,
+                    reserveRecordMemory,
+                    keepBorrow: openedDescriptor != standardOutput && openedDescriptor != standardError,
+                    cancellationToken));
+            }
+
+            return inputs;
+        }
+        catch
+        {
+            await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public static async Task<TextInputFailure?> CloseInputsAsync(
+        IShellHost host,
+        IReadOnlyList<TextInput> inputs,
+        bool operationFailed)
+    {
+        ExceptionDispatchInfo? failure = null;
+        TextInputFailure? error = null;
+        for (var index = 0; index < inputs.Count; index++)
+        {
+            var input = inputs[index];
+            try { input.Dispose(); }
+            catch (Exception exception) { failure ??= ExceptionDispatchInfo.Capture(exception); }
+            if (!input.OwnsDescriptor)
+            {
+                continue;
+            }
+
+            var close = await ShellDescriptorCleanup.CloseAsync(host, input.Descriptor, failure).ConfigureAwait(false);
+            if (error == null && failure == null && close.Error is { } closeError)
+                error = new TextInputFailure(input, closeError);
+            failure = close.Exception;
+        }
+        if (operationFailed)
+            return null;
+        if (error != null)
+            return error;
+        failure?.Throw();
+        return null;
+    }
+
+    public static async Task ReadRemainingRecordsAsync(
+        TextInput leftInput,
+        TextInput rightInput,
+        DelimitedRecord? left,
+        DelimitedRecord? right,
+        List<DelimitedRecord> leftRecords,
+        List<DelimitedRecord> rightRecords,
+        TextDiffMemoryBudget budget)
+    {
+        while (left.HasValue || right.HasValue)
+        {
+            if (left is { } leftRecord)
+            {
+                budget.ReserveRecords(1);
+                leftRecords.Add(leftRecord);
+            }
+            if (right is { } rightRecord)
+            {
+                budget.ReserveRecords(1);
+                rightRecords.Add(rightRecord);
+            }
+
+            left = left.HasValue
+                ? await leftInput.ReadRecordAsync().ConfigureAwait(false)
+                : null;
+            right = right.HasValue
+                ? await rightInput.ReadRecordAsync().ConfigureAwait(false)
+                : null;
+        }
+    }
+
+    public static bool HasReadFailure(IReadOnlyList<TextInput> inputs)
+    {
+        for (var index = 0; index < inputs.Count; index++)
+        {
+            if (inputs[index].RecordReadFailure.IsError)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Reports observed record-read failures once per input and returns whether any occurred.
+    /// Does not read more data; stops diagnostics when standard error closes or fails.
+    /// </summary>
+    public static async ValueTask<bool> ReportRecordReadFailuresAsync(
+        IShellHost host,
+        IReadOnlyList<TextInput> inputs,
+        FileDescriptor standardError,
+        string commandName,
+        CancellationToken cancellationToken)
+    {
+        HashSet<TextInput>? reportedInputs = null;
+        for (var index = 0; index < inputs.Count; index++)
+        {
+            var input = inputs[index];
+            if (input.RecordReadFailure.Error is not { } error)
+                continue;
+            reportedInputs ??= [];
+            if (!reportedInputs.Add(input))
+                continue;
+
+            var output = await host.WriteAsync(standardError,
+                    ShellToolErrors.FormatPathError(commandName, input.DisplayName, error), cancellationToken)
+                .ConfigureAwait(false);
+            if (!output.CanAcceptMore)
+                return true;
+        }
+        return reportedInputs is not null;
+    }
+
+    /// <summary>Retains read failures without writing diagnostics to a stopped merged output.</summary>
+    public static ValueTask<bool> ReportRecordReadFailuresAsync(
+        IShellHost host,
+        IReadOnlyList<TextInput> inputs,
+        FileDescriptor standardOutput,
+        DescriptorWriteResult output,
+        FileDescriptor standardError,
+        string commandName,
+        CancellationToken cancellationToken) =>
+        standardError == standardOutput && !output.CanAcceptMore
+            ? ValueTask.FromResult(HasReadFailure(inputs))
+            : ReportRecordReadFailuresAsync(host, inputs, standardError, commandName, cancellationToken);
+
+    public static ValueTask<ByteComparisonResult> CompareBytesAsync(TextInput left, TextInput right, IMemoryBudget memoryBudget) =>
+        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.FirstDifferencePosition, reportDifferences: null);
+
+    public static ValueTask<ByteComparisonResult> CompareByteEqualityAsync(TextInput left, TextInput right, IMemoryBudget memoryBudget) =>
+        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.EqualityOnly, reportDifferences: null);
+
+    /// <summary>
+    /// Reports unequal blocks at their zero-based byte offsets. Block memory is borrowed until
+    /// the callback completes; its result stops comparison when the output closes or fails.
+    /// </summary>
+    public static ValueTask<ByteComparisonResult> CompareAllBytesAsync(
+        TextInput left,
+        TextInput right,
+        IMemoryBudget memoryBudget,
+        Func<long, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>> reportDifferences) =>
+        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.AllDifferences, reportDifferences);
+
+    private static async ValueTask<ByteComparisonResult> CompareBytesCoreAsync(
+        TextInput left,
+        TextInput right,
+        IMemoryBudget memoryBudget,
+        ByteComparisonMode mode,
+        Func<long, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>>? reportDifferences)
+    {
+        using var memory = memoryBudget.Reserve(2L * ByteComparisonBufferSize);
+        var leftBuffer = new byte[ByteComparisonBufferSize];
+        var rightBuffer = new byte[ByteComparisonBufferSize];
+        long byteOffset = 0;
+        long lineNumber = 1;
+        var leftLength = 0;
+        var rightLength = 0;
+        var leftIndex = 0;
+        var rightIndex = 0;
+        var leftReachedEnd = false;
+        var rightReachedEnd = false;
+        var hasDifferences = false;
+        while (true)
+        {
+            if (leftIndex >= leftLength && !leftReachedEnd)
+            {
+                var result = await left.ReadBytesAsync(leftBuffer).ConfigureAwait(false);
+                if (result.Error is { } error)
+                {
+                    return new ByteComparisonResult(
+                        ByteComparisonKind.Incomplete,
+                        byteOffset,
+                        lineNumber,
+                        new TextInputFailure(left, error),
+                        DescriptorWriteResult.Open);
+                }
+
+                leftLength = result.BytesRead;
+                leftIndex = 0;
+                leftReachedEnd = result.ReachedEoF;
+            }
+
+            if (rightIndex >= rightLength && !rightReachedEnd)
+            {
+                var result = await right.ReadBytesAsync(rightBuffer).ConfigureAwait(false);
+                if (result.Error is { } error)
+                {
+                    return new ByteComparisonResult(
+                        ByteComparisonKind.Incomplete,
+                        byteOffset,
+                        lineNumber,
+                        new TextInputFailure(right, error),
+                        DescriptorWriteResult.Open);
+                }
+
+                rightLength = result.BytesRead;
+                rightIndex = 0;
+                rightReachedEnd = result.ReachedEoF;
+            }
+
+            var leftHasBytes = leftIndex < leftLength;
+            var rightHasBytes = rightIndex < rightLength;
+            if (!leftHasBytes && !rightHasBytes)
+            {
+                return new ByteComparisonResult(
+                    hasDifferences ? ByteComparisonKind.Different : ByteComparisonKind.Equal,
+                    byteOffset, lineNumber, ReadError: null, DescriptorWriteResult.Open);
+            }
+
+            if (!leftHasBytes || !rightHasBytes)
+            {
+                return new ByteComparisonResult(
+                    leftHasBytes ? ByteComparisonKind.RightEndOfFile : ByteComparisonKind.LeftEndOfFile,
+                    byteOffset,
+                    lineNumber,
+                    ReadError: null,
+                    DescriptorWriteResult.Open);
+            }
+
+            var commonLength = Math.Min(
+                leftLength - leftIndex,
+                rightLength - rightIndex);
+            var leftBlock = leftBuffer.AsMemory(leftIndex, commonLength);
+            var rightBlock = rightBuffer.AsMemory(rightIndex, commonLength);
+            if (!leftBlock.Span.SequenceEqual(rightBlock.Span))
+            {
+                if (mode == ByteComparisonMode.EqualityOnly)
+                {
+                    return new ByteComparisonResult(
+                        ByteComparisonKind.Different,
+                        ByteOffset: 0,
+                        LineNumber: 0,
+                        ReadError: null,
+                        DescriptorWriteResult.Open);
+                }
+
+                if (reportDifferences is not null)
+                {
+                    hasDifferences = true;
+                    var result = await reportDifferences(byteOffset, leftBlock, rightBlock).ConfigureAwait(false);
+                    if (!result.CanAcceptMore)
+                    {
+                        return new ByteComparisonResult(
+                            ByteComparisonKind.Different,
+                            byteOffset, lineNumber, ReadError: null, result);
+                    }
+                }
+                else
+                {
+                    for (var index = 0; index < commonLength; index++)
+                    {
+                        if (leftBlock.Span[index] == rightBlock.Span[index])
+                            continue;
+
+                        CountNewlines(leftBlock.Span[..index], ref lineNumber);
+                        return new ByteComparisonResult(
+                            ByteComparisonKind.Different,
+                            byteOffset + index,
+                            lineNumber,
+                            ReadError: null,
+                            DescriptorWriteResult.Open);
+                    }
+                }
+            }
+
+            if (mode == ByteComparisonMode.FirstDifferencePosition)
+                CountNewlines(leftBlock.Span, ref lineNumber);
+            byteOffset += commonLength;
+            leftIndex += commonLength;
+            rightIndex += commonLength;
+        }
+
+        static void CountNewlines(ReadOnlySpan<byte> content, ref long lineNumber)
+        {
+            while (!content.IsEmpty)
+            {
+                var newlineIndex = content.IndexOf((byte)'\n');
+                if (newlineIndex < 0)
+                    return;
+
+                lineNumber++;
+                content = content[(newlineIndex + 1)..];
+            }
+        }
+    }
+
+    public static bool TryDecodeDelimiterList(
+        string delimiters,
+        out ReadOnlyMemory<byte> decoded)
+    {
+        var encoded = ByteMemoryBuilder.CreateUnaccounted(delimiters.Length);
+        var index = 0;
+        while (index < delimiters.Length)
+        {
+            var value = delimiters[index];
+            if (value != '\\')
+            {
+                index += AppendScalar(delimiters, index, encoded);
+                continue;
+            }
+
+            if (index + 1 >= delimiters.Length)
+            {
+                decoded = ReadOnlyMemory<byte>.Empty;
+                return false;
+            }
+
+            switch (delimiters[index + 1])
+            {
+                case '0':
+                    encoded.Append(EmptyDelimiterSentinel);
+                    index += 2;
+                    break;
+                case 'b':
+                    encoded.Append((byte)'\b');
+                    index += 2;
+                    break;
+                case 'n':
+                    encoded.Append((byte)'\n');
+                    index += 2;
+                    break;
+                case 't':
+                    encoded.Append((byte)'\t');
+                    index += 2;
+                    break;
+                case '\\':
+                    encoded.Append((byte)'\\');
+                    index += 2;
+                    break;
+                default:
+                    index++;
+                    index += AppendScalar(delimiters, index, encoded);
+                    break;
+            }
+        }
+
+        decoded = encoded.ToMemory();
+        return true;
+
+        static int AppendScalar(string value, int scalarIndex, ByteMemoryBuilder destination)
+        {
+            var status = Rune.DecodeFromUtf16(
+                value.AsSpan(scalarIndex),
+                out var rune,
+                out var charactersConsumed);
+            if (status != OperationStatus.Done)
+            {
+                rune = Rune.ReplacementChar;
+                charactersConsumed = 1;
+            }
+
+            rune.EncodeToUtf8(destination.AppendSpan(rune.Utf8SequenceLength));
+            return charactersConsumed;
+        }
+    }
+
+    public static bool IsEmptyDelimiter(byte value) => value == EmptyDelimiterSentinel;
+
+    private const byte EmptyDelimiterSentinel = byte.MaxValue;
+}
+
+/// <summary>Batches shell output while allowing an arbitrarily large logical stream.</summary>
+internal sealed class ShellOutputBuffer : IDisposable
+{
+    public const int TargetBufferSize = 64 * 1024;
+
+    private readonly IShellHost _host;
+    private readonly FileDescriptor _descriptor;
+    private readonly CancellationToken _cancellationToken;
+    private byte[] _buffer;
+    private readonly IMemoryReservation _memory;
+    private int _bufferLength;
+    private bool _isOpen = true;
+
+    public ShellOutputBuffer(
+        IShellHost host,
+        FileDescriptor descriptor,
+        CancellationToken cancellationToken)
+    {
+        _host = host;
+        _descriptor = descriptor;
+        _cancellationToken = cancellationToken;
+        _memory = host.MemoryBudget.Reserve(TargetBufferSize);
+        try { _buffer = new byte[TargetBufferSize]; }
+        catch { _memory.Dispose(); throw; }
+    }
+
+    public bool IsOpen => _isOpen;
+
+    internal FileDescriptor Descriptor => _descriptor;
+
+    /// <summary>Last write outcome, retaining the failure diagnostic for the command to interpret.</summary>
+    public DescriptorWriteResult Result { get; private set; } = DescriptorWriteResult.Open;
+
+    public async ValueTask WriteAsync(ReadOnlyMemory<byte> content)
+    {
+        if (!_isOpen || content.IsEmpty)
+            return;
+
+        if (content.Length >= TargetBufferSize)
+        {
+            await FlushAsync().ConfigureAwait(false);
+            if (!_isOpen)
+                return;
+
+            var result = await _host.WriteAsync(_descriptor, content, _cancellationToken)
+                .ConfigureAwait(false);
+            ObserveResult(result);
+            return;
+        }
+
+        if (_bufferLength + content.Length > TargetBufferSize)
+            await FlushAsync().ConfigureAwait(false);
+
+        if (_isOpen)
+        {
+            content.Span.CopyTo(_buffer.AsSpan(_bufferLength));
+            _bufferLength += content.Length;
+        }
+    }
+
+    /// <summary>Encodes text incrementally without allocating an array for the complete value.</summary>
+    public async ValueTask WriteUtf8Async(ReadOnlyMemory<char> value)
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        while (_isOpen && !value.IsEmpty)
+        {
+            var available = TargetBufferSize - _bufferLength;
+            if (available < 4)
+            {
+                await FlushAsync().ConfigureAwait(false);
+                if (!_isOpen)
+                    return;
+                available = TargetBufferSize;
+            }
+
+            var charsUsed = EncodeUtf8Prefix(
+                value.Span, _buffer.AsSpan(_bufferLength, available), out var bytesWritten);
+            _bufferLength += bytesWritten;
+            value = value[charsUsed..];
+        }
+
+        static int EncodeUtf8Prefix(
+            ReadOnlySpan<char> value,
+            Span<byte> destination,
+            out int bytesWritten)
+        {
+            var charsUsed = 0;
+            bytesWritten = 0;
+            while (charsUsed < value.Length)
+            {
+                var status = Rune.DecodeFromUtf16(value[charsUsed..], out var rune, out var charsConsumed);
+                if (status != OperationStatus.Done)
+                {
+                    rune = Rune.ReplacementChar;
+                    charsConsumed = 1;
+                }
+
+                if (rune.Utf8SequenceLength > destination.Length - bytesWritten)
+                    break;
+
+                bytesWritten += rune.EncodeToUtf8(destination[bytesWritten..]);
+                charsUsed += charsConsumed;
+            }
+
+            return charsUsed;
+        }
+    }
+
+    public async ValueTask WriteByteAsync(byte value)
+    {
+        if (!_isOpen)
+            return;
+
+        if (_bufferLength == TargetBufferSize)
+            await FlushAsync().ConfigureAwait(false);
+
+        if (_isOpen)
+            _buffer[_bufferLength++] = value;
+    }
+
+    /// <summary>Escapes UTF-8 JSON string content without surrounding quotes or a whole-value allocation.</summary>
+    /// <remarks>Uses the default JSON escaping and malformed-byte replacement rules.</remarks>
+    public async ValueTask WriteJsonStringContentAsync(ReadOnlyMemory<byte> value)
+    {
+        while (_isOpen && !value.IsEmpty)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            var status = JavaScriptEncoder.Default.EncodeUtf8(value.Span,
+                _buffer.AsSpan(_bufferLength, TargetBufferSize - _bufferLength),
+                out var consumed, out var written, isFinalBlock: true);
+            _bufferLength += written;
+            value = value[consumed..];
+            if (status == OperationStatus.Done)
+                break;
+            if (status != OperationStatus.DestinationTooSmall)
+                throw new InvalidOperationException($"Unexpected JSON encoding status: {status}.");
+            await FlushAsync().ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask WriteRepeatedByteAsync(byte value, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        while (_isOpen && count > 0)
+        {
+            if (_bufferLength == TargetBufferSize)
+                await FlushAsync().ConfigureAwait(false);
+            if (!_isOpen)
+                break;
+
+            var batchCount = Math.Min(count, TargetBufferSize - _bufferLength);
+            _buffer.AsSpan(_bufferLength, batchCount).Fill(value);
+            _bufferLength += batchCount;
+            count -= batchCount;
+        }
+    }
+
+    public async ValueTask WriteInt32Async(int value)
+    {
+        const int MaximumFormattedLength = 11;
+        if (!_isOpen)
+            return;
+
+        if (_bufferLength > TargetBufferSize - MaximumFormattedLength)
+            await FlushAsync().ConfigureAwait(false);
+        if (!_isOpen)
+            return;
+
+        if (!Utf8Formatter.TryFormat(value, _buffer.AsSpan(_bufferLength), out var bytesWritten))
+            throw new InvalidOperationException("The output buffer could not format a 32-bit integer.");
+
+        _bufferLength += bytesWritten;
+    }
+
+    /// <summary>Publishes a full buffer before the caller performs further input effects.</summary>
+    public ValueTask FlushIfFullAsync() =>
+        _bufferLength == TargetBufferSize ? FlushAsync() : ValueTask.CompletedTask;
+
+    public async ValueTask FlushAsync()
+    {
+        if (!_isOpen || _bufferLength == 0)
+            return;
+
+        var result = await _host.WriteAsync(
+                _descriptor,
+                _buffer.AsMemory(0, _bufferLength),
+                _cancellationToken)
+            .ConfigureAwait(false);
+        ObserveResult(result);
+        _bufferLength = 0;
+    }
+
+    /// <summary>Shares the outcome of a write through this buffer's host handle.</summary>
+    internal void ObserveResult(DescriptorWriteResult result)
+    {
+        if (!_isOpen)
+            return;
+        _isOpen = result.CanAcceptMore;
+        Result = result;
+    }
+
+    public void Dispose()
+    {
+        _buffer = Array.Empty<byte>();
+        _bufferLength = 0;
+        _isOpen = false;
+        _memory.Dispose();
+    }
+}
+
+/// <summary>Writes one tool's help text.</summary>
+internal sealed class TextToolHelp(ReadOnlyMemory<byte> message, FileDescriptor standardOutput, int failureExitCode) : IShellTool
+{
+    /// <summary>Generates help from argument metadata with LF line endings.</summary>
+    public static TextToolHelp FromArguments<TArgs>(string commandName, FileDescriptor standardOutput, int failureExitCode)
+        where TArgs : ICliParsed<TArgs>
+        => FromArgumentsWithNotes<TArgs>(commandName, string.Empty, standardOutput, failureExitCode);
+
+    /// <summary>Appends command-specific syntax and behavior notes to generated argument help.</summary>
+    public static TextToolHelp FromArgumentsWithNotes<TArgs>(
+        string commandName, string notes, FileDescriptor standardOutput, int failureExitCode)
+        where TArgs : ICliParsed<TArgs>
+    {
+        var documentation = Parser.Document<TArgs>(commandName).Replace(Environment.NewLine, "\n", StringComparison.Ordinal);
+        return new TextToolHelp(Utf8Text.EncodeLine(notes.Length == 0 ? documentation : documentation + "\n\n" + notes),
+            standardOutput, failureExitCode);
+    }
+
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        return (await host.WriteAsync(standardOutput, message, cancellationToken).ConfigureAwait(false)).IsError ? failureExitCode : 0;
+    }
+}
+
+/// <summary>A resolved file or standard-input operand.</summary>
+internal readonly record struct TextInputOperand(ResolvedPath? Path)
+{
+    public static TextInputOperand StandardInput { get; } = default;
+
+    public bool IsStandardInput => Path == null;
+}
+
+/// <summary>An opened byte-oriented input.</summary>
+internal sealed class TextInput : IDisposable
+{
+    private readonly IShellHost _host;
+    private readonly Action<long> _reserveRecordMemory;
+    private readonly bool _keepBorrow;
+    private readonly CancellationToken _cancellationToken;
+    private DelimitedRecordReader? _recordReader;
+
+    public TextInput(
+        FileDescriptor descriptor,
+        ReadOnlyMemory<byte> displayName,
+        bool ownsDescriptor,
+        IShellHost host,
+        Action<long> reserveRecordMemory,
+        bool keepBorrow,
+        CancellationToken cancellationToken)
+    {
+        Descriptor = descriptor;
+        DisplayName = displayName;
+        OwnsDescriptor = ownsDescriptor;
+        _host = host;
+        _reserveRecordMemory = reserveRecordMemory;
+        _keepBorrow = keepBorrow;
+        _cancellationToken = cancellationToken;
+    }
+
+    public FileDescriptor Descriptor { get; }
+
+    public ReadOnlyMemory<byte> DisplayName { get; }
+
+    public bool OwnsDescriptor { get; }
+
+    /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
+    public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure ?? default;
+
+    public ValueTask<DelimitedRecord?> ReadRecordAsync()
+    {
+        _recordReader ??= new DelimitedRecordReader(
+            _host,
+            Descriptor,
+            (byte)'\n',
+            DelimitedRecordStorage.Retained,
+            _reserveRecordMemory,
+            _keepBorrow,
+            _cancellationToken);
+        return _recordReader.ReadNextAsync();
+    }
+
+    public ValueTask<ByteReadResult> ReadBytesAsync(Memory<byte> buffer)
+    {
+        _recordReader?.ReleaseBorrow();
+        return _host.ReadBytesAsync(Descriptor, buffer, _cancellationToken);
+    }
+
+    public void Dispose() => _recordReader?.Dispose();
+}

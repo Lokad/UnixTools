@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <ProjectReference Include="../../src/Lokad.UnixTools/Lokad.UnixTools.csproj" />
+    <PackageReference Include="Lokad.Bash" />
+    <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
+    <PackageReference Include="Lokad.ContentAddr" />
+    <PackageReference Include="PCRE.NET" />
+    <Compile Include="../../examples/PcreNetUnixRegexEngine.cs" Link="Examples/PcreNetUnixRegexEngine.cs" />
+    <Compile Include="../../examples/PosixRegexDialect.cs" Link="Examples/PosixRegexDialect.cs" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>
