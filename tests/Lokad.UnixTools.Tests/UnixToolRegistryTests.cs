@@ -46,6 +46,25 @@ public sealed class UnixToolRegistryTests
             .ExecuteAsync(host, CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("tar", "-cf")]
+    [InlineData("zip", "-r")]
+    public async Task ArchiveReportsHostPolicyInHelpAndRejection(string command, string flags)
+    {
+        var options = new UnixToolOptions([".ref"], new Dictionary<string, string>())
+            .WithArchiveRejectionText("reference requires separate export", "Export references separately.")
+            .WithRegexEngine(Examples.PcreNetUnixRegexEngine.Instance);
+        var factory = UnixToolRegistry.CreateAll(options).Factories[command];
+        var host = new MockFileSystem();
+        host.AddFile("/input/member.ref", "payload");
+
+        Assert.Equal(0, await factory(Invoke(command, "--help")).ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("Export references separately.\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.NotEqual(0, await factory(Invoke(command, flags, "/archive", "/input")).ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("reference requires separate export: /input/member.ref", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
     [Fact]
     public async Task FileUsesHintOnlyForUnrecognizedBinaryData()
     {

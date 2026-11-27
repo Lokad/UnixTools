@@ -101,7 +101,7 @@ public sealed class Tar : IShellTool
             return null;
 
         if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
-            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
+            return new TextToolHelp(options.DescribeArchiveHelp(HelpMessage), invocation.StdOut, failureExitCode: 1);
 
         TarArgs args;
         try
@@ -267,7 +267,7 @@ public sealed class Tar : IShellTool
 
                         if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
                         {
-                            await ReportAsync($"tar: file excluded from archive: {entry.Path.Path}\n", ct).ConfigureAwait(false);
+                            await ReportAsync($"tar: {_options.ArchiveRejectionMessage}: {entry.Path.Path}\n", ct).ConfigureAwait(false);
                             return false;
                         }
 

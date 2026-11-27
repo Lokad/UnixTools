@@ -50,9 +50,7 @@ public readonly struct DescriptorReadBuffer : IDisposable
             return content;
         }
         var owner = _owner ?? throw new InvalidOperationException("Reusable storage requires a borrow owner.");
-        var copy = ScopedMemory.Allocate(length, owner.MemoryBudget);
-        content.CopyTo(copy);
-        return copy;
+        return owner.Retain(_generation, content);
     }
 
     /// <summary>Marks the length of the prefix to commit on disposal.</summary>

@@ -111,7 +111,7 @@ public sealed class Zip : IShellTool
             return null;
 
         if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
-            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
+            return new TextToolHelp(options.DescribeArchiveHelp(HelpMessage), invocation.StdOut, failureExitCode: 1);
 
         ZipArgs args;
         try
@@ -349,7 +349,7 @@ public sealed class Zip : IShellTool
 
 
                 if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
-                    return await RejectAsync($"file excluded from archive: {entry.Path.Path}").ConfigureAwait(false);
+                    return await RejectAsync($"{_options.ArchiveRejectionMessage}: {entry.Path.Path}").ConfigureAwait(false);
 
                 if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
                     return await RejectAsync($"member {PathResolution.PathLimitMessage}").ConfigureAwait(false);

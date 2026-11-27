@@ -7,6 +7,8 @@ public sealed class UnixToolOptions
 {
     private readonly FrozenSet<string> _rejectedArchiveExtensions;
     private readonly FrozenDictionary<string, string> _binaryFileHints;
+    private readonly string? _archiveRejectionMessage;
+    private readonly string? _archiveRejectionHelp;
 
     /// <summary>No extension-specific archive rejection or binary description hints.</summary>
     public static UnixToolOptions Default { get; } = new([], new Dictionary<string, string>());
@@ -42,13 +44,17 @@ public sealed class UnixToolOptions
     private UnixToolOptions(
         FrozenSet<string> rejectedArchiveExtensions,
         FrozenDictionary<string, string> binaryFileHints,
-        IUnixRegexEngine regexEngine,
-        UnixRegexTextMode regexTextMode)
+        IUnixRegexEngine? regexEngine,
+        UnixRegexTextMode regexTextMode,
+        string? archiveRejectionMessage,
+        string? archiveRejectionHelp)
     {
         _rejectedArchiveExtensions = rejectedArchiveExtensions;
         _binaryFileHints = binaryFileHints;
         RegexEngine = regexEngine;
         RegexTextMode = regexTextMode;
+        _archiveRejectionMessage = archiveRejectionMessage;
+        _archiveRejectionHelp = archiveRejectionHelp;
     }
 
     internal IUnixRegexEngine? RegexEngine { get; }
@@ -65,8 +71,33 @@ public sealed class UnixToolOptions
         ArgumentNullException.ThrowIfNull(regexEngine);
         if (textMode is not (UnixRegexTextMode.Utf8 or UnixRegexTextMode.Bytes))
             throw new ArgumentOutOfRangeException(nameof(textMode));
-        return new UnixToolOptions(_rejectedArchiveExtensions, _binaryFileHints, regexEngine, textMode);
+        return new UnixToolOptions(_rejectedArchiveExtensions, _binaryFileHints, regexEngine, textMode,
+            _archiveRejectionMessage, _archiveRejectionHelp);
     }
+
+    /// <summary>Explains the configured archive policy in diagnostics and command help.</summary>
+    /// <param name="message">A single line to put before the rejected member path.</param>
+    /// <param name="help">A single line about the policy to append to command help.</param>
+    public UnixToolOptions WithArchiveRejectionText(string message, string help)
+    {
+        ValidateLine(message, nameof(message));
+        ValidateLine(help, nameof(help));
+        return new UnixToolOptions(_rejectedArchiveExtensions, _binaryFileHints, RegexEngine, RegexTextMode, message, help);
+
+        static void ValidateLine(string text, string parameter)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Any(char.IsControl))
+                throw new ArgumentException("The archive policy text must be nonempty and single-line.", parameter);
+        }
+    }
+
+    internal string ArchiveRejectionMessage => _archiveRejectionMessage ?? "file excluded from archive";
+
+    internal ReadOnlyMemory<byte> DescribeArchiveHelp(ReadOnlyMemory<byte> help) =>
+        _rejectedArchiveExtensions.Count == 0 || _archiveRejectionHelp is null
+            ? help
+            : Hosting.Helpers.ByteMemoryBuilder.CreateUnaccounted(0).Append(help)
+                .Append(Hosting.Helpers.Utf8Text.Encode(_archiveRejectionHelp)).Append((byte)'\n').ToMemory();
 
     internal bool RejectsArchiveMember(string path) =>
         _rejectedArchiveExtensions.Count != 0 &&

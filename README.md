@@ -31,7 +31,7 @@ var configured = UnixToolRegistry.CreateAll(options).Select("file", "tar", "zip"
 
 Register the selected `Factories` with the host under their bare command names. Each factory accepts a `CommandInvocation` and returns an `IShellTool` whose `ExecuteAsync` receives the host and cancellation token. See [IShellHost](src/Lokad.UnixTools/IShellHost.cs) for the read and filesystem contracts.
 
-Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
+Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
 ## Bash integration
 

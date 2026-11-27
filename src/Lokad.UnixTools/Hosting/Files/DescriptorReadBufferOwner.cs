@@ -10,14 +10,25 @@ namespace Lokad.UnixTools.Hosting.Files;
 /// before another operation. The generation prevents a stale copy from advancing or releasing a later read.
 /// The commit callback synchronously advances the descriptor by the marked count, without I/O.
 /// </remarks>
-public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget memoryBudget)
+/// <param name="commit">Commits a consumed prefix to the descriptor.</param>
+/// <param name="memoryBudget">Funds copies retained from reusable storage.</param>
+/// <param name="position">Reads a foreign descriptor's cursor, or null to track it here.</param>
+/// <param name="retain">Retains a prefix through the foreign owner, or null to copy reusable storage here.</param>
+public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget memoryBudget,
+    Func<long>? position, Func<int, ReadOnlyMemory<byte>>? retain)
 {
+    public DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget memoryBudget)
+        : this(commit, memoryBudget, null, null) { }
+
     private readonly Lock _gate = new();
     private long _generation;
     private bool _released = true;
     private int _consumed;
+    private long _position;
     private Action? _release;
-    public long Position { get; private set; }
+
+    /// <summary>The current cursor, optionally shared with a foreign descriptor owner.</summary>
+    public long Position => position?.Invoke() ?? _position;
     public IMemoryBudget MemoryBudget => memoryBudget;
     public bool WasRetained { get; private set; }
 
@@ -41,7 +52,17 @@ public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget 
     }
 
     /// <summary>Invalidates read continuations when a serialized write advances the shared cursor.</summary>
-    public void AdvancePosition(int count) => Position += count;
+    public void AdvancePosition(int count) => _position += count;
+
+    internal ReadOnlyMemory<byte> Retain(long generation, ReadOnlyMemory<byte> content)
+    {
+        Validate(generation);
+        if (retain is not null)
+            return retain(content.Length);
+        var copy = ScopedMemory.Allocate(content.Length, memoryBudget);
+        content.CopyTo(copy);
+        return copy;
+    }
 
     public void Validate(long generation)
     {

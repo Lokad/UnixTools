@@ -41,6 +41,9 @@ public readonly record struct DescriptorReadRequest
         (_position.Owner != null && _position.Owner.Position != _position.Offset ? 1 : _minimumMinusOne + 1);
     public int MaximumBytes => _maximumMinusOne + 1;
 
+    /// <summary>The cursor checkpoint, for hosts that translate requests to another descriptor API.</summary>
+    public (DescriptorReadBufferOwner? Owner, long Offset) Continuation => _position;
+
     /// <summary>Returns available bytes without waiting to fill the maximum.</summary>
     public static DescriptorReadRequest UpTo(int maximumBytes) => new(1, maximumBytes);
 }
