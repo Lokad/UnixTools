@@ -38,7 +38,13 @@ jobs:
       - name: Test Release
         run: dotnet test Lokad.UnixTools.slnx -c Release --no-build --no-restore --logger trx --results-directory TestResults
       - name: Pack Release
-        run: dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-build --no-restore
+        run: dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-build --no-restore --output artifacts/nuget/package-feed
+      - name: Restore packed consumer
+        run: dotnet restore tests/Lokad.UnixTools.PackageSmoke --configfile tests/Lokad.UnixTools.PackageSmoke/NuGet.Config --packages "${{ runner.temp }}/unixtools-package-smoke"
+      - name: Smoke test package on .NET 10
+        run: dotnet run --project tests/Lokad.UnixTools.PackageSmoke -c Release -f net10.0 --no-restore
+      - name: Smoke test package on .NET 11
+        run: dotnet run --project tests/Lokad.UnixTools.PackageSmoke -c Release -f net11.0 --no-restore
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -51,5 +57,5 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: packages-${{ matrix.os }}
-          path: artifacts/nuget/0.1.0/
+          path: artifacts/nuget/package-feed/
           if-no-files-found: error

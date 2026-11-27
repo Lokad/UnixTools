@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- The local package hash changes with each candidate build. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lokad.UnixTools" />
+    <PackageReference Include="Lokad.Bash" />
+    <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
+  </ItemGroup>
+</Project>

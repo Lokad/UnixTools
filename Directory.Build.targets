@@ -1,5 +1,6 @@
 <Project>
   <ItemGroup>
+    <AllowedPackageReference Include="Lokad.UnixTools" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.PackageSmoke'" />
     <AllowedPackageReference Include="Lokad.Bash" />
     <AllowedPackageReference Include="Lokad.Cli" />
     <AllowedPackageReference Include="PCRE.NET" />

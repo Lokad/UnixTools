@@ -1,5 +1,9 @@
 <Project>
+  <PropertyGroup>
+    <UnixToolsVersion>0.1.0</UnixToolsVersion>
+  </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="Lokad.UnixTools" Version="[$(UnixToolsVersion)]" />
     <PackageVersion Include="Lokad.Bash" Version="0.1.0" />
     <PackageVersion Include="Lokad.Cli" Version="1.1.0" />
     <PackageVersion Include="PCRE.NET" Version="1.4.0" />
