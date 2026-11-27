@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -29,6 +30,7 @@ public interface IBashHostStreams
 public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B.IShellTiming timing) : B.IBashHost
 {
     private readonly ConditionalWeakTable<UF.DescriptorReadBufferOwner, Borrow> _readOwners = new();
+    private readonly ConcurrentDictionary<B.FileDescriptor, WeakReference<Borrow>> _descriptorBorrows = new();
 
     public BM.IMemoryBudget MemoryBudget { get; } = AdaptMemory(host.MemoryBudget);
     public B.IShellTiming Timing { get; } = timing;
@@ -60,6 +62,11 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
         catch (UM.MemoryBudgetExceededException)
         {
             throw new BM.MemoryBudgetExceededException();
+        }
+        finally
+        {
+            foreach (var descriptor in command.DescriptorsToClose)
+                _descriptorBorrows.TryRemove(descriptor, out _);
         }
         BC.CommandExecutionResult converted = result switch
         {
@@ -109,8 +116,11 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
             .ConfigureAwait(false));
     }
 
-    public async Task<B.OperationError?> CloseDescriptorAsync(B.FileDescriptor descriptor) =>
-        await host.CloseDescriptorAsync(FromBash(descriptor)).ConfigureAwait(false) is { } error ? ToBash(error) : null;
+    public async Task<B.OperationError?> CloseDescriptorAsync(B.FileDescriptor descriptor)
+    {
+        _descriptorBorrows.TryRemove(descriptor, out _);
+        return await host.CloseDescriptorAsync(FromBash(descriptor)).ConfigureAwait(false) is { } error ? ToBash(error) : null;
+    }
 
     public async Task<IReadOnlyList<B.DirectoryListingResult>> ListDirectoriesAsync(
         IReadOnlyList<BF.FilePathLookup> paths, B.DirectoryMetadataRequest metadata, B.DirectorySnapshotRequest snapshots,
@@ -142,7 +152,7 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
         try
         {
             result = await host.ReadAsync(FromBash(descriptor),
-                new UF.DescriptorReadRequest(request.MaximumBytes, () => request.MinimumBytes), cancellationToken)
+                new UF.DescriptorReadRequest(request.MaximumBytes, ReadMinimum), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (UM.MemoryBudgetExceededException)
@@ -153,12 +163,24 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
             return result.Result.IsError ? BF.DescriptorReadBuffer.Failure(ToBash(result.Result)) : BF.DescriptorReadBuffer.EndOfFile;
         try
         {
-            return _readOwners.GetValue(owner, static value => new Borrow(AdaptMemory(value.MemoryBudget))).Attach(result);
+            var cursor = _readOwners.GetValue(owner, static value => new Borrow(value));
+            var borrowed = cursor.Attach(result);
+            _descriptorBorrows[descriptor] = cursor.Reference;
+            return borrowed;
         }
         catch
         {
             result.Dispose();
             throw;
+        }
+
+        int ReadMinimum()
+        {
+            // The host evaluates this callback under descriptor serialization. An alias can
+            // advance the native cursor while this read waits for that serialization.
+            if (_descriptorBorrows.TryGetValue(descriptor, out var reference) && reference.TryGetTarget(out var cursor))
+                cursor.RefreshPosition();
+            return request.MinimumBytes;
         }
     }
 
@@ -179,13 +201,20 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
     {
         var results = await host.ResolvePathsAsync(Map(paths, FromBash), (UF.FilePathInfoRequest)request,
             (U.FileSnapshotRequest)snapshots, cancellationToken).ConfigureAwait(false);
-        return Map(results, result => result.Error is { } error ? B.FilePathResolutionResult.Failure(ToBash(error))
-            : B.FilePathResolutionResult.Success(ToBash(result.Info)) with { File = ConvertSnapshot(result) });
+        return Map(results, result => (result.Error is { } error
+            ? B.FilePathResolutionResult.Failure(ToBash(error))
+            : B.FilePathResolutionResult.Success(ToBash(result.Info))) with { File = ConvertSnapshot(result.File) });
 
-        B.FileSnapshotResult? ConvertSnapshot(U.FilePathResolutionResult result) => result.File switch
+        B.FileSnapshotResult? ConvertSnapshot(U.FileSnapshotResult? file) => file switch
         {
             { Snapshot: { } snapshot } => B.FileSnapshotResult.Success(new Snapshot(host, snapshot)),
-            { Outcome: U.FileSnapshotOutcome.NotFile } => B.FileSnapshotResult.NotFile((BF.FilePathKind)result.Info.Kind),
+            { Outcome: U.FileSnapshotOutcome.NotFile, Error: { } rejected } =>
+                B.FileSnapshotResult.NotFile(rejected.Kind switch
+                {
+                    U.OperationErrorKind.NotFound => BF.FilePathKind.Missing,
+                    U.OperationErrorKind.IsDirectory => BF.FilePathKind.Directory,
+                    _ => BF.FilePathKind.Other
+                }),
             { Error: { } error } => B.FileSnapshotResult.Failure(ToBash(error)),
             _ => null
         };
@@ -269,24 +298,46 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
     private sealed class Borrow
     {
         private readonly BF.DescriptorReadBufferOwner _owner;
+        private readonly UF.DescriptorReadBufferOwner _source;
         private readonly Action _release;
         private UF.DescriptorReadBuffer _active;
+        private long _sourcePosition;
 
-        public Borrow(BM.IMemoryBudget budget)
+        public Borrow(UF.DescriptorReadBufferOwner source)
         {
-            _owner = new BF.DescriptorReadBufferOwner(Consume, budget);
+            _source = source;
+            _sourcePosition = source.Position;
+            _owner = new BF.DescriptorReadBufferOwner(Consume, AdaptMemory(source.MemoryBudget));
             _release = Release;
+            Reference = new WeakReference<Borrow>(this);
+        }
+
+        public WeakReference<Borrow> Reference { get; }
+
+        public void RefreshPosition()
+        {
+            var position = _source.Position;
+            if (position == _sourcePosition)
+                return;
+            _sourcePosition = position;
+            // Bash uses this position as a checkpoint for its already-scanned prefix.
+            _owner.AdvancePosition(1);
         }
 
         public BF.DescriptorReadBuffer Attach(UF.DescriptorReadBuffer buffer)
         {
+            RefreshPosition();
             _active = buffer;
             var borrowed = _owner.Borrow(buffer.Content, ToBash(buffer.Result), canRetain: false);
             borrowed.ReleaseWith(_release);
             return borrowed;
         }
 
-        private void Consume(int count) => _active.Consume(count);
+        private void Consume(int count)
+        {
+            _active.Consume(count);
+            _sourcePosition += count;
+        }
         private void Release()
         {
             var buffer = _active;
