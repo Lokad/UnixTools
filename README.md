@@ -20,8 +20,7 @@ Commands support subsets of their Unix counterparts. Text record processing uses
 using System.Collections.Generic;
 using Lokad.UnixTools;
 
-var all = UnixToolRegistry.All;
-var selected = all.Select("cat", "file", "sed");
+var selected = UnixToolRegistry.All.Select("cat", "file", "head");
 
 var options = new UnixToolOptions(
     rejectedArchiveExtensions: [".ref", ".index"],
@@ -43,14 +42,19 @@ The adapter preserves imported Bash state for nested executions and shares the h
 
 Pattern addresses and substitutions in `sed` and pattern numbering in `nl` require an application-supplied `IUnixRegexEngine`. Other operations in both commands work with `UnixToolRegistry.All`.
 
-To try the sample provider, add `PCRE.NET` to your application and include [PcreNetUnixRegexEngine.cs](examples/PcreNetUnixRegexEngine.cs) and [PosixRegexDialect.cs](examples/PosixRegexDialect.cs). Register the provider through the options.
+To try a substitution, add `PCRE.NET` to your application and include [PcreNetUnixRegexEngine.cs](examples/PcreNetUnixRegexEngine.cs) and [PosixRegexDialect.cs](examples/PosixRegexDialect.cs). Supply your `IShellHost` with text on its standard input.
 
 ```csharp
 using Lokad.UnixTools;
 using Lokad.UnixTools.Examples;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Commands;
 
 var options = UnixToolOptions.Default.WithRegexEngine(PcreNetUnixRegexEngine.Instance);
-var registry = UnixToolRegistry.CreateAll(options);
+var registry = UnixToolRegistry.CreateAll(options).Select("sed", "nl");
+var invocation = new CommandInvocation("sed", [ShellValue.FromText("s/old/new/g")],
+    ShellPath.Root, [], FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdErr);
+await registry.Factories["sed"](invocation).ExecuteAsync(host, cancellationToken);
 ```
 
 The provider receives pattern and subject bytes. Capture coordinates are byte offsets and lengths in the original record. UnixTools owns command parsing, replacement assembly, and the lifetime of each compiled handle. The provider owns compiled storage and match limits.
@@ -66,3 +70,5 @@ dotnet restore Lokad.UnixTools.slnx --locked-mode
 dotnet test Lokad.UnixTools.slnx -c Release --no-restore
 dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-restore
 ```
+
+CI runs a Bash pipeline on each target framework using the packed library and an isolated NuGet cache.

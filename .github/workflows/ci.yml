@@ -3,10 +3,10 @@ name: ci
 on:
   push:
     paths-ignore:
-      - '**/*.md'
+      - 'AGENTS.md'
   pull_request:
     paths-ignore:
-      - '**/*.md'
+      - 'AGENTS.md'
   workflow_dispatch:
 
 permissions:
