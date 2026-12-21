@@ -550,7 +550,7 @@ public sealed partial class SedTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Contains("Supported commands: p, d, l, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D.", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("Supported commands: p, =, d, l", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 

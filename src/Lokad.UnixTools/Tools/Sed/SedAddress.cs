@@ -4,41 +4,37 @@ internal enum SedAddressTermKind
 {
     None,
     LineNumber,
+    Periodic,
+    Relative,
+    NextMultiple,
     LastLine,
     Regex,
 }
 
 internal readonly struct SedAddressTerm
 {
-    private SedAddressTerm(SedAddressTermKind kind, int lineIndex, string pattern)
+    private SedAddressTerm(SedAddressTermKind kind, long number, long step, string pattern)
     {
         Kind = kind;
-        LineIndex = lineIndex;
+        Number = number;
+        Step = step;
         Pattern = pattern;
     }
 
     internal SedAddressTermKind Kind { get; }
-
-    internal int LineIndex { get; }
-
+    internal long Number { get; }
+    internal long Step { get; }
     internal string Pattern { get; }
 
     internal static SedAddressTerm None => default;
-
-    internal static SedAddressTerm LineNumber(int lineNumber)
-    {
-        return new SedAddressTerm(SedAddressTermKind.LineNumber, lineNumber, string.Empty);
-    }
-
-    internal static SedAddressTerm LastLine()
-    {
-        return new SedAddressTerm(SedAddressTermKind.LastLine, 0, string.Empty);
-    }
-
-    internal static SedAddressTerm Regex(string pattern)
-    {
-        return new SedAddressTerm(SedAddressTermKind.Regex, 0, pattern);
-    }
+    internal static SedAddressTerm LineNumber(long number, long step) =>
+        new(step == 0 ? SedAddressTermKind.LineNumber : SedAddressTermKind.Periodic, number, step, string.Empty);
+    internal static SedAddressTerm Relative(long count) =>
+        new(SedAddressTermKind.Relative, count, 0, string.Empty);
+    internal static SedAddressTerm NextMultiple(long step) =>
+        new(SedAddressTermKind.NextMultiple, 0, step, string.Empty);
+    internal static SedAddressTerm LastLine() => new(SedAddressTermKind.LastLine, 0, 0, string.Empty);
+    internal static SedAddressTerm Regex(string pattern) => new(SedAddressTermKind.Regex, 0, 0, pattern);
 }
 
 internal readonly struct SedAddress

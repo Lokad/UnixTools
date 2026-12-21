@@ -217,6 +217,8 @@
   Honor --no-ignore, -u and explicit glob precedence.
 - Follow encountered symbolic links with `grep -R` and `rg -L`. Stop at ancestor loops while
   allowing independent paths to the same directory.
+- Delay sed regex range endpoints until after the opening record, except for `0,/re/`.
+  Support periodic addresses, relative endpoints and printing the current record number with `=`.
 
 ## 0.2.0
 

@@ -236,10 +236,11 @@ internal static class SedScriptParser
             return true;
         }
 
-        if (commandText is "n" or "N" or "P" or "D")
+        if (commandText is "n" or "N" or "P" or "D" or "=")
         {
             var kind = commandText[0] switch
             {
+                '=' => SedCommandKind.LineNumber,
                 'n' => SedCommandKind.Next,
                 'N' => SedCommandKind.AppendNext,
                 'P' => SedCommandKind.PrintFirst,
@@ -594,19 +595,34 @@ internal static class SedScriptParser
             return true;
         }
 
+        var zero = startTerm is { Kind: SedAddressTermKind.LineNumber, Number: 0 };
+        while (index < script.Length && IsScriptWhitespace(script[index]))
+            index++;
         if (index < script.Length && script[index] == ',')
         {
             index++;
-            if (!TryParseAddressTerm(script, ref index, out var endTerm) ||
-                endTerm.Kind == SedAddressTermKind.None)
+            while (index < script.Length && IsScriptWhitespace(script[index]))
+                index++;
+            SedAddressTerm endTerm;
+            if (index < script.Length && script[index] is '+' or '~')
             {
-                return false;
+                var relative = script[index++] == '+';
+                if (!TryReadNumber(script, ref index, out var count) || !relative && count == 0)
+                    return false;
+                endTerm = relative ? SedAddressTerm.Relative(count) : SedAddressTerm.NextMultiple(count);
             }
+            else if (!TryParseAddressTerm(script, ref index, out endTerm) ||
+                     endTerm.Kind == SedAddressTermKind.None)
+                return false;
+            if (zero && endTerm.Kind != SedAddressTermKind.Regex)
+                return false;
 
             address = SedAddress.Range(startTerm, endTerm);
             return true;
         }
 
+        if (zero)
+            return false;
         address = SedAddress.Single(startTerm);
         return true;
     }
@@ -638,24 +654,27 @@ internal static class SedScriptParser
             return true;
         }
 
-        var start = index;
-        while (index < script.Length && char.IsAsciiDigit(script[index]))
+        if (!char.IsAsciiDigit(script[index]))
+            return true;
+        if (!TryReadNumber(script, ref index, out var number))
+            return false;
+        long step = 0;
+        if (index < script.Length && script[index] == '~')
         {
             index++;
+            if (!TryReadNumber(script, ref index, out step))
+                return false;
         }
-
-        if (start == index)
-        {
-            return true;
-        }
-
-        if (!int.TryParse(script[start..index], out var lineNumber))
-        {
-            return false;
-        }
-
-        term = SedAddressTerm.LineNumber(lineNumber);
+        term = SedAddressTerm.LineNumber(number, step);
         return true;
+    }
+
+    private static bool TryReadNumber(string script, ref int index, out long value)
+    {
+        var start = index;
+        while (index < script.Length && char.IsAsciiDigit(script[index]))
+            index++;
+        return long.TryParse(script.AsSpan(start, index - start), out value);
     }
 
     private static bool TryParseSubstitute(

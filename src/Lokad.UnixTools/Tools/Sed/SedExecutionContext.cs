@@ -2,7 +2,7 @@ namespace Lokad.UnixTools.Tools;
 
 internal sealed class SedExecutionContext
 {
-    internal int LineNumber { get; private set; }
+    internal long LineNumber { get; private set; }
 
     internal bool IsLastLine { get; private set; }
 

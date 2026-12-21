@@ -851,7 +851,7 @@ internal static class SedExecutor
                     ref var state = ref selectorStates[selector.StateIndex];
                     var match = MatchesAddress(selector, current.Content, context,
                         lastLineKnown: next != null || !reader.CanAdvance,
-                        ref state.Range, cancellationToken);
+                        ref state, cancellationToken);
                     if (!selector.Negated || match == SedAddressMatch.NeedsLastLine)
                         return match;
                     return match == SedAddressMatch.Matched ? SedAddressMatch.NotMatched : SedAddressMatch.Matched;
@@ -897,6 +897,11 @@ internal static class SedExecutor
         {
             case SedCommandKind.Delete:
                 context.Delete();
+                return line;
+            case SedCommandKind.LineNumber:
+                Span<byte> digits = stackalloc byte[20];
+                var length = NumberFormatting.WritePaddedNumber(context.LineNumber, 0, digits);
+                commandOutput.Append(digits[..length]).Append((byte)'\n');
                 return line;
             case SedCommandKind.List:
                 AppendListedLine();
@@ -1046,7 +1051,7 @@ internal static class SedExecutor
         ReadOnlyMemory<byte> line,
         SedExecutionContext context,
         bool lastLineKnown,
-        ref SedRangeState range,
+        ref SedSelectorState state,
         CancellationToken cancellationToken)
     {
         var address = selector.Address;
@@ -1060,13 +1065,14 @@ internal static class SedExecutor
             return MatchTerm(address.Start, selector.StartRegex);
         }
 
+        ref var range = ref state.Range;
         var startsRange = range != SedRangeState.Active;
         if (startsRange)
         {
             if (address.Start.Kind == SedAddressTermKind.LineNumber)
             {
                 // n/N or a branch may skip the start line; a numeric range opens only once.
-                if (range == SedRangeState.Closed || context.LineNumber < address.Start.LineIndex)
+                if (range == SedRangeState.Closed || context.LineNumber < address.Start.Number)
                     return SedAddressMatch.NotMatched;
             }
             else
@@ -1077,13 +1083,31 @@ internal static class SedExecutor
             }
         }
 
-        if (address.End.Kind == SedAddressTermKind.LineNumber)
+        // A regex endpoint is first eligible on the following record. The range
+        // 0,/re/ is already open when record one arrives.
+        if (startsRange && address.End.Kind == SedAddressTermKind.Regex
+            && address.Start is not { Kind: SedAddressTermKind.LineNumber, Number: 0 })
         {
+            range = SedRangeState.Active;
+            return SedAddressMatch.Matched;
+        }
+
+        if (address.End.Kind is SedAddressTermKind.LineNumber or SedAddressTermKind.Relative
+            or SedAddressTermKind.NextMultiple)
+        {
+            if (startsRange)
+            {
+                var end = address.End;
+                var count = end.Kind == SedAddressTermKind.NextMultiple
+                    ? end.Step - context.LineNumber % end.Step : end.Number;
+                state.EndLine = end.Kind == SedAddressTermKind.LineNumber ? end.Number
+                    : context.LineNumber + Math.Min(long.MaxValue - context.LineNumber, count);
+            }
             // A skipped numeric endpoint closes the range without selecting later lines.
-            range = context.LineNumber >= address.End.LineIndex ? SedRangeState.Closed : SedRangeState.Active;
-            var matches = context.LineNumber <= address.End.LineIndex
+            range = context.LineNumber >= state.EndLine ? SedRangeState.Closed : SedRangeState.Active;
+            var matches = context.LineNumber <= state.EndLine
                 || startsRange && (address.Start.Kind != SedAddressTermKind.LineNumber
-                    || context.LineNumber == address.Start.LineIndex);
+                    || context.LineNumber == address.Start.Number);
             return matches ? SedAddressMatch.Matched : SedAddressMatch.NotMatched;
         }
 
@@ -1100,7 +1124,9 @@ internal static class SedExecutor
                 return SedAddressMatch.NeedsLastLine;
             var matches = term.Kind switch
             {
-                SedAddressTermKind.LineNumber => context.LineNumber == term.LineIndex,
+                SedAddressTermKind.LineNumber => context.LineNumber == term.Number,
+                SedAddressTermKind.Periodic => context.LineNumber >= term.Number
+                    && (context.LineNumber - term.Number) % term.Step == 0,
                 SedAddressTermKind.LastLine => context.IsLastLine,
                 SedAddressTermKind.Regex => regex is { } compiledRegex
                     && compiledRegex.IsMatch(line.Span, cancellationToken),
@@ -1212,6 +1238,7 @@ internal static class SedExecutor
     private struct SedSelectorState
     {
         internal SedRangeState Range;
+        internal long EndLine;
     }
 
     private readonly record struct SedPatternSpace(

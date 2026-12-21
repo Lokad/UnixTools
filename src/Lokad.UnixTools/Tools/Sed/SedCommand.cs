@@ -5,6 +5,7 @@ namespace Lokad.UnixTools.Tools;
 internal enum SedCommandKind
 {
     Print,
+    LineNumber,
     Delete,
     List,
     Quit,
