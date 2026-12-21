@@ -38,6 +38,9 @@ public partial record WcArgs
     [Argument("Print totals (auto, always, only, never).", Long = "total", ConsumeNextValueVerbatim = true)]
     public string[] Totals { get; init; } = [];
 
+    [Argument("Read NUL-delimited input names from a file or stdin.", Long = "files0-from", ConsumeNextValueVerbatim = true)]
+    public RawShellPath? FilesFrom { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 
@@ -55,6 +58,7 @@ public sealed class Wc : IShellTool
     private const int ReadBufferSize = 64 * 1024;
     private enum TotalMode { Auto, Always, Only, Never }
     private readonly TotalMode _total;
+    private readonly ShellPath _currentDirectory;
 
     /// <summary> Files and borrowed stdin occurrences, in operand order. </summary>
     private readonly IReadOnlyList<TextInputOperand> _inputs;
@@ -73,7 +77,8 @@ public sealed class Wc : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         WcArgs args,
-        TotalMode total)
+        TotalMode total,
+        ShellPath currentDirectory)
     {
         _inputs = paths;
         _stdIn = stdIn;
@@ -81,6 +86,7 @@ public sealed class Wc : IShellTool
         _stdErr = stdErr;
         _args = args;
         _total = total;
+        _currentDirectory = currentDirectory;
     }
 
     /// <summary>
@@ -126,12 +132,15 @@ public sealed class Wc : IShellTool
                 return new Error(Utf8Text.Encode($"wc: invalid argument '{value}' for '--total'\n"), invocation, 1);
         }
 
+        if (args.FilesFrom != null && args.Files.Length > 0)
+            return new Error("wc: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 1);
+
         var paths = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
 
         if (args is { Lines: false, Words: false, Bytes: false, Chars: false, MaxLineLength: false })
             args = args with { Lines = true, Words = true, Bytes = true };
 
-        return new Wc(paths, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, total);
+        return new Wc(paths, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, total, invocation.CurrentDirectory);
     }
 
     /// <summary>
@@ -144,37 +153,88 @@ public sealed class Wc : IShellTool
         var totals = new Counts();
         var width = 1;
         FileSnapshotResult?[]? captures = null;
-        if (_inputs.Count > 1 && _total != TotalMode.Only)
-            await PrepareColumnsAsync().ConfigureAwait(false);
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var inputs = _inputs;
+        long operandCount = inputs.Count;
+        var streaming = false;
+        var hadError = false;
+        if (_args.FilesFrom is { } source)
+        {
+            var list = TextToolIO.ResolveOperands([source], _currentDirectory);
+            var listed = await SequentialTextInputs.ProcessAsync(host, list, null, _stdIn, _stdOut, diagnostics,
+                "wc", ReadNamesAsync, cancellationToken).ConfigureAwait(false);
+            hadError |= listed.ExitCode != 0;
+            if (!listed.OutputOpen)
+                return hadError ? 1 : 0;
+        }
 
-        var result = await SequentialTextInputs.ProcessAsync(host, _inputs, captures, _stdIn, _stdOut, _stdErr, "wc",
-            ProcessAsync, cancellationToken).ConfigureAwait(false);
-        var printTotal = _total is TotalMode.Always or TotalMode.Only || (_total == TotalMode.Auto && _inputs.Count > 1);
-        if (printTotal && result.OutputOpen)
+        if (_args.FilesFrom == null || inputs.Count != 0)
+        {
+            if (inputs.Count > 1 && _total != TotalMode.Only)
+                await PrepareColumnsAsync().ConfigureAwait(false);
+            var result = await CountInputsAsync(inputs).ConfigureAwait(false);
+            hadError |= result.ExitCode != 0;
+            if (!result.OutputOpen)
+                return hadError ? 1 : 0;
+        }
+
+        if (_total is TotalMode.Always or TotalMode.Only || (_total == TotalMode.Auto && operandCount > 1))
         {
             var name = _total == TotalMode.Only ? ReadOnlyMemory<byte>.Empty : "total"u8.ToArray();
             var output = await host.WriteAsync(_stdOut, FormatCounts(totals, width, name), cancellationToken).ConfigureAwait(false);
-            if (output.IsError)
-                return 1;
+            hadError |= output.IsError;
         }
-        return result.ExitCode;
+        return hadError ? 1 : 0;
+
+        Task<TextInputsResult> CountInputsAsync(IReadOnlyList<TextInputOperand> operands) =>
+            SequentialTextInputs.ProcessAsync(host, operands, captures, _stdIn, _stdOut, diagnostics, "wc",
+                ProcessAsync, cancellationToken);
+
+        async Task<TextInputProcessingResult> ReadNamesAsync(SequentialTextInput list)
+        {
+            // A live producer may need our output before it can supply the next name.
+            // Only precompute widths for small lists with a known length.
+            streaming = list.ReadSize is null or > 10 * 1024 * 1024 || _total == TotalMode.Only;
+            var named = new List<TextInputOperand>();
+            inputs = named;
+            using var reader = new NulPathReader(host, list, _stdOut, _stdErr, _currentDirectory,
+                diagnostics, "wc", cancellationToken);
+            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } operand)
+            {
+                if (streaming)
+                {
+                    var partial = await CountInputsAsync([operand]).ConfigureAwait(false);
+                    hadError |= reader.HadInvalidPath || partial.ExitCode != 0;
+                    if (!partial.OutputOpen)
+                        return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Closed);
+                }
+                else
+                {
+                    memory.Grow(128 + (operand.Path?.EstimateMemoryBytes(0) ?? 0));
+                    named.Add(operand);
+                }
+            }
+            operandCount = reader.RecordCount;
+            hadError |= reader.HadInvalidPath;
+            return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Open);
+        }
 
         async Task PrepareColumnsAsync()
         {
             // GNU sizes the columns before the first line. Keep immutable captures, never open
             // descriptors or fetch file bytes just for padding. Process batches in operand order.
             const int batchSize = 256;
-            memory.Resize(128L * _inputs.Count);
-            captures = new FileSnapshotResult?[_inputs.Count];
-            var paths = new List<FilePathLookup>(Math.Min(batchSize, _inputs.Count));
+            memory.Grow(128L * inputs.Count);
+            captures = new FileSnapshotResult?[inputs.Count];
+            var paths = new List<FilePathLookup>(Math.Min(batchSize, inputs.Count));
             Int128 size = 0;
-            for (var start = 0; start < _inputs.Count; start += batchSize)
+            for (var start = 0; start < inputs.Count; start += batchSize)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var end = Math.Min(start + batchSize, _inputs.Count);
+                var end = Math.Min(start + batchSize, inputs.Count);
                 paths.Clear();
                 for (var i = start; i < end; i++)
-                    if (_inputs[i].Path is { } path)
+                    if (inputs[i].Path is { } path)
                         paths.Add(path.Lookup);
                     else
                         width = 7;
@@ -196,7 +256,7 @@ public sealed class Wc : IShellTool
                 var next = 0;
                 for (var i = start; i < end; i++)
                 {
-                    if (_inputs[i].IsStandardInput)
+                    if (inputs[i].IsStandardInput)
                         continue;
                     var item = batch[next++];
                     captures[i] = item.File;
@@ -223,7 +283,7 @@ public sealed class Wc : IShellTool
 
         async Task<TextInputProcessingResult> ProcessAsync(SequentialTextInput input)
         {
-            if (_inputs.Count <= 1 && _total != TotalMode.Only && _args.ColumnCount > 1)
+            if (!streaming && inputs.Count <= 1 && _total != TotalMode.Only && _args.ColumnCount > 1)
                 width = input.ReadSize is { } length ? Digits(length) : 7;
 
             var counts = new Counts();

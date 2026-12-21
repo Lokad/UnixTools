@@ -338,6 +338,82 @@ public sealed class WcTests
         Assert.Equal(0, host.ReadCallCount);
     }
 
+    [Theory]
+    [InlineData("--total=auto", "")]
+    [InlineData("--total=only", "0\n")]
+    [InlineData("--total=always", "0 total\n")]
+    public async Task Wc_EmptyListDoesNotConsumeStdin(string mode, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/list", "");
+        host.SetStandardInput("keep");
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "--files0-from=list", "-c", mode)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+        var bytes = new byte[4];
+        Assert.Equal(4, (await host.ReadBytesAsync(FileDescriptor.StdIn, bytes, CancellationToken.None)).BytesRead);
+        Assert.Equal("keep"u8.ToArray(), bytes);
+    }
+
+    [Fact]
+    public async Task Wc_NamedListUsesLastSourceAndPreservesStdinAsData()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/list", "x y\0-\0-flag");
+        host.AddFile("/x y", "abc");
+        host.AddFile("/-flag", "abcd");
+        host.SetStandardInput("stdin");
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-c", "--files0-from=missing", "--files0-from", "list")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("      3 x y\n      5 -\n      4 -flag\n     12 total\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Wc_StdinListDiagnosesInvalidNamesAndCountsLaterEntries()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/-", "ab");
+        host.AddFile("/last", "123456789");
+        host.SetStandardInputBytes([.. "./-\0\0-\0a\nb\0"u8, 0xff, 0, .. "last\0"u8]);
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "--files0-from=-", "-c")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("2 ./-\n9 last\n11 total\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("wc: -:2: invalid zero-length file name\n"
+            + "wc: when reading file names from standard input, no file name of '-' allowed\n"
+            + "wc: -:4: invalid path in file list\nwc: -:5: invalid UTF-8 in file name\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Wc_ListReadFailureCannotTurnAPartialNameIntoAnOperand()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("name"u8.ToArray(), ByteReadResult.Failure(4, OperationError.BadFileDescriptor, true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "--files0-from=-")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("wc: -: Bad file descriptor\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task Wc_FileOperandsConflictWithListBeforeReading()
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Wc.TryParse(BuildInvocation("wc", "file", "--files0-from=-")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("--files0-from", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
     private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
         new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
             [], stdIn: null, stdOut: null, stdErr: null);

@@ -33,7 +33,8 @@ internal static class SequentialTextInputs
         string commandName,
         Func<SequentialTextInput, Task<TextInputProcessingResult>> process,
         CancellationToken cancellationToken) =>
-        ProcessAsync(host, operands, null, standardInput, standardOutput, standardError, commandName, process, cancellationToken);
+        ProcessAsync(host, operands, null, standardInput, standardOutput,
+            new ShellDiagnosticWriter(host, standardError), commandName, process, cancellationToken);
 
     /// <summary>Reuses prepared snapshots indexed by operand. Live FIFOs open only when reached.</summary>
     public static async Task<TextInputsResult> ProcessAsync(
@@ -42,13 +43,12 @@ internal static class SequentialTextInputs
         IReadOnlyList<FileSnapshotResult?>? captures,
         FileDescriptor standardInput,
         FileDescriptor standardOutput,
-        FileDescriptor standardError,
+        ShellDiagnosticWriter diagnostics,
         string commandName,
         Func<SequentialTextInput, Task<TextInputProcessingResult>> process,
         CancellationToken cancellationToken)
     {
         var hadError = false;
-        var diagnostics = new ShellDiagnosticWriter(host, standardError);
         for (var index = 0; index < Math.Max(1, operands.Count); index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
