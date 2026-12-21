@@ -1,13 +1,12 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Cli;
-using System.Linq;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
 
@@ -19,6 +18,9 @@ public partial record RmdirArgs
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
+    [Argument("Also remove empty parent directories.", Short = 'p', Long = "parents", AllowRepeated = true)]
+    public bool Parents { get; init; }
+
     [Argument("Empty directories to remove.", Name = "dir")]
     public IReadOnlyList<RawShellPath> Dirs { get; init; } = [];
 }
@@ -26,13 +28,15 @@ public partial record RmdirArgs
 /// <summary>Removes empty directories through the host.</summary>
 public sealed class Rmdir : IShellTool
 {
-    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly RmdirArgs _args;
+    private readonly ShellPath _currentDirectory;
     private readonly FileDescriptor _stdErr;
 
-    private Rmdir(IReadOnlyList<ResolvedPath> paths, FileDescriptor stdErr)
+    private Rmdir(RmdirArgs args, CommandInvocation invocation)
     {
-        _paths = paths;
-        _stdErr = stdErr;
+        _args = args;
+        _currentDirectory = invocation.CurrentDirectory;
+        _stdErr = invocation.StdErr;
     }
 
     /// <summary>Parses rmdir invocations; returns null for other command names.</summary>
@@ -52,8 +56,7 @@ public sealed class Rmdir : IShellTool
             var args = Parser.ParseTokenized<RmdirArgs>(tokens);
             return args.Dirs.Count == 0
                 ? new Error(Utf8Text.Encode("rmdir: missing operand\n"), invocation, 1)
-                : new Rmdir(args.Dirs.Select(path => PathResolution.ResolveReadArgument(path.Raw, invocation.CurrentDirectory)).ToArray(),
-                    invocation.StdErr);
+                : new Rmdir(args, invocation);
         }
         catch (ParseException ex)
         {
@@ -65,17 +68,32 @@ public sealed class Rmdir : IShellTool
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var hadError = false;
-        for (var index = 0; index < _paths.Count; index++)
+        foreach (var operand in _args.Dirs)
         {
-            var path = _paths[index];
-            var deleteError = await host.DeleteDirectoryAsync(path.Lookup.EntryPath, cancellationToken)
-                .ConfigureAwait(false);
-            if (deleteError is { } failure)
+            // Ascend only components written by the caller. A relative name must
+            // never implicitly remove the working directory or one of its parents.
+            var path = operand;
+            while (true)
             {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rmdir", path.Display, failure), cancellationToken)
+                cancellationToken.ThrowIfCancellationRequested();
+                var error = await host.DeleteDirectoryAsync(new FileEntryPath(path, _currentDirectory), cancellationToken)
                     .ConfigureAwait(false);
-                hadError = true;
-                continue;
+                if (error is { } failure)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rmdir", Utf8Text.Encode(path.Raw), failure),
+                        cancellationToken).ConfigureAwait(false);
+                    hadError = true;
+                    break;
+                }
+                if (!_args.Parents)
+                    break;
+                var slash = path.Raw.AsSpan().TrimEnd('/').LastIndexOf('/');
+                if (slash < 0)
+                    break;
+                var parent = path.Raw.AsSpan(0, slash).TrimEnd('/');
+                if (parent.IsEmpty)
+                    break;
+                path = RawShellPath.Parse(parent.ToString());
             }
         }
 

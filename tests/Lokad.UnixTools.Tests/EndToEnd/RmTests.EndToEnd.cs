@@ -250,10 +250,10 @@ public sealed class RmTestsEndToEnd
     [InlineData("rm -f /missing", 0)]
     [InlineData("rm -rf /missing/child", 0)]
     [InlineData("rm -f /dir", 1)]
-    [InlineData("rm -f /file/child", 1)]
-    [InlineData("rm -f /file/missing/child", 1)]
-    [InlineData("rm -rf /file/missing/child", 1)]
-    public async Task RmForce_IgnoresOnlyAbsentPaths(string command, int exitCode)
+    [InlineData("rm -f /file/child", 0)]
+    [InlineData("rm -f /file/missing/child", 0)]
+    [InlineData("rm -rf /file/missing/child", 0)]
+    public async Task RmForce_IgnoresMissingAndBlockedPaths(string command, int exitCode)
     {
         var tree = TreeSource.Source(TreeSource.Directory("dir"), TreeSource.File("file", "keep"));
 

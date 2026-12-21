@@ -14,11 +14,13 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Removes files and directories.")]
+[Arguments("Removes files and directories.", AllowSingleDashLongOptions = false)]
 public partial record RmArgs
 {
-    [Argument("Recursive deletion.", ShortNames = new[] { 'r', 'R' }, AllowRepeated = true)] public bool Recursive { get; init; }
-    [Argument("Force (ignore missing).", Short = 'f')] public bool Force { get; init; }
+    [Argument("Recursive deletion.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
+    [Argument("Force (ignore missing).", Short = 'f', Long = "force", AllowRepeated = true)] public bool Force { get; init; }
+    [Argument("Remove empty directories.", Short = 'd', Long = "dir", AllowRepeated = true)]
+    public bool Directory { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Paths to remove.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
@@ -99,19 +101,12 @@ public sealed class Rm : IShellTool
         async Task<bool> RemovePathAsync(ResolvedPath path)
         {
             var lookup = new FilePathLookup(path.Lookup.EntryPath, FileLinkFollowing.NoFollow);
-            if (_args.Recursive)
+            if (_args.Recursive || _args.Directory)
             {
                 var infos = await host.ResolvePathsAsync([lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
                     .ConfigureAwait(false);
                 if (infos[0].Error is { } lookupError)
-                {
-                    if (IgnoreMissing(lookupError))
-                        return true;
-                    await diagnostics.WriteAsync(
-                            ShellToolErrors.FormatPathError("rm", path.Display, lookupError), cancellationToken)
-                        .ConfigureAwait(false);
-                    return false;
-                }
+                    return await ReportResultAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
                 if (infos[0].Info.Kind == FilePathKind.Directory)
                 {
                     // Normalization discards terminal dots; inspect the operand as written.
@@ -124,94 +119,85 @@ public sealed class Rm : IShellTool
                             .ConfigureAwait(false);
                         return false;
                     }
+                    if (!_args.Recursive)
+                    {
+                        var failure = await host.DeleteDirectoryAsync(lookup.EntryPath, cancellationToken).ConfigureAwait(false);
+                        return await ReportResultAsync(path, failure, directOperand: false).ConfigureAwait(false);
+                    }
                     // Recursive removal switches to canonical paths after validating the operand.
                     if (await PathResolution.CheckMutationParentAsync(host, lookup, path.Absolute, cancellationToken)
                             .ConfigureAwait(false) is { } parentError)
-                    {
-                        if (IgnoreMissing(parentError))
-                            return true;
-                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, parentError), cancellationToken)
-                            .ConfigureAwait(false);
-                        return false;
-                    }
-                    return await RemoveDirectoryRecursiveAsync(host, diagnostics, path, cancellationToken).ConfigureAwait(false);
+                        return await ReportResultAsync(path, parentError, directOperand: true).ConfigureAwait(false);
+                    return await RemoveDirectoryRecursiveAsync(path).ConfigureAwait(false);
                 }
             }
 
             var deleteError = await host.DeleteFileAsync(lookup.EntryPath, cancellationToken)
                 .ConfigureAwait(false);
-            if (deleteError is not { } error || IgnoreMissing(error))
-                return true;
-
-            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, error), cancellationToken)
-                .ConfigureAwait(false);
-            return false;
+            return await ReportResultAsync(path, deleteError, directOperand: true).ConfigureAwait(false);
         }
-    }
 
-    private async Task<bool> RemoveDirectoryRecursiveAsync(
-        IShellHost host,
-        ShellDiagnosticWriter diagnostics,
-        ResolvedPath path,
-        CancellationToken cancellationToken)
-    {
-        // A trailing slash must not turn a final link into a recursive deletion of its target.
-        var lookup = new FilePathLookup(RawShellPath.Parse(path.Lookup.Path.TrimEnd('/')),
-            ShellPath.Root, FileLinkFollowing.NoFollow);
-        var listing = await host.ListDirectoryAsync(lookup, cancellationToken).ConfigureAwait(false);
-        if (listing.Error is { } error)
+        async Task<bool> RemoveDirectoryRecursiveAsync(ResolvedPath path)
         {
-            if (!listing.HasListing && IgnoreMissing(error))
-                return true;
-            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, error), cancellationToken)
-                .ConfigureAwait(false);
-            return false;
-        }
-        // Removal may delete directories traversed by the original operand.
-        path = new ResolvedPath(path.Display, path.Absolute);
-        var entries = listing.Entries;
-        var childrenRemoved = true;
-        for (var index = 0; index < entries.Count; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var entry = entries[index];
-            if (entry.IsDot)
-                continue;
-            if (!path.TryChild(entry.Name, out var childPath))
+            // A trailing slash must not turn a final link into a recursive deletion of its target.
+            var lookup = new FilePathLookup(RawShellPath.Parse(path.Lookup.Path.TrimEnd('/')),
+                ShellPath.Root, FileLinkFollowing.NoFollow);
+            var listing = await host.ListDirectoryAsync(lookup, cancellationToken).ConfigureAwait(false);
+            if (listing.Error is { } error)
             {
-                await ReportResultAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
-                childrenRemoved = false;
-                continue;
-            }
-            if (entry.IsDirectory)
-            {
-                childrenRemoved &= await RemoveDirectoryRecursiveAsync(host, diagnostics, childPath, cancellationToken)
+                // A previously confirmed directory turning into a file is a failed
+                // traversal. Never authorize deleting its parent in this case.
+                if (!listing.HasListing)
+                    return await ReportResultAsync(path, error, directOperand: false).ConfigureAwait(false);
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, error), cancellationToken)
                     .ConfigureAwait(false);
+                return false;
             }
-            else
+            // Removal may delete directories traversed by the original operand.
+            path = new ResolvedPath(path.Display, path.Absolute);
+            var entries = listing.Entries;
+            var childrenRemoved = true;
+            for (var index = 0; index < entries.Count; index++)
             {
-                var deleteError = await host.DeleteFileAsync(new FileEntryPath(childPath.Absolute), cancellationToken).ConfigureAwait(false);
-                childrenRemoved &= await ReportResultAsync(childPath, deleteError).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var entry = entries[index];
+                if (entry.IsDot)
+                    continue;
+                if (!path.TryChild(entry.Name, out var childPath))
+                {
+                    await ReportResultAsync(path, DirectoryEntry.InvalidName, directOperand: false).ConfigureAwait(false);
+                    childrenRemoved = false;
+                    continue;
+                }
+                if (entry.IsDirectory)
+                {
+                    childrenRemoved &= await RemoveDirectoryRecursiveAsync(childPath)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    var deleteError = await host.DeleteFileAsync(new FileEntryPath(childPath.Absolute), cancellationToken).ConfigureAwait(false);
+                    childrenRemoved &= await ReportResultAsync(childPath, deleteError, directOperand: false).ConfigureAwait(false);
+                }
             }
+
+            // Failed children explain why the parent must remain; do not report it again.
+            if (!childrenRemoved)
+                return false;
+
+            var removeError = await host.DeleteDirectoryAsync(new FileEntryPath(path.Absolute),
+                cancellationToken).ConfigureAwait(false);
+            return await ReportResultAsync(path, removeError, directOperand: false).ConfigureAwait(false);
         }
 
-        // Failed children explain why the parent must remain; do not report it again.
-        if (!childrenRemoved)
-            return false;
-
-        var removeError = await host.DeleteDirectoryAsync(new FileEntryPath(path.Absolute),
-            cancellationToken).ConfigureAwait(false);
-        return await ReportResultAsync(path, removeError).ConfigureAwait(false);
-
-        async Task<bool> ReportResultAsync(ResolvedPath failedPath, OperationError? result)
+        async Task<bool> ReportResultAsync(ResolvedPath failedPath, OperationError? result, bool directOperand)
         {
-            if (result is not { } failure || IgnoreMissing(failure))
+            if (result is not { } failure || _args.Force && (failure.Kind == OperationErrorKind.NotFound
+                || directOperand && failure.Kind == OperationErrorKind.NotDirectory))
                 return true;
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", failedPath.Display, failure), cancellationToken)
                 .ConfigureAwait(false);
             return false;
         }
     }
-
-    private bool IgnoreMissing(OperationError error) => _args.Force && error.Kind == OperationErrorKind.NotFound;
 }

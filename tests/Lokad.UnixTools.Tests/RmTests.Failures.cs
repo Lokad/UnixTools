@@ -51,7 +51,7 @@ public sealed partial class RmTests
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
             var path = parentValidation ? "gone/../bad" : "bad";
             var tool = Assert.IsType<Tools.Rm>(Tools.Rm.TryParse(BuildInvocation("rm", force ? "-rf" : "-r", path)));
-            var ignored = force && kind == OperationErrorKind.NotFound;
+            var ignored = force && kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory;
 
             Assert.Equal(ignored ? 0 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
             Assert.Empty(host.DirectoryListingRequests);
@@ -166,7 +166,7 @@ public sealed partial class RmTests
             var flags = recursive ? force ? "-rf" : "-r" : force ? "-f" : "--";
             var tool = Assert.IsType<Tools.Rm>(Tools.Rm.TryParse(BuildInvocation("rm", flags, "./file")));
 
-            var ignored = force && kind == OperationErrorKind.NotFound;
+            var ignored = force && kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory;
             Assert.Equal(ignored ? 0 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
             Assert.Equal(ignored ? "" : "rm: ./file: provider says: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         }

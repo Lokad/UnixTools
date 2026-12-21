@@ -6,6 +6,60 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class RmdirTestsEndToEnd
 {
     [Theory]
+    [InlineData("-p")]
+    [InlineData("--parents")]
+    [InlineData("-pp --parents")]
+    public async Task ParentsStopAtOperandBoundaryInWorkingDirectory(string flags)
+    {
+        var tree = EndToEndHarness.BuildTree(["/cwd/a/b/c"], []);
+        var result = await EndToEndHarness.RunScriptAsync($"cd cwd; rmdir {flags} a//b/c/", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.True(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/cwd"));
+        Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/cwd/a"));
+    }
+
+    [Fact]
+    public async Task ParentFailureStopsThatBranchAndContinuesNextOperand()
+    {
+        var tree = EndToEndHarness.BuildTree(["/a/b/leaf", "/a/b/keep", "/other/dir"], []);
+        var result = await EndToEndHarness.RunScriptAsync("rmdir -p a/b/leaf other/dir", tree);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("rmdir: a/b: Directory not empty\n", result.StdErr);
+        Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/a/b/leaf"));
+        Assert.True(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/a/b/keep"));
+        Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/other"));
+    }
+
+    [Theory]
+    [InlineData("rm -d empty/ file")]
+    [InlineData("rm --dir -dd empty file")]
+    [InlineData("rm -ff --force -d missing empty file")]
+    public async Task RemoveDirectoryModeDeletesEmptyDirectoriesAndFiles(string script)
+    {
+        var tree = TreeSource.Source(TreeSource.Directory("empty"), TreeSource.File("file", "x"));
+        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/empty"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/file"));
+    }
+
+    [Theory]
+    [InlineData("-df", 1)]
+    [InlineData("--dir --recursive -r", 0)]
+    public async Task OnlyRecursiveModeDescendsIntoNonemptyDirectory(string flags, int status)
+    {
+        var tree = EndToEndHarness.BuildTree([("/dir/file", "x")]);
+        var result = await EndToEndHarness.RunScriptAsync($"rm {flags} dir", tree);
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(status != 0, await EndToEndHarness.FileExistsAsync(result.Host, "/dir/file"));
+        Assert.Equal(status == 0 ? "" : "rm: dir: Directory not empty\n", result.StdErr);
+    }
+
+    [Theory]
     [InlineData("rmdir missing/../empty", 1)]
     [InlineData("rmdir file/../empty", 1)]
     [InlineData("rmdir empty/.", 1)]
@@ -13,7 +67,7 @@ public sealed class RmdirTestsEndToEnd
     [InlineData("rmdir parent/child/..", 1)]
     [InlineData("rm -r missing/../parent", 1)]
     [InlineData("rm -rf missing/../parent", 0)]
-    [InlineData("rm -rf file/../parent", 1)]
+    [InlineData("rm -rf file/../parent", 0)]
     [InlineData("mv parent/. moved", 1)]
     public async Task InvalidTraversalPreservesDirectoriesAndDescendants(string script, int exitCode)
     {
@@ -87,9 +141,9 @@ public sealed class RmdirTestsEndToEnd
     [Theory]
     [InlineData("rmdir", 1, "rmdir: missing operand\n", true, true)]
     [InlineData("rmdir --", 1, "rmdir: missing operand\n", true, true)]
-    [InlineData("rmdir -p empty", 2, "rmdir: invalid option -- -p\n", true, true)]
-    [InlineData("rmdir --parents empty", 2, "rmdir: invalid option -- --parents\n", true, true)]
-    [InlineData("rmdir empty -p", 2, "rmdir: invalid option -- -p\n", true, true)]
+    [InlineData("rmdir -p empty", 0, "", false, true)]
+    [InlineData("rmdir --parents empty", 0, "", false, true)]
+    [InlineData("rmdir empty -p", 0, "", false, true)]
     [InlineData("rmdir empty", 0, "", false, true)]
     [InlineData("rmdir missing empty", 1, "rmdir: missing: No such file or directory\n", false, true)]
     [InlineData("rmdir -- -p", 0, "", true, false)]

@@ -11,10 +11,10 @@ public sealed partial class RmTests
     [InlineData("rm -f /missing/../file", 0)]
     [InlineData("rm -rf /missing/../file", 0)]
     [InlineData("rm /file/", 1)]
-    [InlineData("rm -f /file/", 1)]
-    [InlineData("rm -rf /file/", 1)]
+    [InlineData("rm -f /file/", 0)]
+    [InlineData("rm -rf /file/", 0)]
     [InlineData("rm -r /file/../dir", 1)]
-    [InlineData("rm -rf /file/../dir", 1)]
+    [InlineData("rm -rf /file/../dir", 0)]
     public async Task Rm_InvalidTraversalPreservesTheTree(string script, int expectedExit)
     {
         var host = new BasicShellHost(TreeSource.Source(TreeSource.File("file", "keep"),

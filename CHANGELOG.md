@@ -67,6 +67,9 @@
 - `chmod +x` validates distinct traversal spellings independently. `mkdir`
   accepts repeated `-p` and `--parents` and validates the final `-m` / `--mode`
   before creation. The host still controls permissions.
+- `rm` accepts `-d` / `--dir`, `--recursive` and repeated force flags. `-f`
+  ignores a missing operand or an operand blocked by a non-directory. `rmdir -p`
+  removes empty parents written in the operand, stopping at the first failure.
 
 ## 0.2.0
 
