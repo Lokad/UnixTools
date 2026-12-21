@@ -18,12 +18,41 @@ internal static class ArchiveFileLists
     internal const int FileListPathOverheadBytes = 512;
     private const int FileListPathByteFactor = 16;
 
-    public static async Task<bool> TryVisitAsync(
+    public static Task<bool> TryVisitAsync(
         IShellHost host,
         TextInputOperand operand,
         byte terminator,
         Action<string, ResolvedPath> append,
         ShellPath currentDirectory,
+        FileDescriptor stdIn,
+        FileDescriptor stdOut,
+        FileDescriptor stdErr,
+        string toolName,
+        MemoryCapacity memory,
+        CancellationToken ct)
+    {
+        return TryReadRecordsAsync(host, operand, terminator, AppendPath, currentDirectory.Path.Length,
+            stdIn, stdOut, stdErr, toolName, memory, ct);
+
+        string? AppendPath(string name)
+        {
+            var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Path;
+            if (!PathResolution.FitsPathLimits(prefix, name))
+                return $"{toolName}: file list {PathResolution.PathLimitMessage}\n";
+            if (!PathResolution.TryResolveArgument(name, currentDirectory, out var resolved))
+                return $"{toolName}: invalid path in file list\n";
+            append(name, resolved);
+            return null;
+        }
+    }
+
+    /// <summary>The callback retains the decoded name or returns a validation diagnostic.</summary>
+    public static async Task<bool> TryReadRecordsAsync(
+        IShellHost host,
+        TextInputOperand operand,
+        byte terminator,
+        Func<string, string?> append,
+        int prefixLength,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
@@ -51,16 +80,9 @@ internal static class ArchiveFileLists
                         continue;
 
                     ReserveMemory(FileListPathOverheadBytes
-                        + (long)FileListPathByteFactor * (record.Content.Length + currentDirectory.Path.Length));
-                    var name = Utf8Text.Decode(record.Content);
-                    var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Path;
-                    if (!PathResolution.FitsPathLimits(prefix, name))
-                        return await ReportAsync(
-                            $"{toolName}: file list {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-                    if (!PathResolution.TryResolveArgument(name, currentDirectory, out var resolved))
-                        return await ReportAsync(
-                            $"{toolName}: invalid path in file list\n", ct).ConfigureAwait(false);
-                    append(name, resolved);
+                        + (long)FileListPathByteFactor * (record.Content.Length + prefixLength));
+                    if (append(Utf8Text.Decode(record.Content)) is { } diagnostic)
+                        return await ReportAsync(diagnostic, ct).ConfigureAwait(false);
                 }
                 if (input.RecordReadFailure.Error is { } readError)
                 {

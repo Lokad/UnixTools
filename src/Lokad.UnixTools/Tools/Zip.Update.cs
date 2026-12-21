@@ -19,7 +19,7 @@ public sealed partial class Zip
         ResolvedPath archivePath,
         ShellDiagnosticWriter diagnostics,
         MemoryCapacity memory,
-        Func<Func<SourceMember, Task<bool>>, Task<bool>> walkInputs,
+        Func<Task<Dictionary<string, SourceMember>?>> prepareInputs,
         Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
         CancellationToken ct)
     {
@@ -85,8 +85,8 @@ public sealed partial class Zip
         {
             // Complete discovery before creating the temporary file, including for
             // recursive walks from root. Retain snapshots and names, never file data.
-            var members = new Dictionary<string, SourceMember>(StringComparer.Ordinal);
-            if (!await walkInputs(CollectAsync).ConfigureAwait(false))
+            var members = await prepareInputs().ConfigureAwait(false);
+            if (members == null)
                 return 1;
             if (members.Count == 0)
                 return await FailAsync("Nothing to do").ConfigureAwait(false);
@@ -152,16 +152,6 @@ public sealed partial class Zip
                 return ready ? 0 : 1;
             }
             return await FailAsync("cannot create temporary archive").ConfigureAwait(false);
-
-            Task<bool> CollectAsync(SourceMember member)
-            {
-                // In addition to the output entry estimate, cover the captured
-                // input and dictionary capacity, including overlap during growth.
-                memory.Grow(1024L + 4L * member.Entry.Lookup.Path.Length);
-                if (!members.TryAdd(member.Name, member))
-                    throw new InvalidDataException($"conflicting archive member: {member.Name}");
-                return Task.FromResult(true);
-            }
 
             async Task<bool> MergeAsync(ZipArchive target)
             {

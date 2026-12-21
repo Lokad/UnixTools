@@ -303,6 +303,8 @@
 - `unzip -x` now excludes whole-name patterns from extraction, testing, piping
   and listing. Empty selections return 11 and unused exclusions produce warnings
   outside listing mode.
+- `zip -i` and `-x` accept repeated patterns and `@FILE` lists. Filters apply before
+  flattening, policy checks and file reads. Updates preserve unselected members.
 
 ## 0.2.0
 
