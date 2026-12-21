@@ -8,6 +8,51 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-ttf t")]
+    [InlineData("-t --list --file=t")]
+    [InlineData("-tvf t")]
+    [InlineData("tfv t")]
+    [InlineData("tttf t")]
+    [InlineData("-xvvf t")]
+    public async Task RepeatedListAndVerbose_ShowStoredMetadataOnce(string arguments)
+    {
+        using var content = new MemoryStream("A"u8.ToArray());
+        var host = new MockFileSystem();
+        host.AddFile("/t", await CreateArchiveAsync(new UstarTarEntry(TarEntryType.RegularFile, "a")
+        {
+            DataStream = content, ModificationTime = DateTimeOffset.FromUnixTimeSeconds(60),
+            UserName = "foo", GroupName = "bar", Mode = (UnixFileMode)0x9ec
+        }));
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", arguments.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("-rwsr-xr-- foo/bar           1 1970-01-01 00:01 a\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(arguments.Contains('x'), host.FileExists("/a"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("cfv", "-")]
+    [InlineData("-cvf", "t")]
+    [InlineData("-cvvf", "t")]
+    public async Task VerboseCreate_KeepsReportsOutOfTheArchive(string option, string archive)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data", DateTimeOffset.UnixEpoch);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", option, archive, "a")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var report = host.GetOutput(archive == "-" ? FileDescriptor.StdErr : FileDescriptor.StdOut);
+        if (option.Contains("vv"))
+            Assert.EndsWith(" 4 1970-01-01 00:00 a\n", report);
+        else
+            Assert.Equal("a\n", report);
+        var bytes = archive == "-" ? host.GetOutputBytes(FileDescriptor.StdOut) : host.ReadFileBytes("/t");
+        using var stream = new MemoryStream(bytes);
+        using var reader = new TarReader(stream);
+        Assert.Equal("a", reader.GetNextEntry()?.Name);
+        Assert.Null(reader.GetNextEntry());
+    }
+
+    [Theory]
     [InlineData("cfzT", "-archive", "-list")]
     [InlineData("cTzf", "-list", "-archive")]
     public async Task TraditionalKey_ConsumesValuesInOptionOrder(string key, string first, string second)

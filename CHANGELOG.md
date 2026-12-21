@@ -281,6 +281,8 @@
   trailers after a full read. Compressed stdin requires `-z`. Zero-byte input fails.
 - Accepted traditional `tar` option words with ordered arguments, including `tf`
   and `czf`.
+- `tar -tt` and `-tv` show stored permissions, owner and group, size and UTC
+  modification time. Verbose creation keeps reports separate from archive bytes.
 
 ## 0.2.0
 

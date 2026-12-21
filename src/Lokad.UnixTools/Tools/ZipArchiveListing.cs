@@ -130,18 +130,12 @@ internal sealed class ZipArchiveListing(
                 return $"{(directory ? 'd' : '-')}r{((attributes & 1) == 0 ? 'w' : '-')}"
                     + $"-{((attributes & 32) != 0 ? 'a' : '-')}{((attributes & 2) != 0 ? 'h' : '-')}{((attributes & 4) != 0 ? 's' : '-')}";
             }
-            Span<char> result = stackalloc char[10];
-            result[0] = (mode & 0xf000) switch
+            var type = (mode & 0xf000) switch
             {
                 0x4000 => 'd', 0xa000 => 'l', 0x1000 => 'p', 0x2000 => 'c',
                 0x6000 => 'b', 0xc000 => 's', _ => directory ? 'd' : '-'
             };
-            for (var bit = 0; bit < 9; bit++)
-                result[9 - bit] = (mode & (1u << bit)) == 0 ? '-' : "xwr"[bit % 3];
-            if ((mode & 0x800) != 0) result[3] = result[3] == 'x' ? 's' : 'S';
-            if ((mode & 0x400) != 0) result[6] = result[6] == 'x' ? 's' : 'S';
-            if ((mode & 0x200) != 0) result[9] = result[9] == 'x' ? 't' : 'T';
-            return new string(result);
+            return ArchivePermissions.Format(type, mode);
         }
 
         static string FormatMethod(ZipEntryMetadata metadata) => metadata.CompressionMethod switch

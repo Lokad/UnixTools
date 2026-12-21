@@ -25,7 +25,8 @@ public partial record TarArgs
 {
     [Argument("Create an archive.", Short = 'c', Long = "create", AllowRepeated = true)] public bool Create { get; init; }
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
-    [Argument("List an archive.", Short = 't', Long = "list")] public bool List { get; init; }
+    [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
+    [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
     [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
     [Argument("Read paths to archive from FILE (or - for stdin).", Short = 'T', Long = "files-from", ConsumeNextValueVerbatim = true)]
@@ -43,7 +44,8 @@ public sealed partial class Tar : IShellTool
 
           -c, --create       create an archive
           -x, --extract      extract an archive
-          -t, --list         list archive contents
+          -t, --list         list archive contents (repeat for details)
+          -v, --verbose      report members, with details when repeated
           -z, --gzip         use gzip compression
           -f, --file=FILE    use FILE as the archive
           -T, --files-from=FILE
@@ -58,6 +60,7 @@ public sealed partial class Tar : IShellTool
         """);
 
     private readonly Mode _mode;
+    private readonly Detail _detail;
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly IReadOnlyList<string> _memberFilters;
     private readonly ResolvedPath? _archive;
@@ -73,6 +76,7 @@ public sealed partial class Tar : IShellTool
 
     private Tar(
         Mode mode,
+        Detail detail,
         IReadOnlyList<ResolvedPath> paths,
         IReadOnlyList<string> memberFilters,
         ResolvedPath? archive,
@@ -83,6 +87,7 @@ public sealed partial class Tar : IShellTool
     {
         _options = options;
         _mode = mode;
+        _detail = detail;
         _paths = paths;
         _memberFilters = memberFilters;
         _archive = archive;
@@ -108,6 +113,7 @@ public sealed partial class Tar : IShellTool
             return new TextToolHelp(options.DescribeArchiveHelp(HelpMessage), invocation.StdOut, failureExitCode: 1);
 
         TarArgs args;
+        var verbosity = 0;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -122,7 +128,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('c' or 't' or 'x' or 'z' or 'f' or 'T'))
+                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T')
@@ -147,6 +153,10 @@ public sealed partial class Tar : IShellTool
                         return Invalid(invocation, "tar: Multiple archive files require '-M' option\n");
                     hasArchive = true;
                 }
+                if (token is ShortArgSet flags)
+                    verbosity += flags.Options.Count(option => option is 'v' or 't');
+                else if (token is LongArg { Name: "verbose" or "list" })
+                    verbosity++;
                 arguments.Add(token);
             }
             args = Parser.ParseTokenized<TarArgs>(new TokenizedArguments(arguments));
@@ -176,7 +186,8 @@ public sealed partial class Tar : IShellTool
         if (mode == Mode.Create && paths.Length == 0 && args.FilesFrom.Length == 0)
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
-        return new Tar(mode, paths, args.Paths, archive, args.Gzip,
+        var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
+        return new Tar(mode, detail, paths, args.Paths, archive, args.Gzip,
             TextToolIO.ResolveOperands(args.FilesFrom, invocation.CurrentDirectory), invocation, options);
 
     }
@@ -311,12 +322,14 @@ public sealed partial class Tar : IShellTool
                             return false;
                         }
 
+                        TarEntry written;
                         if (entry.IsDirectory)
                         {
                             var directoryEntry = new PaxTarEntry(TarEntryType.Directory, string.Concat(name.Span, "/"))
                             {
                                 ModificationTime = entry.Metadata.ModifiedAt
                             };
+                            written = directoryEntry;
                             await writer.WriteEntryAsync(directoryEntry, ct).ConfigureAwait(false);
                         }
                         else
@@ -342,6 +355,7 @@ public sealed partial class Tar : IShellTool
                                     DataStream = input,
                                     ModificationTime = entry.Metadata.ModifiedAt
                                 };
+                                written = fileEntry;
                                 await writer.WriteEntryAsync(fileEntry, ct).ConfigureAwait(false);
                                 source.ReadFailure.ThrowIfError();
                                 inputFailed = false;
@@ -385,7 +399,10 @@ public sealed partial class Tar : IShellTool
                         }
 
                         wroteEntry = true;
-                        return !hadError;
+                        if (hadError)
+                            return false;
+                        var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
+                        return report.CanAcceptMore;
                     }
                 }
                 finally
@@ -574,16 +591,13 @@ public sealed partial class Tar : IShellTool
                 var status = await ExtractEntryAsync(host, entry, diagnostics, ct).ConfigureAwait(false);
                 if (status != 0)
                     return status;
-                continue;
             }
-            if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
+            else if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
                 return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-            var write = await host.WriteAsync(_stdOut, Utf8Text.Encode(entry.Name + "\n"), ct).ConfigureAwait(false);
-            if (!write.CanAcceptMore)
-            {
-                await diagnostics.ReportOutputFailureAsync("tar", _stdOut, write, ct).ConfigureAwait(false);
-                return write.IsError ? 1 : 0;
-            }
+
+            var report = await ReportEntryAsync(host, diagnostics, entry, ct).ConfigureAwait(false);
+            if (!report.CanAcceptMore)
+                return report.IsError ? 1 : 0;
         }
 
         // TarReader stops at the zero record, before the gzip footer. Only drain
