@@ -193,6 +193,8 @@
   Resolve -x and -w in argument order and check each --max-columns value.
 - Print rg -b offsets and --column positions in bytes, including -o matches,
   context and multiline output.
+- Make ByteGlobPattern own its validated tables. Existing array getters now
+  return copies. TokenSpan, RangeSpan and SegmentSpan expose read-only views.
 
 ## 0.2.0
 

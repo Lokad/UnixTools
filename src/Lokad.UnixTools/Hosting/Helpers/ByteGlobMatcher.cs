@@ -19,6 +19,11 @@ public enum ByteGlobSeparatorMode
 /// <summary>Stores a parsed shell-style wildcard pattern.</summary>
 public sealed class ByteGlobPattern
 {
+    private readonly ByteGlobToken[] _tokens;
+    private readonly ByteGlobRange[] _ranges;
+    private readonly ByteGlobSegment[] _segments;
+
+    /// <summary>Copies the supplied tables and checks every token and segment reference.</summary>
     public ByteGlobPattern(
         ByteGlobToken[] tokens,
         ByteGlobRange[] ranges,
@@ -26,20 +31,56 @@ public sealed class ByteGlobPattern
         bool matchesSeparators,
         bool isEmpty,
         bool startsWithDot)
+        : this((tokens ?? throw new ArgumentNullException(nameof(tokens))).AsSpan(),
+            (ranges ?? throw new ArgumentNullException(nameof(ranges))).AsSpan(),
+            (segments ?? throw new ArgumentNullException(nameof(segments))).AsSpan(),
+            matchesSeparators, isEmpty, startsWithDot)
     {
-        Tokens = tokens;
-        Ranges = ranges;
-        Segments = segments;
+        foreach (var token in _tokens)
+        {
+            if (!Enum.IsDefined(token.Kind) || token.RangeStart < 0 || token.RangeCount < 0
+                || token.RangeStart > _ranges.Length - token.RangeCount)
+                throw new ArgumentException("Invalid glob token or range reference.", nameof(tokens));
+        }
+        foreach (var segment in _segments)
+        {
+            if (segment.TokenStart < 0 || segment.TokenCount < 0
+                || segment.TokenStart > _tokens.Length - segment.TokenCount)
+                throw new ArgumentException("Invalid glob segment token reference.", nameof(segments));
+        }
+    }
+
+    // The compiler builds valid indices into temporary spans, including stack and pooled buffers.
+    internal ByteGlobPattern(
+        ReadOnlySpan<ByteGlobToken> tokens,
+        ReadOnlySpan<ByteGlobRange> ranges,
+        ReadOnlySpan<ByteGlobSegment> segments,
+        bool matchesSeparators,
+        bool isEmpty,
+        bool startsWithDot)
+    {
+        _tokens = tokens.ToArray();
+        _ranges = ranges.ToArray();
+        _segments = segments.ToArray();
         MatchesSeparators = matchesSeparators;
         IsEmpty = isEmpty;
         StartsWithDot = startsWithDot;
     }
 
-    public ByteGlobToken[] Tokens { get; }
+    /// <summary>Returns a copy. Use <see cref="TokenSpan"/> for allocation-free inspection.</summary>
+    public ByteGlobToken[] Tokens => TokenSpan.ToArray();
 
-    public ByteGlobRange[] Ranges { get; }
+    /// <summary>Returns a copy. Use <see cref="RangeSpan"/> for allocation-free inspection.</summary>
+    public ByteGlobRange[] Ranges => RangeSpan.ToArray();
 
-    public ByteGlobSegment[] Segments { get; }
+    /// <summary>Returns a copy. Use <see cref="SegmentSpan"/> for allocation-free inspection.</summary>
+    public ByteGlobSegment[] Segments => SegmentSpan.ToArray();
+
+    public ReadOnlySpan<ByteGlobToken> TokenSpan => _tokens;
+
+    public ReadOnlySpan<ByteGlobRange> RangeSpan => _ranges;
+
+    public ReadOnlySpan<ByteGlobSegment> SegmentSpan => _segments;
 
     public bool MatchesSeparators { get; }
 
@@ -190,8 +231,8 @@ public static class ByteGlobMatcher
                     rangeBuffer,
                     ref rangeCount);
                 return new ByteGlobPattern(
-                    tokenBuffer[..tokenCount].ToArray(),
-                    rangeBuffer[..rangeCount].ToArray(),
+                    tokenBuffer[..tokenCount],
+                    rangeBuffer[..rangeCount],
                     Array.Empty<ByteGlobSegment>(),
                     matchesSeparators: true,
                     source.IsEmpty,
@@ -233,8 +274,8 @@ public static class ByteGlobMatcher
             }
 
             return new ByteGlobPattern(
-                tokenBuffer[..tokenCount].ToArray(),
-                rangeBuffer[..rangeCount].ToArray(),
+                tokenBuffer[..tokenCount],
+                rangeBuffer[..rangeCount],
                 segments,
                 matchesSeparators: false,
                 source.IsEmpty,
@@ -370,15 +411,15 @@ public static class ByteGlobMatcher
         if (matchesSeparators)
         {
             return MatchesComponent(
-                pattern.Tokens,
+                pattern.TokenSpan,
                 tokenStart: 0,
-                pattern.Tokens.Length,
-                pattern.Ranges,
+                pattern.TokenSpan.Length,
+                pattern.RangeSpan,
                 text,
                 caseSensitivity);
         }
 
-        var segments = pattern.Segments;
+        var segments = pattern.SegmentSpan;
         var patternSegmentIndex = 0;
         var textPosition = 0;
         var globStarPatternSegmentIndex = -1;
@@ -398,10 +439,10 @@ public static class ByteGlobMatcher
 
                 ReadTextSegment(text, textPosition, out var textSegment, out var nextTextPosition);
                 if (MatchesComponent(
-                        pattern.Tokens,
+                        pattern.TokenSpan,
                         segment.TokenStart,
                         segment.TokenCount,
-                        pattern.Ranges,
+                        pattern.RangeSpan,
                         textSegment,
                         caseSensitivity))
                 {
