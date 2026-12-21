@@ -309,6 +309,8 @@
   follow links and can read FIFOs.
 - `grep` tracks record numbers, byte offsets and match counts in 64 bits. `-m` accepts
   large decimal counts and treats negative nonzero values as unlimited.
+- `find` and `ls` take a single time reading per invocation. `find -mmin 1` now
+  selects the first minute of age. `ls` uses GNU recent timestamp boundaries.
 
 ## 0.2.0
 

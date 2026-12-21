@@ -280,16 +280,12 @@ public sealed partial class Ls : IShellTool
 
     private sealed record LsTimeStyle(string NonRecentFormat, string RecentFormat)
     {
-        public string Format(DateTimeOffset value)
+        public string Format(DateTimeOffset value, DateTimeOffset now)
         {
-            var format = IsRecent(value) ? RecentFormat : NonRecentFormat;
-            return GnuDateFormatting.Format(value, format);
-
-            static bool IsRecent(DateTimeOffset value)
-            {
-                var now = DateTimeOffset.UtcNow;
-                return value <= now && value >= now.AddMonths(-6);
-            }
+            // Coreutils uses half a mean Gregorian year (365.2425 days per year).
+            const long HalfYear = 15_778_476L * TimeSpan.TicksPerSecond;
+            var recent = (now - value).Ticks is > 0 and < HalfYear;
+            return GnuDateFormatting.Format(value, recent ? RecentFormat : NonRecentFormat);
         }
     }
 

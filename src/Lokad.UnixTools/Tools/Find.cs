@@ -38,7 +38,7 @@ public sealed partial class Find : IShellTool
           -newer FILE               modification time strictly after FILE
           -samefile FILE            same object as FILE, requires host identities
           -mtime [+|-]N             age in complete 24-hour periods
-          -mmin [+|-]N              age in complete minutes
+          -mmin [+|-]N              Nth minute of age (1 for the first minute)
           -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
                                     bytes (c), two bytes (w), KiB (k), MiB (M), GiB (G)
           -empty                    empty files or directories
@@ -153,14 +153,17 @@ public sealed partial class Find : IShellTool
         return parser.Parse();
     }
 
-    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
+        ExecuteAsync(host, TimeProvider.System, cancellationToken);
+
+    internal async Task<int> ExecuteAsync(IShellHost host, TimeProvider clock, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         try
         {
-            var facts = new SearchFacts(DateTimeOffset.UtcNow);
+            var facts = new SearchFacts(clock.GetUtcNow());
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
 
@@ -431,18 +434,7 @@ public sealed partial class Find : IShellTool
         await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
             .ConfigureAwait(false);
 
-        var age = visit.Facts.StartTime - visit.Metadata.ModifiedAt;
-        var value = term.Count;
-        var compare = term.Comparison;
-
-        if (term.Unit == TimeUnit.Days)
-        {
-            var days = (long)Math.Floor(age.TotalDays);
-            return CompareNumeric(days, value, compare);
-        }
-
-        var minutes = (long)Math.Floor(age.TotalMinutes);
-        return CompareNumeric(minutes, value, compare);
+        return term.Matches(visit.Facts.StartTime - visit.Metadata.ModifiedAt);
     }
 
     private static async Task<bool> MatchesSizeAsync(
@@ -465,19 +457,6 @@ public sealed partial class Find : IShellTool
         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("find", path, error),
             output, cancellationToken).ConfigureAwait(false);
         return output.IsOpen ? TraversalControl.SkipPath : TraversalControl.Quit;
-    }
-
-    /// <summary>
-    /// Compares numeric values using the provided comparison operator.
-    /// </summary>
-    private static bool CompareNumeric(long actual, long target, NumericComparison comparison)
-    {
-        return comparison switch
-        {
-            NumericComparison.LessThan => actual < target,
-            NumericComparison.GreaterThan => actual > target,
-            _ => actual == target
-        };
     }
 
     private static async Task EnsureMetadataAsync(
@@ -1144,7 +1123,26 @@ public sealed partial class Find : IShellTool
     private enum ReferenceTest { Newer, SameFile }
     private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
     private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds) : Term;
-    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term;
+    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term
+    {
+        public bool Matches(TimeSpan age)
+        {
+            // GNU find numbers the current day 0 and the current minute 1. Its
+            // negative day comparison includes the second at the cutoff. Compare
+            // ticks directly so neither rounding nor a large count moves a boundary.
+            var days = Unit == TimeUnit.Days;
+            var width = days ? TimeSpan.TicksPerDay : TimeSpan.TicksPerMinute;
+            var threshold = (Int128)Count * width;
+            if (Comparison == NumericComparison.LessThan)
+                return age.Ticks < threshold + (days ? TimeSpan.TicksPerSecond : 0);
+
+            var end = threshold + (days ? width : 0);
+            return Comparison == NumericComparison.GreaterThan
+                ? age.Ticks > end
+                : age.Ticks >= end - width && age.Ticks < end;
+        }
+    }
+
     private sealed record SizeTerm(SizePredicate Size) : Term;
     private sealed record PrintfTerm(PrintFormat Format) : Term;
     private sealed record ExecTerm(ExecAction Action) : Term;

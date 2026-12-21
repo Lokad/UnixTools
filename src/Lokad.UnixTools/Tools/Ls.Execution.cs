@@ -13,12 +13,16 @@ public sealed partial class Ls
     /// <summary>
     /// Executes the ls tool using the provided host.
     /// </summary>
-    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
+        ExecuteAsync(host, TimeProvider.System, cancellationToken);
+
+    internal async Task<int> ExecuteAsync(IShellHost host, TimeProvider clock, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var status = 0;
+        var now = _timeStyle == null ? default : clock.GetUtcNow();
         var showHeaders = _args.Recursive || _paths.Length > 1;
         var wroteOutput = false;
         var followTraversal = _links == LinkMode.FollowAll && _args.Recursive && !_args.DirectoryAsEntry;
@@ -77,7 +81,7 @@ public sealed partial class Ls
                     await WriteDirectoriesAsync(operand).ConfigureAwait(false);
                 else
                 {
-                    await output.WriteAsync(FormatEntry(operand.Path.Display, operand.Info.Kind, operand.Metadata))
+                    await output.WriteAsync(FormatEntry(operand.Path.Display, operand.Info.Kind, operand.Metadata, now))
                         .ConfigureAwait(false);
                     await output.FlushAsync().ConfigureAwait(false);
                     wroteOutput = true;
@@ -259,7 +263,7 @@ public sealed partial class Ls
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!output.IsOpen)
                         break;
-                    await output.WriteAsync(FormatEntry(entry.DisplayName, entry.Kind, entry.Metadata))
+                    await output.WriteAsync(FormatEntry(entry.DisplayName, entry.Kind, entry.Metadata, now))
                         .ConfigureAwait(false);
                 }
                 // Publish this directory before loading any descendants.
@@ -395,7 +399,8 @@ public sealed partial class Ls
         _ => 0
     };
 
-    private ReadOnlyMemory<byte> FormatEntry(ReadOnlyMemory<byte> displayName, FilePathKind kind, FileMetadata metadata)
+    private ReadOnlyMemory<byte> FormatEntry(ReadOnlyMemory<byte> displayName, FilePathKind kind, FileMetadata metadata,
+        DateTimeOffset now)
     {
         var indicator = Indicator(kind, metadata.EffectiveAccess);
         var length = GetDisplayLength(displayName.Span) + (indicator == 0 ? 1 : 2);
@@ -409,7 +414,7 @@ public sealed partial class Ls
             length += permission.Length + size.Length + 2;
             if (_timeStyle != null)
             {
-                timestamp = Utf8Text.Encode(_timeStyle.Format(metadata.ModifiedAt));
+                timestamp = Utf8Text.Encode(_timeStyle.Format(metadata.ModifiedAt, now));
                 length += timestamp.Length + 1;
             }
         }

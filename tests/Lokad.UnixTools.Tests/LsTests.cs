@@ -311,9 +311,29 @@ public sealed partial class LsTests
     }
 
     [Fact]
+    public async Task Ls_RecentIntervalExcludesBothEndpoints()
+    {
+        var clock = new DateTestClock { Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) };
+        var cutoff = clock.Now.AddSeconds(-15_778_476);
+        var host = new MockFileSystem();
+        host.AddFile("/d/a", "a", cutoff);
+        host.AddFile("/d/b", "b", cutoff.AddTicks(1));
+        host.AddFile("/d/c", "c", clock.Now.AddTicks(-1));
+        host.AddFile("/d/d", "d", clock.Now);
+        host.AddFile("/d/e", "e", clock.Now.AddTicks(1));
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "-l", "--time-style=+old\nrecent", "/d")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, clock, CancellationToken.None));
+        Assert.Equal(1, clock.Reads);
+        Assert.Equal("-rwxrwxrwx 1 old a\n-rwxrwxrwx 1 recent b\n-rwxrwxrwx 1 recent c\n" +
+            "-rwxrwxrwx 1 old d\n-rwxrwxrwx 1 old e\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
     public async Task Ls_TimeStyleIsoUsesRecentAndNonRecentFormats()
     {
-        var recent = DateTimeOffset.UtcNow.AddDays(-1);
+        var clock = new DateTestClock { Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) };
+        var recent = clock.Now.AddDays(-1);
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile(
             "/old.txt",
@@ -327,7 +347,8 @@ public sealed partial class LsTests
             "--time-style=iso",
             "/old.txt",
             "/recent.txt")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        var exitCode = await tool.ExecuteAsync(fileSystem, clock, CancellationToken.None);
+        Assert.Equal(1, clock.Reads);
 
         Assert.Equal(0, exitCode);
         Assert.Equal(

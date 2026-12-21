@@ -648,32 +648,33 @@ public sealed class FindTests
         Assert.Equal("/b.txt", invocation.Arguments[1].ToUtf8String());
     }
 
-    [Fact]
-    public async Task Find_MTimeMatchesByDays()
+    // GNU findutils 4.10.0, with file timestamps fixed around 2026-01-01 00:00 UTC.
+    [Theory]
+    [InlineData("-mmin", "0", 0, "/younger\n")]
+    [InlineData("-mmin", "1", 60, "/younger\n")]
+    [InlineData("-mmin", "2", 60, "/cutoff\n/older\n")]
+    [InlineData("-mmin", "+1", 60, "/older\n")]
+    [InlineData("-mmin", "-10", 600, "/younger\n")]
+    [InlineData("-mtime", "0", 86400, "/younger\n")]
+    [InlineData("-mtime", "1", 86400, "/cutoff\n/older\n")]
+    [InlineData("-mtime", "+1", 172800, "/older\n")]
+    [InlineData("-mtime", "-1", 86401, "/younger\n")]
+    [InlineData("-mtime", "2147483647", 0, "")]
+    public async Task Find_AgePredicatesShareOneClockReading(string option, string count, int seconds, string expected)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/recent.txt", "r", DateTimeOffset.UtcNow.AddHours(-2));
-        fileSystem.AddFile("/old.txt", "o", DateTimeOffset.UtcNow.AddDays(-2));
+        var clock = new DateTestClock { Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) };
+        var baseline = clock.Now.AddSeconds(-seconds);
+        var host = new MockFileSystem();
+        host.AddFile("/younger", "a", baseline.AddTicks(1));
+        host.AddFile("/cutoff", "b", baseline);
+        host.AddFile("/older", "c", baseline.AddTicks(-1));
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-mtime", "+1")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal("/old.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Find_MMinMatchesByMinutes()
-    {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/recent.txt", "r", DateTimeOffset.UtcNow.AddMinutes(-2));
-        fileSystem.AddFile("/old.txt", "o", DateTimeOffset.UtcNow.AddMinutes(-90));
-
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-mindepth", "1", "-maxdepth", "1", "-mmin", "-10")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal("/recent.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation(
+            "find", "/younger", "/cutoff", "/older", option, count)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, clock, CancellationToken.None));
+        Assert.Equal(1, clock.Reads);
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Theory]

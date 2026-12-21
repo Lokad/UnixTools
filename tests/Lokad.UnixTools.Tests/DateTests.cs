@@ -242,16 +242,4 @@ public sealed partial class DateTests
 
     private static Date Parse(TimeProvider clock, params string[] arguments) =>
         Assert.IsType<Date>(Date.TryParse(new CommandInvocation("date", arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], null, null, null), clock));
-
-    private sealed class DateTestClock : TimeProvider
-    {
-        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
-        public int Reads { get; private set; }
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            Reads++;
-            return Now;
-        }
-    }
 }
