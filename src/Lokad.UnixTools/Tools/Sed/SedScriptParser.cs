@@ -236,11 +236,17 @@ internal static class SedScriptParser
             return true;
         }
 
-        if (commandText is "n" or "N" or "P" or "D" or "=")
+        if (commandText is "n" or "N" or "P" or "D" or "=" or "h" or "H" or "g" or "G" or "x" or "z")
         {
             var kind = commandText[0] switch
             {
                 '=' => SedCommandKind.LineNumber,
+                'h' => SedCommandKind.Hold,
+                'H' => SedCommandKind.AppendHold,
+                'g' => SedCommandKind.Get,
+                'G' => SedCommandKind.AppendGet,
+                'x' => SedCommandKind.Exchange,
+                'z' => SedCommandKind.Clear,
                 'n' => SedCommandKind.Next,
                 'N' => SedCommandKind.AppendNext,
                 'P' => SedCommandKind.PrintFirst,

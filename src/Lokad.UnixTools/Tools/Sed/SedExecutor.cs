@@ -622,7 +622,7 @@ internal static class SedExecutor
         bool isLastInput,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        buffers.Reset(resetLineSeparator: invocation.InPlace);
+        buffers.Reset(resetLineSeparator: invocation.InPlace, resetHold: invocation.SeparateInputs);
         var separator = invocation.Terminator == 0 ? Nul : Newline;
         await foreach (var chunk in ReadChunksAsync().ConfigureAwait(false))
         {
@@ -742,6 +742,14 @@ internal static class SedExecutor
 
                     switch (command.Kind)
                     {
+                        case SedCommandKind.Hold:
+                        case SedCommandKind.AppendHold:
+                        case SedCommandKind.Get:
+                        case SedCommandKind.AppendGet:
+                        case SedCommandKind.Exchange:
+                        case SedCommandKind.Clear:
+                            current = buffers.Transfer(command.Kind, current, invocation.Terminator);
+                            break;
                         case SedCommandKind.Print:
                             yield return SedOutputChunk.Line(current);
                             break;
@@ -1202,7 +1210,9 @@ internal static class SedExecutor
         internal IMemoryBudget MemoryBudget => memoryBudget;
         internal MemoryCapacity ReadMemory { get; } = new(memoryBudget, 0);
         internal MemoryCapacity PatternMemory { get; } = new(memoryBudget, 0);
-        internal ByteMemoryBuilder CurrentLine { get; } = new(0, memoryBudget);
+        internal ByteMemoryBuilder CurrentLine { get; private set; } = new(0, memoryBudget);
+        private ByteMemoryBuilder Hold { get; set; } = new(0, memoryBudget);
+        private bool HoldTerminated { get; set; } = true;
         internal ByteMemoryBuilder AppendOutput { get; } = new(0, memoryBudget);
 
         internal ByteMemoryBuilder CommandOutput { get; } = new(0, memoryBudget);
@@ -1214,8 +1224,53 @@ internal static class SedExecutor
         internal ByteMemoryBuilder GetOutputBatch() =>
             OutputBatch ??= new ByteMemoryBuilder(OutputBatchBytes, memoryBudget);
 
+        // The hold buffer owns its bytes across reads, substitutions and file
+        // boundaries. Current can be a slice (D) or a substitution snapshot.
+        internal SedPatternSpace Transfer(SedCommandKind kind, SedPatternSpace current, byte separator)
+        {
+            switch (kind)
+            {
+                case SedCommandKind.Clear:
+                    return new SedPatternSpace(ReadOnlyMemory<byte>.Empty, current.HasTerminator);
+                case SedCommandKind.Hold:
+                case SedCommandKind.AppendHold:
+                    if (kind == SedCommandKind.Hold)
+                        Hold.Truncate(0);
+                    else
+                        Hold.Append(separator);
+                    Hold.Append(current.Content);
+                    HoldTerminated = current.HasTerminator;
+                    return current;
+                case SedCommandKind.Get:
+                    CurrentLine.Truncate(0);
+                    CurrentLine.Append(Hold.ToMemory());
+                    return new SedPatternSpace(CurrentLine.ToMemory(), HoldTerminated);
+                case SedCommandKind.AppendGet:
+                    MaterializeCurrent();
+                    CurrentLine.Append(separator).Append(Hold.ToMemory());
+                    return new SedPatternSpace(CurrentLine.ToMemory(), HoldTerminated);
+                case SedCommandKind.Exchange:
+                    MaterializeCurrent();
+                    (CurrentLine, Hold) = (Hold, CurrentLine);
+                    var terminated = HoldTerminated;
+                    HoldTerminated = current.HasTerminator;
+                    return new SedPatternSpace(CurrentLine.ToMemory(), terminated);
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            void MaterializeCurrent()
+            {
+                if (current.Content.Equals(CurrentLine.ToMemory()))
+                    return;
+                CurrentLine.Truncate(0);
+                CurrentLine.Append(current.Content);
+            }
+        }
+
         public void Dispose()
         {
+            Hold.Dispose();
             ReadMemory.Dispose();
             PatternMemory.Dispose();
             CurrentLine.Dispose();
@@ -1224,8 +1279,13 @@ internal static class SedExecutor
             OutputBatch?.Dispose();
         }
 
-        internal void Reset(bool resetLineSeparator)
+        internal void Reset(bool resetLineSeparator, bool resetHold)
         {
+            if (resetHold)
+            {
+                Hold.Truncate(0);
+                HoldTerminated = true;
+            }
             if (resetLineSeparator)
                 NeedsLineSeparator = false;
             ReadMemory.Resize(0);

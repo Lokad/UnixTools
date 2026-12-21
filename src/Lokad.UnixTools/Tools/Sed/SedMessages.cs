@@ -21,10 +21,10 @@ internal static class SedMessages
     internal static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode(
         "Usage: sed [OPTION]... SCRIPT [FILE]...\n" +
         "Supported options: -n, -s, --separate, -z, --null-data, -e SCRIPT, -f FILE, -i[SUFFIX], -E, -r, --quiet, --silent, --expression, --file, --in-place, --regexp-extended, --help.\n" +
-        "Supported commands: p, =, d, l, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D.\n" +
+        "Supported commands: p, =, d, l, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D, h, H, g, G, x, z.\n" +
         "b branches unconditionally; t/T branch after a successful/unsuccessful substitution.\n" +
         "n replaces and N appends the next input line; P prints and D deletes the first pattern-space line.\n" +
-        "Pattern space and queued text share the session memory allowance.\n");
+        "Pattern space, hold space and queued text share the session memory allowance.\n");
 
     internal static ReadOnlyMemory<byte> FormatInvalidOption(ReadOnlyMemory<byte> optionBytes)
     {

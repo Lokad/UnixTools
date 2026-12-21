@@ -534,11 +534,11 @@ public sealed partial class SedTests
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/file.txt", "first\nsecond\n");
 
-        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "1x", "/file.txt")));
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "1J", "/file.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(2, exitCode);
-        Assert.Equal("sed: unsupported command: x\n", fileSystem.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("sed: unsupported command: J\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
     [Fact]

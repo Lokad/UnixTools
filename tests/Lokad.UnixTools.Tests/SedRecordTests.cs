@@ -75,6 +75,75 @@ public sealed class SedRecordTests
         CheckAsync("a\nb\0cd\0z", expected, "-nz", "--null-data", script);
 
     [Theory]
+    [InlineData("h;G", "a\na\nb\nb")]
+    [InlineData("H;g", "\na\n\na\nb")]
+    [InlineData("g", "\n\n")]
+    [InlineData("x", "\na\n")]
+    [InlineData("1h;2G", "a\nb\na\n")]
+    [InlineData("1h;2H;2g", "a\na\nb")]
+    [InlineData("1h;2x;2G", "a\na\nb")]
+    [InlineData("h;z;G", "\na\n\nb")]
+    [InlineData("s/a/A/;x;G", "\nA\nA\nb")]
+    [InlineData("1h;2s/b/B/;2G", "a\nB\na\n")]
+    public Task HoldSpaceRetainsTheFinalTerminator(string script, string expected) =>
+        CheckAsync("a\nb", expected, script);
+
+    [Fact]
+    public Task NulHoldSpaceUsesRecordSeparator() =>
+        CheckAsync("a\nb\0c", "a\nb\0a\nb\0c\0c", "-z", "h;G");
+
+    [Theory]
+    [InlineData(false, "\nab\nba\ncd\n")]
+    [InlineData(true, "\nab\n\ncd\n")]
+    public async Task HoldSpaceIsSharedUnlessInputsAreSeparate(bool separate, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "ab\nba\n");
+        host.AddFile("/b", "cd\ndc\n");
+        string[] options = separate ? ["-s"] : [];
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", [.. options, "x", "a", "b"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task RepeatedHoldAppendsReleaseMemoryOnCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var files = new MockFileSystem();
+        files.AddFile("/input", "a\n");
+        var budget = new Hosting.Memory.MemoryGovernor(1024 * 1024);
+        var host = new TestOperationVisitor([])
+        {
+            FileHost = files,
+            MemoryBudget = budget,
+            BeforeAppend = (_, _) => cancellation.Cancel()
+        };
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", ":a;H;p;ba", "/input")));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancellation.Token));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task GrowingHoldSpaceIsAdmittedAndReleased()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(256 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", string.Concat(Enumerable.Repeat(new string('x', 8192) + "\n", 64)));
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", "H", "/input")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("1p", "ab\ncd\n")]
     [InlineData("$p", "ba\ndc")]
     [InlineData("1,2p", "ab\nba\ncd\ndc")]

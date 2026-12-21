@@ -6,6 +6,12 @@ internal enum SedCommandKind
 {
     Print,
     LineNumber,
+    Hold,
+    AppendHold,
+    Get,
+    AppendGet,
+    Exchange,
+    Clear,
     Delete,
     List,
     Quit,

@@ -225,6 +225,8 @@
   position and return its numbered captures. Equal-length ties keep PCRE order.
 - Support `sed -s`, `-z`, their long forms and `-` for borrowed input or a script.
   In-place edits still treat `-` as a filename.
+- Support sed hold space with `h`, `H`, `g`, `G` and `x`, and clear pattern space with `z`.
+  Hold space shares the host memory budget and resets between separate inputs.
 
 ## 0.2.0
 
