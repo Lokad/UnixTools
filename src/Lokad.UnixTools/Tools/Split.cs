@@ -61,7 +61,7 @@ public partial record SplitArgs
 }
 
 /// <summary>Splits a byte stream into sequential VFS files with line or byte limits.</summary>
-public sealed class Split : IShellTool
+public sealed partial class Split : IShellTool
 {
     private const int BufferSize = 64 * 1024;
     private const int DefaultLineCount = 1000;
@@ -353,7 +353,7 @@ public sealed class Split : IShellTool
         {
             using var memory = host.MemoryBudget.Reserve(BufferSize);
             var buffer = new byte[BufferSize];
-            using var chunks = new ChunkReadStream(host, inputDescriptor, buffer, _separator);
+            using var chunks = new ChunkReader(host, inputDescriptor, buffer, _separator, cancellationToken);
             exitCode = await ExecuteCoreAsync(chunks).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is MemoryBudgetExceededException or ByteMemoryBuilder.LimitExceededException)
@@ -382,7 +382,7 @@ public sealed class Split : IShellTool
         executionError?.Throw();
         return exitCode;
 
-        async Task<int> ExecuteCoreAsync(ChunkReadStream chunks)
+        async Task<int> ExecuteCoreAsync(ChunkReader chunks)
         {
             var outputIndex = 0;
             var digits = new char[_suffixOptions.Width];
@@ -399,7 +399,7 @@ public sealed class Split : IShellTool
                 _suffixOptions.NumericStart.AsSpan().CopyTo(digits.AsSpan(digits.Length - _suffixOptions.NumericStart.Length));
             var firstSuffix = true;
             var growthPosition = 0;
-            while (await chunks.StartChunkAsync(_limit, cancellationToken).ConfigureAwait(false))
+            while (await chunks.StartChunkAsync(_limit).ConfigureAwait(false))
             {
                 if (!TryCreateSuffix(out var suffix))
                 {
@@ -421,8 +421,8 @@ public sealed class Split : IShellTool
                 OperationError? error;
                 try
                 {
-                    error = await host.WriteFileAsync(
-                            outputPath, chunks, mode, cancellationToken)
+                    error = await host.WriteFileContentAsync(
+                            outputPath, chunks.CopyChunkAsync, mode, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (ShellDescriptorReadException exception)
@@ -528,193 +528,6 @@ public sealed class Split : IShellTool
                 return true;
             }
         }
-    }
-
-    /// <summary>Exposes one chunk at a time, retaining only a borrowed read buffer between output files.</summary>
-    /// <remarks>The host borrows this stream for each write; neither it nor the input descriptor is owned here.</remarks>
-    private sealed class ChunkReadStream(IShellHost host, FileDescriptor input, Memory<byte> buffer, byte separator) : Stream
-    {
-        private ReadOnlyMemory<byte> _remaining;
-        private bool _finished;
-        private ChunkLimit _limit;
-        private long _unitsRemaining;
-
-        // -C retains only an undecided record tail across host reads. The
-        // destination borrows _ready until it has drained through ReadAsync.
-        private ByteMemoryBuilder? _tail;
-        private ReadOnlyMemory<byte> _ready;
-        private bool _hasRecord;
-
-        public ByteReadResult ReadFailure { get; private set; }
-
-        public async ValueTask<bool> StartChunkAsync(ChunkLimit limit, CancellationToken cancellationToken)
-        {
-            _limit = limit;
-            _unitsRemaining = limit.Count;
-            _hasRecord = false;
-            return _tail is { Length: > 0 } || await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] destination, int offset, int count) =>
-            ReadAsync(destination.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (destination.IsEmpty || _unitsRemaining == 0)
-                return 0;
-            if (_limit.Kind == ChunkKind.LineBytes)
-                return await ReadLineBytesAsync(destination, cancellationToken).ConfigureAwait(false);
-            if (!await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false))
-                return 0;
-
-            var available = _remaining[..Math.Min(destination.Length, _remaining.Length)];
-            int length;
-            if (_limit.Kind == ChunkKind.Bytes)
-            {
-                length = (int)Math.Min(available.Length, _unitsRemaining);
-                _unitsRemaining -= length;
-            }
-            else
-            {
-                length = GetWriteLength(available.Span, _unitsRemaining, separator, out var newlineCount);
-                _unitsRemaining -= newlineCount;
-            }
-            available[..length].CopyTo(destination);
-            _remaining = _remaining[length..];
-            return length;
-
-            static int GetWriteLength(ReadOnlySpan<byte> content, long linesRemaining, byte separator, out int newlineCount)
-            {
-                newlineCount = 0;
-                var offset = 0;
-                while (offset < content.Length)
-                {
-                    var newline = content[offset..].IndexOf(separator);
-                    if (newline < 0)
-                        return content.Length;
-
-                    newlineCount++;
-                    offset += newline + 1;
-                    if (newlineCount >= linesRemaining)
-                        return offset;
-                }
-
-                return content.Length;
-            }
-        }
-
-        private async ValueTask<int> ReadLineBytesAsync(Memory<byte> destination, CancellationToken token)
-        {
-            while (_ready.IsEmpty)
-            {
-                if (!_hasRecord && _tail is { Length: > 0 })
-                {
-                    // This record did not fit in the preceding output file.
-                    PublishTail();
-                    break;
-                }
-                if (!await EnsureBufferedAsync(token).ConfigureAwait(false))
-                {
-                    if (_tail is not { Length: > 0 })
-                        return 0;
-                    PublishTail();
-                    break;
-                }
-
-                var room = _unitsRemaining - (_tail?.Length ?? 0);
-                var window = _remaining[..(int)Math.Min(room, _remaining.Length)];
-                var last = window.Span.LastIndexOf(separator);
-                // GNU split closes a full window at its last delimiter. A shorter
-                // final window also includes any unterminated record.
-                var final = _finished && _remaining.Length < room;
-                if (last >= 0 || final)
-                {
-                    if (_tail is { Length: > 0 })
-                    {
-                        // The next delimiter or EOF fits. Release the earlier part first.
-                        PublishTail();
-                        break;
-                    }
-                    _hasRecord = true;
-                    _ready = final ? window : window[..(last + 1)];
-                    _remaining = _remaining[_ready.Length..];
-                }
-                else if (!_hasRecord)
-                {
-                    // A long first record can be streamed in byte-sized chunks.
-                    _ready = window;
-                    _remaining = _remaining[window.Length..];
-                }
-                else if (window.Length == room)
-                {
-                    // Leave the entire partial record for the next chunk.
-                    return 0;
-                }
-                else
-                {
-                    _tail ??= new ByteMemoryBuilder(0, host.MemoryBudget);
-                    _tail.Append(window);
-                    _remaining = _remaining[window.Length..];
-                }
-            }
-
-            var count = Math.Min(destination.Length, _ready.Length);
-            _ready[..count].CopyTo(destination);
-            _ready = _ready[count..];
-            _unitsRemaining -= count;
-            return count;
-
-            void PublishTail()
-            {
-                if (_tail != null)
-                {
-                    _ready = _tail.ToMemory();
-                    // Truncate only resets length. Do not append again until _ready is empty.
-                    _tail.Truncate(0);
-                }
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-                _tail?.Dispose();
-            base.Dispose(disposing);
-        }
-
-        private async ValueTask<bool> EnsureBufferedAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_remaining.IsEmpty)
-            {
-                if (_finished)
-                    return false;
-
-                var read = await host.ReadBytesAsync(input, buffer, cancellationToken).ConfigureAwait(false);
-                if (read.IsError)
-                    ReadFailure = read;
-                _finished = read.IsError || read.ReachedEoF;
-                // Drain any returned bytes, even across chunk boundaries, before reporting the read failure.
-                _remaining = buffer[..read.BytesRead];
-            }
-            return !_remaining.IsEmpty;
-        }
-
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] source, int offset, int count) => throw new NotSupportedException();
     }
 
     private readonly record struct SplitPrefix(string Raw, string Absolute);
