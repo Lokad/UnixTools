@@ -71,17 +71,17 @@ public sealed partial class RgTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Rg_LongFilenameRecordsAreNotMaterialized(bool json)
+    public async Task Rg_LongFilenameRecordsAreNotMaterialized(bool matching)
     {
         var path = "/" + new string('<', 32 * 1024);
         await using var fileSystem = new RgTestHost();
         await fileSystem.AddFileAsync(path, "hit\n");
         using var budget = new Rg.SearchBudget(new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(2 * 1024 * 1024));
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", json ? "--json" : "-0", path)));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", matching ? ["-Fl", "hit", path] : ["--files", "-0", path])));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, budget, CancellationToken.None));
 
-        var expected = json ? JsonSerializer.Serialize(new { type = "file", path }) + "\n" : path + "\0";
+        var expected = path + (matching ? "\n" : "\0");
         Assert.Equal(expected, fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }

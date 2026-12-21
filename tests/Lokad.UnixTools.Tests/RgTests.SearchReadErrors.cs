@@ -84,9 +84,9 @@ public sealed partial class RgTests
     [InlineData("-m1", "/input:x\n")]
     [InlineData("-l", "/input\n")]
     [InlineData("--files-with-matches", "/input\n")]
-    [InlineData("-lc", "/input\n")]
+    [InlineData("-cl", "/input\n")]
     [InlineData("-l -m100", "/input\n")]
-    [InlineData("-l --json", "{\"type\":\"file\",\"path\":\"/input\"}\n")]
+    [InlineData("--json -l", "/input\n")]
     public async Task Rg_EarlyStopDoesNotObserveAnUnrequestedReadFailure(string option, string expected)
     {
         var prefix = Encoding.UTF8.GetBytes("x\n" + string.Concat(Enumerable.Repeat("miss\n", 255)));

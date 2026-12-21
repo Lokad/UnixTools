@@ -46,7 +46,21 @@ public sealed partial class Rg
 
         async Task<int> ExecuteListFilesAsync()
         {
-            await VisitInputsAsync(paths, WriteFilesAsync, reportMissingPath: false).ConfigureAwait(false);
+            for (var index = 0; index < paths.Count && output.CanAcceptMore;)
+            {
+                if (IsStandardInput(paths[index]))
+                {
+                    output = await WriteFileNameAsync(host, StandardInputName, budget, cancellationToken).ConfigureAwait(false);
+                    index++;
+                    continue;
+                }
+                var first = index++;
+                while (index < paths.Count && !IsStandardInput(paths[index]))
+                    index++;
+                var roots = first == 0 && index == paths.Count ? paths : paths.Skip(first).Take(index - first).ToArray();
+                if (!await VisitInputsAsync(roots, WriteFilesAsync, reportMissingPath: false).ConfigureAwait(false))
+                    break;
+            }
             return output.IsError || hadError ? 2 : 0;
 
             async Task<bool> WriteFilesAsync(IReadOnlyList<DiscoveredFile> files)
@@ -73,9 +87,9 @@ public sealed partial class Rg
             // for the next command. The reserved input can also be supplied by the host.
             using var input = new EncodingLineReader(_inputEncoding, host, _stdIn, gzip: false, budget.MemoryBudget);
             using var reader = new AsyncLineReader(input.ReadLinesAsync, cancellationToken, batchSize: 1, budget.MemoryBudget);
-            var implicitStandardInput = _paths.Count == 0 && (_stdIn != FileDescriptor.StdIn
+            var implicitStandardInput = _paths.Count == 0 && !_args.PatternFiles.Contains("-")
+                && (_stdIn != FileDescriptor.StdIn
                 || !await reader.ReachedEof().ConfigureAwait(false) || input.HadReadError);
-            var searchedStandardInput = false;
             var anyMatch = false;
             var groups = new ContextGroups();
             var fileCount = 0;
@@ -85,10 +99,6 @@ public sealed partial class Rg
                 if (implicitStandardInput || IsStandardInput(paths[pathIndex]))
                 {
                     pathIndex++;
-                    if (searchedStandardInput)
-                        continue;
-
-                    searchedStandardInput = true;
                     Accept(await SearchStandardInputAsync().ConfigureAwait(false));
                 }
                 else

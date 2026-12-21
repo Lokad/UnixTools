@@ -39,29 +39,32 @@ public readonly record struct RgColumnLimit(ulong Bytes) : IParsable<RgColumnLim
 public partial record RgArgs
 {
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
-    [Argument("Disable line numbers.", Short = 'N', Long = "no-line-number")] public bool NoLineNumber { get; init; }
+    [Argument("Disable line numbers.", Short = 'N', Long = "no-line-number", AllowRepeated = true)] public bool NoLineNumber { get; init; }
     [Argument("Always show filename prefixes in text output.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool WithFilename { get; init; }
     [Argument("Suppress filename prefixes in text output.", Short = 'I', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
-    [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null")] public bool Null { get; init; }
+    [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null", AllowRepeated = true)] public bool Null { get; init; }
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
     [Argument("Case sensitive.", Short = 's', Long = "case-sensitive", AllowRepeated = true)] public bool CaseSensitive { get; init; }
     [Argument("Glob patterns.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
     [Argument("Search for a pattern; repeat to match any pattern.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string[] Patterns { get; init; } = [];
     [Argument("Read patterns from file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string[] PatternFiles { get; init; } = [];
-    [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings")] public bool FixedString { get; init; }
-    [Argument("Search gzip-compressed (.gz) files; other compression formats are unsupported.", Short = 'z', Long = "search-zip")] public bool SearchZip { get; init; }
-    [Argument("Word match.", Short = 'w', Long = "word-regexp")] public bool WordMatch { get; init; }
-    [Argument("Invert match.", Short = 'v', Long = "invert-match")] public bool InvertMatch { get; init; }
-    [Argument("Quiet.", Short = 'q', Long = "quiet")] public bool Quiet { get; init; }
-    [Argument("Only matching.", Short = 'o', Long = "only-matching")] public bool OnlyMatching { get; init; }
-    [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count")] public bool Count { get; init; }
-    [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline")] public bool Multiline { get; init; }
+    [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings", AllowRepeated = true)] public bool FixedString { get; init; }
+    [Argument("Search gzip-compressed (.gz) files; other compression formats are unsupported.", Short = 'z', Long = "search-zip", AllowRepeated = true)] public bool SearchZip { get; init; }
+    [Argument("Word match.", Short = 'w', Long = "word-regexp", AllowRepeated = true)] public bool WordMatch { get; init; }
+    [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
+    [Argument("Quiet.", Short = 'q', Long = "quiet", AllowRepeated = true)] public bool Quiet { get; init; }
+    [Argument("Only matching.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
+    [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count", AllowRepeated = true)] public bool Count { get; init; }
+    [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline", AllowRepeated = true)] public bool Multiline { get; init; }
     [Argument("Source encoding; auto detects UTF-8/UTF-16 BOMs, none searches raw bytes. Names match iconv.", Short = 'E', Long = "encoding", ConsumeNextValueVerbatim = true)] public string[] Encodings { get; init; } = [];
-    [Argument("Restore automatic BOM detection.", Long = "no-encoding")] public bool NoEncoding { get; init; }
+    [Argument("Restore automatic BOM detection.", Long = "no-encoding", AllowRepeated = true)] public bool NoEncoding { get; init; }
     [Argument("Omit printed lines exceeding this byte length; zero disables the limit.", Short = 'M', Long = "max-columns", ConsumeNextValueVerbatim = true)] public RgColumnLimit? MaxColumns { get; init; }
-    [Argument("Preview long lines instead of omitting them.", Long = "max-columns-preview")] public bool MaxColumnsPreview { get; init; }
-    [Argument("Restore omission of long lines.", Long = "no-max-columns-preview")] public bool NoMaxColumnsPreview { get; init; }
+    [Argument("Preview long lines instead of omitting them.", Long = "max-columns-preview", AllowRepeated = true)] public bool MaxColumnsPreview { get; init; }
+    [Argument("Restore omission of long lines.", Long = "no-max-columns-preview", AllowRepeated = true)] public bool NoMaxColumnsPreview { get; init; }
+    [Argument("Restore automatic binary detection.", Long = "no-text", AllowRepeated = true)] public bool NoText { get; init; }
+    [Argument("Exclude hidden files.", Long = "no-hidden", AllowRepeated = true)] public bool NoHidden { get; init; }
+    [Argument("Count individual occurrences.", Long = "count-matches", AllowRepeated = true)] public bool CountMatches { get; init; }
     [Argument("Search binary files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
     [Argument("Search known binary files without printing their contents.", Long = "binary", AllowRepeated = true)] public bool Binary { get; init; }
     [Argument("Context lines (both).", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
@@ -69,14 +72,14 @@ public partial record RgArgs
     [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
     [Argument("Max matches per file.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
-    [Argument("Use PCRE2.", Short = 'P', Long = "pcre2")] public bool UsePcre2 { get; init; }
-    [Argument("Include hidden files.", Short = '.', Long = "hidden")] public bool IncludeHidden { get; init; }
-    [Argument("List files.", Long = "files")] public bool ListFiles { get; init; }
-    [Argument("List files with matches.", Short = 'l', Long = "files-with-matches")] public bool ListFilesWithMatches { get; init; }
-    [Argument("JSON output.", Long = "json")] public bool JsonOutput { get; init; }
-    [Argument("No ignore (accepted, ignored).", Long = "no-ignore")] public bool NoIgnore { get; init; }
-    [Argument("No heading (accepted, ignored).", Long = "no-heading")] public bool NoHeading { get; init; }
-    [Argument("Suppress file access error messages.", Long = "no-messages")] public bool NoMessages { get; init; }
+    [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
+    [Argument("Include hidden files.", Short = '.', Long = "hidden", AllowRepeated = true)] public bool IncludeHidden { get; init; }
+    [Argument("List files.", Long = "files", AllowRepeated = true)] public bool ListFiles { get; init; }
+    [Argument("List files with matches.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesWithMatches { get; init; }
+    [Argument("JSON output.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
+    [Argument("No ignore (accepted, ignored).", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
+    [Argument("No heading (accepted, ignored).", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
+    [Argument("Suppress file access error messages.", Long = "no-messages", AllowRepeated = true)] public bool NoMessages { get; init; }
     [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', AllowRepeated = true)] public bool Unrestricted { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Pattern (positional) and files.", Name = "pattern-or-file")] public string[] Args { get; init; } = [];
@@ -173,15 +176,18 @@ public sealed partial class Rg : IShellTool
         if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
-        RgCaseMode caseMode;
-        InputEncoding inputEncoding;
-        bool columnsPreview;
-        RgBinaryMode binaryMode;
-        int unrestrictedCount;
-        bool showLineNumbers;
-        FilenameMode filenameMode;
+        var caseMode = RgCaseMode.CaseSensitive;
+        var encoding = InputEncoding.Auto;
+        var columnsPreview = false;
+        var binaryMode = RgBinaryMode.Automatic;
+        var unrestrictedCount = 0;
+        var includeHidden = false;
+        var showLineNumbers = false;
+        var filenameMode = FilenameMode.Default;
+        var outputMode = OutputMode.Lines;
+        FileSizeLimit? maxFileSize = null;
         RgArgs args;
-        IReadOnlyList<ITokenizedArguments> parserArguments;
+        var parserArguments = new List<ITokenizedArguments>();
         try
         {
             var tokens = TextToolIO.TokenizeArguments<RgArgs>(arguments);
@@ -189,27 +195,13 @@ public sealed partial class Rg : IShellTool
                 return TextToolHelp.FromArgumentsWithNotes<RgArgs>("rg",
                     "With -e/--regexp or -f/--file, all positional arguments are search paths; patterns are combined.",
                     invocation.StdOut, failureExitCode: 2);
-            if (!TryResolveOverrides(tokens, out caseMode, out inputEncoding, out columnsPreview,
-                    out binaryMode, out unrestrictedCount, out showLineNumbers, out filenameMode,
-                    out var overrideError, out parserArguments))
+            if (!TryResolveOverrides(tokens, out var overrideError))
                 return new Error(Utf8Text.Encode(overrideError), invocation, 2);
             args = Parser.ParseTokenized<RgArgs>(new TokenizedArguments(parserArguments));
         }
         catch (ParseException ex)
         {
             return new Error(Utf8Text.Encode($"rg: {ex.Message}\n"), invocation, 2);
-        }
-
-        if (args.AfterContext < 0 || args.BeforeContext < 0 || args.Context < 0)
-            return new Error(Utf8Text.Encode("rg: context length must be non-negative\n"), invocation, 2);
-
-        FileSizeLimit? maxFileSize = null;
-        if (args.MaxFileSize != null)
-        {
-            if (!TryParseFileSize(args.MaxFileSize, out var parsedFileSize))
-                return new Error(Utf8Text.Encode($"rg: invalid value for --max-filesize: '{args.MaxFileSize}'\n"), invocation, 2);
-
-            maxFileSize = parsedFileSize;
         }
 
         args = args with
@@ -221,15 +213,17 @@ public sealed partial class Rg : IShellTool
             ShowLineNumbers = showLineNumbers,
             WithFilename = filenameMode == FilenameMode.Show,
             NoFilename = filenameMode == FilenameMode.Hide,
-            IncludeHidden = args.IncludeHidden || unrestrictedCount >= 2,
+            ListFiles = outputMode == OutputMode.Files,
+            ListFilesWithMatches = outputMode == OutputMode.FilesWithMatches,
+            Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
+            OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
+            JsonOutput = outputMode == OutputMode.Json,
+            IncludeHidden = includeHidden,
+            NoIgnore = args.NoIgnore || unrestrictedCount > 0,
             Text = binaryMode == RgBinaryMode.Text,
             Binary = binaryMode == RgBinaryMode.Binary,
             Unrestricted = unrestrictedCount > 0
         };
-
-        // Apply --no-line-number override
-        if (args.NoLineNumber) args = args with { ShowLineNumbers = false };
-        if (args.JsonOutput) args = args with { Count = false };
 
         // Pattern and file resolution
         var patterns = args.ListFiles ? [] : args.Patterns;
@@ -247,6 +241,16 @@ public sealed partial class Rg : IShellTool
         {
             return new Error(Utf8Text.Encode("rg: missing search pattern\n"), invocation, 2);
         }
+
+        var stdinFiles = filePaths.Count(path => path == "-");
+        var stdinPatterns = args.PatternFiles.Count(path => path == "-");
+        if (stdinFiles > 1)
+            return new Error("rg: error: attempted to read from stdin: stdin has already been consumed\n"u8.ToArray(), invocation, 2);
+        if (stdinPatterns > 1)
+            return new Error("rg: error reading -f/--file from stdin: stdin has already been consumed\n"u8.ToArray(), invocation, 2);
+        if (stdinFiles > 0 && stdinPatterns > 0)
+            return new Error("rg: error: attempted to read patterns or input file paths from stdin while also searching stdin\n"u8.ToArray(),
+                invocation, 2);
 
         // Bound encoded copies before the loader adds pattern-file contents to the same allowance.
         if (patterns.Length > SearchPatternLoader.MaximumCount)
@@ -312,7 +316,7 @@ public sealed partial class Rg : IShellTool
             args,
             maxMatches,
             maxFileSize,
-            inputEncoding);
+            encoding);
 
         static RgGlob ParseGlob(string value)
         {
@@ -345,24 +349,12 @@ public sealed partial class Rg : IShellTool
             return true;
         }
 
-        static bool TryResolveOverrides(TokenizedArguments tokens,
-            out RgCaseMode caseMode, out InputEncoding encoding, out bool columnsPreview,
-            out RgBinaryMode binaryMode, out int unrestrictedCount, out bool showLineNumbers,
-            out FilenameMode filenameMode, out string error, out IReadOnlyList<ITokenizedArguments> parserArguments)
+        bool TryResolveOverrides(TokenizedArguments tokens, out string error)
         {
-            var classified = new List<ITokenizedArguments>();
-            parserArguments = classified;
-            caseMode = RgCaseMode.CaseSensitive;
-            encoding = InputEncoding.Auto;
-            columnsPreview = false;
-            binaryMode = RgBinaryMode.Automatic;
-            unrestrictedCount = 0;
-            showLineNumbers = false;
-            filenameMode = FilenameMode.Default;
             error = string.Empty;
             while (tokens.Shift() is { } token)
             {
-                classified.Add(token);
+                parserArguments.Add(token);
                 if (token is ShortArgSet flags)
                 {
                     foreach (var option in flags.Options)
@@ -375,6 +367,10 @@ public sealed partial class Rg : IShellTool
                             _ => caseMode
                         };
                         if (option == 'n') showLineNumbers = true;
+                        if (option == 'N') showLineNumbers = false;
+                        if (option == '.') includeHidden = true;
+                        if (option == 'l') outputMode = OutputMode.FilesWithMatches;
+                        if (option == 'c') outputMode = OutputMode.Count;
                         if (option == 'H') filenameMode = FilenameMode.Show;
                         if (option == 'I') filenameMode = FilenameMode.Hide;
                         if (option == 'a') binaryMode = RgBinaryMode.Text;
@@ -386,6 +382,7 @@ public sealed partial class Rg : IShellTool
                                 error = "rg: -u can only be repeated up to 3 times\n";
                                 return false;
                             }
+                            if (unrestrictedCount == 2) includeHidden = true;
                             if (unrestrictedCount == 3) binaryMode = RgBinaryMode.Binary;
                         }
                     }
@@ -402,6 +399,15 @@ public sealed partial class Rg : IShellTool
                     switch (flag.Name)
                     {
                         case "line-number": showLineNumbers = true; break;
+                        case "no-line-number": showLineNumbers = false; break;
+                        case "hidden": includeHidden = true; break;
+                        case "no-hidden": includeHidden = false; break;
+                        case "no-text": binaryMode = RgBinaryMode.Automatic; break;
+                        case "count": outputMode = OutputMode.Count; break;
+                        case "count-matches": outputMode = OutputMode.CountMatches; break;
+                        case "files": outputMode = OutputMode.Files; break;
+                        case "files-with-matches": outputMode = OutputMode.FilesWithMatches; break;
+                        case "json": outputMode = OutputMode.Json; break;
                         case "with-filename": filenameMode = FilenameMode.Show; break;
                         case "no-filename": filenameMode = FilenameMode.Hide; break;
                         case "text": binaryMode = RgBinaryMode.Text; break;
@@ -410,6 +416,29 @@ public sealed partial class Rg : IShellTool
                         case "max-columns-preview": columnsPreview = true; break;
                         case "no-max-columns-preview": columnsPreview = false; break;
                     }
+                }
+                if (token is LongArgWithValue { Name: "max-filesize" } size)
+                {
+                    if (!TryParseFileSize(size.Value, out var parsed))
+                    {
+                        error = $"rg: invalid value for --max-filesize: '{size.Value}'\n";
+                        return false;
+                    }
+                    maxFileSize = parsed;
+                }
+                var count = token switch
+                {
+                    ShortArgWithValue { Name: 'A' or 'B' or 'C' or 'm' } number => number.Value,
+                    LongArgWithValue { Name: "after-context" or "before-context" or "context" or "max-count" } number => number.Value,
+                    _ => null
+                };
+                if (count != null && (count.StartsWith('-')
+                    || !int.TryParse(count, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
+                {
+                    var label = token is ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" }
+                        ? "match limit" : "context length";
+                    error = $"rg: invalid {label} '{count}'\n";
+                    return false;
                 }
                 var encodingValue = token switch
                 {
@@ -502,6 +531,8 @@ public sealed partial class Rg : IShellTool
 
     private readonly record struct FileSizeLimit(long Bytes);
 
+
+    private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, Json }
 
     private enum RgBinaryMode { Automatic, Text, Binary }
 

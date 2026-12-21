@@ -156,7 +156,6 @@ public sealed partial class Rg
     }
 
     private static readonly ReadOnlyMemory<byte> JsonMatchPrefix = "{\"type\":\"match\",\"path\":\""u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> JsonFilePrefix = "{\"type\":\"file\",\"path\":\""u8.ToArray();
     private static readonly ReadOnlyMemory<byte> JsonLineNumberPrefix = "\",\"line_number\":"u8.ToArray();
     private static readonly ReadOnlyMemory<byte> JsonLinePrefix = ",\"line\":\""u8.ToArray();
     private static readonly ReadOnlyMemory<byte> JsonStringEnd = "\"}\n"u8.ToArray();
@@ -169,17 +168,8 @@ public sealed partial class Rg
         using var outputMemory = budget.BeginTemporaryAllocation();
 
         var output = budget.GetOutput(host, _stdOut, cancellationToken);
-        if (_args.JsonOutput)
-        {
-            await output.WriteAsync(JsonFilePrefix).ConfigureAwait(false);
-            await output.WriteJsonStringContentAsync(path).ConfigureAwait(false);
-            await output.WriteAsync(JsonStringEnd).ConfigureAwait(false);
-        }
-        else
-        {
-            await output.WriteAsync(path).ConfigureAwait(false);
-            await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
-        }
+        await output.WriteAsync(path).ConfigureAwait(false);
+        await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         return output.Result;
     }

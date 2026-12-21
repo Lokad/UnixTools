@@ -33,8 +33,7 @@ public sealed class RgOutputTests
     public async Task JsonAndBinarySummariesKeepTheirOwnFormatting(string option)
     {
         var tree = EndToEndHarness.BuildTree([("/a.txt", "hit\n"), ("/b.png", "hit\0tail\n")]);
-        foreach (var arguments in new[] { "--json hit /a.txt", "--json -l hit /a.txt",
-                     "--json --files /a.txt", "--json hit /b.png", "hit /b.png" })
+        foreach (var arguments in new[] { "--json hit /a.txt", "--json hit /b.png", "hit /b.png" })
         {
             await using var baseline = await EndToEndHarness.RunScriptAsync("rg " + arguments, tree);
             await using var result = await EndToEndHarness.RunScriptAsync("rg " + option + " " + arguments, tree);

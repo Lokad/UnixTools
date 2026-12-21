@@ -107,7 +107,7 @@ public sealed partial class RgTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Rg_FileListingStopsAtTerminalOutput(bool json, bool appendFailed)
+    public async Task Rg_FileListingStopsAtTerminalOutput(bool nul, bool appendFailed)
     {
         await using var fileSystem = new RgTestHost();
         await fileSystem.AddFileAsync("/first", "x\n");
@@ -115,12 +115,12 @@ public sealed partial class RgTests
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
-        string[] args = json ? ["--files", "--json", "/first", "/later"] : ["--files", "/first", "/later"];
+        string[] args = nul ? ["--files", "-0", "/first", "/later"] : ["--files", "/first", "/later"];
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", args)));
 
         Assert.Equal(appendFailed ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        AssertOutput(host, json ? "{\"type\":\"file\",\"path\":\"/first\"}\n" : "/first\n");
+        AssertOutput(host, nul ? "/first\0" : "/first\n");
     }
 
     [Theory]

@@ -333,7 +333,7 @@ public sealed partial class RgTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Rg_JsonFilePreservesEscapingAndTerminator(bool matchingFilesOnly)
+    public async Task Rg_ListingAfterJsonKeepsLiteralFilename(bool matchingFilesOnly)
     {
         await using var fileSystem = new RgTestHost();
         await fileSystem.AddFileAsync("/a<é>.txt", "hello\n");
@@ -343,8 +343,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(invocation));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("{\"type\":\"file\",\"path\":\"/a\\u003C\\u00E9\\u003E.txt\"}\n",
-            fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("/a<é>.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]

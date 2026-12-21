@@ -3,6 +3,7 @@ using Lokad.ContentAddr;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Tools.Rg;
+using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 
@@ -11,30 +12,19 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
-    [InlineData("-C", "-0")]
-    [InlineData("-A", "-0")]
-    [InlineData("-B", "-0")]
-    public async Task Rg_ConsumesSeparateSignedZeroContextCounts(string option, string value)
+    [InlineData("-A")]
+    [InlineData("-B")]
+    [InlineData("-C")]
+    [InlineData("-m")]
+    public async Task Rg_RejectsNegativeZeroCountsBeforeReading(string option)
     {
-        await using var fileSystem = new RgTestHost();
-        await fileSystem.AddFileAsync("/file.txt", "alpha\nbeta\nalpha\n");
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, value, "alpha", "/file.txt")));
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(
+            SearchTestTools.ParseRg(BuildInvocation("rg", option, "-0", "alpha", "-")));
 
-        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("/file.txt:alpha\n/file.txt:alpha\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
-    }
-
-    [Fact]
-    public async Task Rg_ConsumesSeparateSignedZeroMatchLimit()
-    {
-        await using var fileSystem = new RgTestHost();
-        await fileSystem.AddFileAsync("/file.txt", "alpha\n");
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-m", "-0", "alpha", "/file.txt")));
-
-        Assert.Equal(1, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdOut));
-        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("-0", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
     }
 
     [Theory]

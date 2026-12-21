@@ -78,7 +78,9 @@ public sealed class GrepPatternSourceTests
             Assert.NotEqual(FileDescriptor.StdIn, descriptor);
             return null;
         };
-        var invocation = BuildInvocation(command, command == "grep" ? "-Fh" : "-FI", "-f", "-", "--file=-", "/file");
+        var invocation = command == "grep"
+            ? BuildInvocation(command, "-Fh", "-f", "-", "--file=-", "/file")
+            : BuildInvocation(command, "-FI", "-f", "-", "/file");
         var tool = command == "grep" ? SearchTestTools.ParseGrep(invocation) : SearchTestTools.ParseRg(invocation);
         Assert.NotNull(tool);
 

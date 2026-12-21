@@ -108,8 +108,8 @@ public sealed class RgTestsEndToEnd
     [InlineData("-Ul needle", "/file\n")]
     [InlineData("--json needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
     [InlineData("--json -U needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
-    [InlineData("--json --files", "{\"type\":\"file\",\"path\":\"/file\"}\n")]
-    [InlineData("--json -l needle", "{\"type\":\"file\",\"path\":\"/file\"}\n")]
+    [InlineData("--json --files", "/file\n")]
+    [InlineData("--json -l needle", "/file\n")]
     public async Task Rg_NoFilenamePreservesListingAndJsonPaths(string options, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/file", "needle\n")]);

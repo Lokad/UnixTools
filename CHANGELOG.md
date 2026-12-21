@@ -179,6 +179,10 @@
   scanning long records.
 - Grep fixed-string searches recognize UTF-8 letters for -w and use uppercase
   equivalents for -i. Byte offsets and matched text refer to the original input.
+- Resolve repeated rg switches and output modes in order, validate individual
+  size and count options, and reject multiple uses of stdin before reading. Added
+  --count-matches, --no-hidden and --no-text. A listing option after --json now
+  emits ordinary filenames.
 
 ## 0.2.0
 

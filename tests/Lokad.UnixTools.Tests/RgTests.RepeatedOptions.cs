@@ -1,0 +1,68 @@
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Tools;
+using Lokad.UnixTools.Tools.Rg;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class RgTests
+{
+    // ripgrep 16, redirected output. Options in a cluster take effect from left to right.
+    [Theory]
+    [InlineData("red red\nred\n", "-FFnNN")]
+    [InlineData("1:red red\n2:red\n", "-FnNn")]
+    [InlineData("1:red red\n2:red\n", "--no-line-number", "-Fn")]
+    [InlineData("red red\nred\n", "-Fn", "--no-line-number")]
+    [InlineData("blue\n", "-Fvvww")]
+    [InlineData("2\n", "-Fllcc")]
+    [InlineData("<stdin>\0", "-Fccll00")]
+    [InlineData("2\n", "--json", "-Fc")]
+    [InlineData("2\n", "-F", "--count-matches", "--count")]
+    [InlineData("3\n", "-Fc", "--count-matches", "--count-matches")]
+    [InlineData("red\nred\nred\n", "-Foozz")]
+    [InlineData("", "-Fqq")]
+    [InlineData("red red\nred\n", "-F", "--no-heading", "--no-heading", "--no-messages", "--no-messages")]
+    public async Task RepeatedSwitchesAndOrderedOutputModes(string output, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("red red\nred\nblue\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options, "red", "-"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-F", "red", "-", "-")]
+    [InlineData("--files", "-", "-")]
+    [InlineData("-F", "-f", "-", "--file=-", "/file")]
+    [InlineData("-F", "-f", "-", "-")]
+    [InlineData("-F", "-m-1", "-m1", "red", "-")]
+    [InlineData("-F", "-A-1", "-A0", "red", "-")]
+    [InlineData("--max-filesize=bad", "--max-filesize=10", "red", "-")]
+    public async Task RejectsStdinReuseAndInvalidOverridesBeforeIo(params string[] arguments)
+    {
+        var host = new MockFileSystem { BeforeGetPathInfo = _ => Assert.Fail("Unexpected file lookup") };
+        var tool = Assert.IsType<Error>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments)));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task FileListingIncludesStdinInOperandOrderWithoutReadingIt()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a");
+        host.AddFile("/b", "b");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "--files", "--files", "--hidden", "--hidden", "--no-ignore", "--no-ignore", "a", "-", "b")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\n<stdin>\nb\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+}
