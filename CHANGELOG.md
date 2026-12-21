@@ -235,6 +235,8 @@
   Parse directives once, preserve octal bytes and use GNU fractional seconds for timestamps.
 - Add `find -depth`, `-true`, `-false`, `-wholename`, `-iwholename` and comma-separated
   types. Apply negation to groups and reject assignments on flags before performing actions.
+- Add find access predicates, `-newer` and `-samefile`. A missing identity for `-samefile`
+  is an error, including when the test is negated.
 
 ## 0.2.0
 

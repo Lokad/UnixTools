@@ -33,6 +33,9 @@ public sealed partial class Find : IShellTool
           -name GLOB, -iname GLOB    match basenames; -iname ignores case
           -path GLOB, -ipath GLOB    match paths, ignoring case with -ipath
           -wholename, -iwholename    aliases for -path and -ipath
+          -readable, -writable, -executable    test effective access
+          -newer FILE               modification time strictly after FILE
+          -samefile FILE            same object as FILE, requires host identities
           -mtime [+|-]N             age in complete 24-hour periods
           -mmin [+|-]N              age in complete minutes
           -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
@@ -74,6 +77,7 @@ public sealed partial class Find : IShellTool
 
     /// <summary> Gets the starting paths to traverse. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly IReadOnlyList<ReferenceTerm> _references;
     /// <summary> Gets whether the expression contains an explicit action. </summary>
     private readonly bool _hasExplicitAction;
     /// <summary>Size required to preserve cached metadata before an action can change the file.</summary>
@@ -99,6 +103,7 @@ public sealed partial class Find : IShellTool
 
     private Find(
         IReadOnlyList<ResolvedPath> paths,
+        IReadOnlyList<ReferenceTerm> references,
         ExpressionNode? expression,
         IReadOnlyList<ExecAction> execPlusActions,
         FileDescriptor stdOut,
@@ -112,6 +117,7 @@ public sealed partial class Find : IShellTool
         FileSizeRequest sizeRequestBeforeMutation)
     {
         _paths = paths;
+        _references = references;
         _expression = expression;
         _execPlusActions = execPlusActions;
         _stdOut = stdOut;
@@ -149,6 +155,10 @@ public sealed partial class Find : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         try
         {
+            var facts = new SearchFacts(DateTimeOffset.UtcNow);
+            if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
+                return 1;
+
             foreach (var operand in _paths)
             {
                 var root = operand.WithLinkFollowing(_linkMode == LinkMode.Physical
@@ -159,6 +169,7 @@ public sealed partial class Find : IShellTool
                         diagnostics,
                         root,
                         root,
+                        facts,
                         0,
                         listed: null,
                         ancestors: null,
@@ -205,6 +216,7 @@ public sealed partial class Find : IShellTool
         ShellDiagnosticWriter diagnostics,
         ResolvedPath path,
         ResolvedPath rootPath,
+        SearchFacts facts,
         int depth,
         FilePathInfo? listed,
         DirectoryAncestor? ancestors,
@@ -257,7 +269,7 @@ public sealed partial class Find : IShellTool
 
         var kind = info.Kind;
         var isDirectory = kind == FilePathKind.Directory;
-        var metadata = new VisitCache(path);
+        var metadata = new VisitCache(path, facts);
         if (info.HasMetadata)
         {
             metadata.Metadata = info.Metadata;
@@ -318,7 +330,7 @@ public sealed partial class Find : IShellTool
                 var childInfo = listing.Metadata?[index] is { } childMetadata
                     ? new FilePathInfo(entry.Kind, childMetadata)
                     : FilePathInfo.FromKind(entry.Kind);
-                var control = await TraversePathAsync(host, output, diagnostics, childPath, rootPath,
+                var control = await TraversePathAsync(host, output, diagnostics, childPath, rootPath, facts,
                     depth + 1, childInfo, ancestors, cancellationToken).ConfigureAwait(false);
                 if (control == TraversalControl.Quit)
                 {
@@ -399,7 +411,7 @@ public sealed partial class Find : IShellTool
         await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
             .ConfigureAwait(false);
 
-        var age = DateTimeOffset.UtcNow - visit.Metadata.ModifiedAt;
+        var age = visit.Facts.StartTime - visit.Metadata.ModifiedAt;
         var value = term.Count;
         var compare = term.Comparison;
 
@@ -475,7 +487,10 @@ public sealed partial class Find : IShellTool
             return false;
 
         if (term.CanMutate)
+        {
             context.VisitCache.Listing = null;
+            context.VisitCache.TargetAccess = null;
+        }
 
         // A later size consumer must see the same file as earlier timestamp/permission checks.
         // Only complete an existing snapshot; the first metadata lookup still follows expression order.
@@ -830,6 +845,8 @@ public sealed partial class Find : IShellTool
             {
                 result = term switch
                 {
+                    AccessTerm access => await HasAccessAsync(access.Required).ConfigureAwait(false),
+                    ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
                     TypeTerm type => type.Kinds.Contains(context.Kind),
                     PatternTerm pattern => IsMatch(pattern.Pattern.Span,
                         pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, pattern.IgnoreCase),
@@ -845,6 +862,42 @@ public sealed partial class Find : IShellTool
             }
 
             return result;
+
+            async Task<bool> HasAccessAsync(FileAccessRights required)
+            {
+                var visit = context.VisitCache;
+                if (context.Kind == FilePathKind.SymbolicLink)
+                {
+                    // GNU access tests follow the final link even in a physical walk.
+                    if (visit.TargetAccess == null)
+                    {
+                        var followed = visit.Path.WithLinkFollowing(FileLinkFollowing.Follow);
+                        var target = await context.Host.GetPathInfoAsync(followed.Lookup, FilePathInfoRequest.Metadata,
+                            context.CancellationToken).ConfigureAwait(false);
+                        visit.TargetAccess = target.HasMetadata ? target.Metadata.EffectiveAccess : FileAccessRights.None;
+                    }
+                    return (visit.TargetAccess.Value & required) != 0;
+                }
+                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
+                    .ConfigureAwait(false);
+                return (visit.Metadata.EffectiveAccess & required) != 0;
+            }
+
+            async Task<bool> MatchesReferenceAsync(ReferenceTerm reference)
+            {
+                var visit = context.VisitCache;
+                var baseline = visit.Facts.References[reference.Path.Lookup];
+                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
+                    .ConfigureAwait(false);
+                if (reference.Test == ReferenceTest.Newer)
+                    return visit.Metadata.ModifiedAt > baseline.ModifiedAt;
+                if (visit.Metadata.Identity is { } identity)
+                    return identity == baseline.Identity;
+                // Unknown identity must not become a positive result through ! or -o.
+                context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
+                    visit.Path.Display, UnknownIdentity, context.CancellationToken).ConfigureAwait(false);
+                return false;
+            }
 
             async Task<bool> MatchesEmptyAsync()
             {
@@ -947,9 +1000,11 @@ public sealed partial class Find : IShellTool
     }
 
     /// <summary>Metadata and listing information retained for one visit.</summary>
-    private sealed class VisitCache(ResolvedPath path)
+    private sealed class VisitCache(ResolvedPath path, SearchFacts facts)
     {
+        public SearchFacts Facts { get; } = facts;
         public ResolvedPath Path { get; } = path;
+        public FileAccessRights? TargetAccess { get; set; }
 
         public DirectoryListingResult? Listing { get; set; }
 
@@ -1203,6 +1258,9 @@ public sealed partial class Find : IShellTool
 
     private sealed record SimpleTerm(SimpleKind Kind) : Term;
     private sealed record PatternTerm(PatternSubject Subject, ReadOnlyMemory<byte> Pattern, bool IgnoreCase) : Term;
+    private sealed record AccessTerm(FileAccessRights Required) : Term;
+    private enum ReferenceTest { Newer, SameFile }
+    private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
     private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds) : Term;
     private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term;
     private sealed record SizeTerm(SizePredicate Size) : Term;
@@ -1365,6 +1423,7 @@ public sealed partial class Find : IShellTool
 
             return new Find(
                 _paths,
+                _expressionTokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray(),
                 expression,
                 _execPlusActions,
                 _invocation.StdOut,
@@ -1399,6 +1458,18 @@ public sealed partial class Find : IShellTool
                 case "maxdepth":
                 case "mindepth":
                     return ParseDepth(parser, value, hasValue, isMax: name == "maxdepth");
+                case "newer":
+                case "samefile":
+                    if (!TryReadValue(parser, value, hasValue, out var raw)
+                        || !PathResolution.TryResolveReadArgument(raw, _currentDirectory, out var path))
+                    {
+                        _errorCode = 1;
+                        return false;
+                    }
+                    var policy = _linkMode == LinkMode.Physical ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow;
+                    AddTerm(new ReferenceTerm(name == "newer" ? ReferenceTest.Newer : ReferenceTest.SameFile,
+                        path.WithLinkFollowing(policy)));
+                    return true;
                 case "type":
                     return ParseType(parser, value, hasValue);
                 case "name":
@@ -1448,6 +1519,16 @@ public sealed partial class Find : IShellTool
                 case "delete":
                     _traversalOrder = TraversalOrder.Delete;
                     return AddSimple(SimpleKind.Delete);
+                case "readable":
+                case "writable":
+                case "executable":
+                    AddTerm(new AccessTerm(name switch
+                    {
+                        "readable" => FileAccessRights.Read,
+                        "writable" => FileAccessRights.Write,
+                        _ => FileAccessRights.Execute
+                    }));
+                    return true;
                 case "print": return AddSimple(SimpleKind.Print);
                 case "print0": return AddSimple(SimpleKind.Print0);
                 case "ls": return AddSimple(SimpleKind.Ls);
