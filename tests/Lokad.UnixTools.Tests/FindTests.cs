@@ -678,32 +678,68 @@ public sealed class FindTests
         Assert.Equal("/recent.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
-    [Fact]
-    public async Task Find_SizeMatchesWithUnits()
+    [Theory]
+    [InlineData("-1k", "/0\0")]
+    [InlineData("0", "/0\0")]
+    [InlineData("1", "/1\0/2\0/3\0/511\0/512\0")]
+    [InlineData("1b", "/1\0/2\0/3\0/511\0/512\0")]
+    [InlineData("1w", "/1\0/2\0")]
+    [InlineData("2c", "/2\0")]
+    [InlineData("2", "/513\0/1023\0/1024\0")]
+    [InlineData("+1", "/513\0/1023\0/1024\0/1025\0/2049\0")]
+    [InlineData("2k", "/1025\0")]
+    [InlineData("+1k", "/1025\0/2049\0")]
+    [InlineData("-2k", "/0\0/1\0/2\0/3\0/511\0/512\0/513\0/1023\0/1024\0")]
+    [InlineData("+2147483648c", "")]
+    [InlineData("18446744073709551615G", "")]
+    public async Task SizeComparesTheRoundedNumberOfUnits(string size, string selected)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/exact.bin", new string('a', 2048));
-        fileSystem.AddFile("/small.bin", new string('b', 10));
+        int[] lengths = [0, 1, 2, 3, 511, 512, 513, 1023, 1024, 1025, 2049];
+        var host = new MockFileSystem();
+        foreach (var length in lengths)
+            host.AddFile("/" + length, new string('a', length));
+        var invocation = BuildInvocation("find",
+            [.. lengths.Select(length => "/" + length), "-size", size, "-print0"]);
+        var tool = Assert.IsType<Find>(Find.TryParse(invocation));
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-size", "2k")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal("/exact.bin\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Utf8Text.Encode(selected).ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
-    [Fact]
-    public async Task Find_SizeComparisonMatchesGreaterThan()
+    [Theory]
+    [InlineData("-1k", true)]
+    [InlineData("1", false)]
+    [InlineData("1M", false)]
+    [InlineData("1G", false)]
+    [InlineData("+1c", false)]
+    public async Task SizeSelectsFilesForDeletion(string size, bool kept)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/big.bin", new string('a', 2048));
-        fileSystem.AddFile("/small.bin", new string('b', 10));
+        var host = new MockFileSystem();
+        host.AddFile("/a", "xx");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "a", "-size", size, "-delete")));
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-size", "+1k")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(kept, host.FileExists("/a"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
 
-        Assert.Equal(0, exitCode);
-        Assert.Equal("/big.bin\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+    [Theory]
+    [InlineData("1K")]
+    [InlineData("1m")]
+    [InlineData("1g")]
+    [InlineData("+")]
+    [InlineData("1kb")]
+    [InlineData("18446744073709551616")]
+    public async Task InvalidSizeFailsBeforeMutation(string size)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "xx");
+        var error = Assert.IsType<Error>(Find.TryParse(BuildInvocation("find", "a", "-size", size, "-delete")));
+
+        Assert.Equal(1, await error.ExecuteAsync(host, CancellationToken.None));
+        Assert.True(host.FileExists("/a"));
+        Assert.Contains("-size", host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Fact]

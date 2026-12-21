@@ -5,6 +5,9 @@
 - `find -exec ... \;` only passes the specified arguments, replacing every
   occurrence of `{}` with the matched path. Scripts that relied on an implicit
   path must now specify `{}`. The batched form requires exactly one final `{}`.
+- `find -size` now rounds up to whole units and defaults to 512-byte blocks.
+  For exact bytes use `-size Nc`. Check scripts using `-delete` before upgrading.
+  The supported suffixes are `b`, `c`, `w`, `k`, `M` and `G`.
 
 ## 0.2.0
 

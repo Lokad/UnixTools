@@ -32,7 +32,8 @@ public sealed class Find : IShellTool
           -path GLOB, -ipath GLOB    match paths; -ipath ignores case
           -mtime [+|-]N             age in complete 24-hour periods
           -mmin [+|-]N              age in complete minutes
-          -size [+|-]N[kMG]         size in bytes, or powers-of-1024 units
+          -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
+                                    bytes (c), two bytes (w), KiB (k), MiB (M), GiB (G)
           -empty                    empty files or directories
         Numeric prefixes: +N means greater than N, -N less than N, N exactly N.
 
@@ -391,9 +392,7 @@ public sealed class Find : IShellTool
         await EnsureMetadataAsync(host, metadataCache, FileSizeRequest.Exact, cancellationToken)
             .ConfigureAwait(false);
 
-        var size = metadataCache.Metadata.GetRequiredSize();
-        var target = term.SizeValue;
-        return CompareNumeric(size, target, term.NumericCompare);
+        return term.Size.Matches(metadataCache.Metadata.GetRequiredSize());
     }
 
     private async Task<TraversalControl> ReportPathErrorAsync(
@@ -1395,122 +1394,78 @@ public sealed class Find : IShellTool
         }
     }
 
-    /// <summary> Represents a parsed predicate or action term in the find expression. </summary>
-    private readonly struct Term(
-        TermKind kind,
-        bool negated,
-        bool isAction,
-        TypeKind type,
-        ReadOnlyMemory<byte> pattern,
-        bool ignoreCase,
-        NumericComparison numericCompare,
-        int numericValue,
-        long sizeValue,
-        ExecAction? execAction)
+    private readonly record struct SizePredicate(NumericComparison Comparison, ulong Count, int UnitBytes)
     {
-        public TermKind Kind { get; } = kind;
+        public bool Matches(long size)
+        {
+            var units = (ulong)NumberFormatting.GetBlockCount(size, UnitBytes);
+            return Comparison switch
+            {
+                NumericComparison.LessThan => units < Count,
+                NumericComparison.GreaterThan => units > Count,
+                _ => units == Count
+            };
+        }
 
-        /// <summary>The size request this term may make, also used to preserve metadata before mutations.</summary>
-        public FileSizeRequest SizeRequest { get; } = kind switch
+        public static bool TryParse(ReadOnlySpan<char> text, out SizePredicate predicate)
+        {
+            predicate = default;
+            var comparison = text switch
+            {
+                ['+', ..] => NumericComparison.GreaterThan,
+                ['-', ..] => NumericComparison.LessThan,
+                _ => NumericComparison.Equal
+            };
+            if (comparison != NumericComparison.Equal)
+                text = text[1..];
+            if (text.IsEmpty)
+                return false;
+
+            var unit = text[^1] switch
+            {
+                'c' => 1,
+                'w' => 2,
+                'b' => 512,
+                'k' => 1024,
+                'M' => 1024 * 1024,
+                'G' => 1024 * 1024 * 1024,
+                _ => 0
+            };
+            if (unit != 0)
+                text = text[..^1];
+            if (!ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+                return false;
+
+            predicate = new SizePredicate(comparison, count, unit == 0 ? 512 : unit);
+            return true;
+        }
+    }
+
+    /// <summary>A parsed term. Only output, dispatch and deletion suppress implicit printing.</summary>
+    private readonly record struct Term(TermKind Kind)
+    {
+        public bool Negated { get; init; }
+        public TypeKind Type { get; init; }
+        public ReadOnlyMemory<byte> Pattern { get; init; }
+        public bool IgnoreCase { get; init; }
+        public NumericComparison NumericCompare { get; init; }
+        public int NumericValue { get; init; }
+        public SizePredicate Size { get; init; }
+        public ExecAction? ExecAction { get; init; }
+
+        public bool IsAction => Kind is TermKind.Print or TermKind.Print0 or TermKind.Printf
+            or TermKind.Ls or TermKind.Exec or TermKind.ExecPlus or TermKind.Delete;
+
+        /// <summary>Also used to preserve metadata before mutations.</summary>
+        public FileSizeRequest SizeRequest => Kind switch
         {
             TermKind.Size or TermKind.Empty or TermKind.Ls => FileSizeRequest.Exact,
-            TermKind.Printf when pattern.Span.IndexOf("%s"u8) >= 0
-                || pattern.Span.IndexOf("%b"u8) >= 0
-                || pattern.Span.IndexOf("%k"u8) >= 0
-                || pattern.Span.IndexOf("%S"u8) >= 0 => FileSizeRequest.Exact,
+            TermKind.Printf when Pattern.Span.IndexOf("%s"u8) >= 0
+                || Pattern.Span.IndexOf("%b"u8) >= 0
+                || Pattern.Span.IndexOf("%k"u8) >= 0
+                || Pattern.Span.IndexOf("%S"u8) >= 0 => FileSizeRequest.Exact,
             _ => FileSizeRequest.KnownOnly
         };
-
-        public bool Negated { get; } = negated;
-
-        public bool IsAction { get; } = isAction;
-
-        public TypeKind Type { get; } = type;
-
-        public ReadOnlyMemory<byte> Pattern { get; } = pattern;
-
-        public bool IgnoreCase { get; } = ignoreCase;
-
-        public NumericComparison NumericCompare { get; } = numericCompare;
-
-        public int NumericValue { get; } = numericValue;
-
-        public long SizeValue { get; } = sizeValue;
-
-        public ExecAction? ExecAction { get; } = execAction;
-
-        public static Term TypeTerm(TypeKind type, bool negated)
-        {
-            return new Term(TermKind.Type, negated, false, type, ReadOnlyMemory<byte>.Empty, false,
-                NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term NameTerm(ReadOnlyMemory<byte> pattern, bool ignoreCase, bool negated)
-        {
-            return new Term(TermKind.Name, negated, false, TypeKind.File, pattern, ignoreCase,
-                NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term PathTerm(ReadOnlyMemory<byte> pattern, bool ignoreCase, bool negated)
-        {
-            return new Term(TermKind.Path, negated, false, TypeKind.File, pattern, ignoreCase,
-                NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term TimeTerm(TermKind kind, NumericComparison compare, int value, bool negated)
-        {
-            return new Term(kind, negated, false, TypeKind.File, ReadOnlyMemory<byte>.Empty, false,
-                compare, value, 0, null);
-        }
-
-        public static Term SizeTerm(NumericComparison compare, long value, bool negated)
-        {
-            return new Term(TermKind.Size, negated, false, TypeKind.File, ReadOnlyMemory<byte>.Empty, false,
-                compare, 0, value, null);
-        }
-
-        public static Term EmptyTerm(bool negated)
-        {
-            return new Term(TermKind.Empty, negated, false, TypeKind.File, ReadOnlyMemory<byte>.Empty, false,
-                NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term TraversalTerm(TermKind kind)
-        {
-            // Neither -prune nor -quit suppresses implicit printing on other branches.
-            return new Term(kind, false, false, TypeKind.File, ReadOnlyMemory<byte>.Empty, false,
-                NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term PrintTerm(bool nullTerminated)
-        {
-            return new Term(nullTerminated ? TermKind.Print0 : TermKind.Print, false, true, TypeKind.File,
-                ReadOnlyMemory<byte>.Empty, false, NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term PrintfTerm(ReadOnlyMemory<byte> format)
-        {
-            return new Term(TermKind.Printf, false, true, TypeKind.File,
-                format, false, NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term LsTerm()
-        {
-            return new Term(TermKind.Ls, false, true, TypeKind.File,
-                ReadOnlyMemory<byte>.Empty, false, NumericComparison.Equal, 0, 0, null);
-        }
-
-        public static Term ExecTerm(ExecAction action, bool plus)
-        {
-            return new Term(plus ? TermKind.ExecPlus : TermKind.Exec, false, true, TypeKind.File,
-                ReadOnlyMemory<byte>.Empty, false, NumericComparison.Equal, 0, 0, action);
-        }
-
-        public static Term DeleteTerm()
-        {
-            return new Term(TermKind.Delete, false, true, TypeKind.File,
-                ReadOnlyMemory<byte>.Empty, false, NumericComparison.Equal, 0, 0, null);
-        }
     }
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
@@ -1787,13 +1742,13 @@ public sealed class Find : IShellTool
 
             if (string.Equals(name, OptionPrint, StringComparison.Ordinal))
             {
-                AddActionTerm(Term.PrintTerm(false));
+                AddTerm(new Term(TermKind.Print));
                 return true;
             }
 
             if (string.Equals(name, OptionPrint0, StringComparison.Ordinal))
             {
-                AddActionTerm(Term.PrintTerm(true));
+                AddTerm(new Term(TermKind.Print0));
                 return true;
             }
 
@@ -1804,7 +1759,7 @@ public sealed class Find : IShellTool
 
             if (string.Equals(name, OptionLs, StringComparison.Ordinal))
             {
-                AddActionTerm(Term.LsTerm());
+                AddTerm(new Term(TermKind.Ls));
                 return true;
             }
 
@@ -1817,21 +1772,21 @@ public sealed class Find : IShellTool
             {
                 _hasPrune = true;
                 _mayStopTraversal = true;
-                AddPredicateTerm(Term.TraversalTerm(TermKind.Prune));
+                AddTerm(new Term(TermKind.Prune));
                 return true;
             }
 
             if (string.Equals(name, OptionQuit, StringComparison.Ordinal))
             {
                 _mayStopTraversal = true;
-                AddPredicateTerm(Term.TraversalTerm(TermKind.Quit));
+                AddTerm(new Term(TermKind.Quit));
                 return true;
             }
 
             if (string.Equals(name, OptionDelete, StringComparison.Ordinal))
             {
                 _traversalOrder = TraversalOrder.PostOrder;
-                AddActionTerm(Term.DeleteTerm());
+                AddTerm(new Term(TermKind.Delete));
                 return true;
             }
 
@@ -1852,7 +1807,7 @@ public sealed class Find : IShellTool
 
             if (string.Equals(name, OptionEmpty, StringComparison.Ordinal))
             {
-                AddPredicateTerm(Term.EmptyTerm(_negateNext));
+                AddTerm(new Term(TermKind.Empty));
                 return true;
             }
 
@@ -1938,7 +1893,7 @@ public sealed class Find : IShellTool
                     return false;
             }
 
-            AddPredicateTerm(Term.TypeTerm(type, _negateNext));
+            AddTerm(new Term(TermKind.Type) { Type = type });
             return true;
         }
 
@@ -1954,10 +1909,7 @@ public sealed class Find : IShellTool
                 return false;
             }
 
-            var patternBytes = Utf8Text.Encode(text);
-            AddPredicateTerm(kind == TermKind.Name
-                ? Term.NameTerm(patternBytes, ignoreCase, _negateNext)
-                : Term.PathTerm(patternBytes, ignoreCase, _negateNext));
+            AddTerm(new Term(kind) { Pattern = Utf8Text.Encode(text), IgnoreCase = ignoreCase });
             return true;
         }
 
@@ -1970,7 +1922,7 @@ public sealed class Find : IShellTool
                 return false;
             }
 
-            AddActionTerm(Term.PrintfTerm(Utf8Text.Encode(text)));
+            AddTerm(new Term(TermKind.Printf) { Pattern = Utf8Text.Encode(text) });
             return true;
         }
 
@@ -1992,7 +1944,7 @@ public sealed class Find : IShellTool
                 return false;
             }
 
-            AddPredicateTerm(Term.TimeTerm(kind, comparison, numericValue, _negateNext));
+            AddTerm(new Term(kind) { NumericCompare = comparison, NumericValue = numericValue });
             return true;
         }
 
@@ -2008,13 +1960,14 @@ public sealed class Find : IShellTool
                 return false;
             }
 
-            if (!TryParseSize(text.AsSpan(), out var comparison, out var sizeValue))
+            if (!SizePredicate.TryParse(text, out var size))
             {
-                _error = ErrorInvalidExpression;
+                _errorCode = 1;
+                _error = "find: invalid argument to -size\n"u8.ToArray();
                 return false;
             }
 
-            AddPredicateTerm(Term.SizeTerm(comparison, sizeValue, _negateNext));
+            AddTerm(new Term(TermKind.Size) { Size = size });
             return true;
         }
 
@@ -2054,7 +2007,7 @@ public sealed class Find : IShellTool
                     var action = new ExecAction(_invocation, command, words.Skip(1).ToArray(), batch);
                     if (batch)
                         _execPlusActions.Add(action);
-                    AddActionTerm(Term.ExecTerm(action, batch));
+                    AddTerm(new Term(batch ? TermKind.ExecPlus : TermKind.Exec) { ExecAction = action });
                     return true;
                 }
 
@@ -2072,47 +2025,11 @@ public sealed class Find : IShellTool
         /// <summary>
         /// Adds a term to the current term list, handling implicit operators.
         /// </summary>
-        private void AddPredicateTerm(Term term)
+        private void AddTerm(Term term)
         {
-            if (_negateNext)
-            {
-                term = new Term(
-                    term.Kind,
-                    true,
-                    term.IsAction,
-                    term.Type,
-                    term.Pattern,
-                    term.IgnoreCase,
-                    term.NumericCompare,
-                    term.NumericValue,
-                    term.SizeValue,
-                    term.ExecAction);
-                _negateNext = false;
-            }
-
-            AddExpressionToken(ExpressionToken.TermToken(term));
-        }
-
-        private void AddActionTerm(Term term)
-        {
-            if (_negateNext)
-            {
-                term = new Term(
-                    term.Kind,
-                    true,
-                    term.IsAction,
-                    term.Type,
-                    term.Pattern,
-                    term.IgnoreCase,
-                    term.NumericCompare,
-                    term.NumericValue,
-                    term.SizeValue,
-                    term.ExecAction);
-                _negateNext = false;
-            }
-
-            _hasExplicitAction = true;
-            AddExpressionToken(ExpressionToken.TermToken(term));
+            _hasExplicitAction |= term.IsAction;
+            AddExpressionToken(ExpressionToken.TermToken(term with { Negated = _negateNext }));
+            _negateNext = false;
         }
 
         private void AddExpressionToken(ExpressionToken token)
@@ -2331,67 +2248,6 @@ public sealed class Find : IShellTool
             }
 
             return value >= 0;
-        }
-
-        /// <summary>
-        /// Parses a size comparison and value with optional suffix.
-        /// </summary>
-        private static bool TryParseSize(ReadOnlySpan<char> span, out NumericComparison comparison, out long value)
-        {
-            comparison = NumericComparison.Equal;
-            value = 0;
-            if (span.IsEmpty)
-            {
-                return false;
-            }
-
-            if (span[0] == '+')
-            {
-                comparison = NumericComparison.GreaterThan;
-                span = span[1..];
-            }
-            else if (span[0] == '-')
-            {
-                comparison = NumericComparison.LessThan;
-                span = span[1..];
-            }
-
-            long multiplier = 1;
-            if (span.Length > 0)
-            {
-                var suffix = span[^1];
-                switch (suffix)
-                {
-                    case 'k':
-                    case 'K':
-                        multiplier = 1024;
-                        span = span[..^1];
-                        break;
-                    case 'm':
-                    case 'M':
-                        multiplier = 1024 * 1024;
-                        span = span[..^1];
-                        break;
-                    case 'g':
-                    case 'G':
-                        multiplier = 1024L * 1024L * 1024L;
-                        span = span[..^1];
-                        break;
-                }
-            }
-
-            if (!Integers.TryParseInt(span, out var parsed))
-            {
-                return false;
-            }
-
-            if (parsed < 0)
-            {
-                return false;
-            }
-
-            value = parsed * multiplier;
-            return true;
         }
 
         /// <summary>

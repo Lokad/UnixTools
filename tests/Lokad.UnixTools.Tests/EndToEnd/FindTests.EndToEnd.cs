@@ -506,31 +506,18 @@ public sealed class FindTestsEndToEnd
     }
 
     [Fact]
-    public async Task Find_SizeMatchesWithUnits()
+    public async Task RoundedSizeSelectionFeedsNulDelimitedArguments()
     {
         var tree = EndToEndHarness.BuildTree([
-            ("/exact.bin", new string('a', 2048)),
-            ("/small.bin", new string('b', 10))
+            ("/two blocks", new string('a', 1025)),
+            ("/three blocks", new string('b', 2049))
         ]);
-
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -size 2k", tree);
-
+        var result = await EndToEndHarness.RunScriptAsync(
+            "find / -type f -size 2k -print0 | xargs -0 printf '<%s>'", tree);
+        await using var host = result.Host;
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/exact.bin\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_SizeComparisonMatchesGreaterThan()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/big.bin", new string('a', 2048)),
-            ("/small.bin", new string('b', 10))
-        ]);
-
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -size +1k", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/big.bin\n", result.StdOut);
+        Assert.Equal("</two blocks>", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
