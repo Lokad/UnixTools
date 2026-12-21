@@ -247,6 +247,6 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", "x|(a+)+$", "/input")));
 
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
-        AssertOutput(host, "/input:x\n");
+        AssertOutput(host, "x\n");
     }
 }

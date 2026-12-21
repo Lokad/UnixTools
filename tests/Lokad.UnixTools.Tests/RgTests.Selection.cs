@@ -56,7 +56,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "needle", "/asset.png")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n",
+        Assert.Equal("binary file matches (found \"\\0\" byte around offset 4)\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
@@ -124,7 +124,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [..options, "needle", "/asset.png"])));
 
         Assert.Equal(2, await tool.ExecuteAsync(host.Host, CancellationToken.None));
-        Assert.Equal(multiline ? "" : "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n",
+        Assert.Equal(multiline ? "" : "binary file matches (found \"\\0\" byte around offset 4)\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("rg: /asset.png: read failed\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(1, stream.CloseCalls);

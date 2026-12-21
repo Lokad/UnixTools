@@ -5,21 +5,21 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class RgOptionTests
 {
     [Theory]
-    [InlineData("rg -nF -e 'alpha.*' -e beta /input", "/input:1:alpha.*\n/input:2:beta\n", 0)]
-    [InlineData("rg -n --regexp='^alpha' --regexp 'ta$' /input", "/input:1:alpha.*\n/input:2:beta\n", 0)]
-    [InlineData("rg -n -e '^beta$' -f /patterns /input", "/input:2:beta\n/input:3:gamma\n", 0)]
-    [InlineData("rg -n -f /patterns -e '^beta$' /input", "/input:2:beta\n/input:3:gamma\n", 0)]
-    [InlineData("rg -o -f /patterns -e gam /input", "/input:gamma\n", 0)]
-    [InlineData("rg -o -e gam -f /patterns /input", "/input:gam\n", 0)]
-    [InlineData("rg -oF -f /patterns -e gam /input", "/input:gamma\n", 0)]
-    [InlineData("rg -oP -f /patterns -e gam /input", "/input:gamma\n", 0)]
-    [InlineData("rg -o -e beta -f /patterns -e gam /input", "/input:beta\n/input:gamma\n", 0)]
-    [InlineData("rg -co -f /patterns -e 'gam|ma' /input", "/input:1\n", 0)]
-    [InlineData("rg -nF -e-dash /input", "/input:4:-dash\n", 0)]
-    [InlineData("rg -nF -e --help /input", "/input:5:--help\n", 0)]
-    [InlineData("rg -nF -- --help /input", "/input:5:--help\n", 0)]
-    [InlineData("rg -nF -e gamma -- --help", "--help:1:gamma\n", 0)]
-    [InlineData("rg -nF -e nomatch -e '' /patterns", "/patterns:1:gamma\n", 0)]
+    [InlineData("rg -nF -e 'alpha.*' -e beta /input", "1:alpha.*\n2:beta\n", 0)]
+    [InlineData("rg -n --regexp='^alpha' --regexp 'ta$' /input", "1:alpha.*\n2:beta\n", 0)]
+    [InlineData("rg -n -e '^beta$' -f /patterns /input", "2:beta\n3:gamma\n", 0)]
+    [InlineData("rg -n -f /patterns -e '^beta$' /input", "2:beta\n3:gamma\n", 0)]
+    [InlineData("rg -o -f /patterns -e gam /input", "gamma\n", 0)]
+    [InlineData("rg -o -e gam -f /patterns /input", "gam\n", 0)]
+    [InlineData("rg -oF -f /patterns -e gam /input", "gamma\n", 0)]
+    [InlineData("rg -oP -f /patterns -e gam /input", "gamma\n", 0)]
+    [InlineData("rg -o -e beta -f /patterns -e gam /input", "beta\ngamma\n", 0)]
+    [InlineData("rg -co -f /patterns -e 'gam|ma' /input", "1\n", 0)]
+    [InlineData("rg -nF -e-dash /input", "4:-dash\n", 0)]
+    [InlineData("rg -nF -e --help /input", "5:--help\n", 0)]
+    [InlineData("rg -nF -- --help /input", "5:--help\n", 0)]
+    [InlineData("rg -nF -e gamma -- --help", "1:gamma\n", 0)]
+    [InlineData("rg -nF -e nomatch -e '' /patterns", "1:gamma\n", 0)]
     [InlineData("rg -n -e '^beta$' -e '^gamma$'", "1:beta\n3:gamma\n", 0)]
     [InlineData("rg -e nomatch /input", "", 1)]
     public async Task ExplicitPatternsCombineWithoutConsumingSearchPaths(string script, string expected, int exitCode)
@@ -169,9 +169,9 @@ public sealed class RgOptionTests
     [InlineData("skip\nhit\n", "-UPvl", false, "<stdin>\n")]
     [InlineData("skip\nhit\n", "-UPvl", true, "/input\n")]
     [InlineData("skip\nhit\n", "-UPc -m 1", false, "1\n")]
-    [InlineData("skip\nhit\n", "-UPc -m 1", true, "/input:1\n")]
+    [InlineData("skip\nhit\n", "-UPc -m 1", true, "1\n")]
     [InlineData("skip\nhit\n", "-UPvc -m 1", false, "1\n")]
-    [InlineData("skip\nhit\n", "-UPvc -m 1", true, "/input:1\n")]
+    [InlineData("skip\nhit\n", "-UPvc -m 1", true, "1\n")]
     [InlineData("hit\nskip\n", "-UPvq", false, "")]
     [InlineData("hit\nskip\n", "-UPvl", true, "/input\n")]
     public async Task MultilineSearchStopsBeforeIrrelevantRegexFailure(
@@ -375,7 +375,7 @@ public sealed class RgOptionTests
         await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " hit /input.ref", tree);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/input.ref:" + output, result.StdOut);
+        Assert.Equal(output, result.StdOut);
         Assert.Empty(result.StdErr);
     }
 

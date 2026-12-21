@@ -15,7 +15,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-F", "match", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("/input:match\n/input:match\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("match\nmatch\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -37,7 +37,7 @@ public sealed partial class RgTests
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("/input:" + expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
         if (!buffered && knownSize && length < 1024 * 1024)
             Assert.True(host.ReadCallCount > 0);

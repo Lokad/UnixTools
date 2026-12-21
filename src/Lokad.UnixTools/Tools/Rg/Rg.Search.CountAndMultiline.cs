@@ -15,7 +15,7 @@ public sealed partial class Rg
         ShellDiagnosticWriter diagnostics,
         AsyncLineReader reader,
         EncodingLineReader input,
-        ReadOnlyMemory<byte> path,
+        InputName path,
         PatternSet patterns,
         SearchBudget budget,
         ContextGroups groups,
@@ -31,7 +31,7 @@ public sealed partial class Rg
             // Whole-input matching must not mistake a failed prefix for a complete file.
             if (input.ReadError is { } multilineError)
             {
-                var output = await ReportReadErrorAsync(diagnostics, path, multilineError, cancellationToken).ConfigureAwait(false);
+                var output = await ReportReadErrorAsync(diagnostics, path.Display, multilineError, cancellationToken).ConfigureAwait(false);
                 return new SearchOutcome(false, true, output);
             }
             if (searchAsBinary && content.Span.IndexOf((byte)0) is var nul && nul >= 0)
@@ -65,7 +65,7 @@ public sealed partial class Rg
         }
         if (input.ReadError is { } error)
         {
-            var output = await ReportReadErrorAsync(diagnostics, path, error, cancellationToken).ConfigureAwait(false);
+            var output = await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
             if (!output.CanAcceptMore)
                 return new SearchOutcome(matchingLines > 0, true, output);
         }
@@ -76,20 +76,19 @@ public sealed partial class Rg
         {
             if (!matched || _args.Quiet)
                 return new SearchOutcome(matched, false, DescriptorWriteResult.Open);
-            var displayPath = path.IsEmpty ? StandardInputName : path;
             DescriptorWriteResult output;
             if (_args.ListFilesWithMatches)
-                output = await WriteFileNameAsync(host, displayPath, budget, cancellationToken).ConfigureAwait(false);
+                output = await WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
             else if (searchAsBinary && !_args.Count)
-                output = await WriteBinaryMatchAsync(host, displayPath, nulOffset, budget, cancellationToken).ConfigureAwait(false);
+                output = await WriteBinaryMatchAsync(host, path, nulOffset, budget, cancellationToken).ConfigureAwait(false);
             else
             {
                 using var outputMemory = budget.BeginTemporaryAllocation();
 
                 var writer = budget.GetOutput(host, _stdOut, cancellationToken);
-                if (!_args.NoFilename && !path.IsEmpty)
+                if (path.ShowPrefix)
                 {
-                    await writer.WriteAsync(path).ConfigureAwait(false);
+                    await writer.WriteAsync(path.Display).ConfigureAwait(false);
                     await writer.WriteByteAsync(_args.Null ? (byte)0 : (byte)':').ConfigureAwait(false);
                 }
                 await writer.WriteInt32Async(matchCount).ConfigureAwait(false);

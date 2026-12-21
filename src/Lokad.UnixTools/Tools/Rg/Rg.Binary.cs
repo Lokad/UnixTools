@@ -31,7 +31,7 @@ public sealed partial class Rg
     private static readonly ReadOnlyMemory<byte> BinaryOffsetPrefix = " (found \"\\0\" byte around offset "u8.ToArray();
 
     private async ValueTask<DescriptorWriteResult> WriteBinaryMatchAsync(
-        IShellHost host, ReadOnlyMemory<byte> path, long? nulOffset, SearchBudget budget, CancellationToken cancellationToken)
+        IShellHost host, InputName path, long? nulOffset, SearchBudget budget, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var outputMemory = budget.BeginTemporaryAllocation();
@@ -40,7 +40,7 @@ public sealed partial class Rg
         if (_args.JsonOutput)
         {
             await output.WriteAsync(JsonBinaryPrefix).ConfigureAwait(false);
-            await output.WriteJsonStringContentAsync(path).ConfigureAwait(false);
+            await output.WriteJsonStringContentAsync(path.Display).ConfigureAwait(false);
             await output.WriteAsync(JsonNulOffsetPrefix).ConfigureAwait(false);
             await output.WriteAsync(nulOffset is { } jsonOffset ? NumberFormatting.FormatNumber(jsonOffset) : JsonNull)
                 .ConfigureAwait(false);
@@ -49,9 +49,9 @@ public sealed partial class Rg
         else
         {
             // Binary summaries are diagnostics, not NUL-delimited filename records.
-            if (!_args.NoFilename)
+            if (path.ShowPrefix)
             {
-                await output.WriteAsync(path).ConfigureAwait(false);
+                await output.WriteAsync(path.Display).ConfigureAwait(false);
                 await output.WriteAsync(BinaryPathSeparator).ConfigureAwait(false);
             }
             await output.WriteAsync(BinaryMatch).ConfigureAwait(false);

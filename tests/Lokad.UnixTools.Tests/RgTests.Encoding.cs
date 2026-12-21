@@ -32,7 +32,7 @@ public sealed partial class RgTests
             [.. options.Split(' ', StringSplitOptions.RemoveEmptyEntries), "-n", "café", "/input"])));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("/input:2:café\r\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("2:café\r\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -53,7 +53,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options.Split(' '), "café", "/input"])));
 
         Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(status == 0 ? "/input:café\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 0 ? "café\n" : "", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -71,7 +71,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options.Split(' '), "HIT", "/input"])));
 
         Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(status == 0 ? "/input:hit\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 0 ? "hit\n" : "", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -238,7 +238,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-m1", "café", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("/input:café\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("café\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }

@@ -73,20 +73,20 @@ public sealed partial class RgTests
 
         Assert.Equal(appendFailed ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        AssertOutput(host, "/input:x\n");
+        AssertOutput(host, "x\n");
     }
 
     [Theory]
-    [InlineData(OutputInputKind.Inline, "-o", "/input:x\n")]
-    [InlineData(OutputInputKind.LargeBlob, "-o", "/input:x\n")]
-    [InlineData(OutputInputKind.Inline, "-c", "/input:2\n")]
-    [InlineData(OutputInputKind.LargeBlob, "-c", "/input:2\n")]
-    [InlineData(OutputInputKind.Inline, "-U", "/input:xx\n")]
-    [InlineData(OutputInputKind.LargeBlob, "-U", "/input:xx\n")]
+    [InlineData(OutputInputKind.Inline, "-o", "x\n")]
+    [InlineData(OutputInputKind.LargeBlob, "-o", "x\n")]
+    [InlineData(OutputInputKind.Inline, "-c", "2\n")]
+    [InlineData(OutputInputKind.LargeBlob, "-c", "2\n")]
+    [InlineData(OutputInputKind.Inline, "-U", "xx\n")]
+    [InlineData(OutputInputKind.LargeBlob, "-U", "xx\n")]
     [InlineData(OutputInputKind.Inline, "-l", "/input\n")]
     [InlineData(OutputInputKind.LargeBlob, "-l", "/input\n")]
-    [InlineData(OutputInputKind.Inline, "-C", "/input-before\n")]
-    [InlineData(OutputInputKind.LargeBlob, "-C", "/input-before\n")]
+    [InlineData(OutputInputKind.Inline, "-C", "before\n")]
+    [InlineData(OutputInputKind.LargeBlob, "-C", "before\n")]
     [InlineData(OutputInputKind.Inline, "--json", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
     [InlineData(OutputInputKind.LargeBlob, "--json", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
     public async Task Rg_OutputModesRetainFailure(OutputInputKind kind, string option, string expected)
@@ -225,7 +225,7 @@ public sealed partial class RgTests
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("/input:x\n", Utf8Text.Decode(host.Appends[0].Content));
+        Assert.Equal("x\n", Utf8Text.Decode(host.Appends[0].Content));
         if (!appendFailed)
             Assert.Equal("rg: /input: close failed\n", Utf8Text.Decode(host.Appends[1].Content));
         Assert.Equal(1, stream.CloseCount);

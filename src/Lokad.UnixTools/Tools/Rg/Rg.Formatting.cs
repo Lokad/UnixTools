@@ -41,11 +41,18 @@ public sealed partial class Rg
         }
     }
 
+    // Keep an input's label available to diagnostics, JSON and file lists even when
+    // normal line output omits the prefix for a single explicit file or stdin.
+    private readonly record struct InputName(ReadOnlyMemory<byte> Display, bool ShowPrefix, bool FromDirectory);
+
+    private InputName DescribeInput(ReadOnlyMemory<byte> display, bool fromDirectory) =>
+        new(display, !_args.NoFilename && (_args.WithFilename || fromDirectory || _paths.Count > 1), fromDirectory);
+
     // Flush each record before further reads: pipelines need prompt output and
     // must observe closure/failure before executing more input effects.
     private async ValueTask<DescriptorWriteResult> WriteOutputLineAsync(
         IShellHost host,
-        ReadOnlyMemory<byte> path,
+        InputName path,
         LineInfo line,
         ContextGroups groups,
         SearchBudget budget,
@@ -58,7 +65,7 @@ public sealed partial class Rg
         if (_args.JsonOutput)
         {
             await output.WriteAsync(JsonMatchPrefix).ConfigureAwait(false);
-            await output.WriteJsonStringContentAsync(path.IsEmpty ? StandardInputName : path).ConfigureAwait(false);
+            await output.WriteJsonStringContentAsync(path.Display).ConfigureAwait(false);
             await output.WriteAsync(JsonLineNumberPrefix).ConfigureAwait(false);
             await output.WriteInt32Async(line.LineNumber).ConfigureAwait(false);
             await output.WriteAsync(JsonLinePrefix).ConfigureAwait(false);
@@ -89,10 +96,9 @@ public sealed partial class Rg
         if (HasContext && groups.BeginLine(line.LineNumber))
             await output.WriteAsync(ContextGroupSeparator).ConfigureAwait(false);
         var separator = line.Kind == LineKind.Context ? (byte)'-' : (byte)':';
-        var includePath = !_args.NoFilename && !path.IsEmpty;
-        if (includePath)
+        if (path.ShowPrefix)
         {
-            await output.WriteAsync(path).ConfigureAwait(false);
+            await output.WriteAsync(path.Display).ConfigureAwait(false);
             await output.WriteByteAsync(_args.Null ? (byte)0 : separator).ConfigureAwait(false);
         }
         if (_args.ShowLineNumbers)

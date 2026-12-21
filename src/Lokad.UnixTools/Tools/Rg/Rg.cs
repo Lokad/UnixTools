@@ -523,7 +523,7 @@ public sealed partial class Rg : IShellTool
         ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> path, OperationError error, CancellationToken cancellationToken)
     {
         var result = await ReportFileErrorAsync(diagnostics,
-                ShellToolErrors.FormatPathError("rg", path.IsEmpty ? StandardInputName : path, error), cancellationToken)
+                ShellToolErrors.FormatPathError("rg", path, error), cancellationToken)
             .ConfigureAwait(false);
         // A diagnostic sharing stdout participates in its stop/failure contract.
         return _stdErr == _stdOut ? result : DescriptorWriteResult.Open;

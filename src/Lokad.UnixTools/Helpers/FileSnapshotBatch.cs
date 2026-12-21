@@ -32,14 +32,17 @@ internal sealed class FileSnapshotBatch(
 
     public bool HasPendingFiles => _pending.Count > 0;
 
-    public async Task<bool> AddAsync(ResolvedPath path, FileSnapshotResult? captured)
+    public Task<bool> AddAsync(ResolvedPath path, FileSnapshotResult? captured) =>
+        AddAsync(new DiscoveredFile(path, captured));
+
+    public async Task<bool> AddAsync(DiscoveredFile file)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!_canContinue)
             return false;
         // Includes batch/list storage and temporary resolution results; reuse credit across batches.
         memory.Grow(EntryMemoryBytes);
-        _pending.Add(new DiscoveredFile(path, captured));
+        _pending.Add(file);
         return _pending.Count < MaximumFiles || await FlushAsync().ConfigureAwait(false);
     }
 
@@ -95,5 +98,6 @@ internal sealed class FileSnapshotBatch(
 internal readonly record struct DiscoveredFile(ResolvedPath Path, FileSnapshotResult? Resolution)
 {
     // Only an explicit operand may consume a live stream. A listed file could change kind before capture.
-    internal bool IsExplicitFifo { get; init; }
+    internal FilePathKind? OperandKind { get; init; }
+    internal bool IsExplicitFifo => OperandKind == FilePathKind.Fifo && Resolution is { IsFifo: true };
 }

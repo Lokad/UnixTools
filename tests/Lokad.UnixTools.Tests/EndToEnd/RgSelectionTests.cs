@@ -20,14 +20,14 @@ public sealed class RgSelectionTests
     [InlineData("rg -g '!**/sub/**' -g '**/sub/a.txt' hello /", "/work/sub/a.txt:hello")]
     [InlineData("rg -g '!*' -g 'work/**' hello /", "")]
     [InlineData("rg -g '!*' -g 'work/**/' -g ab.txt hello /", "")]
-    [InlineData("rg -g 'unmatched/*.cs' hello /work/ab.txt", "/work/ab.txt:hello")]
+    [InlineData("rg -g 'unmatched/*.cs' hello /work/ab.txt", "hello")]
     [InlineData("rg -g '*.txt' --files /work", "/work/.hidden.txt\n/work/ab.txt\n/work/abc.txt\n/work/sub/a.txt")]
     [InlineData("rg -g '!*.txt' -g ab.txt --files /work", "/work/ab.txt")]
     [InlineData("rg -g '!work/' -g work -g 'work/sub/a.txt' --files /", "/work/sub/a.txt")]
     [InlineData("rg -g '!work/**' -g 'work/ab.txt' --files /", "/work/ab.txt")]
     [InlineData("rg -g .hidden.txt hello /work", "/work/.hidden.txt:hello")]
     [InlineData("rg -g .private -g inside.txt hello /work", "/work/.private/inside.txt:hello")]
-    [InlineData("rg -g '!*.txt' hello /work/.hidden.txt", "/work/.hidden.txt:hello")]
+    [InlineData("rg -g '!*.txt' hello /work/.hidden.txt", "hello")]
     public async Task SelectsPathsWithOrderedGlobs(string script, string expected)
     {
         var tree = EndToEndHarness.BuildTree([
@@ -82,16 +82,16 @@ public sealed class RgSelectionTests
     }
 
     [Theory]
-    [InlineData("", "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n")]
-    [InlineData("-I", "binary file matches (found \"\\0\" byte around offset 4)\n")]
-    [InlineData("-o", "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n")]
-    [InlineData("-U", "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n")]
-    [InlineData("-Uo", "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n")]
-    [InlineData("-c", "/asset.png:2\n")]
-    [InlineData("-co", "/asset.png:3\n")]
-    [InlineData("-c -m1", "/asset.png:1\n")]
-    [InlineData("-co -m1", "/asset.png:2\n")]
-    [InlineData("-Uc", "/asset.png:2\n")]
+    [InlineData("", "binary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("-H", "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("-o", "binary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("-U", "binary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("-Uo", "binary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("-c", "2\n")]
+    [InlineData("-co", "3\n")]
+    [InlineData("-c -m1", "1\n")]
+    [InlineData("-co -m1", "2\n")]
+    [InlineData("-Uc", "2\n")]
     [InlineData("-l", "/asset.png\n")]
     [InlineData("-q", "")]
     public async Task BinarySearchesPreserveSummaryOptions(string options, string output)
@@ -121,9 +121,9 @@ public sealed class RgSelectionTests
     [InlineData("rg -g -uuu --files /", "/-uuu\n", 0)]
     [InlineData("rg -g-uuu --files /", "/-uuu\n", 0)]
     [InlineData("rg --glob -uuu --files /", "/-uuu\n", 0)]
-    [InlineData("rg -f -uuu /aaaa", "/aaaa:-uuu\n", 0)]
-    [InlineData("rg --file -uuu /aaaa", "/aaaa:-uuu\n", 0)]
-    [InlineData("rg -- -uuu /aaaa", "/aaaa:-uuu\n", 0)]
+    [InlineData("rg -f -uuu /aaaa", "-uuu\n", 0)]
+    [InlineData("rg --file -uuu /aaaa", "-uuu\n", 0)]
+    [InlineData("rg -- -uuu /aaaa", "-uuu\n", 0)]
     public async Task DoesNotInterpretOptionValuesAsModeFlags(string script, string output, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/uuuu", "missing\n"), ("/aaaa", "-uuu\n"), ("/-uuu", "-uuu\n")]);

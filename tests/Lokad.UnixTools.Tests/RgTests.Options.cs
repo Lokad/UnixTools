@@ -434,7 +434,7 @@ public sealed partial class RgTests
             BuildInvocation("rg", "-aUn", "hité\\x00\\nthere", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("/input:256:hité\0\n/input:257:there\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("256:hité\0\n257:there\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -449,7 +449,7 @@ public sealed partial class RgTests
             BuildInvocation("rg", "-cnC", "100", "hit", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("/input:2\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("2\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -526,7 +526,7 @@ public sealed partial class RgTests
             BuildInvocation("rg", "-aU", "a|b", "/input.ref")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("/input.ref:a"u8.ToArray().Concat(new byte[] { 0xff })
-            .Concat("\n/input.ref:b\n"u8.ToArray()), fileSystem.Host.StandardOutput.Content.ToArray());
+        Assert.Equal("a"u8.ToArray().Concat(new byte[] { 0xff })
+            .Concat("\nb\n"u8.ToArray()), fileSystem.Host.StandardOutput.Content.ToArray());
     }
 }

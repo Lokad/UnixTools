@@ -51,7 +51,7 @@ public sealed partial class RgTests
         var result = await fileSystem.Host.RunAsync("rg -zn café /input.txt.gz", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/input.txt.gz:1:café\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("1:café\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]

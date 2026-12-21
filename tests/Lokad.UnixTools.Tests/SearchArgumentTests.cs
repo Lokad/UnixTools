@@ -26,8 +26,8 @@ public sealed class SearchArgumentTests
     [InlineData("grep -e '-n😀' /file", "-n😀\n")]
     [InlineData("grep -e-n😀 /file", "-n😀\n")]
     [InlineData("grep -- '-n😀' /file", "-n😀\n")]
-    [InlineData("rg -- '-i😀' /file", "/file:-i😀\n")]
-    [InlineData("rg -f '-i😀' /file", "/file:-n😀\n")]
+    [InlineData("rg -- '-i😀' /file", "-i😀\n")]
+    [InlineData("rg -f '-i😀' /file", "-n😀\n")]
     public async Task GeneratedOptions_KeepUnicodeValuesAndLiteralOperands(string command, string expected)
     {
         await using var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([

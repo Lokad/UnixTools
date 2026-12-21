@@ -96,7 +96,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-M5", "-n", "-C1", "hit", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("/input-1-[Omitted long context line]\n/input:2:hit\n/input-3-[Omitted long context line]\n",
+        Assert.Equal("1-[Omitted long context line]\n2:hit\n3-[Omitted long context line]\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);

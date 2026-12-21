@@ -139,13 +139,13 @@ public sealed class RgTestsEndToEnd
     [InlineData("printf '' | rg hit", "", 1)]
     [InlineData("rg hit < /empty", "", 1)]
     [InlineData("printf 'miss\\n' | rg hit", "", 1)]
-    [InlineData("printf 'hit\\n' | rg hit /file", "/file:hit from file\n", 0)]
+    [InlineData("printf 'hit\\n' | rg hit /file", "hit from file\n", 0)]
     [InlineData("printf 'hit\\n' | rg hit -", "hit\n", 0)]
     [InlineData("printf 'hit\\n' | rg hit - /file", "<stdin>:hit\n/file:hit from file\n", 0)]
     [InlineData("printf 'hit\\n' | rg hit /file -", "/file:hit from file\n<stdin>:hit\n", 0)]
     [InlineData("printf 'hit\\n' | rg hit /file - /file", "/file:hit from file\n<stdin>:hit\n/file:hit from file\n", 0)]
     [InlineData("seq 9223372036854775807 | rg -q hit /file -", "", 0)]
-    [InlineData("printf 'hit\\n' | rg hit ./-", "./-:hit from file\n", 0)]
+    [InlineData("printf 'hit\\n' | rg hit ./-", "hit from file\n", 0)]
     [InlineData("printf 'miss\\nhit\\n' | rg -n hit", "2:hit\n", 0)]
     [InlineData("printf 'hit hit\\n' | rg -o hit", "hit\nhit\n", 0)]
     [InlineData("printf 'hit\\n' | rg -l hit", "<stdin>\n", 0)]
@@ -228,7 +228,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg hello /file.txt", tree);
 
-        Assert.Equal("/file.txt:hello\n", result.StdOut);
+        Assert.Equal("hello\n", result.StdOut);
     }
 
     [Fact]
@@ -240,7 +240,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg -n b /file.txt", tree);
 
-        Assert.Equal("/file.txt:2:b\n", result.StdOut);
+        Assert.Equal("2:b\n", result.StdOut);
     }
 
     [Fact]
@@ -252,7 +252,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg -n -N b /file.txt", tree);
 
-        Assert.Equal("/file.txt:b\n", result.StdOut);
+        Assert.Equal("b\n", result.StdOut);
     }
 
     [Fact]
@@ -266,7 +266,7 @@ public sealed class RgTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("rg -N -f /patterns.txt /orders2025.tsv", tree);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/orders2025.tsv:foo\n/orders2025.tsv:bar\n", result.StdOut);
+        Assert.Equal("foo\nbar\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -308,7 +308,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg -i hello /file.txt", tree);
 
-        Assert.Equal("/file.txt:Hello\n", result.StdOut);
+        Assert.Equal("Hello\n", result.StdOut);
     }
 
     [Fact]
@@ -321,8 +321,8 @@ public sealed class RgTestsEndToEnd
         await using var caseSensitive = await EndToEndHarness.RunScriptAsync("rg -i -s hello /file.txt", tree);
         await using var ignoreCase = await EndToEndHarness.RunScriptAsync("rg -s -i hello /file.txt", tree);
 
-        Assert.Equal("/file.txt:hello\n", caseSensitive.StdOut);
-        Assert.Equal("/file.txt:HELLO\n/file.txt:hello\n", ignoreCase.StdOut);
+        Assert.Equal("hello\n", caseSensitive.StdOut);
+        Assert.Equal("HELLO\nhello\n", ignoreCase.StdOut);
     }
 
     [Fact]
@@ -488,7 +488,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg --pcre2 '(?|(Sat)ur|(Sun))day' /file.txt", tree);
 
-        Assert.Equal("/file.txt:Saturday\n/file.txt:Sunday\n", result.StdOut);
+        Assert.Equal("Saturday\nSunday\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -501,7 +501,7 @@ public sealed class RgTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("rg -P '(?|(Sat)ur|(Sun))day' /file.txt", tree);
 
-        Assert.Equal("/file.txt:Saturday\n/file.txt:Sunday\n", result.StdOut);
+        Assert.Equal("Saturday\nSunday\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 }

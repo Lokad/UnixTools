@@ -183,6 +183,9 @@
   size and count options, and reject multiple uses of stdin before reading. Added
   --count-matches, --no-hidden and --no-text. A listing option after --json now
   emits ordinary filenames.
+- Omit the rg filename prefix for a single explicit file, including counts and
+  binary summaries. Use -H to force a prefix. Directory searches and multiple
+  operands still include filenames by default.
 
 ## 0.2.0
 

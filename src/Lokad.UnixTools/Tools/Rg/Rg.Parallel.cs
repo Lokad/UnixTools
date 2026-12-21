@@ -97,7 +97,7 @@ public sealed partial class Rg
             {
                 var content = await load.ConfigureAwait(false);
                 using var fileBudget = budget.CreateFileBudget();
-                search = await SearchLoadedFileAsync(file.Path, content, fileBudget).ConfigureAwait(false);
+                search = await SearchLoadedFileAsync(file, content, fileBudget).ConfigureAwait(false);
                 pending.Release(index);
             }
             else
@@ -119,7 +119,7 @@ public sealed partial class Rg
             {
                 fileBudget.Charge(small.Size.Value);
                 var content = await LoadSmallFileAsync(host, small, cancellationToken).ConfigureAwait(false);
-                return await SearchLoadedFileAsync(file.Path, content, fileBudget).ConfigureAwait(false);
+                return await SearchLoadedFileAsync(file, content, fileBudget).ConfigureAwait(false);
             }
             var opened = file.Snapshot is { } snapshot
                 ? await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, cancellationToken).ConfigureAwait(false)
@@ -146,7 +146,7 @@ public sealed partial class Rg
                     ShouldDecompress(file.Path.Absolute.Path), fileBudget.MemoryBudget);
                 using var reader = AsyncLineReader.CreateStreaming(input.ReadLinesAsync, cancellationToken, LargeSearchBatchSize, fileBudget.MemoryBudget);
                 result = await SearchReaderAsync(host, diagnostics, input, reader,
-                        file.Path.Display, patternSet, fileBudget, groups, SearchAsBinary(file.Path.Absolute), cancellationToken)
+                        file.Name, patternSet, fileBudget, groups, SearchAsBinary(file.Path.Absolute), cancellationToken)
                     .ConfigureAwait(false);
                 failed |= result.HadError || result.Output.IsError;
             }
@@ -167,8 +167,9 @@ public sealed partial class Rg
             return result;
         }
 
-        async Task<SearchOutcome> SearchLoadedFileAsync(ResolvedPath path, SmallFileLoadResult content, SearchBudget fileBudget)
+        async Task<SearchOutcome> SearchLoadedFileAsync(SearchInput file, SmallFileLoadResult content, SearchBudget fileBudget)
         {
+            var path = file.Path;
             if (content.OpenError is { } openError)
             {
                 await ReportFileErrorAsync(diagnostics, ShellToolErrors.FormatPathError("rg", path.Display, openError), cancellationToken)
@@ -189,7 +190,7 @@ public sealed partial class Rg
                 ShouldDecompress(path.Absolute.Path), fileBudget.MemoryBudget);
             using var reader = AsyncLineReader.CreateStreaming(input.ReadLinesAsync, cancellationToken, LargeSearchBatchSize, fileBudget.MemoryBudget);
             var result = await SearchReaderAsync(host, diagnostics, input, reader,
-                    path.Display, patternSet, fileBudget, groups, SearchAsBinary(path.Absolute), cancellationToken)
+                    file.Name, patternSet, fileBudget, groups, SearchAsBinary(path.Absolute), cancellationToken)
                 .ConfigureAwait(false);
             return result with { HadError = result.HadError || inputError.HasValue };
         }
@@ -250,7 +251,7 @@ public sealed partial class Rg
         ShellDiagnosticWriter diagnostics,
         EncodingLineReader input,
         AsyncLineReader reader,
-        ReadOnlyMemory<byte> path,
+        InputName path,
         PatternSet patternSet,
         SearchBudget budget,
         ContextGroups groups,
@@ -268,7 +269,7 @@ public sealed partial class Rg
         diagnostics.Observe(_stdOut, search.Output);
         if (input.ReadError is { } error)
         {
-            var output = await ReportReadErrorAsync(diagnostics, path, error, cancellationToken).ConfigureAwait(false);
+            var output = await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
             if (!output.CanAcceptMore)
                 return new SearchOutcome(search.HasMatch, true, output);
         }
@@ -278,7 +279,7 @@ public sealed partial class Rg
     /// <summary>
     ///     Couples a resolved file path with the snapshot selected during search preparation.
     /// </summary>
-    private readonly record struct SearchInput(ResolvedPath Path, FileSnapshotResult Resolution)
+    private readonly record struct SearchInput(ResolvedPath Path, FileSnapshotResult Resolution, InputName Name)
     {
         public FileSnapshot? Snapshot => Resolution.Snapshot;
     }

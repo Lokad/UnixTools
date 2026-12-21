@@ -14,7 +14,7 @@ public sealed partial class Rg
     // One owner processes lines sequentially. Only before-context survives a call;
     // copying it prevents a short context line from pinning an entire read batch.
     private sealed class LineSearch(
-        Rg owner, IShellHost host, ReadOnlyMemory<byte> path,
+        Rg owner, IShellHost host, InputName path,
         PatternSet patterns, SearchBudget budget, ContextGroups groups, bool binary) : IDisposable
     {
         private readonly Queue<LineInfo> _before = new();
@@ -118,11 +118,10 @@ public sealed partial class Rg
         {
             if (!HasMatch || !Output.CanAcceptMore || owner._args.Quiet)
                 return;
-            var display = path.IsEmpty ? StandardInputName : path;
             if (owner._args.ListFilesWithMatches)
-                Output = await owner.WriteFileNameAsync(host, display, budget, cancellationToken).ConfigureAwait(false);
+                Output = await owner.WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
             else if (binary)
-                Output = await owner.WriteBinaryMatchAsync(host, display, _nulOffset, budget, cancellationToken).ConfigureAwait(false);
+                Output = await owner.WriteBinaryMatchAsync(host, path, _nulOffset, budget, cancellationToken).ConfigureAwait(false);
         }
 
         private void Release(int length)

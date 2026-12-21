@@ -18,31 +18,31 @@ public sealed class RgPcre2Tests
     }
 
     [Theory]
-    [InlineData("(*UTF)(*UCP)\\w+", "cafe\ncafé\n", "/file.txt:cafe\n/file.txt:café\n")]
-    [InlineData("(?|(Sat)ur|(Sun))day", "Saturday\nSunday\nMonday\n", "/file.txt:Saturday\n/file.txt:Sunday\n")]
-    [InlineData("^(?<p>\\((?:[^()]++|(?&p))*\\))$", "(a)\n((a)(b))\n(a\n", "/file.txt:(a)\n/file.txt:((a)(b))\n")]
-    [InlineData("(?(DEFINE)(?<hex>[0-9A-Fa-f]{2}))^(?&hex){3}$", "FFA07C\nXYZ123\n", "/file.txt:FFA07C\n")]
-    [InlineData("\\bfoo\\b(*SKIP)(*FAIL)|\\bbar\\b", "foo\nbar\nfoo bar\n", "/file.txt:bar\n/file.txt:foo bar\n")]
-    [InlineData("ab(?C1)cd", "abcd\nabxd\n", "/file.txt:abcd\n")]
-    [InlineData("foo(*napla:bar)", "foobar\nfoobaz\n", "/file.txt:foobar\n")]
-    [InlineData("foo\\Kbar", "foobar\nfooqux\n", "/file.txt:foobar\n")]
-    [InlineData("a\\Rb", "a\u2028b\nplain\n", "/file.txt:a\u2028b\n")]
-    [InlineData("^\\X$", "a\n🙂\nab\n", "/file.txt:a\n/file.txt:🙂\n")]
-    [InlineData("a\\h+b", "a b\na\t b\na\nb\n", "/file.txt:a b\n/file.txt:a\t b\n")]
-    [InlineData("a\\V+b", "a b\na-b\na\nb\n", "/file.txt:a b\n/file.txt:a-b\n")]
-    [InlineData("a\\N+b", "a b\na-b\na\nb\n", "/file.txt:a b\n/file.txt:a-b\n")]
-    [InlineData("A\\CB", "A1B\nA12B\n", "/file.txt:A1B\n")]
-    [InlineData("\\Q1+1=2\\E", "1+1=2\n11=2\n", "/file.txt:1+1=2\n")]
-    [InlineData("\\o{141}", "a\nb\n", "/file.txt:a\n")]
-    [InlineData("\\x{1F642}", "🙂\nX\n", "/file.txt:🙂\n")]
-    [InlineData("\\w++:", "abc:\nabc\n", "/file.txt:abc:\n")]
-    [InlineData("(?P<word>\\w+)", "hello\n", "/file.txt:hello\n")]
-    [InlineData("(\\w+)-\\g{1}", "abc-abc\nabc-def\n", "/file.txt:abc-abc\n")]
-    [InlineData("(?<word>\\w+)-(?P=word)", "abc-abc\nabc-def\n", "/file.txt:abc-abc\n")]
-    [InlineData("foo(*pla:bar)", "foobar\nfoobaz\n", "/file.txt:foobar\n")]
-    [InlineData("(*atomic:\\d+)x", "123x\n123y\n", "/file.txt:123x\n")]
-    [InlineData("\\x{263A}", "☺\nX\n", "/file.txt:☺\n")]
-    [InlineData("\\v", "a\u2028b\nplain\n", "/file.txt:a\u2028b\n")]
+    [InlineData("(*UTF)(*UCP)\\w+", "cafe\ncafé\n", "cafe\ncafé\n")]
+    [InlineData("(?|(Sat)ur|(Sun))day", "Saturday\nSunday\nMonday\n", "Saturday\nSunday\n")]
+    [InlineData("^(?<p>\\((?:[^()]++|(?&p))*\\))$", "(a)\n((a)(b))\n(a\n", "(a)\n((a)(b))\n")]
+    [InlineData("(?(DEFINE)(?<hex>[0-9A-Fa-f]{2}))^(?&hex){3}$", "FFA07C\nXYZ123\n", "FFA07C\n")]
+    [InlineData("\\bfoo\\b(*SKIP)(*FAIL)|\\bbar\\b", "foo\nbar\nfoo bar\n", "bar\nfoo bar\n")]
+    [InlineData("ab(?C1)cd", "abcd\nabxd\n", "abcd\n")]
+    [InlineData("foo(*napla:bar)", "foobar\nfoobaz\n", "foobar\n")]
+    [InlineData("foo\\Kbar", "foobar\nfooqux\n", "foobar\n")]
+    [InlineData("a\\Rb", "a\u2028b\nplain\n", "a\u2028b\n")]
+    [InlineData("^\\X$", "a\n🙂\nab\n", "a\n🙂\n")]
+    [InlineData("a\\h+b", "a b\na\t b\na\nb\n", "a b\na\t b\n")]
+    [InlineData("a\\V+b", "a b\na-b\na\nb\n", "a b\na-b\n")]
+    [InlineData("a\\N+b", "a b\na-b\na\nb\n", "a b\na-b\n")]
+    [InlineData("A\\CB", "A1B\nA12B\n", "A1B\n")]
+    [InlineData("\\Q1+1=2\\E", "1+1=2\n11=2\n", "1+1=2\n")]
+    [InlineData("\\o{141}", "a\nb\n", "a\n")]
+    [InlineData("\\x{1F642}", "🙂\nX\n", "🙂\n")]
+    [InlineData("\\w++:", "abc:\nabc\n", "abc:\n")]
+    [InlineData("(?P<word>\\w+)", "hello\n", "hello\n")]
+    [InlineData("(\\w+)-\\g{1}", "abc-abc\nabc-def\n", "abc-abc\n")]
+    [InlineData("(?<word>\\w+)-(?P=word)", "abc-abc\nabc-def\n", "abc-abc\n")]
+    [InlineData("foo(*pla:bar)", "foobar\nfoobaz\n", "foobar\n")]
+    [InlineData("(*atomic:\\d+)x", "123x\n123y\n", "123x\n")]
+    [InlineData("\\x{263A}", "☺\nX\n", "☺\n")]
+    [InlineData("\\v", "a\u2028b\nplain\n", "a\u2028b\n")]
     public async Task Rg_Pcre2_MatchesLikeRipgrep(string pattern, string content, string expectedOutput)
     {
         var result = await RunAsync(pattern, content);
@@ -62,7 +62,7 @@ public sealed class RgPcre2Tests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:Saturday\n/file.txt:Sunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("Saturday\nSunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -78,7 +78,7 @@ public sealed class RgPcre2Tests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:Saturday\n/file.txt:Sunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("Saturday\nSunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -92,7 +92,7 @@ public sealed class RgPcre2Tests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:Saturday\n/file.txt:Sunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("Saturday\nSunday\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 

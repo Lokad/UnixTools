@@ -53,7 +53,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/file.txt")));
         await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
-        Assert.Equal("/file.txt:hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-n", "b", "/file.txt")));
         await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
-        Assert.Equal("/file.txt:2:b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("2:b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-n", "--no-line-number", "b", "/file.txt")));
         await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
-        Assert.Equal("/file.txt:b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -89,7 +89,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-n", "-N", "b", "/file.txt")));
         await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
-        Assert.Equal("/file.txt:b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/orders2025.tsv:foo\n/orders2025.tsv:bar\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("foo\nbar\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -150,7 +150,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--no-heading", "hello", "/file.txt")));
         await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
-        Assert.Equal("/file.txt:hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]
@@ -186,7 +186,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:miss\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("miss\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -199,7 +199,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:miss\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("miss\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -238,7 +238,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:123\n/file.txt:456\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("123\n456\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -251,7 +251,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:foo\n/file.txt:foo\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("foo\nfoo\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -266,7 +266,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:foo\n/file.txt:123\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("foo\n123\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -281,7 +281,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:a.c\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("a.c\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -295,7 +295,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:displayName = \"\\uD83\"\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("displayName = \"\\uD83\"\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -327,7 +327,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt:smile \u263A\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("smile \u263A\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -416,7 +416,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/file.txt-before\n/file.txt:hit\n/file.txt-after\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("before\nhit\nafter\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -488,7 +488,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/large.txt:hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -517,7 +517,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal($"{path}: binary file matches\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("binary file matches\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -570,7 +570,7 @@ public sealed partial class RgTests
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/small.txt:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

@@ -81,7 +81,7 @@ public sealed partial class RgTests
 
     [Theory]
     [InlineData("-q", "")]
-    [InlineData("-m1", "/input:x\n")]
+    [InlineData("-m1", "x\n")]
     [InlineData("-l", "/input\n")]
     [InlineData("--files-with-matches", "/input\n")]
     [InlineData("-cl", "/input\n")]
@@ -290,10 +290,10 @@ public sealed partial class RgTests
     }
 
     [Theory]
-    [InlineData("--encoding=none", "-c", "/input:1\n")]
-    [InlineData("--encoding=auto", "-c", "/input:1\n")]
-    [InlineData("--encoding=utf-16le", "-c", "/input:1\n")]
-    [InlineData("--encoding=utf-16le", "-n", "/input:256:x\n")]
+    [InlineData("--encoding=none", "-c", "1\n")]
+    [InlineData("--encoding=auto", "-c", "1\n")]
+    [InlineData("--encoding=utf-16le", "-c", "1\n")]
+    [InlineData("--encoding=utf-16le", "-n", "256:x\n")]
     [InlineData("--encoding=utf-16le", "-U", "")]
     public async Task Rg_EncodedReadFailurePreservesOnlyReturnedLines(string encoding, string option, string expected)
     {
@@ -316,8 +316,8 @@ public sealed partial class RgTests
     }
 
     [Theory]
-    [InlineData("-n", "/input:256:x\n", 2)]
-    [InlineData("-c", "/input:1\n", 2)]
+    [InlineData("-n", "256:x\n", 2)]
+    [InlineData("-c", "1\n", 2)]
     [InlineData("-U", "", 2)]
     [InlineData("-l", "/input\n", 0)]
     public async Task Rg_BufferedHostPreservesReturnedLinesAndObservedFailures(string option, string expected, int expectedStatus)
@@ -369,7 +369,7 @@ public sealed partial class RgTests
         var stopsBeforeReadError = large && option == "-n";
         Assert.Equal(appendFailed || !stopsBeforeReadError ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        AssertOutput(host, stopsBeforeReadError ? "/input:256:x\n" : "rg: /input: read failed\n");
+        AssertOutput(host, stopsBeforeReadError ? "256:x\n" : "rg: /input: read failed\n");
         Assert.Equal(stopsBeforeReadError ? 0 : 1, stream.FailureCalls);
         Assert.Equal(1, stream.CloseCalls);
     }
