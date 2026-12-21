@@ -142,6 +142,8 @@
   display. Repeated skips take the maximum on each side and repeated limits take the minimum.
 - `diff` recognizes binary inputs, accepts `-a`, `-s`, `-i`, `-B` and `--unified=N`, and
   keeps the largest requested context across repeated options.
+- `sdiff` matches tab-aligned column widths and empty gutters, accepts `-s`, `-w`, `-t` and
+  `-a`, and shares binary input handling with `diff`.
 
 ## 0.2.0
 

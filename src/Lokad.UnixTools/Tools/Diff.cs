@@ -310,26 +310,19 @@ public sealed class Diff : IShellTool
         {
             var compareBytes = _args.Brief && whitespaceComparison == TextWhitespaceComparison.Exact
                 && !_args.StripTrailingCr && !_args.IgnoreCase && !_args.IgnoreBlankLines;
-            if (!compareBytes && !_args.Text)
-                binary = await inputs[0].StartsWithBinaryDataAsync().ConfigureAwait(false)
-                    || await inputs[1].StartsWithBinaryDataAsync().ConfigureAwait(false);
-
-            if (compareBytes || binary)
+            var mode = compareBytes ? DiffInputMode.CompareBytes
+                : _args.Text ? DiffInputMode.ForceText : DiffInputMode.DetectBinary;
+            var comparison = await TextToolIO.TryCompareAsBytesAsync(host, inputs, mode, _stdErr, "diff",
+                cancellationToken).ConfigureAwait(false);
+            binary = comparison.HasValue && mode == DiffInputMode.DetectBinary;
+            failed = comparison == ByteComparisonKind.Incomplete;
+            earlyExitCode = comparison switch
             {
-                var comparison = await TextToolIO.CompareByteEqualityAsync(inputs[0], inputs[1], host.MemoryBudget)
-                    .ConfigureAwait(false);
-                if (comparison.ReadError is { } failure)
-                {
-                    failed = true;
-                    await ShellToolErrors.WritePathErrorAsync(
-                        host, _stdErr, "diff", failure.Input.DisplayName, failure.Error, cancellationToken)
-                        .ConfigureAwait(false);
-                    return 2;
-                }
-                earlyExitCode = comparison.Kind == ByteComparisonKind.Equal ? 0 : 1;
-            }
-            else
-                earlyExitCode = await ReadInputsAsync().ConfigureAwait(false);
+                null => await ReadInputsAsync().ConfigureAwait(false),
+                ByteComparisonKind.Incomplete => 2,
+                ByteComparisonKind.Equal => 0,
+                _ => 1
+            };
         }
         catch (MemoryBudgetExceededException exception)
         {
@@ -474,8 +467,9 @@ public sealed class Diff : IShellTool
                 return 0;
             var message = equal ? ComparisonMessage.Identical
                 : binary && !_args.Brief ? ComparisonMessage.BinaryDifference : ComparisonMessage.Different;
-            return await TextToolIO.ReportComparisonAsync(host, _stdOut, DisplayName(0), DisplayName(1), message,
-                cancellationToken).ConfigureAwait(false);
+            using var summary = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+            return await TextToolIO.ReportComparisonAsync(summary, DisplayName(0), DisplayName(1), message)
+                .ConfigureAwait(false);
         }
 
         bool IgnoreChanges(int start, int end)

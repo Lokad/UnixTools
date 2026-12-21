@@ -129,6 +129,13 @@ internal sealed class DelimitedRecordEqualityComparer(
     }
 }
 
+internal enum DiffInputMode
+{
+    DetectBinary,
+    ForceText,
+    CompareBytes
+}
+
 internal enum ComparisonMessage
 {
     Identical,
@@ -592,12 +599,41 @@ internal static class TextToolIO
         TextInput left, TextInput right, IMemoryBudget memoryBudget, ByteComparisonRange range) =>
         CompareBytesCoreAsync(left, right, memoryBudget, range, ByteComparisonMode.FirstDifferencePosition, reportDifferences: null);
 
+    /// <summary>Returns null when the caller must compare records. Diagnoses a byte read error once.</summary>
+    public static async ValueTask<ByteComparisonKind?> TryCompareAsBytesAsync(
+        IShellHost host, IReadOnlyList<TextInput> inputs, DiffInputMode mode, FileDescriptor standardError,
+        string command, CancellationToken cancellationToken)
+    {
+        var left = inputs[0];
+        var right = inputs[1];
+        if (mode == DiffInputMode.ForceText || mode == DiffInputMode.DetectBinary
+            && !await left.StartsWithBinaryDataAsync().ConfigureAwait(false)
+            && !await right.StartsWithBinaryDataAsync().ConfigureAwait(false))
+            return null;
+
+        TextInputFailure failure;
+        if (left == right)
+        {
+            if (left.RecordReadFailure.Error is not { } error)
+                return ByteComparisonKind.Equal;
+            failure = new TextInputFailure(left, error);
+        }
+        else
+        {
+            var comparison = await CompareByteEqualityAsync(left, right, host.MemoryBudget).ConfigureAwait(false);
+            if (comparison.ReadError is not { } readError)
+                return comparison.Kind;
+            failure = readError;
+        }
+        await ShellToolErrors.WritePathErrorAsync(
+            host, standardError, command, failure.Input.DisplayName, failure.Error, cancellationToken).ConfigureAwait(false);
+        return ByteComparisonKind.Incomplete;
+    }
+
     public static async ValueTask<int> ReportComparisonAsync(
-        IShellHost host, FileDescriptor standardOutput, ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right,
-        ComparisonMessage message, CancellationToken cancellationToken)
+        ShellOutputBuffer output, ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right, ComparisonMessage message)
     {
         var equal = message == ComparisonMessage.Identical;
-        using var output = new ShellOutputBuffer(host, standardOutput, cancellationToken);
         await output.WriteAsync(message == ComparisonMessage.BinaryDifference ? "Binary files "u8.ToArray() : "Files "u8.ToArray()).ConfigureAwait(false);
         await output.WriteAsync(left).ConfigureAwait(false);
         await output.WriteAsync(" and "u8.ToArray()).ConfigureAwait(false);
@@ -1152,7 +1188,8 @@ internal sealed class TextInput : IDisposable
     public long? ReadSize { get; init; }
 
     /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
-    public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure ?? default;
+    public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure
+        ?? (_prefix is { Result.IsError: true } prefix ? prefix.Result : default);
 
     /// <summary>Probe the first block once. The next record or raw read takes ownership of that same block.</summary>
     public async ValueTask<bool> StartsWithBinaryDataAsync()

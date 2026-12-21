@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using System.Globalization;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Text;
@@ -15,9 +15,22 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Displays two files side by side.")]
+[Arguments("Displays two files side by side.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record SdiffArgs
 {
+    [Argument("Suppress common lines.", Short = 's', Long = "suppress-common-lines", AllowRepeated = true)]
+    public bool SuppressCommon { get; init; }
+
+    [Argument("Maximum display width.", Short = 'w', Long = "width", ConsumeNextValueVerbatim = true)]
+    public string[] Widths { get; init; } = [];
+
+    [Argument("Treat binary inputs as text.", Short = 'a', Long = "text", AllowRepeated = true)]
+    public bool Text { get; init; }
+
+    [Argument("Expand tabs to spaces.", Short = 't', Long = "expand-tabs", AllowRepeated = true)]
+    public bool ExpandTabs { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -25,11 +38,18 @@ public partial record SdiffArgs
 /// <summary>Formats a side-by-side line comparison.</summary>
 public sealed class Sdiff : IShellTool
 {
-    private const int ColumnWidth = 63;
+    private readonly SdiffArgs _args;
+    private readonly int _rightStart;
+    private readonly int _columnWidth;
+    private readonly int _markerColumn;
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
-        Usage: sdiff FILE1 FILE2
+        Usage: sdiff [OPTION]... FILE1 FILE2
         Display a side-by-side comparison of two files.
 
+          -s, --suppress-common-lines  omit equal rows
+          -w, --width=NUM              maximum display width (default 130)
+          -t, --expand-tabs            expand tabs to spaces
+          -a, --text                   treat binary inputs as text
               --help  display this help and exit
         """);
 
@@ -42,8 +62,16 @@ public sealed class Sdiff : IShellTool
         IReadOnlyList<TextInputOperand> operands,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
-        FileDescriptor stdErr)
+        FileDescriptor stdErr,
+        SdiffArgs args,
+        int width)
     {
+        _args = args;
+        // Leave at least three columns for the gutter. With tabs the right column
+        // starts at the nearest tab stop so tabs in either input align naturally.
+        _rightStart = (int)Math.Min(width, args.ExpandTabs ? (width + 4L) / 2 : Math.Max(8, (width + 11L) / 16 * 8));
+        _columnWidth = Math.Max(0, Math.Min(_rightStart - 3, width - _rightStart));
+        _markerColumn = (_columnWidth + _rightStart - 1) / 2;
         _operands = operands;
         _stdIn = stdIn;
         _stdOut = stdOut;
@@ -79,12 +107,24 @@ public sealed class Sdiff : IShellTool
             return new Error(Utf8Text.Encode("sdiff: expected exactly two file operands\n"), invocation, 2);
         }
 
+        int? width = null;
+        foreach (var value in args.Widths)
+        {
+            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
+                return new Error(Utf8Text.Encode("sdiff: invalid width\n"), invocation, 2);
+            if (width.HasValue && width != parsed)
+                return new Error(Utf8Text.Encode("sdiff: conflicting width options\n"), invocation, 2);
+            width = parsed;
+        }
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
-        return new Sdiff(operands, invocation.StdIn, invocation.StdOut, invocation.StdErr);
+        return new Sdiff(operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, width ?? 130);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        var sameInput = TextToolIO.ReferToSameStandardInput(_operands);
+        if (sameInput && _args.SuppressCommon)
+            return 0;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
@@ -107,10 +147,15 @@ public sealed class Sdiff : IShellTool
         List<DelimitedRecord> current = [];
         var failed = false;
         TextInputFailure? closeFailure = null;
+        ByteComparisonKind? comparison;
         int? earlyExitCode;
         try
         {
-            earlyExitCode = await ReadInputsAsync().ConfigureAwait(false);
+            var mode = _args.Text ? DiffInputMode.ForceText : DiffInputMode.DetectBinary;
+            comparison = await TextToolIO.TryCompareAsBytesAsync(host, inputs, mode, _stdErr, "sdiff",
+                cancellationToken).ConfigureAwait(false);
+            failed = comparison == ByteComparisonKind.Incomplete;
+            earlyExitCode = comparison.HasValue ? null : await ReadInputsAsync().ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException exception)
         {
@@ -136,12 +181,19 @@ public sealed class Sdiff : IShellTool
                 ShellToolErrors.FormatPathError("sdiff", closed.Input.DisplayName, closed.Error), output, cancellationToken).ConfigureAwait(false);
             return 2;
         }
+        if (comparison.HasValue)
+        {
+            if (failed || comparison == ByteComparisonKind.Equal)
+                return failed ? 2 : 0;
+            return await TextToolIO.ReportComparisonAsync(output, inputs[0].DisplayName, inputs[1].DisplayName,
+                ComparisonMessage.BinaryDifference).ConfigureAwait(false);
+        }
         if (earlyExitCode is { } exitCode)
             return exitCode;
 
         async Task<int?> ReadInputsAsync()
         {
-            if (TextToolIO.ReferToSameStandardInput(_operands))
+            if (sameInput)
             {
                 while (output.IsOpen && await inputs[0].ReadRecordAsync().ConfigureAwait(false) is { } record)
                 {
@@ -319,78 +371,91 @@ public sealed class Sdiff : IShellTool
             byte marker,
             bool columnsHaveEqualContent)
         {
+            if (columnsHaveEqualContent && _args.SuppressCommon)
+                return;
+
             var leftContent = left?.Content ?? ReadOnlyMemory<byte>.Empty;
-            var leftColumn = Truncate(
-                leftContent,
-                ColumnWidth,
-                startingColumn: 0,
-                cancellationToken: cancellationToken);
-            var rightColumn = columnsHaveEqualContent && leftContent.Span.IndexOf((byte)'\t') < 0
-                ? leftColumn
-                : Truncate(
-                    right?.Content ?? ReadOnlyMemory<byte>.Empty,
-                    ColumnWidth,
-                    startingColumn: ColumnWidth + 3,
-                    cancellationToken: cancellationToken);
-            var paddingLength = ColumnWidth - leftColumn.Width;
+            var leftColumn = await WriteColumnAsync(leftContent, 0).ConfigureAwait(false);
             if (left is { HasTerminator: true } && right is { HasTerminator: false })
                 marker = (byte)'/';
             else if (left is { HasTerminator: false } && right is { HasTerminator: true })
                 marker = (byte)'\\';
 
-            await output.WriteAsync(leftColumn.Content).ConfigureAwait(false);
-            await output.WriteRepeatedByteAsync((byte)' ', paddingLength + 1).ConfigureAwait(false);
-            await output.WriteByteAsync(marker).ConfigureAwait(false);
-            await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
-            await output.WriteAsync(rightColumn.Content).ConfigureAwait(false);
+            var position = leftColumn.Width;
+            if (marker != (byte)' ')
+            {
+                await PadAsync(position, _markerColumn).ConfigureAwait(false);
+                await output.WriteByteAsync(marker).ConfigureAwait(false);
+                position = _markerColumn + 1;
+            }
+
+            if (right is { Content.IsEmpty: false } rightRecord)
+            {
+                await PadAsync(position, _rightStart).ConfigureAwait(false);
+                if (columnsHaveEqualContent && !leftColumn.Rewritten)
+                    await output.WriteAsync(leftColumn.Content).ConfigureAwait(false);
+                else
+                    await WriteColumnAsync(rightRecord.Content, _rightStart).ConfigureAwait(false);
+            }
             if (left is { HasTerminator: true } || right is { HasTerminator: true })
                 await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
         }
 
-        static ColumnSlice Truncate(
-            ReadOnlyMemory<byte> content,
-            int maximumWidth,
-            int startingColumn,
-            CancellationToken cancellationToken)
+        async ValueTask PadAsync(int position, int target)
         {
+            if (!_args.ExpandTabs && target / 8 > position / 8)
+            {
+                await output.WriteRepeatedByteAsync((byte)'\t', target / 8 - position / 8).ConfigureAwait(false);
+                position = target / 8 * 8;
+            }
+            await output.WriteRepeatedByteAsync((byte)' ', target - position).ConfigureAwait(false);
+        }
+
+        async ValueTask<ColumnSlice> WriteColumnAsync(ReadOnlyMemory<byte> content, int start)
+        {
+            var pending = 0;
             var consumed = 0;
             var width = 0;
-            while (consumed < content.Length)
+            while (output.IsOpen && consumed < content.Length)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var value = content.Span[consumed];
-                if (value < 0x80)
+                var length = 1;
+                var advance = value switch
                 {
-                    var asciiWidth = value == (byte)'\t'
-                        ? 8 - (startingColumn + width) % 8
-                        : 1;
-                    if (width + asciiWidth > maximumWidth)
-                        break;
-
-                    consumed++;
-                    width += asciiWidth;
-                    continue;
+                    (byte)'\t' => 8 - width % 8,
+                    (byte)'\r' => -width,
+                    (byte)'\b' => width > 0 ? -1 : 0,
+                    < 32 or 127 => 0,
+                    _ => 1
+                };
+                if (value >= 0x80)
+                {
+                    if (Rune.DecodeFromUtf8(content.Span[consumed..], out var rune, out length) == OperationStatus.Done)
+                        advance = TextDisplayWidth.GetWidth(rune);
+                    else
+                        length = 1;
                 }
-
-                var status = Rune.DecodeFromUtf8(content.Span[consumed..], out var rune, out var runeLength);
-                if (status != OperationStatus.Done)
-                {
-                    runeLength = 1;
-                }
-
-                var runeWidth = status == OperationStatus.Done
-                    ? TextDisplayWidth.GetWidth(rune)
-                    : 1;
-                if (width + runeWidth > maximumWidth)
-                {
+                if (width + advance > _columnWidth)
                     break;
+
+                if (value == (byte)'\r' || value == (byte)'\t' && _args.ExpandTabs)
+                {
+                    await output.WriteAsync(content[pending..consumed]).ConfigureAwait(false);
+                    if (value == (byte)'\r')
+                    {
+                        await output.WriteByteAsync(value).ConfigureAwait(false);
+                        await PadAsync(0, start).ConfigureAwait(false);
+                    }
+                    else
+                        await output.WriteRepeatedByteAsync((byte)' ', advance).ConfigureAwait(false);
+                    pending = consumed + 1;
                 }
-
-                consumed += runeLength;
-                width += runeWidth;
+                consumed += length;
+                width += advance;
             }
-
-            return new ColumnSlice(content[..consumed], width);
+            await output.WriteAsync(content[pending..consumed]).ConfigureAwait(false);
+            return new ColumnSlice(content[..consumed], width, Rewritten: pending > 0);
         }
 
         static DelimitedRecord? ReadNextOperation(
@@ -413,5 +478,5 @@ public sealed class Sdiff : IShellTool
         }
     }
 
-    private readonly record struct ColumnSlice(ReadOnlyMemory<byte> Content, int Width);
+    private readonly record struct ColumnSlice(ReadOnlyMemory<byte> Content, int Width, bool Rewritten);
 }

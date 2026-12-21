@@ -388,9 +388,9 @@ public sealed class TextRelationToolsTestsEndToEnd
         var result = await RunAsync("sdiff /old /new");
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Contains("a", result.StdOut);
-        Assert.Contains(" | c\n", result.StdOut);
-        Assert.Contains(" > d\n", result.StdOut);
+        Assert.Equal("a" + new string('\t', 8) + "a\n" +
+            "b" + new string('\t', 7) + "      |\tc\n" +
+            new string('\t', 7) + "      >\td\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -401,8 +401,8 @@ public sealed class TextRelationToolsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
-            "a" + new string(' ', 65) + "a\n" +
-            "b" + new string(' ', 65) + "b\n",
+            "a" + new string('\t', 8) + "a\n" +
+            "b" + new string('\t', 8) + "b\n",
             result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
@@ -417,8 +417,8 @@ public sealed class TextRelationToolsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
-            "a" + new string(' ', 65) + "a\n" +
-            "b" + new string(' ', 65) + "b\n",
+            "a" + new string('\t', 8) + "a\n" +
+            "b" + new string('\t', 8) + "b\n",
             result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
@@ -432,7 +432,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             "a"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("a" + new string(' ', 65) + "a", result.StdOut);
+        Assert.Equal("a" + new string('\t', 8) + "a", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -454,7 +454,7 @@ public sealed class TextRelationToolsTestsEndToEnd
         var terminator = left.EndsWith('\n') || right.EndsWith('\n') ? "\n" : string.Empty;
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
-            leftColumn + new string(' ', 63) + marker + " " + rightColumn + terminator,
+            leftColumn + new string('\t', 7) + "      " + marker + "\t" + rightColumn + terminator,
             result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
@@ -470,22 +470,22 @@ public sealed class TextRelationToolsTestsEndToEnd
         var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Equal(new string('l', 63) + " | " + new string('r', 63) + "\n", result.StdOut);
+        Assert.Equal(new string('l', 61) + " |\t" + new string('r', 61) + "\n", result.StdOut);
     }
 
     [Fact]
     public async Task Sdiff_TruncatesAtUtf8RuneBoundaries()
     {
         var tree = EndToEndHarness.BuildTree([
-            ("/left", new string('a', 62) + "éx\n"),
-            ("/right", new string('b', 62) + "öy\n")
+            ("/left", new string('a', 60) + "éx\n"),
+            ("/right", new string('b', 60) + "öy\n")
         ]);
 
         var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
-            new string('a', 62) + "é | " + new string('b', 62) + "ö\n",
+            new string('a', 60) + "é |\t" + new string('b', 60) + "ö\n",
             result.StdOut);
         Assert.DoesNotContain('\uFFFD', result.StdOut);
     }
@@ -493,15 +493,15 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Sdiff_UsesTerminalWidthsForWideAndCombiningRunes()
     {
-        var left = new string('界', 31) + "e\u0301x\n";
-        var right = new string('語', 31) + "o\u0308y\n";
+        var left = new string('界', 30) + "e\u0301x\n";
+        var right = new string('語', 30) + "o\u0308y\n";
         var tree = EndToEndHarness.BuildTree([("/left", left), ("/right", right)]);
 
         var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
-            new string('界', 31) + "e\u0301 | " + new string('語', 31) + "o\u0308\n",
+            new string('界', 30) + "e\u0301 |\t" + new string('語', 30) + "o\u0308\n",
             result.StdOut);
     }
 
@@ -516,7 +516,7 @@ public sealed class TextRelationToolsTestsEndToEnd
         var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Equal("x" + new string(' ', 62) + " | \t" + new string('r', 57) + "\n", result.StdOut);
+        Assert.Equal("x" + new string('\t', 7) + "      |\t\t" + new string('r', 53) + "\n", result.StdOut);
     }
 
     [Fact]

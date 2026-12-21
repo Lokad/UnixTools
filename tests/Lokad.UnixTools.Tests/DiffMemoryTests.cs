@@ -181,6 +181,7 @@ public sealed class DiffMemoryTests
     [Theory]
     [InlineData("diff")]
     [InlineData("diff -i")]
+    [InlineData("sdiff")]
     public async Task BinaryComparisonReusesProbesAndAvoidsRetainingLines(string command)
     {
         var host = new MockFileSystem();
@@ -256,7 +257,7 @@ public sealed class DiffMemoryTests
         var tool = CreateTool("sdiff", ["/left", "/right"], FileDescriptor.StdOut, FileDescriptor.StdErr);
 
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("same" + new string(' ', 62) + "same\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("same" + new string('\t', 8) + "same\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Contains("memory budget", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
