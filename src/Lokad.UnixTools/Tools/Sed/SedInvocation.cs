@@ -38,53 +38,20 @@ internal readonly struct SedScriptSource
     }
 }
 
-internal sealed class SedInvocation
+internal sealed record SedInvocation(
+    IReadOnlyList<ResolvedPath> Paths,
+    IReadOnlyList<SedScriptSource> Scripts,
+    ReadOnlyMemory<byte> ErrorMessage,
+    FileDescriptor StdIn,
+    FileDescriptor StdOut,
+    FileDescriptor StdErr,
+    string? BackupSuffix,
+    bool Separate,
+    byte Terminator,
+    bool SuppressAutoPrint,
+    UnixRegexSyntax RegexMode,
+    bool ShowHelp)
 {
-    internal SedInvocation(
-        IReadOnlyList<ResolvedPath> paths,
-        IReadOnlyList<SedScriptSource> scripts,
-        ReadOnlyMemory<byte> errorMessage,
-        FileDescriptor stdIn,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr,
-        bool inPlace,
-        string inPlaceBackupSuffix,
-        bool suppressAutoPrint,
-        UnixRegexSyntax regexMode,
-        bool showHelp)
-    {
-        Paths = paths;
-        Scripts = scripts;
-        ErrorMessage = errorMessage;
-        StdIn = stdIn;
-        StdOut = stdOut;
-        StdErr = stdErr;
-        InPlace = inPlace;
-        InPlaceBackupSuffix = inPlaceBackupSuffix;
-        SuppressAutoPrint = suppressAutoPrint;
-        RegexMode = regexMode;
-        ShowHelp = showHelp;
-    }
-
-    internal IReadOnlyList<ResolvedPath> Paths { get; }
-
-    internal IReadOnlyList<SedScriptSource> Scripts { get; }
-
-    internal ReadOnlyMemory<byte> ErrorMessage { get; }
-
-    internal FileDescriptor StdIn { get; }
-
-    internal FileDescriptor StdOut { get; }
-
-    internal FileDescriptor StdErr { get; }
-
-    internal bool InPlace { get; }
-
-    internal string InPlaceBackupSuffix { get; }
-
-    internal bool SuppressAutoPrint { get; }
-
-    internal UnixRegexSyntax RegexMode { get; }
-
-    internal bool ShowHelp { get; }
+    internal bool InPlace => BackupSuffix != null;
+    internal bool SeparateInputs => Separate || InPlace;
 }

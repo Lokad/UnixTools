@@ -16,238 +16,106 @@ internal static class SedCommandLineParser
         var error = ReadOnlyMemory<byte>.Empty;
         var currentDirectory = invocation.CurrentDirectory;
         var suppressAutoPrint = false;
-        var hasScript = false;
-        var inPlace = false;
-        var inPlaceBackupSuffix = string.Empty;
+        string? backupSuffix = null;
         var regexMode = UnixRegexSyntax.Basic;
         var showHelp = false;
+        var separate = false;
+        var terminator = (byte)'\n';
 
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
         {
-            switch (item.Kind)
+            if (item.Kind == CommandLineOptionKind.Argument)
             {
-                case CommandLineOptionKind.ShortOption:
-                    if (!ParseShortOption(
-                            invocation,
-                            parser,
-                            item.ShortName,
-                            currentDirectory,
-                            scripts,
-                            ref suppressAutoPrint,
-                            ref regexMode,
-                            ref hasScript,
-                            ref inPlace,
-                            ref inPlaceBackupSuffix,
-                            ref error))
-                    {
-                        return Build(invocation, paths, scripts, error, inPlace, inPlaceBackupSuffix, suppressAutoPrint, regexMode, showHelp);
-                    }
+                if (scripts.Count == 0)
+                    scripts.Add(SedScriptSource.Inline(item.ArgumentValue.Bytes));
+                else
+                {
+                    if (!invocation.TryDecodeArgument(item.ArgumentValue, out var argument, out error))
+                        break;
+                    paths.Add(PathResolution.ResolveReadArgument(argument, currentDirectory));
+                }
+                continue;
+            }
 
+            var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
+            var option = item.ShortName;
+            if (!shortOption)
+            {
+                if (!invocation.TryDecodeArgument(item.LongName, out var name, out error))
+                    break;
+                option = (byte)(name switch
+                {
+                    "help" => '?',
+                    "quiet" or "silent" => 'n',
+                    "expression" => 'e',
+                    "file" => 'f',
+                    "in-place" => 'i',
+                    "regexp-extended" => 'E',
+                    "separate" => 's',
+                    "null-data" => 'z',
+                    _ => '\0'
+                });
+                if (item.HasValue && option is not ((byte)'e' or (byte)'f' or (byte)'i'))
+                    option = 0;
+            }
+
+            switch (option)
+            {
+                case (byte)'?' when !shortOption:
+                    showHelp = true;
+                    break;
+                case (byte)'n':
+                    suppressAutoPrint = true;
                     continue;
-                case CommandLineOptionKind.Argument:
-                    if (!hasScript)
+                case (byte)'s':
+                    separate = true;
+                    continue;
+                case (byte)'z':
+                    terminator = 0;
+                    continue;
+                case (byte)'E':
+                case (byte)'r':
+                    regexMode = UnixRegexSyntax.Extended;
+                    continue;
+                case (byte)'i':
+                    var suffix = item.Value;
+                    backupSuffix = string.Empty;
+                    if ((shortOption ? parser.TryReadShortGroupRemainder(out suffix) : item.HasValue)
+                        && !invocation.TryDecodeArgument(suffix, out backupSuffix, out error))
+                        break;
+                    continue;
+                case (byte)'e':
+                case (byte)'f':
+                    var value = item.Value;
+                    if (!(shortOption ? parser.TryReadShortGroupRemainder(out value) : item.HasValue)
+                        && !parser.TryReadRaw(out value))
                     {
-                        scripts.Add(SedScriptSource.Inline(item.ArgumentValue.Bytes));
-                        hasScript = true;
+                        error = SedMessages.ErrorMissingValue;
+                        break;
                     }
+                    if (option == (byte)'e')
+                        scripts.Add(SedScriptSource.Inline(value.Bytes));
                     else
                     {
-                        if (!invocation.TryDecodeArgument(item.ArgumentValue, out var argument, out error))
-                            return Build(invocation, paths, scripts, error, inPlace, inPlaceBackupSuffix, suppressAutoPrint, regexMode, showHelp);
-                        paths.Add(PathResolution.ResolveReadArgument(argument, currentDirectory));
+                        if (!invocation.TryDecodeArgument(value, out var path, out error))
+                            break;
+                        scripts.Add(SedScriptSource.File(PathResolution.ResolveReadArgument(path, currentDirectory)));
                     }
-
                     continue;
-                case CommandLineOptionKind.LongOption:
-                    if (!ParseLongOption(
-                            invocation,
-                            parser,
-                            item,
-                            currentDirectory,
-                            scripts,
-                            ref suppressAutoPrint,
-                            ref regexMode,
-                            ref hasScript,
-                            ref inPlace,
-                            ref inPlaceBackupSuffix,
-                            ref showHelp,
-                            ref error))
-                    {
-                        return Build(invocation, paths, scripts, error, inPlace, inPlaceBackupSuffix, suppressAutoPrint, regexMode, showHelp);
-                    }
-
-                    continue;
+                default:
+                    error = SedMessages.FormatInvalidOption(shortOption
+                        ? new byte[] { (byte)'-', option }
+                        : FormatLongOptionName(item.LongName));
+                    break;
             }
+            break;
         }
 
-        if (!hasScript)
-        {
+        if (error.IsEmpty && !showHelp && scripts.Count == 0)
             error = SedMessages.ErrorMissingScript;
-            return Build(invocation, paths, scripts, error, inPlace, inPlaceBackupSuffix, suppressAutoPrint, regexMode, showHelp);
-        }
-
-        return Build(invocation, paths, scripts, ReadOnlyMemory<byte>.Empty, inPlace, inPlaceBackupSuffix, suppressAutoPrint, regexMode, showHelp);
-    }
-
-    private static bool ParseShortOption(
-        CommandInvocation invocation,
-        CommandLineOptionParser parser,
-        byte option,
-        ShellPath currentDirectory,
-        List<SedScriptSource> scripts,
-        ref bool suppressAutoPrint,
-        ref UnixRegexSyntax regexMode,
-        ref bool hasScript,
-        ref bool inPlace,
-        ref string inPlaceBackupSuffix,
-        ref ReadOnlyMemory<byte> error)
-    {
-        switch (option)
-        {
-            case (byte)'n':
-                suppressAutoPrint = true;
-                return true;
-            case (byte)'e':
-            case (byte)'f':
-                if (!TryReadShortOptionValue(parser, out var value))
-                {
-                    error = SedMessages.ErrorMissingValue;
-                    return false;
-                }
-
-                if (option == (byte)'e')
-                    scripts.Add(SedScriptSource.Inline(value.Bytes));
-                else
-                {
-                    if (!invocation.TryDecodeArgument(value, out var path, out error))
-                        return false;
-                    scripts.Add(SedScriptSource.File(PathResolution.ResolveReadArgument(path, currentDirectory)));
-                }
-                hasScript = true;
-                return true;
-            case (byte)'i':
-                inPlace = true;
-                inPlaceBackupSuffix = string.Empty;
-                if (parser.TryReadShortGroupRemainder(out var suffix))
-                {
-                    if (!invocation.TryDecodeArgument(suffix, out inPlaceBackupSuffix, out error))
-                        return false;
-                }
-
-                return true;
-            case (byte)'E':
-            case (byte)'r':
-                regexMode = UnixRegexSyntax.Extended;
-                return true;
-            default:
-                error = SedMessages.FormatInvalidOption(new byte[] { (byte)'-', option });
-                return false;
-        }
-    }
-
-    private static bool ParseLongOption(
-        CommandInvocation invocation,
-        CommandLineOptionParser parser,
-        CommandLineOptionItem item,
-        ShellPath currentDirectory,
-        List<SedScriptSource> scripts,
-        ref bool suppressAutoPrint,
-        ref UnixRegexSyntax regexMode,
-        ref bool hasScript,
-        ref bool inPlace,
-        ref string inPlaceBackupSuffix,
-        ref bool showHelp,
-        ref ReadOnlyMemory<byte> error)
-    {
-        if (!invocation.TryDecodeArgument(item.LongName, out var name, out error))
-            return false;
-        switch (name)
-        {
-            case "help":
-                if (item.HasValue)
-                {
-                    error = SedMessages.FormatInvalidOption(FormatLongOptionName(item.LongName));
-                    return false;
-                }
-
-                showHelp = true;
-                return false;
-            case "quiet":
-            case "silent":
-                if (item.HasValue)
-                {
-                    error = SedMessages.FormatInvalidOption(FormatLongOptionName(item.LongName));
-                    return false;
-                }
-
-                suppressAutoPrint = true;
-                return true;
-            case "expression":
-            case "file":
-                var rawValue = item.Value;
-                if (!item.HasValue && !parser.TryReadRaw(out rawValue))
-                {
-                    error = SedMessages.ErrorMissingValue;
-                    return false;
-                }
-                if (name == "expression")
-                    scripts.Add(SedScriptSource.Inline(rawValue.Bytes));
-                else
-                {
-                    if (!invocation.TryDecodeArgument(rawValue, out var scriptFile, out error))
-                        return false;
-                    scripts.Add(SedScriptSource.File(PathResolution.ResolveReadArgument(scriptFile, currentDirectory)));
-                }
-                hasScript = true;
-                return true;
-            case "in-place":
-                inPlace = true;
-                inPlaceBackupSuffix = string.Empty;
-                if (item.HasValue && !invocation.TryDecodeArgument(item.Value, out inPlaceBackupSuffix, out error))
-                    return false;
-                return true;
-            case "regexp-extended":
-                if (item.HasValue)
-                {
-                    error = SedMessages.FormatInvalidOption(FormatLongOptionName(item.LongName));
-                    return false;
-                }
-
-                regexMode = UnixRegexSyntax.Extended;
-                return true;
-            default:
-                error = SedMessages.FormatInvalidOption(FormatLongOptionName(item.LongName));
-                return false;
-        }
-    }
-
-    private static bool TryReadShortOptionValue(CommandLineOptionParser parser, out ShellValue value) =>
-        parser.TryReadShortGroupRemainder(out value) || parser.TryReadRaw(out value);
-
-    private static SedInvocation Build(
-        CommandInvocation invocation,
-        IReadOnlyList<ResolvedPath> paths,
-        IReadOnlyList<SedScriptSource> scripts,
-        ReadOnlyMemory<byte> errorMessage,
-        bool inPlace,
-        string inPlaceBackupSuffix,
-        bool suppressAutoPrint,
-        UnixRegexSyntax regexMode,
-        bool showHelp)
-    {
-        return new SedInvocation(
-            paths,
-            scripts,
-            errorMessage,
-            invocation.StdIn,
-            invocation.StdOut,
-            invocation.StdErr,
-            inPlace,
-            inPlaceBackupSuffix,
-            suppressAutoPrint,
-            regexMode,
-            showHelp);
+        return new SedInvocation(paths, scripts, error, invocation.StdIn, invocation.StdOut, invocation.StdErr,
+            backupSuffix, separate, terminator, suppressAutoPrint, regexMode, showHelp);
     }
 
     private static ReadOnlyMemory<byte> FormatLongOptionName(ShellValue name) =>

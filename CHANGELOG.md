@@ -223,6 +223,8 @@
   Skip an empty match immediately after a nonempty one.
 - Make the sample PCRE.NET provider choose a longest alternative at the first matching
   position and return its numbered captures. Equal-length ties keep PCRE order.
+- Support `sed -s`, `-z`, their long forms and `-` for borrowed input or a script.
+  In-place edits still treat `-` as a filename.
 
 ## 0.2.0
 

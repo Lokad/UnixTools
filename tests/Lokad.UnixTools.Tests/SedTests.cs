@@ -610,11 +610,11 @@ public sealed partial class SedTests
     {
         var fileSystem = new MockFileSystem();
 
-        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-z", "s/a/b/")));
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-J", "s/a/b/")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(2, exitCode);
-        Assert.Equal("sed: invalid option -- -z\n", fileSystem.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("sed: invalid option -- -J\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
     [Fact]

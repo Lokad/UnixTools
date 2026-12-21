@@ -62,6 +62,70 @@ public sealed class SedRecordTests
         Assert.Equal("unchanged", host.ReadFile("/input"));
     }
 
+    [Theory]
+    [InlineData("N;P", "a\nb\0")]
+    [InlineData("N;l", "a\\nb\\000cd$\0")]
+    [InlineData("p", "a\nb\0cd\0z")]
+    [InlineData("1,+1=", "1\0" + "2\0")]
+    [InlineData("s/b/B/p", "a\nB\0")]
+    [InlineData("1iX", "X\0")]
+    [InlineData("1cX", "X\0")]
+    [InlineData("1aX", "X\n")]
+    public Task NulRecordsKeepEmbeddedNewlines(string script, string expected) =>
+        CheckAsync("a\nb\0cd\0z", expected, "-nz", "--null-data", script);
+
+    [Theory]
+    [InlineData("1p", "ab\ncd\n")]
+    [InlineData("$p", "ba\ndc")]
+    [InlineData("1,2p", "ab\nba\ncd\ndc")]
+    [InlineData("N;p", "ab\nba\ncd\ndc")]
+    [InlineData("2N;p", "ab\ncd\n")]
+    public async Task SeparateInputsRestartNumberingAndRanges(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "ab\nba");
+        host.AddFile("/b", "cd\ndc");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-nss", "--separate", script, "a", "b")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("red\n", "red\n", 0, "-n", "1p", "-")]
+    [InlineData("red\n", "red\nblue\n", 1, "-n", "N;p", "-", "b")]
+    [InlineData("red\n", "blue\nred\n", 1, "-n", "N;p", "b", "-")]
+    [InlineData("red\n", "red\n", 1, "-n", "$p", "-", "empty")]
+    [InlineData("s/l/L/\n", "bLue\n", 1, "-f", "-", "b")]
+    public async Task DashBorrowsStandardInput(string input, string expected, int owned, params string[] arguments)
+    {
+        var files = new MockFileSystem();
+        files.AddFile("/b", "blue\n");
+        files.AddFile("/empty", "");
+        files.SetStandardInput(input);
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", arguments)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, files.GetOutput(FileDescriptor.StdOut));
+        Assert.DoesNotContain(FileDescriptor.StdIn, host.ClosedDescriptors);
+        Assert.Equal(owned, host.ClosedDescriptors.Count);
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task InPlaceDashIsALiteralFile()
+    {
+        var files = new MockFileSystem();
+        files.AddFile("/-", "one\0two\0");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-zi", "1d", "-")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(files, CancellationToken.None));
+        Assert.Equal("two\0", files.ReadFile("/-"));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
     private static async Task CheckAsync(string input, string expected, params string[] arguments)
     {
         var host = new MockFileSystem();
