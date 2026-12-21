@@ -68,6 +68,22 @@ public sealed partial class TarTests
         Assert.False(host.FileExists("/b"));
     }
 
+    [Fact]
+    public async Task DirectoryChanges_BoundTheAccumulatedTraversalBeforeCreatingTheArchive()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/t", "original");
+        var args = new List<string> { "-cf", "t" };
+        args.AddRange(Enumerable.Repeat("-C.", 65));
+        args.Add("a");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", args.ToArray())));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("64-component", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("original", host.ReadFile("/t"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("-cf t -C missing a")]
     [InlineData("-xf t -C left -C missing/..")]

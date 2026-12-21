@@ -18,8 +18,14 @@ public readonly record struct FileEntryPath
     public FileEntryPath(ShellPath path) : this(path.Path) { }
 
     public FileEntryPath(RawShellPath path, ShellPath currentDirectory)
-        : this(path.Raw.StartsWith('/') ? path.Raw
-            : currentDirectory.IsRoot ? "/" + path.Raw : currentDirectory.Path + "/" + path.Raw) { }
+        : this(Resolve(currentDirectory.Path, path)) { }
+
+    /// <summary>Keeps all intermediate traversal from this directory, even across a parent segment.</summary>
+    internal FileEntryPath Resolve(RawShellPath operand) => new(Resolve(Path, operand));
+
+    private static string Resolve(string directory, RawShellPath operand) =>
+        operand.Raw.StartsWith('/') ? operand.Raw
+            : string.Concat(directory.AsSpan().TrimEnd('/'), "/", operand.Raw);
 
     private FileEntryPath(string path) => _path = path == "/" ? null : path;
 

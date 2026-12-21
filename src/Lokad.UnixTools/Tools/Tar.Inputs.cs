@@ -61,7 +61,7 @@ public sealed partial class Tar
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
-        var directory = new ResolvedPath(Utf8Text.Encode(_currentDirectory.Path), _currentDirectory);
+        var directory = ResolvedPath.FromDirectory(_currentDirectory);
         var groups = new List<InputGroup>();
         InputGroup? group = null;
         var filters = new List<MemberRequest>();
@@ -86,9 +86,11 @@ public sealed partial class Tar
             }
             if (source is ChangeDirectory change)
             {
-                if (!PathResolution.TryResolveReadArgument(change.Path, directory.Absolute, out var path))
+                var prefix = change.Path.StartsWith('/') ? "" : directory.Lookup.Path;
+                if (!PathResolution.FitsPathLimits(prefix, change.Path))
+                    return await ErrorAsync(diagnostics, $"tar: {PathResolution.PathLimitMessage}\n", cancellationToken).ConfigureAwait(false);
+                if (!PathResolution.TryResolveReadArgument(change.Path, directory, out var next))
                     return await ErrorAsync(diagnostics, "tar: invalid directory\n", cancellationToken).ConfigureAwait(false);
-                var next = PreserveTraversal(change.Path, path);
                 var info = (await host.ResolvePathsAsync([next.Lookup], FilePathInfoRequest.KindOnly,
                     FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
                 if (info.Error != null || info.Info.Kind != FilePathKind.Directory)
@@ -108,7 +110,7 @@ public sealed partial class Tar
             {
                 if (_mode != Mode.Create)
                     filters.Add(new MemberRequest(literal.Name, directory, recursive));
-                else if (PathResolution.TryResolveArgument(literal.Name, directory.Absolute, out var resolved))
+                else if (PathResolution.TryResolveArgument(literal.Name, directory, out var resolved))
                     Append(literal.Name, resolved);
                 else
                     return await ErrorAsync(diagnostics, $"tar: invalid path '{literal.Name}'\n", cancellationToken)
@@ -125,7 +127,7 @@ public sealed partial class Tar
                 continue;
             }
             if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, list.Terminator, Append,
-                    directory.Absolute, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
+                    directory, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
                 return 1;
         }
 
@@ -162,17 +164,7 @@ public sealed partial class Tar
                 group = new InputGroup(directory, [], recursive, excludes);
                 groups.Add(group);
             }
-            group.Paths.Add(PreserveTraversal(name, path));
-        }
-
-        ResolvedPath PreserveTraversal(string name, ResolvedPath path)
-        {
-            if (name.StartsWith('/') || directory.Lookup.Path == directory.Absolute.Path)
-                return path;
-            // Do not collapse ".." across a directory link when rebasing the next operand.
-            var raw = RawShellPath.Parse(directory.Lookup.Path.TrimEnd('/') + "/" + name);
-            return new ResolvedPath(path.Display, path.Absolute,
-                new FilePathLookup(raw, ShellPath.Root, FileLinkFollowing.Follow));
+            group.Paths.Add(path);
         }
     }
 }

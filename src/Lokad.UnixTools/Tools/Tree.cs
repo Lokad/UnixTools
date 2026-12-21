@@ -65,7 +65,7 @@ public sealed class Tree : IShellTool
             if (!args.FullPath || !raw.EndsWith('/'))
                 return path;
             var display = raw.TrimEnd('/');
-            return new ResolvedPath(Utf8Text.Encode(display.Length == 0 ? "/" : display), path.Absolute, path.Lookup);
+            return path.WithDisplay(Utf8Text.Encode(display.Length == 0 ? "/" : display));
         }
 
         static Pattern[] Compile(string[] values) =>

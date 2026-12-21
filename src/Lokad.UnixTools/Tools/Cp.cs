@@ -175,7 +175,7 @@ public sealed class Cp : IShellTool
                 if (!await transfers.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
                     return false;
 
-                if (!PathResolution.TryResolveArgument(relative, destination.Absolute, out var preserved))
+                if (!PathResolution.TryResolveArgument(relative, destination, out var preserved))
                 {
                     await diagnostics.WriteAsync(
                             $"cp: cannot resolve destination for '{sourceArgument.Raw}': '..' goes above the root\n",
@@ -183,10 +183,8 @@ public sealed class Cp : IShellTool
                         .ConfigureAwait(false);
                     return false;
                 }
-                target = new ResolvedPath(ByteMemoryBuilder.CreateUnaccounted(0).Append(destination.Display.Span.TrimEnd((byte)'/'))
-                    .Append("/"u8).Append(Utf8Text.Encode(relative)).ToMemory(), preserved.Absolute,
-                    new FilePathLookup(RawShellPath.Parse(destination.Lookup.Path.TrimEnd('/') + "/" + relative),
-                        ShellPath.Root, FileLinkFollowing.Follow));
+                var prefix = destination.Display.Span.TrimEnd((byte)'/');
+                target = preserved.WithDisplay(Utf8Text.AppendPath(prefix.IsEmpty ? "/"u8 : prefix, relative));
                 var slash = target.Lookup.Path.LastIndexOf('/');
                 parentDirectory = new FilePathLookup(RawShellPath.Parse(slash == 0 ? "/" : target.Lookup.Path[..slash]),
                     ShellPath.Root, FileLinkFollowing.Follow);

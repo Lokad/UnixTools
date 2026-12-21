@@ -42,6 +42,33 @@ public sealed class DirectoryListingToolTests
         Assert.Equal($"{command}: /dir: Not a directory\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("dir/../out/", "d/./x", "/out/d/x", "/dir/../out/d/./x")]
+    [InlineData("out", "d/./x", "/out/d/x", "/out/d/./x")]
+    [InlineData("dir/../out/", "/a/../x", "/x", "/a/../x")]
+    public void ResolvingAnOperandKeepsDisplayAndTraversalSeparate(
+        string directory, string name, string absolute, string lookup)
+    {
+        var parent = PathResolution.ResolveArgument(directory, ShellPath.Root);
+        Assert.True(PathResolution.TryResolveArgument(name, parent, out var path));
+        Assert.Equal(absolute, path.Absolute.Path);
+        Assert.Equal(lookup, path.Lookup.Path);
+        Assert.Equal(name, Utf8Text.Decode(path.Display));
+        var physical = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
+        Assert.Equal(path.Lookup.EntryPath, physical.Lookup.EntryPath);
+        Assert.Equal(path.Lookup, physical.WithDisplay(default).WithLinkFollowing(FileLinkFollowing.Follow).Lookup);
+    }
+
+    [Fact]
+    public void ResolvingAboveRootDistinguishesReadAndMutation()
+    {
+        var parent = PathResolution.ResolveArgument("dir/..", ShellPath.Root);
+        Assert.False(PathResolution.TryResolveArgument("../a", parent, out _));
+        Assert.True(PathResolution.TryResolveReadArgument("../a", parent, out var read));
+        Assert.Equal("/a", read.Absolute.Path);
+        Assert.Equal("/dir/../../a", read.Lookup.Path);
+    }
+
     [Fact]
     public void ChildRequiresOneSegmentButDescendantSupportsNestedMembers()
     {

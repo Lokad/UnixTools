@@ -23,7 +23,7 @@ internal static class ArchiveFileLists
         TextInputOperand operand,
         byte terminator,
         Action<string, ResolvedPath> append,
-        ShellPath currentDirectory,
+        ResolvedPath currentDirectory,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
@@ -31,12 +31,12 @@ internal static class ArchiveFileLists
         MemoryCapacity memory,
         CancellationToken ct)
     {
-        return TryReadRecordsAsync(host, operand, terminator, AppendPath, currentDirectory.Path.Length,
+        return TryReadRecordsAsync(host, operand, terminator, AppendPath, currentDirectory.Lookup.Path.Length,
             stdIn, stdOut, stdErr, toolName, memory, ct);
 
         string? AppendPath(string name)
         {
-            var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Path;
+            var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Lookup.Path;
             if (!PathResolution.FitsPathLimits(prefix, name))
                 return $"{toolName}: file list {PathResolution.PathLimitMessage}\n";
             if (!PathResolution.TryResolveArgument(name, currentDirectory, out var resolved))

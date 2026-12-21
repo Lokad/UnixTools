@@ -7,6 +7,12 @@ using Lokad.UnixTools.Hosting.Files;
 
 namespace Lokad.UnixTools.Hosting.Helpers;
 
+/// <summary>One operand's display bytes, lexical absolute name and preserved host traversal.</summary>
+/// <remarks>
+/// Prefer <see cref="PathResolution.TryResolveArgument(string, ShellPath, out ResolvedPath)"/> for command operands.
+/// Callers supplying their own lookup must use its lexical normalization as the absolute name.
+/// The display may be abbreviated and is never a substitute for the lookup.
+/// </remarks>
 public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath absolute, FilePathLookup lookup)
 {
     public ReadOnlyMemory<byte> Display { get; } = display;
@@ -37,6 +43,10 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 
     public bool TryChild(string name, out ResolvedPath child) => TryChild(name, FileLinkFollowing.Follow, out child);
 
+    internal static ResolvedPath FromDirectory(ShellPath path) => new(Utf8Text.Encode(path.Path), path);
+
+    internal ResolvedPath WithDisplay(ReadOnlyMemory<byte> display) => new(display, Absolute, Lookup);
+
     internal ResolvedPath WithLinkFollowing(FileLinkFollowing policy) =>
         policy == Lookup.LinkFollowing ? this :
             new ResolvedPath(Display, Absolute, new FilePathLookup(Lookup.EntryPath, policy));
@@ -61,8 +71,7 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
     private ResolvedPath Append(string name, ShellPath absolute, FileLinkFollowing linkFollowing)
     {
         return new ResolvedPath(Utf8Text.AppendPath(Display.Span, name), absolute,
-            new FilePathLookup(RawShellPath.Parse(Lookup.Path.TrimEnd('/') + "/" + name),
-                ShellPath.Root, linkFollowing));
+            new FilePathLookup(Lookup.EntryPath.Resolve(RawShellPath.Parse(name)), linkFollowing));
     }
 
     public override string ToString() => Absolute.Path;
@@ -138,17 +147,11 @@ public static class PathResolution
         TryResolveReadArgument(raw, currentDirectory, out var resolved)
             ? resolved : throw RawShellPath.CreateInvalidSyntaxException(raw);
 
-    public static bool TryResolveReadArgument(string raw, ShellPath currentDirectory, out ResolvedPath resolved)
-    {
-        if (RawShellPath.TryParse(raw, out var path))
-        {
-            resolved = new ResolvedPath(Utf8Text.Encode(raw), path.ToAbsoluteClamped(currentDirectory, null),
-                new FilePathLookup(path, currentDirectory, FileLinkFollowing.Follow));
-            return true;
-        }
-        resolved = default;
-        return false;
-    }
+    public static bool TryResolveReadArgument(string raw, ShellPath currentDirectory, out ResolvedPath resolved) =>
+        TryResolveOperand(raw, currentDirectory, new FileEntryPath(currentDirectory), clampAtRoot: true, out resolved);
+
+    internal static bool TryResolveReadArgument(string raw, ResolvedPath directory, out ResolvedPath resolved) =>
+        TryResolveOperand(raw, directory.Absolute, directory.Lookup.EntryPath, clampAtRoot: true, out resolved);
 
     /// <summary>Checks that preserved traversal and a canonical mutation path name the same parent.</summary>
     /// <remarks>
@@ -209,18 +212,27 @@ public static class PathResolution
     }
 
     /// <summary>Resolves a command operand without throwing for invalid syntax or root escape.</summary>
-    public static bool TryResolveArgument(string raw, ShellPath currentDirectory, out ResolvedPath resolved)
-    {
-        if (RawShellPath.TryParse(raw, out var path)
-            && path.TryToAbsolute(currentDirectory, jail: false, requiredDirectories: null, out var absolute))
-        {
-            resolved = new ResolvedPath(Utf8Text.Encode(raw), absolute,
-                new FilePathLookup(path, currentDirectory, FileLinkFollowing.Follow));
-            return true;
-        }
+    public static bool TryResolveArgument(string raw, ShellPath currentDirectory, out ResolvedPath resolved) =>
+        TryResolveOperand(raw, currentDirectory, new FileEntryPath(currentDirectory), clampAtRoot: false, out resolved);
 
+    internal static bool TryResolveArgument(string raw, ResolvedPath directory, out ResolvedPath resolved) =>
+        TryResolveOperand(raw, directory.Absolute, directory.Lookup.EntryPath, clampAtRoot: false, out resolved);
+
+    private static bool TryResolveOperand(string raw, ShellPath directory, FileEntryPath traversal,
+        bool clampAtRoot, out ResolvedPath resolved)
+    {
         resolved = default;
-        return false;
+        if (!RawShellPath.TryParse(raw, out var path))
+            return false;
+        ShellPath? absolute;
+        if (clampAtRoot)
+            absolute = path.ToAbsoluteClamped(directory, null);
+        else if (!path.TryToAbsolute(directory, jail: false, out absolute))
+            return false;
+
+        resolved = new ResolvedPath(Utf8Text.Encode(raw), absolute,
+            new FilePathLookup(traversal.Resolve(path), FileLinkFollowing.Follow));
+        return true;
     }
 
     /// <summary>Removes duplicate traversal roots and optionally descendants covered by another root.</summary>

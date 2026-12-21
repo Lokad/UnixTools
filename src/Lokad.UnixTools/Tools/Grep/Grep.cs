@@ -406,7 +406,7 @@ public sealed partial class Grep : IShellTool
         if (resolvedPaths.Count == 0 && directories == FileTraversal.DirectoryMode.Recurse)
         {
             var root = PathResolution.ResolveReadArgument(".", currentDirectory);
-            resolvedPaths.Add(new ResolvedPath(ReadOnlyMemory<byte>.Empty, root.Absolute, root.Lookup));
+            resolvedPaths.Add(root.WithDisplay(ReadOnlyMemory<byte>.Empty));
         }
         args = args with
         {

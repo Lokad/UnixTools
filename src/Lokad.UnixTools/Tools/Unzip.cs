@@ -184,7 +184,7 @@ public sealed class Unzip : IShellTool
             ? null
             : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
         var destination = args.Directory is null
-            ? new ResolvedPath(Utf8Text.Encode(invocation.CurrentDirectory.Path), invocation.CurrentDirectory)
+            ? ResolvedPath.FromDirectory(invocation.CurrentDirectory)
             : PathResolution.ResolveArgument(args.Directory, invocation.CurrentDirectory);
         var selectedModes =
             (args.List ? 1 : 0)
