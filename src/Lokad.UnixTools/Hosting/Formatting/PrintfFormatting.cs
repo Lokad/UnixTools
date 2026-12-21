@@ -13,6 +13,7 @@ namespace Lokad.UnixTools.Hosting.Formatting;
 /// </summary>
 public static partial class PrintfFormatting
 {
+    internal const int MaximumFieldSize = 1 << 20;
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private static readonly Encoding Utf8 = new UTF8Encoding(
         encoderShouldEmitUTF8Identifier: false,
@@ -77,7 +78,6 @@ public static partial class PrintfFormatting
         private readonly ReadOnlyMemory<byte> format = formatValue.Bytes;
 
         private const int MaximumOutputBytes = ByteMemoryBuilder.MaxMemoryBuilderBytes - 1;
-        private const int MaximumFieldSize = 1 << 20;
 
         private readonly BoundedByteMemoryBuilder _output = new(
             0, MaximumOutputBytes, memoryBudget);

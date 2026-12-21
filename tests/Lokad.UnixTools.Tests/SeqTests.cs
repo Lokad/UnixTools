@@ -11,6 +11,20 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class SeqTests
 {
+    [Fact]
+    public async Task NumericFormatReleasesEachResultAfterWriting()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(128 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        var tool = Assert.IsType<Seq>(Seq.TryParse(new CommandInvocation(
+            "seq", [ShellValue.FromText("-f%08g"), ShellValue.FromText("10000")],
+            ShellPath.Root, [], null, FileDescriptor.DevNull, null)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.True(host.AppendCallCount > 1);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

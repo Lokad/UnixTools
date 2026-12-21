@@ -1,21 +1,29 @@
 using System;
-using System.Linq;
+using System.Globalization;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Cli;
-using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Formatting;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Prints an integer sequence, one number per line.", AllowSingleDashLongOptions = false)]
+[Arguments("Prints an integer sequence, one number per line.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record SeqArgs
 {
     [Argument("Pad numbers with zeroes to equal width.", Short = 'w', Long = "equal-width", AllowRepeated = true)]
     public bool EqualWidth { get; init; }
+
+    [Argument("Separate numbers with this string.", Short = 's', Long = "separator", ConsumeNextValueVerbatim = true)]
+    public string? Separator { get; init; }
+
+    [Argument("Format each number with one floating point directive.", Short = 'f', Long = "format", ConsumeNextValueVerbatim = true)]
+    public string? Format { get; init; }
 
     [Argument("Display help.", Long = "help", AllowRepeated = true)]
     public bool Help { get; init; }
@@ -33,9 +41,11 @@ public sealed class Seq : IShellTool
            or: seq [OPTION]... FIRST INCREMENT LAST
         Print signed 64-bit decimal integers, one per line.
         FIRST and INCREMENT default to 1; INCREMENT must be nonzero.
+          -s, --separator=STR  separate numbers with STR instead of newline
+          -f, --format=FORMAT  use one printf floating point conversion per number
           -w, --equal-width  pad numbers with zeroes to equal width
               --help         display this help and exit
-        Options precede numbers. Decimal fractions and custom formats are not supported.
+        Options precede numbers. Decimal fractions are not supported as operands.
 
         """);
 
@@ -44,14 +54,21 @@ public sealed class Seq : IShellTool
     private readonly long _increment;
     private readonly long _last;
     private readonly int _width;
+    private readonly ReadOnlyMemory<byte> _separator;
+    private readonly NumberFormat? _format;
 
-    private Seq(CommandInvocation invocation, long first, long increment, long last, int width)
+    private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, ShellValue Conversion, ReadOnlyMemory<byte> Suffix);
+
+    private Seq(CommandInvocation invocation, long first, long increment, long last, int width,
+        ReadOnlyMemory<byte> separator, NumberFormat? format)
     {
         _invocation = invocation;
         _first = first;
         _increment = increment;
         _last = last;
         _width = width;
+        _separator = separator;
+        _format = format;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -71,6 +88,13 @@ public sealed class Seq : IShellTool
                 var argument = arguments[index];
                 if (argument == "--")
                     break;
+                if (argument is "--format" or "--separator"
+                    || (argument.StartsWith('-') && argument.AsSpan(1).TrimStart('w') is ['s' or 'f']))
+                {
+                    // A separate option value may itself look like a negative endpoint.
+                    index++;
+                    continue;
+                }
                 if (!argument.StartsWith('-') || argument is ['-', >= '0' and <= '9', ..])
                 {
                     arguments.Insert(index, "--");
@@ -81,6 +105,14 @@ public sealed class Seq : IShellTool
             var args = Parser.Parse<SeqArgs>(arguments);
             if (args.Help)
                 return new TextToolHelp(HelpText, invocation.StdOut, failureExitCode: 1);
+            NumberFormat? format = null;
+            if (args.Format != null)
+            {
+                if (args.EqualWidth)
+                    return new Error("seq: cannot combine --format and --equal-width\n"u8.ToArray(), invocation, 1);
+                if (!TryParseFormat(args.Format, out format))
+                    return new Error("seq: expected one floating point conversion in format\n"u8.ToArray(), invocation, 1);
+            }
             if (args.Numbers.Length is < 1 or > 3)
                 return new Error(Utf8Text.Encode("seq: expected LAST, FIRST LAST, or FIRST INCREMENT LAST\n"), invocation, 1);
 
@@ -102,7 +134,7 @@ public sealed class Seq : IShellTool
             var width = args.EqualWidth
                 ? Math.Max(Width(args.Numbers[0]), Width(args.Numbers[^1]))
                 : 0;
-            return new Seq(invocation, first, increment, last, width);
+            return new Seq(invocation, first, increment, last, width, Utf8Text.Encode(args.Separator ?? "\n"), format);
 
             static int Width(string number) => number.Length - (number.StartsWith('+') ? 1 : 0);
         }
@@ -112,12 +144,63 @@ public sealed class Seq : IShellTool
         }
     }
 
+    // seq treats backslashes literally, recognizes %% and accepts exactly one floating
+    // point directive. Parse the literals once and pass only the directive to printf.
+    private static bool TryParseFormat(string text, out NumberFormat? format)
+    {
+        format = null;
+        int start = -1, end = -1;
+        for (var index = 0; index < text.Length; index++)
+        {
+            if (text[index] != '%')
+                continue;
+            if (index + 1 < text.Length && text[index + 1] == '%')
+            {
+                index++;
+                continue;
+            }
+            if (start >= 0)
+                return false;
+            start = index++;
+            while (index < text.Length && text[index] is '#' or '0' or '-' or ' ' or '+' or '\'')
+                index++;
+            if (!ReadFieldSize(ref index))
+                return false;
+            if (index < text.Length && text[index] == '.')
+            {
+                index++;
+                if (!ReadFieldSize(ref index))
+                    return false;
+            }
+            if (index < text.Length && text[index] == 'L')
+                index++;
+            if (index == text.Length || !"aAeEfFgG".Contains(text[index]))
+                return false;
+            end = index + 1;
+        }
+        if (start < 0)
+            return false;
+        format = new NumberFormat(Utf8Text.Encode(text[..start].Replace("%%", "%", StringComparison.Ordinal)),
+            ShellValue.FromText(text[start..end]), Utf8Text.Encode(text[end..].Replace("%%", "%", StringComparison.Ordinal)));
+        return true;
+
+        bool ReadFieldSize(ref int cursor)
+        {
+            var first = cursor;
+            while (cursor < text.Length && char.IsAsciiDigit(text[cursor]))
+                cursor++;
+            return first == cursor || (int.TryParse(text.AsSpan(first, cursor - first),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= PrintfFormatting.MaximumFieldSize);
+        }
+    }
+
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _invocation.StdOut, cancellationToken);
         // A signed Int64 needs at most 20 ASCII bytes, including its minus sign.
         var number = new byte[20];
+        var emitted = false;
         // Widen the iteration so the step past either Int64 endpoint cannot wrap.
         for (var value = (Int128)_first;
              output.IsOpen && (_increment > 0 ? value <= _last : value >= _last);
@@ -126,6 +209,33 @@ public sealed class Seq : IShellTool
             cancellationToken.ThrowIfCancellationRequested();
             if (!Utf8Formatter.TryFormat((long)value, number, out var length))
                 throw new InvalidOperationException("The output buffer could not format a 64-bit integer.");
+
+            if (emitted)
+            {
+                await output.WriteAsync(_separator).ConfigureAwait(false);
+                if (!output.IsOpen)
+                    break;
+            }
+            emitted = true;
+
+            if (_format is { } format)
+            {
+                using var scope = host.MemoryBudget.CreateScope();
+                var result = PrintfFormatting.EvaluateCommand(format.Conversion,
+                    [ShellValue.FromBytes(number.AsMemory(0, length))], scope);
+                if (result.ExitCode != 0)
+                {
+                    await output.FlushAsync().ConfigureAwait(false);
+                    await new ShellDiagnosticWriter(host, _invocation.StdErr)
+                        .WriteAsync("seq: numeric formatting failed\n"u8.ToArray(), output, cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                await output.WriteAsync(format.Prefix).ConfigureAwait(false);
+                await output.WriteAsync(result.Output).ConfigureAwait(false);
+                await output.WriteAsync(format.Suffix).ConfigureAwait(false);
+                continue;
+            }
 
             var signLength = 0;
             if (_width > length)
@@ -138,8 +248,9 @@ public sealed class Seq : IShellTool
                 await output.WriteRepeatedByteAsync((byte)'0', _width - length).ConfigureAwait(false);
             }
             await output.WriteAsync(number.AsMemory(signLength, length - signLength)).ConfigureAwait(false);
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
         }
+        if (emitted && output.IsOpen)
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         if (output.Result.IsError)
             await new ShellDiagnosticWriter(host, _invocation.StdErr).ReportOutputFailureAsync(

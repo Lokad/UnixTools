@@ -110,6 +110,8 @@
   `Lokad.Bash` 0.1.0 builtin is separate.
 - `expr length` counts UTF-8 characters in literals and parenthesized results, preserving
   leading zeroes, malformed bytes and the distinction between empty and nonempty strings.
+- `seq` accepts `-s` / `--separator` and `-f` / `--format` on signed integer ranges.
+  The format must contain one floating-point conversion, and `%%` prints a percent sign.
 
 ## 0.2.0
 
