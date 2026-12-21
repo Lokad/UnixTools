@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Threading;
 using Lokad.UnixTools.Helpers;
@@ -19,8 +20,7 @@ internal static class SedScriptParser
         UnixRegexSyntax regexMode,
         SedRegexCache regexCache,
         SedScriptBudget budget,
-        List<SedCommand> commands,
-        ref int selectorStateCount,
+        SedProgramBuilder commands,
         CancellationToken cancellationToken,
         out ReadOnlyMemory<byte> errorMessage)
     {
@@ -37,7 +37,6 @@ internal static class SedScriptParser
                     regexMode,
                     regexCache,
                     commands,
-                    ref selectorStateCount,
                     cancellationToken,
                     out errorMessage))
             {
@@ -59,8 +58,7 @@ internal static class SedScriptParser
         SedScriptNode node,
         UnixRegexSyntax regexMode,
         SedRegexCache regexCache,
-        List<SedCommand> commands,
-        ref int selectorStateCount,
+        SedProgramBuilder commands,
         CancellationToken cancellationToken,
         out ReadOnlyMemory<byte> errorMessage)
     {
@@ -68,7 +66,7 @@ internal static class SedScriptParser
         bool TryParseTextCommand(
             string commandScript,
             SedSelector commandSelector,
-            out SedCommand parsedCommand)
+            [NotNullWhen(true)] out SedCommand? parsedCommand)
         {
             parsedCommand = default;
             if (commandScript[0] is not ('a' or 'c' or 'i'))
@@ -82,12 +80,13 @@ internal static class SedScriptParser
             }
 
             var text = ParseTextCommandArgument(commandScript[1..]);
-            parsedCommand = commandScript[0] switch
+            var action = commandScript[0] switch
             {
-                'a' => SedCommand.Append(commandSelector, text),
-                'c' => SedCommand.Change(commandSelector, text),
-                _ => SedCommand.Insert(commandSelector, text),
+                'a' => SedTextAction.Append,
+                'c' => SedTextAction.Change,
+                _ => SedTextAction.Insert,
             };
+            parsedCommand = new SedCommand.Text(commandSelector, action, text);
             return true;
         }
 
@@ -176,6 +175,7 @@ internal static class SedScriptParser
             return false;
         }
 
+        var selector = new SedSelector(address, startRegex, endRegex, negated);
         if (node.IsGroup)
         {
             if (commandText != "{")
@@ -184,13 +184,7 @@ internal static class SedScriptParser
                 return false;
             }
 
-            var groupIndex = commands.Count;
-            commands.Add(SedCommand.Control(SedCommandKind.Group, new SedSelector(
-                address,
-                startRegex,
-                endRegex,
-                negated,
-                selectorStateCount++), string.Empty));
+            var groupIndex = commands.BeginGroup();
             foreach (var child in node.Children)
             {
                 if (!TryParseCommand(
@@ -198,24 +192,16 @@ internal static class SedScriptParser
                         regexMode,
                         regexCache,
                         commands,
-                        ref selectorStateCount,
                         cancellationToken,
                         out errorMessage))
                 {
                     return false;
                 }
             }
-            commands[groupIndex] = commands[groupIndex].WithTarget(commands.Count);
+            commands.EndGroup(groupIndex, selector);
 
             return true;
         }
-
-        var selector = new SedSelector(
-            address,
-            startRegex,
-            endRegex,
-            negated,
-            selectorStateCount++);
 
         if (commandText[0] is ':' or 'b' or 't' or 'T')
         {
@@ -225,21 +211,25 @@ internal static class SedScriptParser
                 errorMessage = Utf8Text.Encode("sed: invalid label\n");
                 return false;
             }
-            var kind = commandText[0] switch
-            {
-                ':' => SedCommandKind.Label,
-                'b' => SedCommandKind.Branch,
-                't' => SedCommandKind.BranchIfSubstituted,
-                _ => SedCommandKind.BranchIfNotSubstituted
-            };
-            commands.Add(SedCommand.Control(kind, selector, label));
+            if (commandText[0] == ':')
+                commands.DefineLabel(label);
+            else
+                commands.Branch(selector, commandText[0] switch
+                {
+                    'b' => SedBranch.Always,
+                    't' => SedBranch.IfSubstituted,
+                    _ => SedBranch.IfNotSubstituted
+                }, label);
             return true;
         }
 
-        if (commandText is "n" or "N" or "P" or "D" or "=" or "h" or "H" or "g" or "G" or "x" or "z")
+        if (commandText is "p" or "d" or "l" or "n" or "N" or "P" or "D" or "=" or "h" or "H" or "g" or "G" or "x" or "z")
         {
             var kind = commandText[0] switch
             {
+                'p' => SedCommandKind.Print,
+                'd' => SedCommandKind.Delete,
+                'l' => SedCommandKind.List,
                 '=' => SedCommandKind.LineNumber,
                 'h' => SedCommandKind.Hold,
                 'H' => SedCommandKind.AppendHold,
@@ -252,25 +242,7 @@ internal static class SedScriptParser
                 'P' => SedCommandKind.PrintFirst,
                 _ => SedCommandKind.DeleteFirst
             };
-            commands.Add(SedCommand.Control(kind, selector, string.Empty));
-            return true;
-        }
-
-        if (commandText == "p")
-        {
-            commands.Add(SedCommand.Print(selector));
-            return true;
-        }
-
-        if (commandText == "d")
-        {
-            commands.Add(SedCommand.Delete(selector));
-            return true;
-        }
-
-        if (commandText == "l")
-        {
-            commands.Add(SedCommand.List(selector));
+            commands.Add(new SedCommand.Simple(selector, kind));
             return true;
         }
 
@@ -280,8 +252,7 @@ internal static class SedScriptParser
             return true;
         }
 
-        SedCommand command;
-        if (TryParseTextCommand(commandText, selector, out command))
+        if (TryParseTextCommand(commandText, selector, out var command))
         {
             commands.Add(command);
             return true;
@@ -688,7 +659,7 @@ internal static class SedScriptParser
         SedSelector selector,
         UnixRegexSyntax regexMode,
         SedRegexCache regexCache,
-        out SedCommand command,
+        [NotNullWhen(true)] out SedCommand? command,
         out ReadOnlyMemory<byte> errorMessage)
     {
         errorMessage = ReadOnlyMemory<byte>.Empty;
@@ -753,7 +724,7 @@ internal static class SedScriptParser
             return false;
         }
 
-        command = SedCommand.Substitute(
+        command = new SedCommand.Substitute(
             selector,
             regex,
             Encoding.Latin1.GetBytes(normalizedReplacement),
@@ -761,7 +732,7 @@ internal static class SedScriptParser
         return true;
     }
 
-    private static bool TryParseQuit(string script, SedSelector selector, out SedCommand command)
+    private static bool TryParseQuit(string script, SedSelector selector, [NotNullWhen(true)] out SedCommand? command)
     {
         command = default;
         if (script[0] is not ('q' or 'Q'))
@@ -773,7 +744,7 @@ internal static class SedScriptParser
         var rest = script[1..].Trim(ScriptWhitespace);
         if (rest.Length == 0)
         {
-            command = SedCommand.Quit(selector, silent, 0);
+            command = new SedCommand.Quit(selector, silent, 0);
             return true;
         }
 
@@ -782,7 +753,7 @@ internal static class SedScriptParser
             return false;
         }
 
-        command = SedCommand.Quit(selector, silent, exitCode);
+        command = new SedCommand.Quit(selector, silent, exitCode);
         return true;
     }
 

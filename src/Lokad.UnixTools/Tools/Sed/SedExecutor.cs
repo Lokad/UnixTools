@@ -100,17 +100,17 @@ internal static class SedExecutor
                 commands,
                 cancellationToken)
             .ConfigureAwait(false);
-        if (!scriptLoad.Error.IsEmpty)
+        if (!scriptLoad.IsEmpty)
         {
-            await diagnostics.WriteAsync(scriptLoad.Error, cancellationToken).ConfigureAwait(false);
+            await diagnostics.WriteAsync(scriptLoad, cancellationToken).ConfigureAwait(false);
             return 2;
         }
 
         var context = new SedExecutionContext();
-        var selectorStates = CreateSelectorStates(scriptLoad.SelectorStateCount);
+        var selectorStates = CreateSelectorStates(commands.Count);
         using var outputBuffers = new SedOutputBuffers(host.MemoryBudget);
         var joinInputs = !invocation.SeparateInputs && invocation.Paths.Count > 1
-            && commands.Exists(static command => command.Kind is SedCommandKind.Next or SedCommandKind.AppendNext
+            && commands.Exists(static command => command is SedCommand.Simple { Kind: SedCommandKind.Next or SedCommandKind.AppendNext }
                 || command.Selector.Address.Start.Kind == SedAddressTermKind.LastLine
                 || command.Selector.Address.End.Kind == SedAddressTermKind.LastLine);
 
@@ -484,14 +484,14 @@ internal static class SedExecutor
 
     private static bool IsStandardInput(ResolvedPath path) => path.Display.Span.SequenceEqual("-"u8);
 
-    private static async Task<SedScriptLoadResult> AppendScriptCommandsAsync(
+    private static async Task<ReadOnlyMemory<byte>> AppendScriptCommandsAsync(
         IShellHost host,
         SedInvocation invocation,
         SedRegexCache regexCache,
         List<SedCommand> commands,
         CancellationToken cancellationToken)
     {
-        var selectorStateCount = 0;
+        var builder = new SedProgramBuilder();
         var budget = new SedScriptBudget();
         for (var index = 0; index < invocation.Scripts.Count; index++)
         {
@@ -502,7 +502,7 @@ internal static class SedExecutor
             {
                 if (!budget.TryReserveScript(source.Script.Length))
                 {
-                    return new SedScriptLoadResult(SedMessages.ErrorScriptSizeLimit, selectorStateCount);
+                    return SedMessages.ErrorScriptSizeLimit;
                 }
                 // The script grammar uses ASCII. Map each byte one-to-one for the delimiter parser.
                 script = Encoding.Latin1.GetString(source.Script.Span);
@@ -516,7 +516,7 @@ internal static class SedExecutor
                 if (open.FileDescriptor is not { } descriptor)
                 {
                     var openErrorMessage = ShellToolErrors.FormatPathError("sed", path.Display, open.Error);
-                    return new SedScriptLoadResult(openErrorMessage, selectorStateCount);
+                    return openErrorMessage;
                 }
 
                 OperationError? closeError = null;
@@ -527,10 +527,10 @@ internal static class SedExecutor
                     var read = await host.TryReadAllBytesAsync(
                         descriptor, budget.RemainingScriptBytes, static _ => { }, inputMemory, cancellationToken).ConfigureAwait(false);
                     if (read is BoundedReadResult.Failed failed)
-                        return new SedScriptLoadResult(ShellToolErrors.FormatPathError("sed", path.Display, failed.Failure.Error), selectorStateCount);
+                        return ShellToolErrors.FormatPathError("sed", path.Display, failed.Failure.Error);
                     if (read is not BoundedReadResult.Complete complete
                         || !budget.TryReserveScript(complete.Content.Length))
-                        return new SedScriptLoadResult(SedMessages.ErrorScriptSizeLimit, selectorStateCount);
+                        return SedMessages.ErrorScriptSizeLimit;
                     script = Encoding.Latin1.GetString(complete.Content.Span);
                     loaded = true;
                 }
@@ -548,7 +548,7 @@ internal static class SedExecutor
                     }
                 }
                 if (closeError is { } failure)
-                    return new SedScriptLoadResult(ShellToolErrors.FormatPathError("sed", path.Display, failure), selectorStateCount);
+                    return ShellToolErrors.FormatPathError("sed", path.Display, failure);
             }
 
             if (!SedScriptParser.TryParseScript(
@@ -556,30 +556,15 @@ internal static class SedExecutor
                     invocation.RegexMode,
                     regexCache,
                     budget,
-                    commands,
-                    ref selectorStateCount,
+                    builder,
                     cancellationToken,
                     out var error))
             {
-                return new SedScriptLoadResult(error, selectorStateCount);
+                return error;
             }
         }
 
-        var labels = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var index = 0; index < commands.Count; index++)
-            if (commands[index].Kind == SedCommandKind.Label)
-                labels[commands[index].Label] = index + 1;
-        for (var index = 0; index < commands.Count; index++)
-        {
-            var command = commands[index];
-            if (command.Kind is not (SedCommandKind.Branch or SedCommandKind.BranchIfSubstituted or SedCommandKind.BranchIfNotSubstituted))
-                continue;
-            var target = commands.Count;
-            if (command.Label.Length > 0 && !labels.TryGetValue(command.Label, out target))
-                return new SedScriptLoadResult(Encoding.Latin1.GetBytes($"sed: undefined label: {command.Label}\n"), selectorStateCount);
-            commands[index] = command.WithTarget(target);
-        }
-        return new SedScriptLoadResult(ReadOnlyMemory<byte>.Empty, selectorStateCount);
+        return builder.ResolveInto(commands, cancellationToken);
     }
 
     private static async Task<SedProcessResult> ProcessDescriptorAsync(
@@ -725,57 +710,54 @@ internal static class SedExecutor
                         await Task.Yield();
                     }
                     var command = commands[index];
-                    var addressMatch = MatchCommand(command);
+                    var addressMatch = MatchCommand(command, index);
                     if (addressMatch == SedAddressMatch.NeedsLastLine)
                     {
                         yield return SedOutputChunk.Flush;
                         next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
                         context.SetLastLine(descriptorCompleted && next == null && !reader.ReadFailure.IsError);
-                        addressMatch = MatchCommand(command);
+                        addressMatch = MatchCommand(command, index);
                     }
                     if (addressMatch != SedAddressMatch.Matched)
                     {
-                        if (command.Kind == SedCommandKind.Group)
-                            index = command.Target - 1;
+                        if (command is SedCommand.Group group)
+                            index = group.End - 1;
                         continue;
                     }
 
-                    switch (command.Kind)
+                    switch (command)
                     {
-                        case SedCommandKind.Hold:
-                        case SedCommandKind.AppendHold:
-                        case SedCommandKind.Get:
-                        case SedCommandKind.AppendGet:
-                        case SedCommandKind.Exchange:
-                        case SedCommandKind.Clear:
-                            current = buffers.Transfer(command.Kind, current, invocation.Terminator);
+                        case SedCommand.Simple { Kind: SedCommandKind.Hold or SedCommandKind.AppendHold
+                            or SedCommandKind.Get or SedCommandKind.AppendGet or SedCommandKind.Exchange
+                            or SedCommandKind.Clear } transfer:
+                            current = buffers.Transfer(transfer.Kind, current, invocation.Terminator);
                             break;
-                        case SedCommandKind.Print:
+                        case SedCommand.Simple { Kind: SedCommandKind.Print }:
                             yield return SedOutputChunk.Line(current);
                             break;
-                        case SedCommandKind.PrintFirst:
+                        case SedCommand.Simple { Kind: SedCommandKind.PrintFirst }:
                             var firstPrintEnd = current.Content.Span.IndexOf(invocation.Terminator);
                             yield return SedOutputChunk.Line(firstPrintEnd < 0 ? current
                                 : new SedPatternSpace(current.Content[..firstPrintEnd], true));
                             break;
-                        case SedCommandKind.Quit:
-                        case SedCommandKind.QuitSilent:
-                            context.Quit(printCurrentLine: command.Kind == SedCommandKind.Quit, command.ExitCode);
-                            // q finishes earlier prints even under -n; Q leaves them unterminated.
-                            if (command.Kind == SedCommandKind.Quit)
+                        case SedCommand.Quit quit:
+                            context.Quit(printCurrentLine: !quit.Silent, quit.ExitCode);
+                            // q finishes earlier prints even under -n while Q leaves them unterminated.
+                            if (!quit.Silent)
                                 yield return SedOutputChunk.TerminateLine;
                             break;
-                        case SedCommandKind.Branch:
-                            index = command.Target - 1;
+                        case SedCommand.Jump jump:
+                            if (jump.Condition == SedBranch.Always)
+                                index = jump.Target - 1;
+                            else
+                            {
+                                var substituted = context.Substituted;
+                                context.Substituted = false;
+                                if (substituted == (jump.Condition == SedBranch.IfSubstituted))
+                                    index = jump.Target - 1;
+                            }
                             break;
-                        case SedCommandKind.BranchIfSubstituted:
-                        case SedCommandKind.BranchIfNotSubstituted:
-                            var substituted = context.Substituted;
-                            context.Substituted = false;
-                            if (substituted == (command.Kind == SedCommandKind.BranchIfSubstituted))
-                                index = command.Target - 1;
-                            break;
-                        case SedCommandKind.DeleteFirst:
+                        case SedCommand.Simple { Kind: SedCommandKind.DeleteFirst }:
                             var firstEnd = current.Content.Span.IndexOf(invocation.Terminator);
                             if (firstEnd < 0)
                                 context.Delete();
@@ -785,9 +767,8 @@ internal static class SedExecutor
                                 index = -1;
                             }
                             break;
-                        case SedCommandKind.Next:
-                        case SedCommandKind.AppendNext:
-                            if (command.Kind == SedCommandKind.Next)
+                        case SedCommand.Simple { Kind: SedCommandKind.Next or SedCommandKind.AppendNext } advance:
+                            if (advance.Kind == SedCommandKind.Next)
                             {
                                 if (context.ShouldPrint)
                                     yield return PrintCurrentPattern();
@@ -804,13 +785,13 @@ internal static class SedExecutor
                             }
                             if (next is not { } following)
                             {
-                                if (command.Kind == SedCommandKind.Next)
+                                if (advance.Kind == SedCommandKind.Next)
                                     context.Delete();
                                 inputEnded = true;
                                 break;
                             }
                             buffers.CurrentLine.Truncate(0);
-                            if (command.Kind == SedCommandKind.AppendNext)
+                            if (advance.Kind == SedCommandKind.AppendNext)
                                 buffers.CurrentLine.Append(current.Content).Append(invocation.Terminator);
                             buffers.CurrentLine.Append(following.Content);
                             current = new SedPatternSpace(buffers.CurrentLine.ToMemory(), following.HasTerminator);
@@ -822,7 +803,7 @@ internal static class SedExecutor
                             context.StartLine(invocation.SuppressAutoPrint, isLastInput && descriptorCompleted && !reader.CanAdvance);
                             break;
                         default:
-                            current = ApplyCommand(command, current, context, selectorStates,
+                            current = ApplyCommand(command, current, context, selectorStates[index].Range,
                                 commandOutput, appendOutput, patternMemory, invocation.Terminator, cancellationToken, out var printSubstitution);
                             if (printSubstitution)
                                 yield return SedOutputChunk.Line(current);
@@ -870,10 +851,10 @@ internal static class SedExecutor
                         : SedOutputChunk.Line(current);
                 }
 
-                SedAddressMatch MatchCommand(SedCommand command)
+                SedAddressMatch MatchCommand(SedCommand command, int position)
                 {
                     var selector = command.Selector;
-                    ref var state = ref selectorStates[selector.StateIndex];
+                    ref var state = ref selectorStates[position];
                     var match = MatchesAddress(selector, current.Content, context,
                         lastLineKnown: next != null || !reader.CanAdvance,
                         ref state, cancellationToken);
@@ -889,7 +870,7 @@ internal static class SedExecutor
         SedCommand command,
         SedPatternSpace line,
         SedExecutionContext context,
-        SedSelectorState[] selectorStates,
+        SedRangeState range,
         ByteMemoryBuilder commandOutput,
         ByteMemoryBuilder appendOutput,
         MemoryCapacity memoryBudget,
@@ -898,14 +879,12 @@ internal static class SedExecutor
         out bool printSubstitution)
     {
         printSubstitution = false;
-        SubstitutionResult ApplySubstitution()
+        SubstitutionResult ApplySubstitution(SedCommand.Substitute action)
         {
-            var regex = command.Regex
-                ?? throw new InvalidOperationException("A sed substitution must have a compiled expression.");
-            var replacement = new SubstitutionOutput(line.Content, command.Replacement, command.Flags, memoryBudget);
+            var replacement = new SubstitutionOutput(line.Content, action.Replacement, action.Flags, memoryBudget);
             try
             {
-                regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
+                action.Regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
                 return replacement.TryFinish(out var output)
                     ? new SubstitutionResult(new SedPatternSpace(output, line.HasTerminator), true)
                     : new SubstitutionResult(line, false);
@@ -919,39 +898,34 @@ internal static class SedExecutor
                 output.AppendMatch(captures);
         }
 
-        switch (command.Kind)
+        switch (command)
         {
-            case SedCommandKind.Delete:
+            case SedCommand.Simple { Kind: SedCommandKind.Delete }:
                 context.Delete();
                 return line;
-            case SedCommandKind.LineNumber:
+            case SedCommand.Simple { Kind: SedCommandKind.LineNumber }:
                 Span<byte> digits = stackalloc byte[20];
                 var length = NumberFormatting.WritePaddedNumber(context.LineNumber, 0, digits);
                 commandOutput.Append(digits[..length]).Append(terminator);
                 return line;
-            case SedCommandKind.List:
+            case SedCommand.Simple { Kind: SedCommandKind.List }:
                 AppendListedLine();
                 return line;
-            case SedCommandKind.Substitute:
-                var substitution = ApplySubstitution();
+            case SedCommand.Substitute action:
+                var substitution = ApplySubstitution(action);
                 context.Substituted |= substitution.Succeeded;
-                printSubstitution = substitution.Succeeded && command.Flags.Print;
+                printSubstitution = substitution.Succeeded && action.Flags.Print;
 
                 return substitution.Line;
-            case SedCommandKind.Insert:
-                AppendText();
+            case SedCommand.Text { Action: SedTextAction.Insert } insert:
+                AppendText(insert.Content);
                 return line;
-            case SedCommandKind.Append:
-                appendOutput.Append(command.Text);
+            case SedCommand.Text { Action: SedTextAction.Append } append:
+                appendOutput.Append(append.Content);
                 return line;
-            case SedCommandKind.Change:
-                var ownSelector = command.Selector;
-                if (!ownSelector.Address.HasEnd
-                    || ownSelector.Negated
-                    || selectorStates[ownSelector.StateIndex].Range != SedRangeState.Active)
-                {
-                    AppendText();
-                }
+            case SedCommand.Text change:
+                if (!change.Selector.Address.HasEnd || change.Selector.Negated || range != SedRangeState.Active)
+                    AppendText(change.Content);
 
                 context.Delete();
                 return line;
@@ -960,10 +934,10 @@ internal static class SedExecutor
         }
 
         // GNU a queues script text verbatim, but i and c write delimited records.
-        void AppendText()
+        void AppendText(ReadOnlyMemory<byte> text)
         {
-            if (!command.Text.IsEmpty)
-                commandOutput.Append(command.Text[..^1]).Append(terminator);
+            if (!text.IsEmpty)
+                commandOutput.Append(text[..^1]).Append(terminator);
         }
 
         void AppendListedLine()
@@ -1313,10 +1287,6 @@ internal static class SedExecutor
 
         internal int ExitCode => Failed ? 1 : successExitCode;
     }
-
-    private readonly record struct SedScriptLoadResult(
-        ReadOnlyMemory<byte> Error,
-        int SelectorStateCount);
 
     private enum SedAddressMatch
     {
