@@ -719,6 +719,7 @@ public sealed partial class Grep : IShellTool
     /// </remarks>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         if (_args.Help)
         {

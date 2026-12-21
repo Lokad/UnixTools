@@ -29,7 +29,8 @@ public sealed partial class Rg
         public IEnumerable<MatchSpan> EnumerateMatches(
             ReadOnlyMemory<byte> content,
             CancellationToken cancellationToken,
-            Func<MatchStartLimit> getLimit)
+            Func<MatchStartLimit> getLimit,
+            Action<int>? scanProgress)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var recentCapacity = Math.Max(1, Math.Min(content.Length, _maximumPatternRuneLength));
@@ -106,6 +107,8 @@ public sealed partial class Rg
                 if (++recentSlot == recentByteStarts.Length)
                     recentSlot = 0;
                 scanByteOffset += bytesConsumed;
+                if ((scanRuneIndex + 1) % CancellationPollingInterval == 0)
+                    scanProgress?.Invoke(scanByteOffset);
                 var target = 0;
                 while (!AhoCorasickAutomaton.TryGetTarget(_nodes[nodeIndex], _edges, value, out target))
                 {

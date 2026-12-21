@@ -156,6 +156,8 @@
   entries before opening any output.
 - `sort -m` merges presorted streams, applying the same key, stability and uniqueness rules.
   Named output is staged under the host budget so it can safely replace an input.
+- Honor cancellation before a zero-match limit in grep and rg, and check
+  cancellation while validating rg patterns and determining smart case.
 
 ## 0.2.0
 

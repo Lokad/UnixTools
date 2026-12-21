@@ -437,14 +437,20 @@ public sealed partial class Rg : IShellTool
     }
 
     /// <summary>Executes with the supplied accounting budget, including any prior reservations.</summary>
-    internal async Task<int> ExecuteAsync(IShellHost host, SearchBudget budget, CancellationToken cancellationToken)
+    internal Task<int> ExecuteAsync(IShellHost host, SearchBudget budget, CancellationToken cancellationToken) =>
+        ExecuteAsync(host, budget, null, cancellationToken);
+
+    /// <summary>Observes the byte position during long Unicode literal scans on this invocation.</summary>
+    internal async Task<int> ExecuteAsync(
+        IShellHost host, SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
 
         try
         {
             budget.Charge(_globMemory);
-            return await ExecuteCoreAsync(host, diagnostics, budget, cancellationToken).ConfigureAwait(false);
+            return await ExecuteCoreAsync(host, diagnostics, budget, scanProgress, cancellationToken).ConfigureAwait(false);
         }
         catch (SearchPatternLoader.LimitExceededException)
         {

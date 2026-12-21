@@ -27,7 +27,8 @@ public sealed partial class Rg
     /// Started loads are canceled, observed and closed before returning. Owned cleanup cannot
     /// replace an input/output error; unexpected cleanup failures remain visible after success.
     /// </remarks>
-    private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics, SearchBudget budget, CancellationToken cancellationToken)
+    private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
+        SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
         var hadError = false;
@@ -245,7 +246,7 @@ public sealed partial class Rg
 
             loader.ReserveCompilation();
             var patternSetBuild = PatternSet.Build(orderedPatterns, _args, _options.SearchRegexEngine,
-                budget.MemoryBudget, cancellationToken);
+                budget.MemoryBudget, scanProgress, cancellationToken);
             if (!patternSetBuild.Success)
             {
                 await diagnostics.WriteAsync(patternSetBuild.Error, cancellationToken).ConfigureAwait(false);

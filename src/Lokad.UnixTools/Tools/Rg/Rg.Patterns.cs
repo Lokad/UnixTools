@@ -34,6 +34,7 @@ public sealed partial class Rg
         private readonly bool _hasNonAsciiPattern;
         private FixedStringSetMatcher? _fixedMatcher;
         private UnicodeFixedMatcher? _unicodeMatcher;
+        private Action<int>? ScanProgress { get; init; }
 
         public void Dispose()
         {
@@ -62,46 +63,32 @@ public sealed partial class Rg
             RgArgs args,
             IUnixSearchRegexEngine? engine,
             IMemoryBudget memoryBudget,
+            Action<int>? scanProgress,
             CancellationToken cancellationToken)
         {
+            var hasUpperCase = false;
             for (var index = 0; index < patterns.Count; index++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var remaining = patterns[index].Span;
+                var runeIndex = 0;
                 var offset = 0;
                 while (!remaining.IsEmpty)
                 {
-                    if (Rune.DecodeFromUtf8(remaining, out _, out var consumed) != System.Buffers.OperationStatus.Done)
+                    if ((++runeIndex & 4095) == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    if (Rune.DecodeFromUtf8(remaining, out var rune, out var consumed) != System.Buffers.OperationStatus.Done)
                         return PatternSetBuildResult.FromError(Utf8Text.Encode(
                             $"rg: pattern {index + 1}: found invalid UTF-8 in pattern at byte offset {offset}\n"));
+                    if (args.SmartCase && !hasUpperCase)
+                        hasUpperCase = Rune.IsUpper(rune);
                     offset += consumed;
                     remaining = remaining[consumed..];
                 }
             }
             if (args.MaxMatches == 0)
                 return PatternSetBuildResult.FromPatternSet(Empty);
-            bool ShouldIgnoreCase()
-            {
-                if (args.IgnoreCase)
-                    return true;
-
-                if (args.SmartCase)
-                {
-                    foreach (var pattern in patterns)
-                    {
-                        foreach (var c in Encoding.UTF8.GetString(pattern.Span).EnumerateRunes())
-                        {
-                            if (Rune.IsUpper(c))
-                                return false;
-                        }
-                    }
-
-                    return true;
-                }
-
-                return false;
-            }
-
-            var ignoreCase = ShouldIgnoreCase();
+            var ignoreCase = args.IgnoreCase || args.SmartCase && !hasUpperCase;
             if (args.FixedString || patterns.Count == 0)
             {
                 return PatternSetBuildResult.FromPatternSet(new PatternSet(
@@ -111,6 +98,7 @@ public sealed partial class Rg
                         args.WordMatch)
                     {
                         MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
+                        ScanProgress = scanProgress,
                         PrintEmptyMultilineMatches = true
                     });
             }

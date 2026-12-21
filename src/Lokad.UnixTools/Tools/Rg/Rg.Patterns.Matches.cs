@@ -49,7 +49,7 @@ public sealed partial class Rg
             if (NeedsUnicodeFixedMatcher(content))
             {
                 _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch, cancellationToken);
-                foreach (var span in _unicodeMatcher.EnumerateMatches(content, cancellationToken, getLimit))
+                foreach (var span in _unicodeMatcher.EnumerateMatches(content, cancellationToken, getLimit, ScanProgress))
                 {
                     if (span.Length == 0 && span.Start == previousEnd)
                         continue;

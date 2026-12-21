@@ -1,3 +1,4 @@
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.ContentAddr;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Helpers;
@@ -239,16 +240,43 @@ public sealed partial class RgTests
     [InlineData("-Fwo", "z ")]
     public async Task Rg_CancelsWordMatchingWithinOneLine(string arguments, string prefix)
     {
-        await using var fileSystem = new RgTestHost();
-        var patterns = "\nz\n" + string.Join('\n', Enumerable.Range(1, 512).Select(length => new string('a', length))) + "\n";
-        await fileSystem.AddFileAsync("/patterns", patterns);
-        fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(prefix + new string('a', 1_000_000) + "\n"));
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments, "-f", "/patterns", "-")));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var cancellation = new CancellationTokenSource();
+        var governor = new MemoryGovernor(TestMemoryBudget.TextToolBytes);
+        var host = new MockFileSystem { MemoryBudget = governor };
+        host.SetStandardInput(prefix + new string('a', 16_384) + "\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments,
+            "-e", "", "-e", "z", "-e", "a", "-")));
+        var progress = new List<int>();
 
-        var search = Task.Run(() => tool.ExecuteAsync(fileSystem.Host, cancellation.Token));
+        using (var budget = new Rg.SearchBudget(governor))
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => tool.ExecuteAsync(host, budget, offset =>
+                {
+                    progress.Add(offset);
+                    cancellation.Cancel();
+                }, cancellation.Token));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+        }
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.InRange(Assert.Single(progress), 1, 16_383);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("rg")]
+    [InlineData("grep")]
+    public async Task CancelledZeroLimitSearchDoesNotReadInput(string command)
+    {
+        var host = new MockFileSystem();
+        var invocation = BuildInvocation(command, "-Fm0", "abc", "-");
+        var tool = command == "rg" ? SearchTestTools.ParseRg(invocation) : SearchTestTools.ParseGrep(invocation);
+        Assert.NotNull(tool);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => tool.ExecuteAsync(host, new CancellationToken(canceled: true)));
+
+        Assert.Equal(0, host.ReadCallCount);
     }
 
     [Theory]
