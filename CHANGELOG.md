@@ -271,6 +271,8 @@
   `--hex-suffixes` with lowercase hexadecimal counting and automatic width growth.
 - Added `split -C` and `--line-bytes` with byte limits that prefer complete records,
   retaining only the pending record fragment across reads.
+- `split -n` supports byte and whole-record partitions, stdout selection and `-e`.
+  Unknown input lengths use budgeted storage. Known sizes stream directly.
 
 ## 0.2.0
 

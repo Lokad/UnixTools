@@ -63,6 +63,138 @@ public sealed partial class SplitTests
     }
 
     [Theory]
+    [InlineData("5", "ab\ncd\nxy", "ab", "\nc", "d\n", "x", "y")]
+    [InlineData("l/5", "ab\ncd\nxy", "ab\n", "cd\n", "", "xy", "")]
+    [InlineData("l/4", "abcd\n\n3\n", "abcd\n", "", "\n", "3\n")]
+    [InlineData("l/3", "a\nb\nc\n", "a\n", "b\n", "c\n")]
+    [InlineData("4", "ab", "a", "b", "", "")]
+    [InlineData("l/3", "ab", "ab", "", "")]
+    [InlineData("3", "", "", "", "")]
+    public async Task Number_PartitionsAndSelectedOutputAgreeWithLinux(string number, string input, params string[] expected)
+    {
+        foreach (var knownLength in new[] { true, false })
+        {
+            var host = new MockFileSystem { PreparedReadSizeKnown = knownLength };
+            host.AddFile("/input", input);
+            Assert.Equal(0, await CreateSplit("--number", number, "input").ExecuteAsync(host, CancellationToken.None));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+            for (var index = 0; index < expected.Length; index++)
+            {
+                Assert.Equal(expected[index], host.ReadFile($"/xa{(char)('a' + index)}"));
+
+                var source = new MockFileSystem();
+                if (knownLength)
+                    source.AddFile("/input", input);
+                else
+                    source.SetStandardInput(input);
+                var selection = number.Insert(number.LastIndexOf('/') + 1, $"{index + 1}/");
+                var tool = CreateSplit("-n" + selection, knownLength ? "input" : "-", "unused");
+                Assert.Equal(0, await tool.ExecuteAsync(source, CancellationToken.None));
+                Assert.Equal(expected[index], source.GetOutput(FileDescriptor.StdOut));
+                Assert.False(source.FileExists("/unusedaa"));
+                Assert.Equal(0, source.OpenFileCount);
+            }
+            Assert.False(host.FileExists($"/xa{(char)('a' + expected.Length)}"));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Theory]
+    [InlineData("-enl/5")]
+    [InlineData("-enl/2147483647")]
+    public async Task Number_SkipsEmptyPartitionsWithoutGaps(string option)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([0xff, 0, 0x80, 0, 0x21]);
+        var width = option.Length > 10 ? 7 : 2;
+        var prefix = "/x" + new string('a', width - 1);
+        Assert.Equal(0, await CreateSplit("--elide-empty-files", option, "-t", "\\0").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, 0 }, host.ReadFileBytes(prefix + "a"));
+        Assert.Equal(new byte[] { 0x80, 0 }, host.ReadFileBytes(prefix + "b"));
+        Assert.Equal("!", host.ReadFile(prefix + "c"));
+        Assert.False(host.FileExists(prefix + "d"));
+    }
+
+    [Fact]
+    public async Task Number_UsesFixedWidthAndProtectsInputEvenFromAnEmptyPartition()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/x002", "xy");
+        Assert.Equal(1, await CreateSplit("-dn101", "x002").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("x", host.ReadFile("/x000"));
+        Assert.Equal("y", host.ReadFile("/x001"));
+        Assert.Equal("xy", host.ReadFile("/x002"));
+        Assert.Contains("would overwrite input", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Number_OnlyReplaysWhenLengthIsUnknown(bool known)
+    {
+        var budget = new MemoryGovernor(65536);
+        var host = new MockFileSystem { PreparedReadSizeKnown = known, MemoryBudget = budget };
+        var bytes = Enumerable.Repeat((byte)0x80, 200000).Append((byte)'\n').ToArray();
+        host.AddFile("/input", bytes);
+        Assert.Equal(known ? 0 : 1, await CreateSplit("-nl/3", "input").ExecuteAsync(host, CancellationToken.None));
+        if (known)
+        {
+            Assert.Equal(bytes, host.ReadFileBytes("/xaa"));
+            Assert.Empty(host.ReadFileBytes("/xab"));
+            Assert.Empty(host.ReadFileBytes("/xac"));
+        }
+        else
+        {
+            Assert.Contains("budget", host.GetOutput(FileDescriptor.StdErr));
+            Assert.False(host.FileExists("/xaa"));
+        }
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task Number_RequiresSuccessfulMeasurementBeforeCreatingFiles()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("abc"u8.ToArray(), ByteReadResult.Failure(3, new OperationError("read error\n"), false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(1, await CreateSplit("-n2").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Equal("split: read error\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Number_StopsOnTerminalStandardOutput(bool fails)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("abc"u8.ToArray(), ByteReadResult.Success(3, true));
+        host.EnqueueAppendResult(fails ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Closed);
+        if (fails)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(fails ? 1 : 0, await CreateSplit("-n1/2").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ab"u8.ToArray(), host.Appends[0].Content);
+        Assert.Equal(fails ? 2 : 1, host.Appends.Count);
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData("-n0")]
+    [InlineData("-n-2")]
+    [InlineData("-n0/2")]
+    [InlineData("-n3/2")]
+    [InlineData("-nl/2/0")]
+    [InlineData("-nx/2")]
+    [InlineData("-n1/2/3")]
+    [InlineData("-n3", "-b4")]
+    [InlineData("-n3", "--number=3")]
+    [InlineData("-n2", "-C5")]
+    [InlineData("-n11", "-da1")]
+    [InlineData("-n1/27", "-a1")]
     [InlineData("-C0")]
     [InlineData("-Cbogus")]
     [InlineData("-C3", "-b4")]

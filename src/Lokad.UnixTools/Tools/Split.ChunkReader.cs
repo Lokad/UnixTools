@@ -15,12 +15,27 @@ public sealed partial class Split
     {
         private ReadOnlyMemory<byte> _remaining;
         private bool _finished;
+        private ByteMemoryBuilder? _replay;
         private ChunkLimit _limit;
         private long _unitsRemaining;
 
         // -C retains only an undecided record tail across host reads.
         private ByteMemoryBuilder? _tail;
         private bool _hasRecord;
+
+        public long Delivered { get; private set; }
+
+        public async ValueTask<long> MeasureAsync()
+        {
+            _replay = new ByteMemoryBuilder(0, host.MemoryBudget);
+            while (await EnsureBufferedAsync().ConfigureAwait(false))
+            {
+                _replay.Append(_remaining);
+                _remaining = default;
+            }
+            _remaining = _replay.ToMemory();
+            return _remaining.Length;
+        }
 
         public ByteReadResult ReadFailure { get; private set; }
 
@@ -29,13 +44,16 @@ public sealed partial class Split
             _limit = limit;
             _unitsRemaining = limit.Count;
             _hasRecord = false;
-            return _tail is { Length: > 0 } || await EnsureBufferedAsync().ConfigureAwait(false);
+            return limit.Count > 0 && (_tail is { Length: > 0 } || await EnsureBufferedAsync().ConfigureAwait(false));
         }
 
         public async Task CopyChunkAsync(Stream output)
         {
             while (await ReadAsync().ConfigureAwait(false) is { IsEmpty: false } piece)
+            {
+                Delivered += piece.Length;
                 await output.WriteAsync(piece, token).ConfigureAwait(false);
+            }
         }
 
         private async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
@@ -48,12 +66,21 @@ public sealed partial class Split
             if (!await EnsureBufferedAsync().ConfigureAwait(false))
                 return default;
 
-            var available = _remaining;
+            var available = _remaining[..Math.Min(_remaining.Length, buffer.Length)];
             int length;
             if (_limit.Kind == ChunkKind.Bytes)
             {
                 length = (int)Math.Min(available.Length, _unitsRemaining);
                 _unitsRemaining -= length;
+            }
+            else if (_limit.Kind == ChunkKind.ThroughRecord)
+            {
+                // Reach the target byte, then continue to the first record boundary.
+                // A remaining count of 1 tests the first byte on the next read.
+                var start = (int)Math.Min(_unitsRemaining - 1, available.Length);
+                var delimiter = available.Span[start..].IndexOf(separator);
+                length = delimiter < 0 ? available.Length : start + delimiter + 1;
+                _unitsRemaining = delimiter < 0 ? Math.Max(1, _unitsRemaining - length) : 0;
             }
             else
             {
@@ -152,7 +179,11 @@ public sealed partial class Split
             }
         }
 
-        public void Dispose() => _tail?.Dispose();
+        public void Dispose()
+        {
+            _tail?.Dispose();
+            _replay?.Dispose();
+        }
 
         private async ValueTask<bool> EnsureBufferedAsync()
         {

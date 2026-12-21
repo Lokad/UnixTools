@@ -19,7 +19,7 @@ using Lokad.UnixTools.Hosting.Tree;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Splits input into files containing a fixed number of lines or bytes.",
+[Arguments("Splits input into files or prints one partition.",
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record SplitArgs
 {
@@ -31,6 +31,12 @@ public partial record SplitArgs
 
     [Argument("Prefer complete records within a byte limit.", Short = 'C', Long = "line-bytes", ConsumeNextValueVerbatim = true)]
     public string[] LineBytes { get; init; } = [];
+
+    [Argument("Partition input into N chunks or print chunk K/N.", Short = 'n', Long = "number", ConsumeNextValueVerbatim = true)]
+    public string[] Numbers { get; init; } = [];
+
+    [Argument("Skip empty output files with --number.", Short = 'e', Long = "elide-empty-files", AllowRepeated = true)]
+    public bool ElideEmpty { get; init; }
 
     [Argument("Record separator (one byte or \\0).", Short = 't', Long = "separator", ConsumeNextValueVerbatim = true)]
     public string[] Separators { get; init; } = [];
@@ -77,6 +83,8 @@ public sealed partial class Split : IShellTool
           -l, --lines=N                lines per output file
           -b, --bytes=SIZE             bytes per output file
           -C, --line-bytes=SIZE        fit complete records where possible within SIZE bytes
+          -n, --number=CHUNKS          split into N parts or print part K/N (numbered from 1)
+          -e, --elide-empty-files      skip empty outputs with -n
           -t, --separator=SEP          use a single byte or \0 as the record separator
           -a, --suffix-length=N        fixed suffix width; zero restores automatic width
           -d, --numeric-suffixes[=FROM] decimal suffixes starting at FROM (default 0)
@@ -84,11 +92,14 @@ public sealed partial class Split : IShellTool
               --additional-suffix=TEXT append TEXT after each generated suffix
               --help                  display this help and exit
 
+        CHUNKS is N or K/N for byte partitions. Prefix with l/ to keep records
+        whole in the partition where they begin. Unknown lengths use budgeted storage.
+
         SIZE is a positive integer, optionally with b (512), K/M/G/T/P/E
         (powers of 1024), KB/MB/... (powers of 1000), or KiB/MiB/... units.
         Byte limits preserve raw data and may split a text character or line.
         Line mode defaults to LF and retains CR and final partial records.
-        Automatic suffix width starts at 2 and grows; explicit FROM fixes the width.
+        Automatic suffix width starts at 2 and grows. FROM and -n fix the width.
         Suffix width is limited to 255 characters; at most 676 files are created.
         An exhausted suffix or output limit leaves completed files in place.
 
@@ -96,27 +107,30 @@ public sealed partial class Split : IShellTool
 
     private readonly ResolvedPath? _input;
     private readonly SplitPrefix _prefix;
-    private readonly ChunkLimit _limit;
+    private readonly SplitPlan _plan;
     private readonly byte _separator;
     private readonly SuffixOptions _suffixOptions;
     private readonly FileDescriptor _stdIn;
+    private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
 
     private Split(
         ResolvedPath? input,
         SplitPrefix prefix,
-        ChunkLimit limit,
+        SplitPlan plan,
         byte separator,
         SuffixOptions suffixOptions,
         FileDescriptor stdIn,
+        FileDescriptor stdOut,
         FileDescriptor stdErr)
     {
         _input = input;
         _prefix = prefix;
-        _limit = limit;
+        _plan = plan;
         _separator = separator;
         _suffixOptions = suffixOptions;
         _stdIn = stdIn;
+        _stdOut = stdOut;
         _stdErr = stdErr;
     }
 
@@ -172,7 +186,7 @@ public sealed partial class Split : IShellTool
         }
 
         // Help ignores subsequent arguments; validate preceding option values first.
-        if (args.Lines.Length + args.Bytes.Length + args.LineBytes.Length > 1)
+        if (args.Lines.Length + args.Bytes.Length + args.LineBytes.Length + args.Numbers.Length > 1)
             return Failure("cannot split in more than one way");
         var limit = new ChunkLimit(ChunkKind.Lines, args.Lines.Length == 0 ? DefaultLineCount : args.Lines[0]);
         if (limit.Count <= 0)
@@ -184,6 +198,16 @@ public sealed partial class Split : IShellTool
                 return Failure($"invalid byte count '{byteCount}'");
             limit = new ChunkLimit(args.Bytes.Length > 0 ? ChunkKind.Bytes : ChunkKind.LineBytes, bytes);
         }
+
+        SplitPlan plan;
+        if (args.Numbers.FirstOrDefault() is { } spec)
+        {
+            if (!TryParsePartitions(spec, args.ElideEmpty, out var partitions))
+                return Failure($"invalid number of chunks '{spec}'");
+            plan = partitions;
+        }
+        else
+            plan = new Sequential(limit);
 
         if (args.SuffixLengths.Any(length => length < 0))
             return Failure("suffix length must be nonnegative");
@@ -210,6 +234,16 @@ public sealed partial class Split : IShellTool
             return Failure($"suffix length must be between 0 and {MaximumSuffixLength}");
         var requestedWidth = args.SuffixLengths.LastOrDefault();
         var width = requestedWidth == 0 ? DefaultSuffixLength : requestedWidth;
+        if (plan is Partitions numbered)
+        {
+            var minimum = 1;
+            var radix = Alphabet(suffixKind).Length;
+            for (var highest = numbered.Count - 1; highest >= radix; highest /= radix)
+                minimum++;
+            if (requestedWidth > 0 && requestedWidth < minimum)
+                return Failure($"the suffix length needs to be at least {minimum}");
+            width = Math.Max(width, minimum);
+        }
         var numericStart = "0";
         if (explicitStart is { } start)
         {
@@ -227,7 +261,7 @@ public sealed partial class Split : IShellTool
         var suffixOptions = new SuffixOptions(
             suffixKind,
             width,
-            requestedWidth == 0 && explicitStart == null,
+            requestedWidth == 0 && explicitStart == null && plan is Sequential,
             numericStart,
             additional);
 
@@ -251,10 +285,11 @@ public sealed partial class Split : IShellTool
             return new Split(
                 input,
                 prefix,
-                limit,
+                plan,
                 separator ?? (byte)'\n',
                 suffixOptions,
                 invocation.StdIn,
+                invocation.StdOut,
                 invocation.StdErr);
         }
         catch (ShellPathException ex)
@@ -292,11 +327,11 @@ public sealed partial class Split : IShellTool
                     if (!item.HasValue && (name.SequenceEqual("lines"u8)
                         || name.SequenceEqual("bytes"u8) || name.SequenceEqual("suffix-length"u8)
                         || name.SequenceEqual("additional-suffix"u8) || name.SequenceEqual("separator"u8)
-                        || name.SequenceEqual("line-bytes"u8)))
+                        || name.SequenceEqual("line-bytes"u8) || name.SequenceEqual("number"u8)))
                         parser.TryReadRaw(out _);
                 }
                 else if (item.Kind == CommandLineOptionKind.ShortOption
-                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a' or (byte)'t' or (byte)'C')
+                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a' or (byte)'t' or (byte)'C' or (byte)'n')
                 {
                     if (!parser.TryReadShortGroupRemainder(out _))
                         parser.TryReadRaw(out _);
@@ -308,8 +343,10 @@ public sealed partial class Split : IShellTool
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var inputDescriptor = _stdIn;
         FileIdentity? inputIdentity = null;
+        long? readSize = null;
         var closeInput = false;
         if (_input is { } input)
         {
@@ -344,6 +381,7 @@ public sealed partial class Split : IShellTool
             }
 
             inputDescriptor = descriptor;
+            readSize = opened.ReadSize;
             closeInput = true;
         }
 
@@ -358,7 +396,7 @@ public sealed partial class Split : IShellTool
         }
         catch (Exception exception) when (exception is MemoryBudgetExceededException or ByteMemoryBuilder.LimitExceededException)
         {
-            await host.WriteAsync(_stdErr, "split: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
+            await diagnostics.WriteAsync("split: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -373,7 +411,7 @@ public sealed partial class Split : IShellTool
                 if (closeError is { } error)
                 {
                     exitCode = 1;
-                    await host.WriteAsync(_stdErr, ShellToolErrors.FormatReadError("split",
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("split",
                         _input?.Display ?? ReadOnlyMemory<byte>.Empty, error), cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -386,12 +424,7 @@ public sealed partial class Split : IShellTool
         {
             var outputIndex = 0;
             var digits = new char[_suffixOptions.Width];
-            var alphabet = _suffixOptions.Kind switch
-            {
-                SuffixKind.Numeric => "0123456789",
-                SuffixKind.Hexadecimal => "0123456789abcdef",
-                _ => "abcdefghijklmnopqrstuvwxyz"
-            };
+            var alphabet = Alphabet(_suffixOptions.Kind);
             var firstDigit = alphabet[0];
             var lastDigit = alphabet[^1];
             Array.Fill(digits, firstDigit);
@@ -399,37 +432,70 @@ public sealed partial class Split : IShellTool
                 _suffixOptions.NumericStart.AsSpan().CopyTo(digits.AsSpan(digits.Length - _suffixOptions.NumericStart.Length));
             var firstSuffix = true;
             var growthPosition = 0;
-            while (await chunks.StartChunkAsync(_limit).ConfigureAwait(false))
+            if (_plan is Partitions partitions)
+            {
+                if (!await WritePartitionsAsync(diagnostics, chunks, partitions, readSize, WriteChunkAsync, cancellationToken)
+                    .ConfigureAwait(false))
+                    return 1;
+            }
+            else
+            {
+                var limit = ((Sequential)_plan).Limit;
+                while (await chunks.StartChunkAsync(limit).ConfigureAwait(false))
+                {
+                    if (!await WriteChunkAsync().ConfigureAwait(false))
+                        return 1;
+                }
+            }
+
+            if (chunks.ReadFailure.Error is { } readError)
+            {
+                await diagnostics.WriteAsync(
+                    ShellToolErrors.FormatReadError("split", _input?.Display ?? ReadOnlyMemory<byte>.Empty, readError),
+                    cancellationToken).ConfigureAwait(false);
+                return 1;
+            }
+            return 0;
+
+            async Task<ChunkFile?> NextFileAsync()
             {
                 if (!TryCreateSuffix(out var suffix))
                 {
-                    await host.WriteAsync(_stdErr, "split: output file suffixes exhausted\n", cancellationToken)
+                    await diagnostics.WriteAsync("split: output file suffixes exhausted\n", cancellationToken)
                         .ConfigureAwait(false);
-                    return 1;
+                    return null;
                 }
                 if (outputIndex >= MaximumOutputFiles)
                 {
-                    await host.WriteAsync(_stdErr, "split: output file limit of 676 exceeded\n", cancellationToken)
+                    await diagnostics.WriteAsync("split: output file limit of 676 exceeded\n", cancellationToken)
                         .ConfigureAwait(false);
-                    return 1;
+                    return null;
                 }
                 var outputPath = new FilePathLookup(RawShellPath.Parse(suffix.AppendTo(_prefix.Absolute, _suffixOptions.Additional)),
                     ShellPath.Root, FileLinkFollowing.Follow);
                 if (await TryGetCreationModeAsync(outputPath, suffix).ConfigureAwait(false) is not { } mode)
-                    return 1;
+                    return null;
 
+                outputIndex++;
+                return new ChunkFile(outputPath, mode, suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional));
+            }
+
+            async Task<bool> WriteChunkAsync()
+            {
+                if (await NextFileAsync().ConfigureAwait(false) is not { } file)
+                    return false;
                 OperationError? error;
                 try
                 {
                     error = await host.WriteFileContentAsync(
-                            outputPath, chunks.CopyChunkAsync, mode, cancellationToken)
+                            file.Path, chunks.CopyChunkAsync, file.Mode, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (ShellDescriptorReadException exception)
                 {
-                    await host.WriteAsync(_stdErr, ShellToolErrors.FormatReadError("split",
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("split",
                         _input?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), cancellationToken).ConfigureAwait(false);
-                    return 1;
+                    return false;
                 }
                 catch (ClosedPipeException)
                 {
@@ -443,21 +509,12 @@ public sealed partial class Split : IShellTool
                 if (error is { } failure)
                 {
                     await ShellToolErrors.WritePathErrorAsync(
-                            host, _stdErr, "split", Utf8Text.Encode(suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional)), failure, cancellationToken)
+                            host, _stdErr, "split", Utf8Text.Encode(file.Name), failure, cancellationToken)
                         .ConfigureAwait(false);
-                    return 1;
+                    return false;
                 }
-                outputIndex++;
+                return true;
             }
-
-            if (chunks.ReadFailure.Error is { } readError)
-            {
-                await host.WriteAsync(_stdErr,
-                    ShellToolErrors.FormatReadError("split", _input?.Display ?? ReadOnlyMemory<byte>.Empty, readError),
-                    cancellationToken).ConfigureAwait(false);
-                return 1;
-            }
-            return 0;
 
             async ValueTask<FileCreationMode?> TryGetCreationModeAsync(FilePathLookup outputPath, SplitSuffix suffix)
             {
@@ -491,7 +548,7 @@ public sealed partial class Split : IShellTool
                     return FileCreationMode.OpenOrCreate;
 
                 var name = suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional);
-                await host.WriteAsync(_stdErr, $"split: '{name}' would overwrite input, aborting\n", cancellationToken)
+                await diagnostics.WriteAsync($"split: '{name}' would overwrite input, aborting\n", cancellationToken)
                     .ConfigureAwait(false);
                 return null;
             }
@@ -537,7 +594,17 @@ public sealed partial class Split : IShellTool
         public string AppendTo(string prefix, string additional) => string.Concat(prefix, Value, additional);
     }
 
-    private enum ChunkKind { Lines, Bytes, LineBytes }
+    private static string Alphabet(SuffixKind kind) => kind switch
+    {
+        SuffixKind.Numeric => "0123456789",
+        SuffixKind.Hexadecimal => "0123456789abcdef",
+        _ => "abcdefghijklmnopqrstuvwxyz"
+    };
+
+    private readonly record struct ChunkFile(FilePathLookup Path, FileCreationMode Mode, string Name);
+    private abstract record SplitPlan;
+    private sealed record Sequential(ChunkLimit Limit) : SplitPlan;
+    private enum ChunkKind { Lines, Bytes, LineBytes, ThroughRecord }
     private readonly record struct ChunkLimit(ChunkKind Kind, long Count);
     private enum SuffixKind { Alphabetic, Numeric, Hexadecimal }
     private readonly record struct SuffixOptions(
