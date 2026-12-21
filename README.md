@@ -60,6 +60,8 @@ var options = UnixToolOptions.Default
 var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 ```
 
+Both fixed strings and the example regex provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
+
 By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
 
 The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.

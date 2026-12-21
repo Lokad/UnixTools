@@ -169,6 +169,9 @@
 - Grep applies ordered --include, --exclude and --exclude-from rules, supports -d
   directory modes, and searches the current directory when recursive mode has no
   operands. Validate each context and match count before search.
+- Grep supports -z record boundaries, -b byte offsets and custom context
+  separators. Regex -bo requires the provider to return slices of the input
+  record. The example provider does so.
 
 ## 0.2.0
 

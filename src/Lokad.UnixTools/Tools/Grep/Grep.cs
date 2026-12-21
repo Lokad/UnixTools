@@ -20,6 +20,10 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Searches for patterns in files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues)]
 public partial record GrepArgs
 {
+    [Argument("Separate records with NUL.", Short = 'z', Long = "null-data", AllowRepeated = true)] public bool NullData { get; init; }
+    [Argument("Show byte offsets.", Short = 'b', Long = "byte-offset", AllowRepeated = true)] public bool ByteOffset { get; init; }
+    [Argument("Separate context groups.", Long = "group-separator", ConsumeNextValueVerbatim = true)] public string? GroupSeparator { get; init; }
+    [Argument("Suppress context separators.", Long = "no-group-separator", AllowRepeated = true)] public bool NoGroupSeparator { get; init; }
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
     [Argument("Recursive.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
@@ -92,13 +96,20 @@ public sealed partial class Grep : IShellTool
         NoFilename = 1 << 19,
         UseBasicRegex = 1 << 20,
         MatchCase = 1 << 21,
-        ListWithoutMatch = 1 << 22
+        ListWithoutMatch = 1 << 22,
+        NullData = 1 << 23,
+        ByteOffset = 1 << 24,
+        NoGroupSeparator = 1 << 25
     }
 
     // Lokad.Cli owns the public option declarations above. Normalization runs before that parser,
     // so this is the single local source for value boundaries, aliases, and idempotent booleans.
     private static readonly GrepOptionMetadata[] OptionMetadata =
     [
+        new('z', "null-data", GrepBooleanOptions.NullData, false, GrepBinaryMode.Default),
+        new('b', "byte-offset", GrepBooleanOptions.ByteOffset, false, GrepBinaryMode.Default),
+        new('\0', "group-separator", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('\0', "no-group-separator", GrepBooleanOptions.NoGroupSeparator, false, GrepBinaryMode.Default),
         new('G', "basic-regexp", GrepBooleanOptions.UseBasicRegex, false, GrepBinaryMode.Default),
         new('\0', "no-ignore-case", GrepBooleanOptions.MatchCase, false, GrepBinaryMode.Default),
         new('L', "files-without-match", GrepBooleanOptions.ListWithoutMatch, false, GrepBinaryMode.Default),
@@ -146,8 +157,8 @@ public sealed partial class Grep : IShellTool
     private const int ContextCapacityGrowthFactor = 2;
     private const int OnlyMatchOutputBatchBytes = 32 * 1024;
     private const string ErrorPatternLimit = "grep: patterns exceed the limit of 1MiB or 4096 patterns\n";
-    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--\n"u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> OutputNewline = "\n"u8.ToArray();
+    private readonly ReadOnlyMemory<byte> _contextGroupSeparator;
+    private readonly ReadOnlyMemory<byte> _recordEnd;
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode(
         "Usage: grep [OPTION]... PATTERN [FILE]...\n"
         + "Search for PATTERN in each FILE or standard input.\n"
@@ -180,6 +191,10 @@ public sealed partial class Grep : IShellTool
         + "      --exclude-dir=GLOB        skip matching directories\n"
         + "      --include=GLOB            search only files matching GLOB\n"
         + "  -l, --files-with-matches      print matching file names only\n"
+        + "  -b, --byte-offset             show zero-based byte offsets\n"
+        + "  -z, --null-data               separate records with NUL\n"
+        + "      --group-separator=TEXT    print TEXT between context groups\n"
+        + "      --no-group-separator      omit the context separator\n"
         + "  -Z, --null                    terminate printed file names with NUL\n"
         + "      --help                    display this help and exit\n");
     /// <summary> Name used for standard input in output formatting. </summary>
@@ -217,6 +232,9 @@ public sealed partial class Grep : IShellTool
         GrepArgs args)
     {
         _options = options;
+        _recordEnd = args.NullData ? "\0"u8.ToArray() : "\n"u8.ToArray();
+        _contextGroupSeparator = args.GroupSeparator is { } separator
+            ? Utf8Text.Encode(separator + "\n") : ReadOnlyMemory<byte>.Empty;
         _standardInputName = Utf8Text.Encode(args.Label ?? "(standard input)");
         _inlinePatterns = inlinePatterns;
         _patternFiles = patternFiles;
@@ -248,6 +266,7 @@ public sealed partial class Grep : IShellTool
         var patternFiles = new List<SearchPatternFile>();
         var filters = new List<FilterSource>();
         var directories = FileTraversal.DirectoryMode.Read;
+        string? groupSeparator = "--";
         var currentDirectory = invocation.CurrentDirectory;
         NormalizedGrepArguments normalizedArguments;
         GrepArgs args;
@@ -264,6 +283,10 @@ public sealed partial class Grep : IShellTool
                 if (token is LongArg { Name: "recursive" }
                     || token is ShortArgSet flags && (flags.Options.Contains('r') || flags.Options.Contains('R')))
                     directories = FileTraversal.DirectoryMode.Recurse;
+                if (token is LongArg { Name: "no-group-separator" })
+                    groupSeparator = null;
+                if (token is LongArgWithValue { Name: "group-separator" } separator)
+                    groupSeparator = separator.Value;
                 var value = token switch
                 {
                     ShortArgWithValue option => option.Value,
@@ -367,6 +390,7 @@ public sealed partial class Grep : IShellTool
         }
         args = args with
         {
+            GroupSeparator = groupSeparator,
             Recursive = directories == FileTraversal.DirectoryMode.Recurse,
             ShowFilename = normalizedArguments.FilenameMode switch
             {
@@ -634,8 +658,8 @@ public sealed partial class Grep : IShellTool
 
                 var duplicate = (seenBooleanOptions & option) != 0;
                 seenBooleanOptions |= option;
-                // Each -r can supersede an intervening -d, so retain every occurrence.
-                return duplicate && option != GrepBooleanOptions.Recursive;
+                // Retain switches that can supersede an intervening value option.
+                return duplicate && option is not (GrepBooleanOptions.Recursive or GrepBooleanOptions.NoGroupSeparator);
             }
 
             bool TryNormalizeLongOption(
@@ -1144,7 +1168,7 @@ public sealed partial class Grep : IShellTool
     {
         var beforeContext = _args.BeforeContext ?? 0;
         var afterContext = _args.AfterContext ?? 0;
-        var useContext = beforeContext > 0 || afterContext > 0;
+        var useContext = _args.BeforeContext.HasValue || _args.AfterContext.HasValue;
         var emitContextLines = useContext
             && !_args.OnlyMatching
             && !_args.CountOnly
@@ -1163,18 +1187,19 @@ public sealed partial class Grep : IShellTool
             && !_args.ListFilesOnly
             && !_args.Quiet;
         var afterRemaining = 0;
-        var lastOutputLine = 0;
+        long lastOutputLine = 0;
         var hasOutputGroup = false;
         var onlyMatchContextEnd = 0L;
         var hasOnlyMatchContextGroup = false;
-        var lineNumber = 1;
+        long lineNumber = 1;
+        long byteOffset = 0;
         var matched = false;
-        var matchCount = 0;
+        long matchCount = 0;
         using var onlyMatchOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
         using var formattedOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
         var outputResult = DescriptorWriteResult.Open;
         using var reader = new DelimitedRecordReader(
-            host, descriptor, (byte)'\n', DelimitedRecordStorage.Reusable,
+            host, descriptor, _recordEnd.Span[0], DelimitedRecordStorage.Reusable,
             ReserveContextReadMemory, keepBorrow: true, cancellationToken)
         {
             BorrowBeforeAllocating = true
@@ -1223,22 +1248,21 @@ public sealed partial class Grep : IShellTool
             var payloadBytes = (long)content.Length + ContextArrayOverhead;
             CheckContextMemory(payloadBytes);
             // Exact copies cannot pin a host batch or be overwritten by the reusable reader.
-            lines.Enqueue(new LineInfo(lineNumber, content.ToArray()));
+            lines.Enqueue(new LineInfo(lineNumber, byteOffset, content.ToArray()));
             contextPayloadBytes += payloadBytes;
         }
 
         async Task<bool> WriteContextLineAsync(LineInfo line, bool isMatch)
         {
-            if (hasOutputGroup && line.LineNumber > lastOutputLine + 1)
+            if (!_contextGroupSeparator.IsEmpty && hasOutputGroup && line.LineNumber > lastOutputLine + 1)
             {
-                if (!await TryWriteAsync(ContextGroupSeparator).ConfigureAwait(false))
+                if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
                     return false;
             }
 
             if (!await TryWriteAsync(FormatOutputLine(
                     name,
-                    line.LineNumber,
-                    line.Content,
+                    line,
                     includeFilename,
                     isMatch ? (byte)':' : (byte)'-', formattedOutput))
                 .ConfigureAwait(false))
@@ -1250,40 +1274,25 @@ public sealed partial class Grep : IShellTool
 
         async Task<bool> WriteOnlyMatchesAsync(
             PatternSet.OnlyMatchCursor cursor,
+            ReadOnlyMemory<byte> line,
             bool separateContextGroup)
         {
-            var lineNumberBytes = _args.ShowLineNumbers
-                ? FormatNumber(lineNumber)
-                : ReadOnlyMemory<byte>.Empty;
-            var prefixLength = (includeFilename ? name.Length + 1 : 0)
-                + (_args.ShowLineNumbers ? lineNumberBytes.Length + 1 : 0);
+            // Reserve room for two Int64 fields and separators when sizing a batch.
+            var prefixBound = (includeFilename ? name.Length + 1 : 0)
+                + (_args.ShowLineNumbers ? 20 : 0) + (_args.ByteOffset ? 20 : 0);
             var wroteMatch = false;
-
-            void AppendOnlyMatchPrefix(ByteMemoryBuilder output)
-            {
-                if (includeFilename)
-                {
-                    output.Append(name);
-                    output.Append(_args.NullAfterFilename ? (byte)0 : (byte)':');
-                }
-
-                if (_args.ShowLineNumbers)
-                {
-                    output.Append(lineNumberBytes);
-                    output.Append((byte)':');
-                }
-            }
-
-            void AppendOnlyMatchLine(ByteMemoryBuilder output, ReadOnlyMemory<byte> match)
-            {
-                AppendOnlyMatchPrefix(output);
-                output.Append(match);
-                output.Append((byte)'\n');
-            }
 
             while (cursor.TryGetNext(out var onlyMatch))
             {
-                if (!wroteMatch && separateContextGroup)
+                var matchOffset = byteOffset;
+                if (_args.ByteOffset)
+                {
+                    if (!line.Span.Overlaps(onlyMatch.Span, out var start)
+                        || start < 0 || start > line.Length - onlyMatch.Length)
+                        throw new UnixSearchRegexException("grep -bo requires matches sliced from the input record");
+                    matchOffset += start;
+                }
+                if (!wroteMatch && separateContextGroup && !_contextGroupSeparator.IsEmpty)
                 {
                     if (onlyMatchOutput is { Length: > 0 } pendingOutput)
                     {
@@ -1292,12 +1301,12 @@ public sealed partial class Grep : IShellTool
                         pendingOutput.Truncate(0);
                     }
 
-                    if (!await TryWriteAsync(ContextGroupSeparator).ConfigureAwait(false))
+                    if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
                         return false;
                 }
 
                 wroteMatch = true;
-                var outputLength = prefixLength + onlyMatch.Length + 1;
+                var outputLength = (long)prefixBound + onlyMatch.Length + 1;
                 if (outputLength >= OnlyMatchOutputBatchBytes)
                 {
                     if (onlyMatchOutput is { Length: > 0 } pendingOutput)
@@ -1307,16 +1316,16 @@ public sealed partial class Grep : IShellTool
                         pendingOutput.Truncate(0);
                     }
 
-                    if (prefixLength > 0)
+                    if (prefixBound > 0)
                     {
-                        AppendOnlyMatchPrefix(onlyMatchOutput);
+                        AppendPrefix(onlyMatchOutput, name, includeFilename, lineNumber, matchOffset, (byte)':');
                         if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
                             return false;
                         onlyMatchOutput.Truncate(0);
                     }
 
                     if (!await TryWriteAsync(onlyMatch).ConfigureAwait(false)
-                        || !await TryWriteAsync(OutputNewline).ConfigureAwait(false))
+                        || !await TryWriteAsync(_recordEnd).ConfigureAwait(false))
                         return false;
                     continue;
                 }
@@ -1328,7 +1337,8 @@ public sealed partial class Grep : IShellTool
                     onlyMatchOutput.Truncate(0);
                 }
 
-                AppendOnlyMatchLine(onlyMatchOutput, onlyMatch);
+                AppendPrefix(onlyMatchOutput, name, includeFilename, lineNumber, matchOffset, (byte)':');
+                onlyMatchOutput.Append(onlyMatch).Append(_recordEnd);
                 if (onlyMatchOutput.Length >= OnlyMatchOutputBatchBytes)
                 {
                     if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
@@ -1396,7 +1406,7 @@ public sealed partial class Grep : IShellTool
                         contextPayloadBytes = 0;
                     }
 
-                    if (!await WriteContextLineAsync(new LineInfo(lineNumber, line), isMatch: true).ConfigureAwait(false))
+                    if (!await WriteContextLineAsync(new LineInfo(lineNumber, byteOffset, line), isMatch: true).ConfigureAwait(false))
                         return true;
                     afterRemaining = afterContext;
                 }
@@ -1406,7 +1416,7 @@ public sealed partial class Grep : IShellTool
                     var separatesContextGroup = useContext
                         && hasOnlyMatchContextGroup
                         && contextStart > onlyMatchContextEnd + 1;
-                    if (await WriteOnlyMatchesAsync(populatedOnlyMatchCursor, separatesContextGroup)
+                    if (await WriteOnlyMatchesAsync(populatedOnlyMatchCursor, line, separatesContextGroup)
                         .ConfigureAwait(false))
                     {
                         hasOnlyMatchContextGroup = true;
@@ -1417,13 +1427,13 @@ public sealed partial class Grep : IShellTool
                 }
                 else if (!_args.CountOnly && !_args.OnlyMatching)
                 {
-                    await TryWriteAsync(FormatOutputLine(name, lineNumber, line, includeFilename, (byte)':', formattedOutput))
+                    await TryWriteAsync(FormatOutputLine(name, new LineInfo(lineNumber, byteOffset, line), includeFilename, (byte)':', formattedOutput))
                         .ConfigureAwait(false);
                 }
             }
             else if (afterRemaining > 0 && !_args.CountOnly && !_args.ListFilesOnly && !_args.OnlyMatching)
             {
-                if (!await WriteContextLineAsync(new LineInfo(lineNumber, line), isMatch: false).ConfigureAwait(false))
+                if (!await WriteContextLineAsync(new LineInfo(lineNumber, byteOffset, line), isMatch: false).ConfigureAwait(false))
                     return true;
                 afterRemaining--;
             }
@@ -1451,6 +1461,8 @@ public sealed partial class Grep : IShellTool
         {
             if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
                 break;
+
+            byteOffset += (long)record.Content.Length + (record.HasTerminator ? 1 : 0);
 
             // Refund completed reads, allowing overlap with the previous record's backing
             // array while assembling the next one. Split records grow geometrically.
@@ -1482,55 +1494,38 @@ public sealed partial class Grep : IShellTool
         ByteLines.AppendTerminator(name, _args.NullAfterFilename ? (byte)0 : (byte)'\n');
 
     private ReadOnlyMemory<byte> FormatOutputLine(
-        ReadOnlyMemory<byte> fileName,
-        int lineNumber,
-        ReadOnlyMemory<byte> content,
-        bool includeFilename,
-        byte fieldSeparator,
-        ByteMemoryBuilder output)
+        ReadOnlyMemory<byte> fileName, LineInfo line, bool includeFilename,
+        byte fieldSeparator, ByteMemoryBuilder output)
     {
-        var lineNumberBytes = _args.ShowLineNumbers ? FormatNumber(lineNumber) : ReadOnlyMemory<byte>.Empty;
-        var prefixLength = 0;
-
-        if (includeFilename)
-        {
-            prefixLength += fileName.Length + 1;
-        }
-
-        if (_args.ShowLineNumbers)
-        {
-            prefixLength += lineNumberBytes.Length + 1;
-        }
-
         output.Truncate(0);
-        var buffer = output.AppendSpan(checked(prefixLength + content.Length + 1));
-        var offset = 0;
+        AppendPrefix(output, fileName, includeFilename, line.LineNumber, line.ByteOffset, fieldSeparator);
+        return output.Append(line.Content).Append(_recordEnd).ToMemory();
+    }
+
+    private void AppendPrefix(ByteMemoryBuilder output, ReadOnlyMemory<byte> fileName,
+        bool includeFilename, long lineNumber, long byteOffset, byte separator)
+    {
         if (includeFilename)
-        {
-            fileName.Span.CopyTo(buffer[offset..]);
-            offset += fileName.Length;
-            buffer[offset++] = _args.NullAfterFilename ? (byte)0 : fieldSeparator;
-        }
-
+            output.Append(fileName).Append(_args.NullAfterFilename ? (byte)0 : separator);
         if (_args.ShowLineNumbers)
+            AppendNumber(lineNumber);
+        if (_args.ByteOffset)
+            AppendNumber(byteOffset);
+
+        void AppendNumber(long value)
         {
-            lineNumberBytes.Span.CopyTo(buffer[offset..]);
-            offset += lineNumberBytes.Length;
-            buffer[offset++] = fieldSeparator;
+            Span<byte> digits = stackalloc byte[20];
+            var length = NumberFormatting.WritePaddedNumber(value, 0, digits);
+            output.Append(digits[..length]).Append(separator);
         }
-
-        content.Span.CopyTo(buffer[offset..]);
-        buffer[^1] = (byte)'\n';
-
-        return output.ToMemory();
     }
 
     private ReadOnlyMemory<byte> FormatCountLine(
         ReadOnlyMemory<byte> fileName,
-        int count,
+        long count,
         bool includeFilename)
     {
-        var countBytes = FormatNumber(count);
+        var countBytes = NumberFormatting.FormatNumber(count);
         var prefixLength = includeFilename ? fileName.Length + 1 : 0;
         var buffer = new byte[prefixLength + countBytes.Length + 1];
         var offset = 0;
@@ -1544,34 +1539,6 @@ public sealed partial class Grep : IShellTool
         countBytes.CopyTo(buffer.AsMemory(offset));
         buffer[^1] = (byte)'\n';
         return buffer;
-    }
-
-    /// <summary>
-    /// Formats an integer as ASCII bytes.
-    /// </summary>
-    private static ReadOnlyMemory<byte> FormatNumber(int value)
-    {
-        if (value == 0)
-        {
-            return Utf8Text.Encode("0");
-        }
-
-        Span<byte> buffer = stackalloc byte[12];
-        var length = 0;
-        var remaining = value;
-        while (remaining > 0)
-        {
-            buffer[length++] = (byte)('0' + (remaining % 10));
-            remaining /= 10;
-        }
-
-        var result = new byte[length];
-        for (var index = 0; index < length; index++)
-        {
-            result[index] = buffer[length - index - 1];
-        }
-
-        return result;
     }
 
     /// <summary>
@@ -1613,12 +1580,7 @@ public sealed partial class Grep : IShellTool
     }
 
 
-    private readonly struct LineInfo(int lineNumber, ReadOnlyMemory<byte> content)
-    {
-        public int LineNumber { get; } = lineNumber;
-
-        public ReadOnlyMemory<byte> Content { get; } = content;
-    }
+    private readonly record struct LineInfo(long LineNumber, long ByteOffset, ReadOnlyMemory<byte> Content);
 
     private readonly record struct NormalizedGrepArguments(
         IReadOnlyList<string> Arguments,

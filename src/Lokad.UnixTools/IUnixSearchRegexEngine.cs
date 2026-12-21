@@ -50,6 +50,8 @@ public interface IGrepMatches : IDisposable
     bool IsMatch { get; }
 
     /// <summary>Returns the next nonempty match. Its bytes remain valid until the next call or disposal.</summary>
+    /// <remarks>Return slices of the borrowed input record to support grep -bo. A copied
+    /// match does not identify an unambiguous offset and causes that mode to report an error.</remarks>
     bool TryGetNext(out ReadOnlyMemory<byte> match);
 }
 
