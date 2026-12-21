@@ -128,6 +128,7 @@ internal static class SedCommandLineParser
                 return true;
             case (byte)'i':
                 inPlace = true;
+                inPlaceBackupSuffix = string.Empty;
                 if (parser.TryReadShortGroupRemainder(out var suffix))
                 {
                     if (!invocation.TryDecodeArgument(suffix, out inPlaceBackupSuffix, out error))

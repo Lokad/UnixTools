@@ -295,18 +295,26 @@ public sealed partial class SedTests
         Assert.Equal("bar\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
-    [Fact]
-    public async Task Sed_InPlaceWithAttachedSuffixCreatesBackup()
+    [Theory]
+    [InlineData("-i.bak", "-i", false)]
+    [InlineData("--in-place=.bak", "-i", false)]
+    [InlineData("-i.bak", "--in-place", false)]
+    [InlineData("-i", "-i.bak", true)]
+    [InlineData("-i.old", "--in-place=.bak", true)]
+    public async Task Sed_LastInPlaceOptionSetsTheEntireSuffix(string first, string last, bool backup)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\n");
+        var transfers = new List<string>();
+        var host = new MockFileSystem { BeforeFileTransfer = path => transfers.Add(path.Path) };
+        host.AddFile("/a", "A\n");
+        host.AddFile("/a.bak", "KEEP\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", first, last, "s/A/X/", "a")));
 
-        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i.bak", "s/a/b/", "/file.txt")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal("b\n", fileSystem.ReadFile("/file.txt"));
-        Assert.Equal("a\n", fileSystem.ReadFile("/file.txt.bak"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("X\n", host.ReadFile("/a"));
+        Assert.Equal(backup ? "A\n" : "KEEP\n", host.ReadFile("/a.bak"));
+        Assert.Equal(backup ? new[] { "/a.bak", "/a" } : ["/a"], transfers);
+        Assert.False(host.FileExists("/a.sed-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

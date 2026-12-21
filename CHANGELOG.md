@@ -11,6 +11,8 @@
 - `find` inspects symbolic links by default and with `-P`. Use `-H` to follow
   starting links or `-L` or `-follow` to follow links throughout the walk.
   Missing starting paths now report an error and set a failing exit status.
+- A bare `sed -i` clears the suffix selected by an earlier in-place option,
+  preserving existing backups.
 
 ## 0.2.0
 
