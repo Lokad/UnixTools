@@ -392,8 +392,10 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
     private void AddCandidate(int start, int terminalIndex)
     {
-        if (start < _nextAllowedStart || _boundary == LiteralBoundary.Line
-            && !LiteralBoundaries.IsWholeLine(_searchContent.Span, start, start + _terminalPatterns[terminalIndex].Length))
+        var end = start + _terminalPatterns[terminalIndex].Length;
+        if (start < _nextAllowedStart
+            || _boundary == LiteralBoundary.Record && (start != 0 || end != _searchContent.Length)
+            || _boundary == LiteralBoundary.Line && !LiteralBoundaries.IsWholeLine(_searchContent.Span, start, end))
             return;
 
         _pendingStorage.AddOrUpdateMinimum(

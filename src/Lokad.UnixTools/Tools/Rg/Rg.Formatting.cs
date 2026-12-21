@@ -12,11 +12,11 @@ namespace Lokad.UnixTools.Tools.Rg;
 
 public sealed partial class Rg
 {
-    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--\n"u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> OmittedMatchingLine = "[Omitted long matching line]\n"u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> OmittedContextLine = "[Omitted long context line]\n"u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> PreviewSuffix = " [... omitted end of long line]\n"u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> OnlyMatchPreviewSuffix = " [... 0 more matches]\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OmittedMatchingLine = "[Omitted long matching line]"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OmittedContextLine = "[Omitted long context line]"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> PreviewSuffix = " [... omitted end of long line]"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OnlyMatchPreviewSuffix = " [... 0 more matches]"u8.ToArray();
     // Control tokens keep malformed sequences separate during segmentation only.
     // Output still uses original bytes; a literal U+FFFD retains its Unicode behavior.
     // Use SOH because NUL is the decoder-fallback end marker.
@@ -84,7 +84,7 @@ public sealed partial class Rg
             if (_args.MaxColumnsPreview)
             {
                 // The threshold counts bytes, but native previews count grapheme clusters.
-                var body = !content.IsEmpty && content.Span[^1] == (byte)'\n' ? content[..^1] : content;
+                var body = !content.IsEmpty && content.Span[^1] == Terminator ? content[..^1] : content;
                 content = body[..PreviewLength(body.Span, (int)limit.Bytes)];
                 suffix = line.Kind == LineKind.OnlyMatching
                     ? OnlyMatchPreviewSuffix : PreviewSuffix;
@@ -94,7 +94,10 @@ public sealed partial class Rg
                     ? OmittedContextLine : OmittedMatchingLine;
         }
         if (HasContext && groups.BeginLine(line.LineNumber))
+        {
             await output.WriteAsync(ContextGroupSeparator).ConfigureAwait(false);
+            await output.WriteByteAsync(Terminator).ConfigureAwait(false);
+        }
         var separator = line.Kind == LineKind.Context ? (byte)'-' : (byte)':';
         if (path.ShowPrefix)
         {
@@ -118,8 +121,8 @@ public sealed partial class Rg
         }
         await output.WriteAsync(content).ConfigureAwait(false);
         await output.WriteAsync(suffix).ConfigureAwait(false);
-        if (suffix.IsEmpty && (content.IsEmpty || content.Span[^1] != (byte)'\n'))
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+        if (!suffix.IsEmpty || content.IsEmpty || content.Span[^1] != Terminator)
+            await output.WriteByteAsync(Terminator).ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         return output.Result;
 
@@ -185,7 +188,7 @@ public sealed partial class Rg
 
         var output = budget.GetOutput(host, _stdOut, cancellationToken);
         await output.WriteAsync(path).ConfigureAwait(false);
-        await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
+        await output.WriteByteAsync(_args.Null ? (byte)0 : _args.ListFiles ? (byte)'\n' : Terminator).ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         return output.Result;
     }

@@ -144,7 +144,7 @@ public sealed partial class Rg
             {
                 using var input = new EncodingLineReader(_inputEncoding, host, openedDescriptor,
                     ShouldDecompress(file.Path.Absolute.Path), fileBudget.MemoryBudget);
-                using var reader = AsyncLineReader.CreateStreaming(input.ReadLinesAsync, cancellationToken, LargeSearchBatchSize, fileBudget.MemoryBudget);
+                using var reader = new SearchRecords(input, _args, LargeSearchBatchSize, fileBudget.MemoryBudget, cancellationToken);
                 result = await SearchReaderAsync(host, diagnostics, input, reader,
                         file.Name, patternSet, fileBudget, groups, SearchAsBinary(file.Path.Absolute), cancellationToken)
                     .ConfigureAwait(false);
@@ -188,7 +188,7 @@ public sealed partial class Rg
             }
             using var input = new EncodingLineReader(_inputEncoding, content.Content,
                 ShouldDecompress(path.Absolute.Path), fileBudget.MemoryBudget);
-            using var reader = AsyncLineReader.CreateStreaming(input.ReadLinesAsync, cancellationToken, LargeSearchBatchSize, fileBudget.MemoryBudget);
+            using var reader = new SearchRecords(input, _args, LargeSearchBatchSize, fileBudget.MemoryBudget, cancellationToken);
             var result = await SearchReaderAsync(host, diagnostics, input, reader,
                     file.Name, patternSet, fileBudget, groups, SearchAsBinary(path.Absolute), cancellationToken)
                 .ConfigureAwait(false);
@@ -250,7 +250,7 @@ public sealed partial class Rg
         IShellHost host,
         ShellDiagnosticWriter diagnostics,
         EncodingLineReader input,
-        AsyncLineReader reader,
+        SearchRecords reader,
         InputName path,
         PatternSet patternSet,
         SearchBudget budget,
@@ -264,7 +264,7 @@ public sealed partial class Rg
                 groups, searchAsBinary, cancellationToken).ConfigureAwait(false);
         using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary);
         while (!search.Completed && !await reader.ReachedEof().ConfigureAwait(false))
-            await search.ProcessAsync(reader.ReadLine().Raw, cancellationToken).ConfigureAwait(false);
+            await search.ProcessAsync(reader.ReadRecord(), cancellationToken).ConfigureAwait(false);
         await search.FinishAsync(cancellationToken).ConfigureAwait(false);
         diagnostics.Observe(_stdOut, search.Output);
         if (input.ReadError is { } error)

@@ -13,7 +13,7 @@ public sealed partial class Rg
     private async Task<SearchOutcome> SearchCountOrMultilineAsync(
         IShellHost host,
         ShellDiagnosticWriter diagnostics,
-        AsyncLineReader reader,
+        SearchRecords reader,
         EncodingLineReader input,
         InputName path,
         PatternSet patterns,
@@ -45,7 +45,7 @@ public sealed partial class Rg
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var lineMemory = budget.BeginTemporaryAllocation();
-            var line = reader.ReadLine().Raw;
+            var line = reader.ReadRecord();
             budget.AddLine(line.Length);
             var occurrences = 1;
             if (_args.OnlyMatching && !_args.InvertMatch && !_args.Quiet && !ListsFilesByMatch)
@@ -94,7 +94,7 @@ public sealed partial class Rg
                     await writer.WriteByteAsync(_args.Null ? (byte)0 : (byte)':').ConfigureAwait(false);
                 }
                 await writer.WriteIntegerAsync(matchCount).ConfigureAwait(false);
-                await writer.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                await writer.WriteByteAsync(Terminator).ConfigureAwait(false);
                 await writer.FlushAsync().ConfigureAwait(false);
                 output = writer.Result;
             }
@@ -108,12 +108,12 @@ public sealed partial class Rg
                 var matched = false;
                 patterns.VisitMatches(content, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, span =>
                 {
-                    matched = !content.IsEmpty && (span.Start < content.Length || content.Span[^1] != (byte)'\n');
+                    matched = !content.IsEmpty && (span.Start < content.Length || content.Span[^1] != Terminator);
                     return matched ? MatchStartLimit.Stop : MatchStartLimit.Unbounded;
                 });
                 return await FinishSummaryAsync(matched, 0).ConfigureAwait(false);
             }
-            // Match spans arrive in order. Count crossed LFs instead of retaining
+            // Match spans arrive in order. Count crossed delimiters instead of retaining
             // metadata for every input line, including lines before a late match.
             var summary = _args.Quiet || ListsFilesByMatch || _args.Count || searchAsBinary;
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch;
@@ -144,13 +144,13 @@ public sealed partial class Rg
             patterns.VisitMatches(content, traversal, cancellationToken, matchStartLimit, span =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                // A trailing LF does not create another searchable line.
-                if (content.IsEmpty || span.Start == content.Length && content.Span[^1] == (byte)'\n')
+                // A trailing delimiter does not create another searchable line.
+                if (content.IsEmpty || span.Start == content.Length && content.Span[^1] == Terminator)
                     return matchStartLimit;
                 if (span.Length == 0 && span.Start == content.Length && acceptedCount > 0
                     && !selectMultilineMatches && !_args.InvertMatch && (_args.Count || _args.OnlyMatching))
                     return matchStartLimit;
-                var startLine = currentLine + content.Span[currentByte..span.Start].Count((byte)'\n');
+                var startLine = currentLine + content.Span[currentByte..span.Start].Count(Terminator);
                 if (startLine != previousStartLine)
                 {
                     previousStartLine = startLine;
@@ -163,7 +163,7 @@ public sealed partial class Rg
                 if (!selectMultilineMatches)
                     AcceptOccurrence(span);
                 var lastByte = span.Length == 0 ? span.Start : span.Start + span.Length - 1;
-                var lastLine = startLine + content.Span[span.Start..lastByte].Count((byte)'\n');
+                var lastLine = startLine + content.Span[span.Start..lastByte].Count(Terminator);
                 if (recountMatches)
                     IncludeMatchingLines(span.Start, lastByte);
                 var firstNewLine = Math.Max(startLine, lastMatchedLine + 1);
@@ -174,7 +174,7 @@ public sealed partial class Rg
                 {
                     // A match spanning several records reports its initial column on every line.
                     int? column = _args.Column && retainSelectedLines && !onlyMatching
-                        ? span.Start - content.Span[..span.Start].LastIndexOf((byte)'\n') : null;
+                        ? span.Start - content.Span[..span.Start].LastIndexOf(Terminator) : null;
                     AddSelectedLines(firstNewLine, lastLine, column);
                 }
                 lastMatchedLine = Math.Max(lastMatchedLine, lastLine);
@@ -222,7 +222,7 @@ public sealed partial class Rg
                 var end = pendingMatchLines.Start + pendingMatchLines.Length;
                 if (firstByte >= end)
                 {
-                    var lineStart = end + content.Span[end..firstByte].LastIndexOf((byte)'\n') + 1;
+                    var lineStart = end + content.Span[end..firstByte].LastIndexOf(Terminator) + 1;
                     if (lineStart > end)
                         FlushMatchingLines();
                     if (pendingMatchLines.Length == 0)
@@ -230,7 +230,7 @@ public sealed partial class Rg
                 }
                 if (lastByte >= pendingMatchLines.Start + pendingMatchLines.Length)
                 {
-                    var newline = content.Span[lastByte..].IndexOf((byte)'\n');
+                    var newline = content.Span[lastByte..].IndexOf(Terminator);
                     var lineEnd = newline < 0 ? content.Length : lastByte + newline + 1;
                     pendingMatchLines = pendingMatchLines with { Length = lineEnd - pendingMatchLines.Start };
                 }
@@ -262,15 +262,15 @@ public sealed partial class Rg
                 while (limitLineCount < lineCount && limitLineEnd < content.Length)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var newline = content.Span[limitLineEnd..].IndexOf((byte)'\n');
+                    var newline = content.Span[limitLineEnd..].IndexOf(Terminator);
                     limitLineEnd = newline < 0 ? content.Length : limitLineEnd + newline + 1;
                     limitLineCount++;
                 }
                 return new MatchStartLimit(limitLineEnd < content.Length ? limitLineEnd - 1 : content.Length);
             }
 
-            var totalLines = content.Span.Count((byte)'\n')
-                + (!content.IsEmpty && content.Span[^1] != (byte)'\n' ? 1 : 0);
+            var totalLines = content.Span.Count(Terminator)
+                + (!content.IsEmpty && content.Span[^1] != Terminator ? 1 : 0);
             var selectedCount = _args.InvertMatch ? totalLines - matchedLineCount : matchedLineCount;
             // Deliberate difference from ripgrep's multiline PCRE path: -v -m
             // limits selected lines, rather than stopping exclusions and emitting
@@ -315,7 +315,7 @@ public sealed partial class Rg
             for (var line = 0; line < outputLineCount && output.CanAcceptMore; line++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var newline = content.Span[start..].IndexOf((byte)'\n');
+                var newline = content.Span[start..].IndexOf(Terminator);
                 var end = newline < 0 ? content.Length : start + newline + 1;
                 var isSelected = selectedIndex < selected.Count && selected[selectedIndex].Line == line;
                 if (isSelected)
@@ -344,7 +344,7 @@ public sealed partial class Rg
 
             async ValueTask WriteOccurrencesAsync(int lineNumber, int start, int end)
             {
-                var bodyEnd = content.Span[end - 1] == (byte)'\n' ? end - 1 : end;
+                var bodyEnd = content.Span[end - 1] == Terminator ? end - 1 : end;
                 while (occurrenceIndex < accepted.Count && output.CanAcceptMore)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

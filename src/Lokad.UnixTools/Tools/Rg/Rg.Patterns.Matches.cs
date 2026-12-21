@@ -85,7 +85,7 @@ public sealed partial class Rg
 
         public int CountMatches(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
         {
-            var trimmed = new ByteLine(content).Content;
+            var trimmed = TrimRecord(content);
             var count = 0;
             VisitMatches(trimmed, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, span =>
             {

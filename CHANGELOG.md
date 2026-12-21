@@ -202,6 +202,9 @@
   operand.
 - Diagnose incomplete gzip members in rg -z when a search reads through the end.
   Preserve previously emitted matches.
+- Add rg --null-data with decoded NUL records, including counts, context,
+  multiline searches and borrowed stdin. Keep --null filename termination
+  independent.
 
 ## 0.2.0
 

@@ -7,7 +7,7 @@ using System.Threading;
 
 namespace Lokad.UnixTools.Tools;
 
-internal enum LiteralBoundary { None, Word, Line }
+internal enum LiteralBoundary { None, Word, Record, Line }
 
 internal static class LiteralBoundaries
 {
@@ -157,6 +157,7 @@ internal sealed partial class UnicodeFixedMatcher : IDisposable
         void AddCandidate(int startRune, int startByte, int endByte, int terminalIndex)
         {
             if (startByte < nextAllowedStart
+                || _boundary == LiteralBoundary.Record && (startByte != 0 || endByte != content.Length)
                 || _boundary == LiteralBoundary.Line && !LiteralBoundaries.IsWholeLine(content.Span, startByte, endByte)
                 || _boundary == LiteralBoundary.Word && !IsWholeWord(content.Span, startByte, endByte))
                 return;

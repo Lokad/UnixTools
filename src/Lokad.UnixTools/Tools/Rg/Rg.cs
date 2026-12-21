@@ -47,6 +47,7 @@ public partial record RgArgs
     [Argument("Always show filename prefixes in text output.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool WithFilename { get; init; }
     [Argument("Suppress filename prefixes in text output.", Short = 'I', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
     [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null", AllowRepeated = true)] public bool Null { get; init; }
+    [Argument("Read and print NUL-delimited records.", Long = "null-data", AllowRepeated = true)] public bool NullData { get; init; }
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
     [Argument("Case sensitive.", Short = 's', Long = "case-sensitive", AllowRepeated = true)] public bool CaseSensitive { get; init; }
@@ -123,6 +124,7 @@ public sealed partial class Rg : IShellTool
     private readonly FileDescriptor _stdErr;
     /// <summary> Gets the parsed arguments. </summary>
     private readonly RgArgs _args;
+    private byte Terminator => _args.NullData ? (byte)0 : (byte)'\n';
     private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
     private readonly int _beforeContext;
     private readonly int _afterContext;

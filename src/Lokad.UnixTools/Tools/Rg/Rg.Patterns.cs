@@ -30,6 +30,10 @@ public sealed partial class Rg
         private readonly bool _fixedString;
         private readonly bool _ignoreCase;
         private readonly LiteralBoundary _boundary;
+        private byte Terminator { get; init; } = (byte)'\n';
+
+        private ReadOnlyMemory<byte> TrimRecord(ReadOnlyMemory<byte> raw) =>
+            !raw.IsEmpty && raw.Span[^1] == Terminator ? raw[..^1] : raw;
         private readonly bool _hasEmptyBoundedPattern;
         private readonly bool _hasNonAsciiPattern;
         private FixedStringSetMatcher? _fixedMatcher;
@@ -89,7 +93,9 @@ public sealed partial class Rg
             if (args.MaxMatches == 0)
                 return PatternSetBuildResult.FromPatternSet(Empty);
             var ignoreCase = args.IgnoreCase || args.SmartCase && !hasUpperCase;
-            var boundary = args.WholeLine ? LiteralBoundary.Line : args.WordMatch ? LiteralBoundary.Word : LiteralBoundary.None;
+            var boundary = args.WholeLine
+                ? args.Multiline ? LiteralBoundary.Line : LiteralBoundary.Record
+                : args.WordMatch ? LiteralBoundary.Word : LiteralBoundary.None;
             if (args.FixedString || patterns.Count == 0)
             {
                 return PatternSetBuildResult.FromPatternSet(new PatternSet(
@@ -98,6 +104,7 @@ public sealed partial class Rg
                         ignoreCase,
                         boundary)
                     {
+                        Terminator = args.NullData ? (byte)0 : (byte)'\n',
                         MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
                         ScanProgress = scanProgress,
                         PrintEmptyMultilineMatches = true
@@ -118,16 +125,19 @@ public sealed partial class Rg
             return PatternSetBuildResult.FromPatternSet(new PatternSet(
                 patterns, regex, ignoreCase, boundary)
             {
+                Terminator = args.NullData ? (byte)0 : (byte)'\n',
                 MultilineCountsOccurrences = regex.MultilineCountsOccurrences,
                 PrintEmptyMultilineMatches = regex.PrintEmptyMultilineMatches
             });
 
-            static ReadOnlyMemory<byte> AnchorLine(ReadOnlyMemory<byte> pattern)
+            ReadOnlyMemory<byte> AnchorLine(ReadOnlyMemory<byte> pattern)
             {
-                var anchored = new byte[pattern.Length + 6];
-                "^(?:"u8.CopyTo(anchored);
-                pattern.Span.CopyTo(anchored.AsSpan(4));
-                ")$"u8.CopyTo(anchored.AsSpan(4 + pattern.Length));
+                var prefix = args.Multiline ? "^(?:"u8 : "\\A(?:"u8;
+                var suffix = args.Multiline ? ")$"u8 : ")\\z"u8;
+                var anchored = new byte[pattern.Length + prefix.Length + suffix.Length];
+                prefix.CopyTo(anchored);
+                pattern.Span.CopyTo(anchored.AsSpan(prefix.Length));
+                suffix.CopyTo(anchored.AsSpan(prefix.Length + pattern.Length));
                 return anchored;
             }
         }
@@ -139,8 +149,8 @@ public sealed partial class Rg
             if (_patterns.Count == 0)
                 return false;
 
-            var line = new ByteLine(content).Content;
-            if (_fixedString && _boundary != LiteralBoundary.Line && !NeedsUnicodeFixedMatcher(line))
+            var line = TrimRecord(content);
+            if (_fixedString && _boundary is not (LiteralBoundary.Record or LiteralBoundary.Line) && !NeedsUnicodeFixedMatcher(line))
                 return GetFixedMatcher(cancellationToken).IsMatch(line, _boundary == LiteralBoundary.Word, out _, cancellationToken);
             var matched = false;
             VisitMatches(line, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, _ =>
@@ -154,7 +164,7 @@ public sealed partial class Rg
         public IEnumerable<MatchSpan> EnumerateLineMatches(
             ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
         {
-            var line = new ByteLine(content).Content;
+            var line = TrimRecord(content);
             var spans = _fixedString
                 ? EnumerateFixedMatches(line, cancellationToken, static () => MatchStartLimit.Unbounded)
                 : Regex.EnumerateMatches(line, 0, MatchTraversal.Occurrences, cancellationToken, static () => MatchStartLimit.Unbounded);
