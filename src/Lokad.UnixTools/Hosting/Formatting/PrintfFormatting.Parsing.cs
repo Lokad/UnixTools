@@ -432,31 +432,6 @@ public static partial class PrintfFormatting
 
                                 return new string(buffer[index..]);
                             }
-
-                            ulong ParseUnsigned(string unsignedArgument)
-                            {
-                                if (unsignedArgument.Length == 0)
-                                    return 0;
-
-                                if (TryParseCharacterConstant(unsignedArgument, out var character))
-                                    return (ulong)character;
-
-                                var parsed = ParseInteger(
-                                    unsignedArgument,
-                                    out var negative,
-                                    out var valid,
-                                    out var overflow);
-                                if (!valid)
-                                    AddConversionDiagnostic($"{unsignedArgument}: invalid number");
-                                else if (overflow)
-                                    AddWarning($"warning: {unsignedArgument}: Numerical result out of range");
-
-                                if (parsed > ulong.MaxValue)
-                                    return ulong.MaxValue;
-
-                                var unsigned = (ulong)parsed;
-                                return negative ? unchecked(0UL - unsigned) : unsigned;
-                            }
                         }
                     case 'a':
                     case 'A':
@@ -480,7 +455,7 @@ public static partial class PrintfFormatting
                                     : $"{argument}: invalid number");
                             }
                             if (result.RangeError)
-                                AddWarning($"warning: {argument}: Numerical result out of range");
+                                AddConversionDiagnostic($"{argument}: Numerical result out of range");
 
                             AppendNumber(specification, result.Number);
                             return;

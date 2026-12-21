@@ -128,6 +128,8 @@
 - `file -` samples borrowed stdin. `-b` omits names, `-h` and `-L` select link handling.
   A confirmed missing path now gets a description on stdout and succeeds by default, as in
   file 5.48. Use `-E` to fail on missing paths. Other host failures still use stderr.
+- Registered `printf` reports status 1 on numeric range errors and keeps producing the
+  saturated value and subsequent fields. Parsing huge integers now uses bounded arithmetic.
 
 ## 0.2.0
 

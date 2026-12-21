@@ -1,5 +1,4 @@
 using System;
-using System.Numerics;
 using System.Text;
 using Lokad.UnixTools.Hosting.Helpers;
 
@@ -17,43 +16,39 @@ public static partial class PrintfFormatting
             if (TryParseCharacterConstant(argument, out var character))
                 return character;
 
-            var parsed = ParseInteger(argument, out var negative, out var valid, out var overflow);
-            var signedLimit = negative ? (BigInteger)long.MaxValue + 1 : long.MaxValue;
-            if (!valid)
-                AddConversionDiagnostic($"{argument}: invalid number");
-            else if (overflow || parsed > signedLimit)
-                AddWarning($"warning: {argument}: Numerical result out of range");
-
-            if (negative)
-            {
-                var limit = (BigInteger)long.MaxValue + 1;
-                if (parsed >= limit)
-                    return parsed == limit ? long.MinValue : long.MinValue;
-                return -(long)parsed;
-            }
-
-            return parsed > long.MaxValue ? long.MaxValue : (long)parsed;
+            var parsed = ParseInteger(argument, signed: true);
+            if (!parsed.Negative)
+                return (long)parsed.Magnitude;
+            return parsed.Magnitude == 1UL << 63 ? long.MinValue : -(long)parsed.Magnitude;
         }
 
-        private BigInteger ParseInteger(
-            string argument,
-            out bool negative,
-            out bool valid,
-            out bool overflow)
+        private ulong ParseUnsigned(string argument)
+        {
+            if (argument.Length == 0)
+                return 0;
+            if (TryParseCharacterConstant(argument, out var character))
+                return (ulong)character;
+
+            var parsed = ParseInteger(argument, signed: false);
+            return parsed.Negative && !parsed.Overflow ? unchecked(0UL - parsed.Magnitude) : parsed.Magnitude;
+        }
+
+        private readonly record struct ParsedInteger(ulong Magnitude, bool Negative, bool Overflow);
+
+        private ParsedInteger ParseInteger(string argument, bool signed)
         {
             var span = argument.AsSpan();
             var index = 0;
             while (index < span.Length && char.IsWhiteSpace(span[index]))
                 index++;
 
-            negative = false;
+            var negative = false;
             if (index < span.Length && span[index] is '+' or '-')
             {
                 negative = span[index] == '-';
                 index++;
             }
 
-            var numberStart = index;
             var numberBase = 10;
             if (index + 2 <= span.Length && span[index] == '0')
             {
@@ -70,24 +65,29 @@ public static partial class PrintfFormatting
                 }
             }
 
-            var value = BigInteger.Zero;
-            var digits = 0;
+            // Keep scanning after saturation so an invalid suffix still takes precedence.
+            var limit = !signed ? ulong.MaxValue : negative ? 1UL << 63 : (ulong)long.MaxValue;
+            var radix = (ulong)numberBase;
+            var value = 0UL;
+            var overflow = false;
+            var start = index;
             while (index < span.Length && ShellEscapeDecoder.TryDigitValue(span[index], numberBase, out var digit))
             {
-                value = value * numberBase + digit;
+                if (value > (limit - (ulong)digit) / radix)
+                {
+                    overflow = true;
+                    value = limit;
+                }
+                else
+                    value = value * radix + (ulong)digit;
                 index++;
-                digits++;
             }
 
-            valid = digits > 0 && index == span.Length;
-            if (digits == 0 && numberStart < span.Length && span[numberStart] == '0')
-            {
-                digits = 1;
-                value = BigInteger.Zero;
-            }
-
-            overflow = value > (BigInteger)ulong.MaxValue;
-            return value;
+            if (index == start || index != span.Length)
+                AddConversionDiagnostic($"{argument}: invalid number");
+            else if (overflow)
+                AddConversionDiagnostic($"{argument}: Numerical result out of range");
+            return new ParsedInteger(value, negative, overflow);
         }
 
         private static bool TryParseCharacterConstant(string argument, out long value)
