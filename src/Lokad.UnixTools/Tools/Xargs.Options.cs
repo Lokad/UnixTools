@@ -33,6 +33,9 @@ public sealed partial class Xargs
         var runIfEmpty = true;
         Grouping? grouping = null;
         var processes = 1;
+        var trace = false;
+        int? maxBytes = null;
+        var exitOnOverflow = false;
         var diagnostics = ByteMemoryBuilder.CreateUnaccounted(0);
 
         while (parser.TryRead(out var option))
@@ -49,11 +52,24 @@ public sealed partial class Xargs
             }
 
             var isShortOption = option.Kind == CommandLineOptionKind.ShortOption;
+            if (isShortOption ? option.ShortName is (byte)'x' or (byte)'t'
+                : option.LongName.Bytes.Span.SequenceEqual("exit"u8) || option.LongName.Bytes.Span.SequenceEqual("verbose"u8))
+            {
+                if (option.HasValue)
+                    return Fail(Utf8Text.Encode($"xargs: option '--{option.LongName.ToUtf8String()}' doesn't allow an argument\n"));
+                if (option.ShortName == 't' || option.LongName.Bytes.Span.SequenceEqual("verbose"u8))
+                    trace = true;
+                else
+                    exitOnOverflow = true;
+                continue;
+            }
+
             var limit = isShortOption ? (char)option.ShortName
                 : option.LongName.Bytes.Span.SequenceEqual("max-args"u8) ? 'n'
                 : option.LongName.Bytes.Span.SequenceEqual("max-lines"u8) ? 'l'
+                : option.LongName.Bytes.Span.SequenceEqual("max-chars"u8) ? 's'
                 : option.LongName.Bytes.Span.SequenceEqual("max-procs"u8) ? 'P' : '\0';
-            if (limit is 'n' or 'L' or 'l' or 'P')
+            if (limit is 'n' or 'L' or 'l' or 'P' or 's')
             {
                 var value = option.Value;
                 var attached = isShortOption ? parser.TryReadShortGroupRemainder(out value) : option.HasValue;
@@ -72,6 +88,7 @@ public sealed partial class Xargs
                 switch (limit)
                 {
                     case 'P': processes = count; break;
+                    case 's': maxBytes = count; break;
                     case 'n' when grouping is ByReplacement && count == 1: break;
                     case 'n': GroupBy(new ByArguments(count), "--max-args/-n"); break;
                     default: GroupBy(new ByLines(count), limit == 'L' ? "-L" : "--max-lines/-l"); break;
@@ -186,7 +203,8 @@ public sealed partial class Xargs
             if (!printHelp && endMarker != null && delimiter != null)
                 diagnostics.Append("xargs: warning: the -E option has no effect if -0 or -d is used.\n\n"u8);
             return new Xargs(invocation, name, initialArguments, diagnostics.ToMemory(), delimiter,
-                argumentFile, endMarker, runIfEmpty, printHelp, grouping);
+                argumentFile, endMarker, runIfEmpty, printHelp,
+                new DispatchOptions(grouping, maxBytes, exitOnOverflow, trace));
         }
 
         Error Fail(ReadOnlyMemory<byte> message) =>

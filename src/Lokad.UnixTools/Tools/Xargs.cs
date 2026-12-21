@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -46,6 +47,10 @@ public sealed partial class Xargs : IShellTool
         "  -P 1, --max-procs=1     run one command at a time (only serial dispatch is supported)\n" +
         "  -n MAX-ARGS, --max-args=MAX-ARGS\n" +
         "                          use at most MAX-ARGS input items per command\n" +
+        "  -s MAX-CHARS, --max-chars=MAX-CHARS\n" +
+        "                          limit command bytes including each string terminator\n" +
+        "  -x, --exit              fail if a requested group exceeds the byte limit\n" +
+        "  -t, --verbose           print each command on stderr before running it\n" +
         "  -r, --no-run-if-empty   do not run COMMAND if input is empty\n" +
         "      --help              display this help and exit\n" +
         "      --                  end xargs option parsing\n");
@@ -59,7 +64,9 @@ public sealed partial class Xargs : IShellTool
     private readonly ShellValue? _endMarker;
     private readonly bool _runIfEmpty;
     private readonly bool _printHelp;
-    private readonly Grouping? _grouping;
+    private readonly DispatchOptions _dispatch;
+
+    private sealed record DispatchOptions(Grouping? Grouping, int? MaxBytes, bool ExitOnOverflow, bool Trace);
 
     private abstract record Grouping(string Name);
     private sealed record ByArguments(int Count) : Grouping("--max-args");
@@ -76,7 +83,7 @@ public sealed partial class Xargs : IShellTool
         ShellValue? endMarker,
         bool runIfEmpty,
         bool printHelp,
-        Grouping? grouping)
+        DispatchOptions dispatch)
     {
         _invocation = invocation;
         _commandName = commandName;
@@ -87,7 +94,7 @@ public sealed partial class Xargs : IShellTool
         _endMarker = endMarker;
         _runIfEmpty = runIfEmpty;
         _printHelp = printHelp;
-        _grouping = grouping;
+        _dispatch = dispatch;
     }
 
     /// <summary> Executes generated commands in order, stopping after a launch failure or child status 255. </summary>
@@ -119,6 +126,17 @@ public sealed partial class Xargs : IShellTool
             }
             if (_printHelp)
                 return (await host.WriteAsync(_invocation.StdOut, HelpMessage, cancellationToken).ConfigureAwait(false)).IsError ? 1 : 0;
+
+            // The GNU size limit counts encoded bytes including the command and each NUL.
+            // Host admission still independently bounds argument count and decoded characters.
+            long commandBytes = Encoding.UTF8.GetByteCount(_commandName) + 1L;
+            var initialBytes = commandBytes;
+            if (_dispatch.Grouping is not ByReplacement)
+                foreach (var argument in _initialArguments)
+                    initialBytes += argument.Bytes.Length + 1L;
+            if (initialBytes > _dispatch.MaxBytes)
+                return await ReportAsync("xargs: cannot fit single argument within argument list size limit\n"u8.ToArray(), 1)
+                    .ConfigureAwait(false);
 
             using var memory = host.MemoryBudget.CreateScope();
             using var argumentMemory = new MemoryCapacity(memory, ArgumentListOverheadBytes);
@@ -174,7 +192,7 @@ public sealed partial class Xargs : IShellTool
             if (!parsed.ErrorMessage.IsEmpty)
                 exitCode = await ReportAsync(parsed.ErrorMessage, 1).ConfigureAwait(false);
 
-            if (parsed.Arguments.Count > 0 && _grouping is ByReplacement { Marker.IsEmpty: true })
+            if (parsed.Arguments.Count > 0 && _dispatch.Grouping is ByReplacement { Marker.IsEmpty: true })
             {
                 // An empty marker cannot advance through a nonempty template. Reject it instead of looping.
                 foreach (var argument in _initialArguments)
@@ -187,6 +205,15 @@ public sealed partial class Xargs : IShellTool
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!diagnostics.CanWriteTo(_invocation.StdOut))
                     break;
+                if (_dispatch.Trace)
+                {
+                    using var trace = new BoundedByteMemoryBuilder(128, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, memory);
+                    if (!TryFormatTrace(trace, arguments))
+                        return await ReportAsync("xargs: command too long\n"u8.ToArray(), 1).ConfigureAwait(false);
+                    var status = await diagnostics.WriteAsync(trace.ToMemory(), cancellationToken).ConfigureAwait(false);
+                    if (status.IsError || !diagnostics.CanWriteTo(_invocation.StdOut))
+                        return status.IsError ? 1 : exitCode;
+                }
                 var command = _invocation.CreateChild(
                     _commandName, arguments, _invocation.Environment,
                     _argumentFile == null ? FileDescriptor.DevNull : _invocation.StdIn,
@@ -212,6 +239,28 @@ public sealed partial class Xargs : IShellTool
             Task<int> ReportCommandErrorAsync(string reason, int code) =>
                 ReportAsync(Utf8Text.Encode($"xargs: {_commandName}: {reason}\n"), code);
 
+            bool TryFormatTrace(IByteMemoryWriter trace, IReadOnlyList<ShellValue> arguments)
+            {
+                if (!AppendWord(Utf8Text.Encode(_commandName).Span))
+                    return false;
+                foreach (var argument in arguments)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!trace.TryAppend((byte)' ') || !AppendWord(argument.Bytes.Span))
+                        return false;
+                }
+                return trace.TryAppend((byte)'\n');
+
+                bool AppendWord(ReadOnlySpan<byte> word)
+                {
+                    var style = word.IsEmpty || word.Contains((byte)'=')
+                        ? ShellQuoteStyle.SingleQuoted
+                        : word.Contains((byte)'\'') && word.IndexOfAny("\"$\x60\\"u8) < 0
+                            ? ShellQuoteStyle.DoubleQuoted : ShellQuoteStyle.AssignmentValue;
+                    return ShellArgumentEscaping.TryAppendQuoted(trace, word, style);
+                }
+            }
+
             void AddInputArgument(List<InputItem> arguments, ReadOnlyMemory<byte> input, bool endsLine)
             {
                 if (arguments.Count >= CommandArgumentLimits.MaximumCount)
@@ -229,11 +278,12 @@ public sealed partial class Xargs : IShellTool
 
             IEnumerable<IReadOnlyList<ShellValue>> GenerateArguments()
             {
-                if (_grouping is ByReplacement { Marker: var replacement })
+                if (_dispatch.Grouping is ByReplacement { Marker: var replacement })
                 {
                     // Preflight the complete command before allocating any replacement values.
                     long occurrences = 0;
                     long literalCharacters = _commandName.Length;
+                    var literalBytes = commandBytes + _initialArguments.Count;
                     foreach (var argument in _initialArguments)
                     {
                         if (replacement.IsEmpty)
@@ -247,17 +297,23 @@ public sealed partial class Xargs : IShellTool
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             occurrences++;
-                            literalCharacters += System.Text.Encoding.UTF8.GetCharCount(remaining.Span[..offset]);
+                            literalBytes += offset;
+                            literalCharacters += Encoding.UTF8.GetCharCount(remaining.Span[..offset]);
                             remaining = remaining[(offset + replacement.Bytes.Length)..];
                         }
-                        literalCharacters += System.Text.Encoding.UTF8.GetCharCount(remaining.Span);
+                        literalBytes += remaining.Length;
+                        literalCharacters += Encoding.UTF8.GetCharCount(remaining.Span);
                     }
                     foreach (var item in parsed.Arguments)
                     {
                         var value = item.Value;
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (commandBytes + value.Bytes.Length + 1 > _dispatch.MaxBytes)
+                            throw new XargsException("xargs: argument line too long");
+                        if (literalBytes + occurrences * value.Bytes.Length > _dispatch.MaxBytes)
+                            throw new XargsException("xargs: argument list too long");
                         CheckArgumentLimits(_initialArguments.Count, literalCharacters
-                            + occurrences * System.Text.Encoding.UTF8.GetCharCount(value.Bytes.Span));
+                            + occurrences * Encoding.UTF8.GetCharCount(value.Bytes.Span));
                         // The yielded arguments remain owned until the child command completes.
                         using var commandMemory = memory.CreateScope();
                         var arguments = CreateArguments(_initialArguments.Count, commandMemory);
@@ -307,16 +363,28 @@ public sealed partial class Xargs : IShellTool
                     var count = 0;
                     var lines = 0;
                     var characters = initialCharacters;
+                    var bytes = initialBytes;
                     while (start + count < parsed.Arguments.Count)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var item = parsed.Arguments[start + count];
-                        characters += System.Text.Encoding.UTF8.GetCharCount(item.Value.Bytes.Span);
+                        var size = item.Value.Bytes.Length + 1L;
+                        if (bytes + size > _dispatch.MaxBytes)
+                        {
+                            var strict = _dispatch.ExitOnOverflow || _dispatch.Grouping is ByLines;
+                            if (count == 0 || (strict && initialBytes + size > _dispatch.MaxBytes))
+                                throw new XargsException("xargs: argument line too long");
+                            if (strict && _dispatch.Grouping != null)
+                                throw new XargsException("xargs: argument list too long");
+                            break;
+                        }
+                        bytes += size;
+                        characters += Encoding.UTF8.GetCharCount(item.Value.Bytes.Span);
                         count++;
                         if (item.EndsLine)
                             lines++;
-                        if ((_grouping is ByArguments items && count == items.Count)
-                            || (_grouping is ByLines limit && lines == limit.Count))
+                        if ((_dispatch.Grouping is ByArguments items && count == items.Count)
+                            || (_dispatch.Grouping is ByLines limit && lines == limit.Count))
                             break;
                     }
                     CheckArgumentLimits((long)_initialArguments.Count + count, characters);
@@ -339,7 +407,7 @@ public sealed partial class Xargs : IShellTool
                 {
                     long characters = _commandName.Length;
                     foreach (var argument in _initialArguments)
-                        characters += System.Text.Encoding.UTF8.GetCharCount(argument.Bytes.Span);
+                        characters += Encoding.UTF8.GetCharCount(argument.Bytes.Span);
                     return characters;
                 }
             }
@@ -392,7 +460,7 @@ public sealed partial class Xargs : IShellTool
                             arena[written++] = value;
                         continue;
                     }
-                    if (value == '\n' || (value is (byte)' ' or (byte)'\t' && (_grouping is not ByReplacement || !hasToken)))
+                    if (value == '\n' || (value is (byte)' ' or (byte)'\t' && (_dispatch.Grouping is not ByReplacement || !hasToken)))
                     {
                         // Empty lines are skipped. A trailing blank leaves the logical line open.
                         var endsLine = value == '\n'

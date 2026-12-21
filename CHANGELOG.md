@@ -133,6 +133,9 @@
 - `xargs -a` reads an argument file and leaves stdin available to children. `-E` marks the
   end of ordinary input. Embedded NULs truncate individual arguments with a warning in
   quoted mode. Use `-0` to separate literal items.
+- `xargs` groups logical lines with `-L`, accepts explicit serial dispatch (`-P1`), limits
+  command bytes with `-s`, enforces requested groups with `-x` and traces launches with `-t`.
+  Host argument limits still apply independently.
 
 ## 0.2.0
 
