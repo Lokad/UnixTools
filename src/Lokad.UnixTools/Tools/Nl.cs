@@ -13,19 +13,19 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Numbers lines in files.", AllowSingleDashLongOptions = false)]
+[Arguments("Numbers lines in files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record NlArgs
 {
     [Argument("Body numbering style (a/t/n/p<regex>).", Short = 'b', Long = "body-numbering")] public string? Body { get; init; }
-    [Argument("Section delimiter characters.", Short = 'd', Long = "section-delimiter")] public string? SectionDelimiter { get; init; }
+    [Argument("Section delimiter characters.", Short = 'd', Long = "section-delimiter", ConsumeNextValueVerbatim = true)] public string? SectionDelimiter { get; init; }
     [Argument("Footer numbering style.", Short = 'f', Long = "footer-numbering")] public string? Footer { get; init; }
     [Argument("Header numbering style.", Short = 'h', Long = "header-numbering")] public string? Header { get; init; }
-    [Argument("Line increment.", Short = 'i', Long = "line-increment")] public int? LineIncrement { get; init; }
+    [Argument("Line increment.", Short = 'i', Long = "line-increment", ConsumeNextValueVerbatim = true)] public int? LineIncrement { get; init; }
     [Argument("Join blank lines count.", Short = 'l', Long = "join-blank-lines")] public int? JoinBlankLines { get; init; }
     [Argument("Number format (ln/rn/rz).", Short = 'n', Long = "number-format")] public string? NumberFormat { get; init; }
     [Argument("No renumber.", Short = 'p', Long = "no-renumber", AllowRepeated = true)] public bool NoRenumber { get; init; }
-    [Argument("Number separator string.", Short = 's', Long = "number-separator")] public string? NumberSeparator { get; init; }
-    [Argument("Starting line number.", Short = 'v', Long = "starting-line-number")] public int? StartingLineNumber { get; init; }
+    [Argument("Number separator string.", Short = 's', Long = "number-separator", ConsumeNextValueVerbatim = true)] public string? NumberSeparator { get; init; }
+    [Argument("Starting line number.", Short = 'v', Long = "starting-line-number", ConsumeNextValueVerbatim = true)] public int? StartingLineNumber { get; init; }
     [Argument("Number width.", Short = 'w', Long = "number-width")] public int? NumberWidth { get; init; }
     [Argument("Input files (use - for stdin).", Name = "file")] public RawShellPath[] Files { get; init; } = [];
 }
@@ -37,7 +37,6 @@ public sealed class Nl : IShellTool
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
-    private readonly NlArgs _args;
     private readonly NlStyle _bodyStyle;
     private readonly NlStyle _headerStyle;
     private readonly NlStyle _footerStyle;
@@ -57,7 +56,6 @@ public sealed class Nl : IShellTool
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        NlArgs args,
         NlStyle bodyStyle,
         NlStyle headerStyle,
         NlStyle footerStyle,
@@ -76,7 +74,6 @@ public sealed class Nl : IShellTool
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
-        _args = args;
         _bodyStyle = bodyStyle;
         _headerStyle = headerStyle;
         _footerStyle = footerStyle;
@@ -149,7 +146,6 @@ public sealed class Nl : IShellTool
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr,
-            args,
             bodyStyle,
             headerStyle,
             footerStyle,
@@ -192,6 +188,7 @@ public sealed class Nl : IShellTool
                     keepBorrow: input.Descriptor != _stdOut && input.Descriptor != _stdErr, cancellationToken);
                 var output = DescriptorWriteResult.Open;
                 using var formatted = new ByteMemoryBuilder(0, host.MemoryBudget);
+                var digits = new byte[40]; // Signed Int128, reused across records.
                 while (await reader.ReadNextAsync().ConfigureAwait(false) is { } line)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -211,8 +208,8 @@ public sealed class Nl : IShellTool
                             _ => (_bodyStyle, bodyPattern)
                         };
                         var shouldNumber = ShouldNumber(style.Kind, pattern, line.Content);
-                        var digits = shouldNumber ? NumberFormatting.FormatNumber(state.CurrentNumber) : ReadOnlyMemory<byte>.Empty;
-                        var numberWidth = Math.Max(_numberWidth, digits.Length);
+                        var length = shouldNumber ? NumberFormatting.WritePaddedNumber(state.CurrentNumber, 0, digits) : 0;
+                        var numberWidth = Math.Max(_numberWidth, length);
                         // This is a representation limit; the governor admits the actual backing storage.
                         var outputLength = (long)numberWidth + _numberSeparator.Length + line.Content.Length + 1;
                         if (outputLength >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
@@ -223,10 +220,19 @@ public sealed class Nl : IShellTool
                         prefix.Fill((byte)' ');
                         if (shouldNumber)
                         {
+                            var digitOffset = _numberFormat == NlNumberFormat.LeftJustified ? 0 : numberWidth - length;
+                            var number = digits.AsSpan(0, length);
                             if (_numberFormat == NlNumberFormat.RightZeroPadded)
+                            {
                                 prefix[..numberWidth].Fill((byte)'0');
-                            var digitOffset = _numberFormat == NlNumberFormat.LeftJustified ? 0 : numberWidth - digits.Length;
-                            digits.Span.CopyTo(prefix[digitOffset..]);
+                                if (state.CurrentNumber < 0)
+                                {
+                                    prefix[0] = (byte)'-';
+                                    digitOffset++;
+                                    number = number[1..];
+                                }
+                            }
+                            number.CopyTo(prefix[digitOffset..]);
                             _numberSeparator.Span.CopyTo(prefix[numberWidth..]);
                         }
                         formatted.Append(line.Content).Append((byte)'\n');
@@ -414,7 +420,7 @@ public sealed class Nl : IShellTool
     {
         public NlSection Section { get; set; } = NlSection.Body;
 
-        public int CurrentNumber { get; private set; } = startingLineNumber;
+        public Int128 CurrentNumber { get; private set; } = startingLineNumber;
 
         public int ConsecutiveBlankLines { get; set; }
 

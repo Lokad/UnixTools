@@ -123,6 +123,8 @@
   format option. Mixing source kinds or adding `+FORMAT` to a preset still fails.
 - `basename` accepts multiple names with `-a` or `-s` and rejects extra operands without
   those switches. Both `basename` and `dirname` accept `--` and `-z` on raw path bytes.
+- `nl` pads negative numbers after the sign and counts past 32-bit boundaries. `column`
+  skips blank rows unless `-L` is set and releases reader storage between inputs.
 
 ## 0.2.0
 

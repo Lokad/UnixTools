@@ -5,6 +5,7 @@ using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -19,18 +20,19 @@ public sealed class ColumnMemoryTests
     [InlineData(true, true)]
     public async Task Column_BoundsEmptyRowsAtTheAllowanceBoundary(bool table, bool exceedLimit)
     {
-        // After fixed workspace and one raw buffer, 128 MiB permits this many
-        // empty rows at 128 bytes each. One more row must fail before rendering.
-        const int lastAcceptedRowCount = 1_046_527;
-        var host = new MockFileSystem();
+        // The allowance includes the output, fixed workspace, a raw reader buffer and 2048 rows.
+        const int lastAcceptedRowCount = 2048;
+        var budget = new MemoryGovernor(512 * 1024 + 64);
+        var host = new MockFileSystem { MemoryBudget = budget };
         host.AddFile("/input", new string('\n', lastAcceptedRowCount + (exceedLimit ? 1 : 0)));
-        string[] arguments = table ? ["-t", "/input"] : ["/input"];
+        string[] arguments = table ? ["-tL", "/input"] : ["-L", "/input"];
         var tool = Assert.IsType<Column>(Column.TryParse(new CommandInvocation(
             "column", arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
         Assert.Equal(exceedLimit ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(exceedLimit ? MemoryError : "", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
     }
 
     [Theory]
@@ -142,15 +144,14 @@ public sealed class ColumnMemoryTests
     [InlineData(true)]
     public async Task Column_SharesAllowanceAcrossFilesAndStandardInput(bool table)
     {
-        var host = new MockFileSystem();
-        host.AddFile("/first", new string('\n', 600_000));
-        host.AddFile("/second", new string('\n', 300_000));
-        var standardInput = new byte[300_000];
-        standardInput.AsSpan().Fill((byte)'\n');
-        host.SetStandardInputBytes(standardInput);
+        // The first two inputs fit together, but adding stdin exceeds the row budget.
+        var host = new MockFileSystem { MemoryBudget = new MemoryGovernor(512 * 1024 + 64) };
+        host.AddFile("/first", new string('\n', 1000));
+        host.AddFile("/second", new string('\n', 800));
+        host.SetStandardInput(new string('\n', 300));
         string[] arguments = table
-            ? ["-t", "/first", "/second", "-", "/unopened"]
-            : ["/first", "/second", "-", "/unopened"];
+            ? ["-tL", "/first", "/second", "-", "/unopened"]
+            : ["-L", "/first", "/second", "-", "/unopened"];
         var tool = Assert.IsType<Column>(Column.TryParse(new CommandInvocation("column", arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
@@ -162,15 +163,19 @@ public sealed class ColumnMemoryTests
     [Fact]
     public async Task Column_MemoryRejectionTakesPrecedenceOverReadFailure()
     {
-        var host = new TestOperationVisitor([]) { RecordAppends = true };
-        host.EnqueueByteReadResult(Encoding.UTF8.GetBytes(new string('\n', 1_000_000)),
-            ByteReadResult.Success(1_000_000, reachedEoF: false));
-        var final = Encoding.UTF8.GetBytes(new string('\n', 64 * 1024));
+        var host = new TestOperationVisitor([])
+        {
+            RecordAppends = true,
+            MemoryBudget = new MemoryGovernor(512 * 1024 + 64)
+        };
+        var first = Encoding.UTF8.GetBytes(new string('\n', 2000));
+        host.EnqueueByteReadResult(first, ByteReadResult.Success(first.Length, reachedEoF: false));
+        var final = Encoding.UTF8.GetBytes(new string('\n', 100));
         host.EnqueueByteReadResult(final,
             ByteReadResult.Failure(final.Length, new OperationError("provider failed\n"), reachedEoF: true));
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         var tool = Assert.IsType<Column>(Column.TryParse(new CommandInvocation(
-            "column", [], ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            "column", [ShellValue.FromText("-L")], ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
@@ -178,6 +183,21 @@ public sealed class ColumnMemoryTests
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal(MemoryError, Encoding.UTF8.GetString(diagnostic.Content));
         Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task BlankRowsAndFinishedReadersDoNotAccumulateAcrossOperands()
+    {
+        var budget = new MemoryGovernor(384 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", new string('\n', 10_000) + "x\n");
+        var paths = Enumerable.Repeat(ShellValue.FromText("/input"), 8);
+        var tool = Assert.IsType<Column>(Column.TryParse(new CommandInvocation("column",
+            [ShellValue.FromText("-t"), .. paths], ShellPath.Root, [], null, null, null)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(string.Concat(Enumerable.Repeat("x\n", 8)), host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

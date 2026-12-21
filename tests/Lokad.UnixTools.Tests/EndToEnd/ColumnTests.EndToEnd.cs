@@ -39,6 +39,9 @@ public sealed class ColumnTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("column -t", "a\n\n \t \n\rb\nb\n", "a\n\rb\nb\n")]
+    [InlineData("column -tL --keep-empty-lines", "\na\n\n \t \nb\n", "\na\n\n\nb\n")]
+    [InlineData("column -ts,", "a,b\n\n \t\nc,d\n", "a  b\nc  d\n")]
     [InlineData("column -t -s , -o ' | '", "a,,c\nlong,b,\n", "a    |   | c\nlong | b | \n")]
     [InlineData("column -t", "\t a   b\nlong\tc\n", "a     b\nlong  c\n")]
     public async Task Column_PreservesFieldAndSeparatorRules(string script, string input, string expected)

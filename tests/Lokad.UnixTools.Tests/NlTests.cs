@@ -15,6 +15,21 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class NlTests
 {
+    [Theory]
+    [InlineData("-v-3", "-i1", "-00003\ta\n-00002\tb\n")]
+    [InlineData("-v0", "-i-1", "000000\ta\n-00001\tb\n")]
+    [InlineData("-v2147483647", "-i1", "2147483647\ta\n2147483648\tb\n")]
+    [InlineData("-v-2147483648", "-i-1", "-2147483648\ta\n-2147483649\tb\n")]
+    public async Task ZeroPaddingFollowsTheSignAndCountersDoNotWrap(string start, string step, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\nb\n");
+        var tool = Assert.IsType<Nl>(Nl.TryParse(BuildInvocation("nl", "-nrz", start, step)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task Nl_DefaultNumbersOnlyNonEmptyBodyLines()
     {

@@ -17,11 +17,14 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Formats input into columns or an aligned table.", AllowSingleDashLongOptions = false)]
+[Arguments("Formats input into columns or an aligned table.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record ColumnArgs
 {
     [Argument("Split fields and align them as a table.", Short = 't', Long = "table", AllowRepeated = true)]
     public bool Table { get; init; }
+
+    [Argument("Keep empty input lines.", Short = 'L', Long = "keep-empty-lines", AllowRepeated = true)]
+    public bool KeepEmptyLines { get; init; }
 
     [Argument("Characters separating table fields.", Short = 's', Long = "separator")]
     public string? Separator { get; init; }
@@ -60,6 +63,7 @@ public sealed class Column : IShellTool
     private readonly SearchValues<char>? _separators;
     private readonly string _outputSeparator;
     private readonly bool _table;
+    private readonly bool _keepEmptyLines;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -69,6 +73,7 @@ public sealed class Column : IShellTool
         SearchValues<char>? separators,
         string outputSeparator,
         bool table,
+        bool keepEmptyLines,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr)
@@ -77,6 +82,7 @@ public sealed class Column : IShellTool
         _separators = separators;
         _outputSeparator = outputSeparator;
         _table = table;
+        _keepEmptyLines = keepEmptyLines;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
@@ -123,6 +129,7 @@ public sealed class Column : IShellTool
             args.Separator == null ? null : SearchValues.Create(args.Separator),
             args.OutputSeparator ?? "  ",
             args.Table,
+            args.KeepEmptyLines,
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr);
@@ -219,12 +226,14 @@ public sealed class Column : IShellTool
 
         async ValueTask<InputProcessingResult> ReadRowsAsync(FileDescriptor descriptor)
         {
+            // The reader relinquishes its working buffers between operands. Rows survive until rendering.
+            using var inputMemory = new MemoryCapacity(host.MemoryBudget, 0);
             using var reader = new DelimitedRecordReader(
                 host,
                 descriptor,
                 (byte)'\n',
                 DelimitedRecordStorage.Reusable,
-                ReserveMemory,
+                inputMemory.Grow,
                 // Reporting follows disposal, including diagnostics aliased to this input.
                 keepBorrow: true,
                 cancellationToken);
@@ -234,6 +243,13 @@ public sealed class Column : IShellTool
                 {
                     // Decode before the reusable reader overwrites its LF-delimited bytes; CR is data.
                     var bytes = record.Content;
+                    // Drop whitespace-only records before charging retained rows. Interior CR is data.
+                    if (bytes.Span.Trim(" \t\v\f\r"u8).IsEmpty)
+                    {
+                        if (!_keepEmptyLines)
+                            continue;
+                        bytes = ReadOnlyMemory<byte>.Empty;
+                    }
                     // Valid UTF-8 produces at most one UTF-16 code unit per input byte.
                     // Reserve before decoding or growing either retained-row list, including empty rows.
                     ReserveMemory(RetainedRowOverheadBytes + (long)sizeof(char) * bytes.Length);
@@ -429,9 +445,6 @@ public sealed class Column : IShellTool
         {
             cancellationToken.ThrowIfCancellationRequested();
             memory.Grow(bytes);
-
-            // Rows survive until rendering; the reader also charges temporary buffer growth.
-            // Keep one conservative allowance across every input, without refunds.
         }
 
         static int GetTextWidth(ReadOnlySpan<char> value) => value.Length;

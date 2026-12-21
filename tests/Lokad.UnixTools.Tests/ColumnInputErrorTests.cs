@@ -147,16 +147,16 @@ public sealed class ColumnInputErrorTests
     [Fact]
     public async Task Column_MemoryLimitStillSuppressesRenderingAfterStderrStops()
     {
-        var host = new MockFileSystem { AppendRemainsOpen = false };
-        host.AddFile("/many", new string('\n', 2 * 1024 * 1024));
+        var host = new MockFileSystem { AppendRemainsOpen = false, MemoryBudget = new MemoryGovernor(512 * 1024) };
+        host.AddFile("/many", new string('\n', 128 * 1024));
 
-        Assert.Equal(1, await Parse(["./missing", "./many", "./unopened"], FileDescriptor.StdIn, FileDescriptor.StdErr)
+        Assert.Equal(1, await Parse(["-L", "./missing", "./many", "./unopened"], FileDescriptor.StdIn, FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("column: ./missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(1, host.AppendCallCount);
-        Assert.InRange(host.ReadBytesConsumed, 1, 2 * 1024 * 1024 - 1);
+        Assert.InRange(host.ReadBytesConsumed, 1, 128 * 1024 - 1);
         Assert.Equal(0, host.OpenFileCount);
     }
 
