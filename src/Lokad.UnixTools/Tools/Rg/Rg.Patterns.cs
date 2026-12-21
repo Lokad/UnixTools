@@ -23,14 +23,14 @@ public sealed partial class Rg
             Array.Empty<ReadOnlyMemory<byte>>(),
             null,
             ignoreCase: false,
-            wordMatch: false);
+            LiteralBoundary.None);
 
         private readonly IReadOnlyList<ReadOnlyMemory<byte>> _patterns;
         private readonly IRgRegex? _regex;
         private readonly bool _fixedString;
         private readonly bool _ignoreCase;
-        private readonly bool _wordMatch;
-        private readonly bool _hasEmptyWordPattern;
+        private readonly LiteralBoundary _boundary;
+        private readonly bool _hasEmptyBoundedPattern;
         private readonly bool _hasNonAsciiPattern;
         private FixedStringSetMatcher? _fixedMatcher;
         private UnicodeFixedMatcher? _unicodeMatcher;
@@ -47,14 +47,14 @@ public sealed partial class Rg
             IReadOnlyList<ReadOnlyMemory<byte>> patterns,
             IRgRegex? regex,
             bool ignoreCase,
-            bool wordMatch)
+            LiteralBoundary boundary)
         {
             _patterns = patterns;
             _regex = regex;
             _fixedString = regex is null;
             _ignoreCase = ignoreCase;
-            _wordMatch = wordMatch;
-            _hasEmptyWordPattern = _fixedString && wordMatch && patterns.Any(pattern => pattern.IsEmpty);
+            _boundary = boundary;
+            _hasEmptyBoundedPattern = _fixedString && boundary != LiteralBoundary.None && patterns.Any(pattern => pattern.IsEmpty);
             _hasNonAsciiPattern = patterns.Any(pattern => !Ascii.IsValid(pattern.Span));
         }
 
@@ -89,13 +89,14 @@ public sealed partial class Rg
             if (args.MaxMatches == 0)
                 return PatternSetBuildResult.FromPatternSet(Empty);
             var ignoreCase = args.IgnoreCase || args.SmartCase && !hasUpperCase;
+            var boundary = args.WholeLine ? LiteralBoundary.Line : args.WordMatch ? LiteralBoundary.Word : LiteralBoundary.None;
             if (args.FixedString || patterns.Count == 0)
             {
                 return PatternSetBuildResult.FromPatternSet(new PatternSet(
                         patterns,
                         null,
                         ignoreCase,
-                        args.WordMatch)
+                        boundary)
                     {
                         MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
                         ScanProgress = scanProgress,
@@ -108,15 +109,27 @@ public sealed partial class Rg
 
             var options = new RgRegexOptions(args.UsePcre2, args.Multiline, args.Count && args.OnlyMatching,
                 ignoreCase, args.WordMatch);
-            if (!engine.TryCompileRg(patterns, options, memoryBudget, cancellationToken, out var regex, out var error))
+            // Apply assertions before alternatives compete, so a shorter match cannot
+            // hide a whole-line alternative. Keep the provider's original capture numbers.
+            var expressions = args.WholeLine ? patterns.Select(AnchorLine).ToArray() : patterns;
+            if (!engine.TryCompileRg(expressions, options, memoryBudget, cancellationToken, out var regex, out var error))
                 return PatternSetBuildResult.FromError(Utf8Text.Encode($"rg: {error}\n"));
 
             return PatternSetBuildResult.FromPatternSet(new PatternSet(
-                patterns, regex, ignoreCase, args.WordMatch)
+                patterns, regex, ignoreCase, boundary)
             {
                 MultilineCountsOccurrences = regex.MultilineCountsOccurrences,
                 PrintEmptyMultilineMatches = regex.PrintEmptyMultilineMatches
             });
+
+            static ReadOnlyMemory<byte> AnchorLine(ReadOnlyMemory<byte> pattern)
+            {
+                var anchored = new byte[pattern.Length + 6];
+                "^(?:"u8.CopyTo(anchored);
+                pattern.Span.CopyTo(anchored.AsSpan(4));
+                ")$"u8.CopyTo(anchored.AsSpan(4 + pattern.Length));
+                return anchored;
+            }
         }
 
         private IRgRegex Regex => _regex ?? throw new InvalidOperationException("Expected a compiled regex.");
@@ -127,8 +140,8 @@ public sealed partial class Rg
                 return false;
 
             var line = new ByteLine(content).Content;
-            if (_fixedString && !NeedsUnicodeFixedMatcher(line))
-                return GetFixedMatcher(cancellationToken).IsMatch(line, _wordMatch, out _, cancellationToken);
+            if (_fixedString && _boundary != LiteralBoundary.Line && !NeedsUnicodeFixedMatcher(line))
+                return GetFixedMatcher(cancellationToken).IsMatch(line, _boundary == LiteralBoundary.Word, out _, cancellationToken);
             var matched = false;
             VisitMatches(line, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, _ =>
             {

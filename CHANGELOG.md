@@ -189,6 +189,8 @@
 - Support rg --files-without-match and --include-zero, and honor
   --no-include-zero. Report missing paths and empty listings in --files. Apply
   --max-filesize to discovered files and omit ./ from implicit paths.
+- Honor rg -x and --line-regexp across fixed, regex and multiline searches.
+  Resolve -x and -w in argument order and check each --max-columns value.
 
 ## 0.2.0
 

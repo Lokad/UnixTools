@@ -11,6 +11,29 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("ab\n", "-Fxx", "-e", "a", "-e", "ab")]
+    [InlineData("ab\n", "--line-regexp", "a|ab")]
+    [InlineData("ab\n", "-Px", "-e", "a", "-e", "ab")]
+    [InlineData("ab\n", "-FxUo", "-e", "a", "-e", "ab")]
+    [InlineData("ab\n", "-xUo", "a|ab")]
+    [InlineData("1\n", "-xco", "a|ab")]
+    [InlineData("ab\n\n", "-Fx", "-e", "", "-e", "ab")]
+    [InlineData("ab\nab \nab\r\n", "-Fxw", "ab")]
+    [InlineData("ab\n", "-Fw", "--line-regexp", "ab")]
+    [InlineData("Été\n", "-Fix", "-e", "é", "-e", "été")]
+    [InlineData("ab\nÉté\n", "-FxU", "ab\nÉté")]
+    public async Task Rg_WholeLineConstrainsEachAlternative(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("ab\nÉté\nab \nab\r\n\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. arguments, "-"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData(0, "empty\nmiss\n", "--files-without-match", "hit", "match", "empty", "miss")]
     [InlineData(0, "empty\0miss\0", "-l0", "--files-without-match", "hit", "match", "empty", "miss")]
     [InlineData(0, "match\n", "--files-without-match", "-l", "hit", "match", "empty", "miss")]

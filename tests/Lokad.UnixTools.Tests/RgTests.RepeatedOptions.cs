@@ -38,6 +38,7 @@ public sealed partial class RgTests
     [InlineData("-F", "-f", "-", "--file=-", "/file")]
     [InlineData("-F", "-f", "-", "-")]
     [InlineData("-F", "-m-1", "-m1", "red", "-")]
+    [InlineData("-F", "-M-1", "-M10", "red", "-")]
     [InlineData("-F", "-A-1", "-A0", "red", "-")]
     [InlineData("--max-filesize=bad", "--max-filesize=10", "red", "-")]
     public async Task RejectsStdinReuseAndInvalidOverridesBeforeIo(params string[] arguments)

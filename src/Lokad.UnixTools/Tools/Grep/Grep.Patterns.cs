@@ -116,7 +116,8 @@ public sealed partial class Grep
 
         private IEnumerator<MatchSpan> UnicodeMatches(ReadOnlyMemory<byte> content, CancellationToken token)
         {
-            _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch && !_wholeLine,
+            _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase,
+                _wordMatch && !_wholeLine ? LiteralBoundary.Word : LiteralBoundary.None,
                 LiteralSyntax.Grep, token);
             return _unicodeMatcher.EnumerateMatches(
                 content, token, static () => MatchStartLimit.Unbounded, null).GetEnumerator();

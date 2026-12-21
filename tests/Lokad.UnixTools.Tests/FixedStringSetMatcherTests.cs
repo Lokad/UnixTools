@@ -15,7 +15,8 @@ public sealed class FixedStringSetMatcherTests
             ignoreCase: false,
             detectUnicodeFallback: false,
             CancellationToken.None);
-        matcher.BeginSearch(Encoding.UTF8.GetBytes(content), wordMatch, includeTerminalEmpty: false, CancellationToken.None);
+        matcher.BeginSearch(Encoding.UTF8.GetBytes(content), wordMatch ? LiteralBoundary.Word : LiteralBoundary.None,
+            includeTerminalEmpty: false, CancellationToken.None);
 
         Assert.Equal(expected, matcher.TryFindNext(new MatchStartLimit(0), out var start, out var length));
         if (expected)
@@ -36,7 +37,7 @@ public sealed class FixedStringSetMatcherTests
             CancellationToken.None);
         matcher.BeginSearch(
             "abcde--de"u8.ToArray(),
-            wordMatch: false,
+            LiteralBoundary.None,
             includeTerminalEmpty: false,
             CancellationToken.None);
 
@@ -59,7 +60,7 @@ public sealed class FixedStringSetMatcherTests
             CancellationToken.None);
         matcher.BeginSearch(
             "abc"u8.ToArray(),
-            wordMatch: false,
+            LiteralBoundary.None,
             includeTerminalEmpty: false,
             CancellationToken.None);
 
@@ -95,7 +96,7 @@ public sealed class FixedStringSetMatcherTests
             var before = GC.GetAllocatedBytesForCurrentThread();
             matcher.BeginSearch(
                 content,
-                wordMatch: false,
+                LiteralBoundary.None,
                 includeTerminalEmpty: false,
                 CancellationToken.None);
             while (matcher.TryFindNext(MatchStartLimit.Unbounded, out _, out _))
@@ -117,7 +118,7 @@ public sealed class FixedStringSetMatcherTests
         using var cts = new CancellationTokenSource();
         matcher.BeginSearch(
             new byte[1024 * 1024],
-            wordMatch: false,
+            LiteralBoundary.None,
             includeTerminalEmpty: false,
             cts.Token);
 

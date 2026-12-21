@@ -7,6 +7,16 @@ using System.Threading;
 
 namespace Lokad.UnixTools.Tools;
 
+internal enum LiteralBoundary { None, Word, Line }
+
+internal static class LiteralBoundaries
+{
+    // Test candidates before applying pattern priority, including in multiline mode.
+    public static bool IsWholeLine(ReadOnlySpan<byte> content, int start, int end) =>
+        (start == 0 || content[start - 1] == (byte)'\n')
+        && (end == content.Length || content[end] == (byte)'\n');
+}
+
 internal enum LiteralSyntax { Grep, Ripgrep }
 
 /// <summary>
@@ -23,7 +33,7 @@ internal sealed partial class UnicodeFixedMatcher : IDisposable
     private readonly int _emptyTerminalIndex;
     private readonly LiteralSyntax _syntax;
     private readonly bool _ignoreCase;
-    private readonly bool _wordMatch;
+    private readonly LiteralBoundary _boundary;
     private int[] _recentByteStarts = [];
     private AhoCorasickPendingStorage<PendingValue> _pendingStorage;
 
@@ -81,7 +91,7 @@ internal sealed partial class UnicodeFixedMatcher : IDisposable
                     nextAllowedStart = Math.Max(candidate.StartByte + 1, candidate.EndByte);
                     yield return new MatchSpan(candidate.StartByte, candidate.EndByte - candidate.StartByte);
                     lastStart = Math.Min(content.Length, getLimit().InclusiveOffset);
-                    if (_syntax == LiteralSyntax.Ripgrep && !_wordMatch && candidate.StartByte == candidate.EndByte && candidate.StartByte < content.Length)
+                    if (_syntax == LiteralSyntax.Ripgrep && _boundary == LiteralBoundary.None && candidate.StartByte == candidate.EndByte && candidate.StartByte < content.Length)
                     {
                         DecodeUnit(content.Span[candidate.StartByte..], out var width);
                         while (nextAllowedStart < candidate.StartByte + width && nextAllowedStart <= lastStart)
@@ -146,7 +156,9 @@ internal sealed partial class UnicodeFixedMatcher : IDisposable
 
         void AddCandidate(int startRune, int startByte, int endByte, int terminalIndex)
         {
-            if (startByte < nextAllowedStart || _wordMatch && !IsWholeWord(content.Span, startByte, endByte))
+            if (startByte < nextAllowedStart
+                || _boundary == LiteralBoundary.Line && !LiteralBoundaries.IsWholeLine(content.Span, startByte, endByte)
+                || _boundary == LiteralBoundary.Word && !IsWholeWord(content.Span, startByte, endByte))
                 return;
             _pendingStorage.AddOrUpdateMinimum(startRune, new PendingValue(startByte, endByte, terminalIndex));
 

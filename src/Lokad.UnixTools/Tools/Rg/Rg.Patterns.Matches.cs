@@ -15,7 +15,7 @@ public sealed partial class Rg
         public bool PrintEmptyMultilineMatches { get; private init; }
 
         private bool NeedsUnicodeFixedMatcher(ReadOnlyMemory<byte> content) =>
-            _hasEmptyWordPattern || (_ignoreCase || _wordMatch)
+            _hasEmptyBoundedPattern || (_ignoreCase || _boundary == LiteralBoundary.Word)
                 && (_hasNonAsciiPattern || !System.Text.Ascii.IsValid(content.Span));
 
         private FixedStringSetMatcher GetFixedMatcher(CancellationToken cancellationToken) =>
@@ -48,7 +48,7 @@ public sealed partial class Rg
             var previousEnd = -1;
             if (NeedsUnicodeFixedMatcher(content))
             {
-                _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch,
+                _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _boundary,
                     LiteralSyntax.Ripgrep, cancellationToken);
                 foreach (var span in _unicodeMatcher.EnumerateMatches(content, cancellationToken, getLimit, ScanProgress))
                 {
@@ -60,7 +60,7 @@ public sealed partial class Rg
                 yield break;
             }
             var matcher = GetFixedMatcher(cancellationToken);
-            matcher.BeginSearch(content, _wordMatch, includeTerminalEmpty: true, cancellationToken);
+            matcher.BeginSearch(content, _boundary, includeTerminalEmpty: true, cancellationToken);
             while (matcher.TryFindNext(getLimit(), out var start, out var length))
             {
                 if (length == 0 && start == previousEnd)

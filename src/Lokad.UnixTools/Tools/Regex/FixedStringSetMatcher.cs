@@ -24,7 +24,7 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
     private int _scanIndex;
     private int _nextAllowedStart;
     private int _nodeIndex;
-    private bool _searchWordMatch;
+    private LiteralBoundary _boundary;
     private bool _includeTerminalEmpty;
     private bool _terminalEmptyAdded;
     private int _unicodeFallbackStart;
@@ -45,7 +45,7 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
     public void BeginSearch(
         ReadOnlyMemory<byte> content,
-        bool wordMatch,
+        LiteralBoundary boundary,
         bool includeTerminalEmpty,
         CancellationToken cancellationToken)
     {
@@ -61,7 +61,7 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
         _searchContent = content;
         _cancellationToken = cancellationToken;
         _bytesBeforeCancellationCheck = 4_096;
-        _searchWordMatch = wordMatch;
+        _boundary = boundary;
         _includeTerminalEmpty = includeTerminalEmpty;
         _terminalEmptyAdded = false;
         _unicodeFallbackStart = -1;
@@ -314,7 +314,7 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                 var end = start + pattern.Length;
                 if (start < _nextAllowedStart)
                     return;
-                if (_searchWordMatch)
+                if (_boundary == LiteralBoundary.Word)
                 {
                     if (DetectsUnicodeFallback<TSearchMode>()
                         && ((start > 0 && input[start - 1] >= 0x80)
@@ -392,7 +392,8 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
     private void AddCandidate(int start, int terminalIndex)
     {
-        if (start < _nextAllowedStart)
+        if (start < _nextAllowedStart || _boundary == LiteralBoundary.Line
+            && !LiteralBoundaries.IsWholeLine(_searchContent.Span, start, start + _terminalPatterns[terminalIndex].Length))
             return;
 
         _pendingStorage.AddOrUpdateMinimum(

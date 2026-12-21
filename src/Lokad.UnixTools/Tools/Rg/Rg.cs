@@ -52,6 +52,7 @@ public partial record RgArgs
     [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings", AllowRepeated = true)] public bool FixedString { get; init; }
     [Argument("Search gzip-compressed (.gz) files; other compression formats are unsupported.", Short = 'z', Long = "search-zip", AllowRepeated = true)] public bool SearchZip { get; init; }
     [Argument("Word match.", Short = 'w', Long = "word-regexp", AllowRepeated = true)] public bool WordMatch { get; init; }
+    [Argument("Match whole lines.", Short = 'x', Long = "line-regexp", AllowRepeated = true)] public bool WholeLine { get; init; }
     [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
     [Argument("Quiet.", Short = 'q', Long = "quiet", AllowRepeated = true)] public bool Quiet { get; init; }
     [Argument("Only matching.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
@@ -180,6 +181,7 @@ public sealed partial class Rg : IShellTool
         if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
+        var boundary = LiteralBoundary.None;
         var caseMode = RgCaseMode.CaseSensitive;
         var encoding = InputEncoding.Auto;
         var columnsPreview = false;
@@ -211,6 +213,8 @@ public sealed partial class Rg : IShellTool
 
         args = args with
         {
+            WholeLine = boundary == LiteralBoundary.Line,
+            WordMatch = boundary == LiteralBoundary.Word,
             IgnoreCase = caseMode == RgCaseMode.IgnoreCase,
             SmartCase = caseMode == RgCaseMode.SmartCase,
             CaseSensitive = caseMode == RgCaseMode.CaseSensitive,
@@ -370,6 +374,8 @@ public sealed partial class Rg : IShellTool
                             's' => RgCaseMode.CaseSensitive,
                             _ => caseMode
                         };
+                        if (option == 'x') boundary = LiteralBoundary.Line;
+                        if (option == 'w') boundary = LiteralBoundary.Word;
                         if (option == 'n') showLineNumbers = true;
                         if (option == 'N') showLineNumbers = false;
                         if (option == '.') includeHidden = true;
@@ -402,6 +408,8 @@ public sealed partial class Rg : IShellTool
                     };
                     switch (flag.Name)
                     {
+                        case "line-regexp": boundary = LiteralBoundary.Line; break;
+                        case "word-regexp": boundary = LiteralBoundary.Word; break;
                         case "line-number": showLineNumbers = true; break;
                         case "no-line-number": showLineNumbers = false; break;
                         case "hidden": includeHidden = true; break;
@@ -432,6 +440,17 @@ public sealed partial class Rg : IShellTool
                         return false;
                     }
                     maxFileSize = parsed;
+                }
+                var columns = token switch
+                {
+                    ShortArgWithValue { Name: 'M' } value => value.Value,
+                    LongArgWithValue { Name: "max-columns" } value => value.Value,
+                    _ => null
+                };
+                if (columns != null && !RgColumnLimit.TryParse(columns, CultureInfo.InvariantCulture, out _))
+                {
+                    error = $"rg: invalid value for --max-columns: '{columns}'\n";
+                    return false;
                 }
                 var count = token switch
                 {

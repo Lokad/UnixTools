@@ -9,13 +9,13 @@ internal sealed partial class UnicodeFixedMatcher
     public UnicodeFixedMatcher(
         IReadOnlyList<ReadOnlyMemory<byte>> patterns,
         bool ignoreCase,
-        bool wordMatch,
+        LiteralBoundary boundary,
         LiteralSyntax syntax,
         CancellationToken cancellationToken)
     {
         _syntax = syntax;
         _ignoreCase = ignoreCase;
-        _wordMatch = wordMatch;
+        _boundary = boundary;
         cancellationToken.ThrowIfCancellationRequested();
         using var compilation = new AhoCorasickCompilation<int>(
             AhoCorasickEdgeIndexing.IndexHighFanout,
