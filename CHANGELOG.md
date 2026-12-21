@@ -130,6 +130,9 @@
   file 5.48. Use `-E` to fail on missing paths. Other host failures still use stderr.
 - Registered `printf` reports status 1 on numeric range errors and keeps producing the
   saturated value and subsequent fields. Parsing huge integers now uses bounded arithmetic.
+- `xargs -a` reads an argument file and leaves stdin available to children. `-E` marks the
+  end of ordinary input. Embedded NULs truncate individual arguments with a warning in
+  quoted mode. Use `-0` to separate literal items.
 
 ## 0.2.0
 

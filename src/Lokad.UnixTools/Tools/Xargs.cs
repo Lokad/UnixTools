@@ -32,6 +32,8 @@ public sealed class Xargs : IShellTool
         "Usage: xargs [OPTION]... [COMMAND [INITIAL-ARGUMENT]...]\n" +
         "Read items from standard input and run COMMAND with those items appended.\n" +
         "\n" +
+        "  -a FILE, --arg-file=FILE  take items from FILE, preserving stdin for COMMAND\n" +
+        "  -E END, --eof[=END]     stop at END in ordinary quoted input\n" +
         "  -0, --null              items are separated by NUL bytes\n" +
         "  -d DELIM, --delimiter=DELIM\n" +
         "                          separate items with one byte; quotes and backslashes are literal\n" +
@@ -50,6 +52,8 @@ public sealed class Xargs : IShellTool
     private readonly IReadOnlyList<ShellValue> _initialArguments;
     private readonly ReadOnlyMemory<byte> _warnings;
     private readonly byte? _delimiter;
+    private readonly ResolvedPath? _argumentFile;
+    private readonly ShellValue? _endMarker;
     private readonly bool _runIfEmpty;
     private readonly bool _printHelp;
     private readonly ShellValue? _replacement;
@@ -61,6 +65,8 @@ public sealed class Xargs : IShellTool
         IReadOnlyList<ShellValue> initialArguments,
         ReadOnlyMemory<byte> warnings,
         byte? delimiter,
+        ResolvedPath? argumentFile,
+        ShellValue? endMarker,
         bool runIfEmpty,
         bool printHelp,
         ShellValue? replacement,
@@ -71,6 +77,8 @@ public sealed class Xargs : IShellTool
         _initialArguments = initialArguments;
         _warnings = warnings;
         _delimiter = delimiter;
+        _argumentFile = argumentFile;
+        _endMarker = endMarker;
         _runIfEmpty = runIfEmpty;
         _printHelp = printHelp;
         _replacement = replacement;
@@ -96,6 +104,8 @@ public sealed class Xargs : IShellTool
 
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         byte? delimiter = null;
+        ResolvedPath? argumentFile = null;
+        ShellValue? endMarker = null;
         var runIfEmpty = true;
         ShellValue? replacement = null;
         int? maxArguments = null;
@@ -115,6 +125,33 @@ public sealed class Xargs : IShellTool
             }
 
             var isShortOption = option.Kind == CommandLineOptionKind.ShortOption;
+            if (isShortOption ? option.ShortName == 'a' : option.LongName.Bytes.Span.SequenceEqual("arg-file"u8))
+            {
+                var value = option.Value;
+                var attached = isShortOption ? parser.TryReadShortGroupRemainder(out value) : option.HasValue;
+                if (!TryReadRequiredValue(attached, value, out var file))
+                    return Fail("xargs: option requires an argument -- 'a'\n"u8.ToArray());
+                if (!invocation.TryDecodeArgument(file, out var pathText, out var error))
+                    return new Error(error, invocation, 2);
+                if (pathText == "-")
+                    argumentFile = null;
+                else if (PathResolution.TryResolveReadArgument(pathText, invocation.CurrentDirectory, out var path))
+                    argumentFile = path;
+                else
+                    return Fail("xargs: invalid input path\n"u8.ToArray());
+                continue;
+            }
+
+            if (isShortOption ? option.ShortName is (byte)'E' or (byte)'e' : option.LongName.Bytes.Span.SequenceEqual("eof"u8))
+            {
+                var value = option.Value;
+                var attached = isShortOption ? parser.TryReadShortGroupRemainder(out value) : option.HasValue;
+                if (!attached && option.ShortName == 'E' && !parser.TryReadRaw(out value))
+                    return Fail("xargs: option requires an argument -- 'E'\n"u8.ToArray());
+                endMarker = value.IsEmpty ? null : value;
+                continue;
+            }
+
             if (isShortOption ? option.ShortName == 'd' : option.LongName.Bytes.Span.SequenceEqual("delimiter"u8))
             {
                 var optionName = isShortOption ? "-d" : "--delimiter";
@@ -204,9 +241,13 @@ public sealed class Xargs : IShellTool
         }
         return Create(DefaultCommandName, [], printHelp: false);
 
-        Xargs Create(string name, IReadOnlyList<ShellValue> initialArguments, bool printHelp) =>
-            new(invocation, name, initialArguments, diagnostics.ToMemory(), delimiter, runIfEmpty,
-                printHelp, replacement, maxArguments ?? int.MaxValue);
+        Xargs Create(string name, IReadOnlyList<ShellValue> initialArguments, bool printHelp)
+        {
+            if (!printHelp && endMarker != null && delimiter != null)
+                diagnostics.Append("xargs: warning: the -E option has no effect if -0 or -d is used.\n\n"u8);
+            return new Xargs(invocation, name, initialArguments, diagnostics.ToMemory(), delimiter,
+                argumentFile, endMarker, runIfEmpty, printHelp, replacement, maxArguments ?? int.MaxValue);
+        }
 
         Error Fail(ReadOnlyMemory<byte> message) =>
             new(diagnostics.Append(message).Append(HelpHint).ToMemory(), invocation, 1);
@@ -356,19 +397,54 @@ public sealed class Xargs : IShellTool
 
             using var memory = host.MemoryBudget.CreateScope();
             using var argumentMemory = new MemoryCapacity(memory, ArgumentListOverheadBytes);
-            var read = await host.TryReadAllBytesAsync(
-                _invocation.StdIn, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, static _ => { }, memory, cancellationToken).ConfigureAwait(false);
+            var descriptor = _invocation.StdIn;
+            var display = ReadOnlyMemory<byte>.Empty;
+            if (_argumentFile is { } path)
+            {
+                display = path.Display;
+                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+                if (opened.FileDescriptor is not { } owned)
+                    return await ReportAsync(ShellToolErrors.FormatPathError("xargs", display, opened.Error), 1)
+                        .ConfigureAwait(false);
+                descriptor = owned;
+            }
+
+            BoundedReadResult read;
+            var readFailed = true;
+            OperationError? closeError = null;
+            try
+            {
+                read = await host.TryReadAllBytesAsync(descriptor, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1,
+                    static _ => { }, memory, cancellationToken).ConfigureAwait(false);
+                readFailed = read is not BoundedReadResult.Complete;
+            }
+            finally
+            {
+                if (_argumentFile != null)
+                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: readFailed).ConfigureAwait(false);
+            }
             if (read is BoundedReadResult.Failed failed)
-                return await ReportAsync(ShellToolErrors.FormatReadError("xargs", ReadOnlyMemory<byte>.Empty,
+                return await ReportAsync(ShellToolErrors.FormatReadError("xargs", display,
                     failed.Failure.Error ?? OperationError.BadFileDescriptor), 1).ConfigureAwait(false);
+            if (closeError is { } error)
+                return await ReportAsync(ShellToolErrors.FormatReadError("xargs", display, error), 1).ConfigureAwait(false);
             var input = read switch
             {
                 BoundedReadResult.Complete complete => complete.Content,
                 BoundedReadResult.TooLarge => throw new XargsException("xargs: input exceeds the CLR array length limit"),
                 _ => throw new InvalidOperationException("Unknown bounded read result.")
             };
+            var sawNul = false;
             var parsed = _delimiter is byte delimiter
                 ? ParseDelimitedInput(input, delimiter) : ParseQuotedInput(input);
+            if (sawNul)
+            {
+                var warning = await diagnostics.WriteAsync(
+                    "xargs: WARNING: a NUL character occurred in the input.  It cannot be passed through in the argument list.  Did you mean to use the --null option?\n",
+                    cancellationToken).ConfigureAwait(false);
+                if (warning.IsError || !diagnostics.CanWriteTo(_invocation.StdOut))
+                    return warning.IsError ? 1 : 0;
+            }
             var exitCode = 0;
             if (!parsed.ErrorMessage.IsEmpty)
                 exitCode = await ReportAsync(parsed.ErrorMessage, 1).ConfigureAwait(false);
@@ -387,7 +463,8 @@ public sealed class Xargs : IShellTool
                 if (!diagnostics.CanWriteTo(_invocation.StdOut))
                     break;
                 var command = _invocation.CreateChild(
-                    _commandName, arguments, _invocation.Environment, FileDescriptor.DevNull,
+                    _commandName, arguments, _invocation.Environment,
+                    _argumentFile == null ? FileDescriptor.DevNull : _invocation.StdIn,
                     _invocation.StdOut, _invocation.StdErr);
                 var result = await host.RunCommandAsync(
                         command, CommandLaunchFailureReporting.Caller, cancellationToken)
@@ -414,6 +491,13 @@ public sealed class Xargs : IShellTool
             {
                 if (arguments.Count >= CommandArgumentLimits.MaximumCount)
                     throw new XargsException("xargs: input exceeds the 65536-item limit");
+                // External argument strings end at their first NUL. Only ordinary quoted mode warns.
+                var nul = input.Span.IndexOf((byte)0);
+                if (nul >= 0)
+                {
+                    sawNul |= _delimiter == null;
+                    input = input[..nul];
+                }
                 argumentMemory.Grow(ParsedArgumentOverheadBytes);
                 arguments.Add(ShellValue.FromBytes(input));
             }
@@ -572,7 +656,8 @@ public sealed class Xargs : IShellTool
                     }
                     if (value == '\n' || (value is (byte)' ' or (byte)'\t' && (_replacement == null || !hasToken)))
                     {
-                        FinishArgument();
+                        if (!FinishArgument())
+                            return new InputParseResult(arguments, ReadOnlyMemory<byte>.Empty);
                         continue;
                     }
                     if (value is (byte)'\'' or (byte)'"')
@@ -596,13 +681,17 @@ public sealed class Xargs : IShellTool
                 InputParseResult QuoteError() =>
                     new(arguments, Utf8Text.Encode($"xargs: unmatched {(quote == '\'' ? "single" : "double")} quote; by default quotes are special to xargs unless you use the -0 option\n"));
 
-                void FinishArgument()
+                bool FinishArgument()
                 {
                     if (!hasToken)
-                        return;
-                    AddInputArgument(arguments, arena.AsMemory(tokenStart, written - tokenStart));
+                        return true;
+                    var token = arena.AsMemory(tokenStart, written - tokenStart);
+                    if (_endMarker is { } end && token.Span.SequenceEqual(end.Bytes.Span))
+                        return false;
+                    AddInputArgument(arguments, token);
                     tokenStart = written;
                     hasToken = false;
+                    return true;
                 }
             }
         }
