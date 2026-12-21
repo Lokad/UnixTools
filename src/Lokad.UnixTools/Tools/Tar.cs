@@ -38,6 +38,7 @@ public sealed partial class Tar : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: tar [OPTION]... [FILE]...
+               tar KEY [ARG]... [FILE]...
         Archive files.
 
           -c, --create       create an archive
@@ -49,6 +50,8 @@ public sealed partial class Tar : IShellTool
                             read paths to archive from FILE (or - for stdin)
               --help         display this help and exit
 
+        A traditional KEY such as tf or czf takes its option arguments in order.
+        Gzip is detected for named archive inputs. Use -z for compressed stdin.
         Use - as FILE to read from standard input or write to standard output.
         File lists are supported with -c: one literal path per LF-delimited line;
         empty lines are ignored. Relative paths use the current directory.
@@ -109,6 +112,30 @@ public sealed partial class Tar : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
+            if (textArguments.Count > 0 && textArguments[0] is { Length: > 0 } key && key[0] != '-')
+            {
+                // In the traditional syntax "cfv t" the v is a flag. Each
+                // option that needs a value consumes the next separate word.
+                if (!invocation.TryChargeArgumentCopies(2L * key.Length, out var copyError))
+                    return new Error(copyError, invocation, 2);
+                var expanded = new List<string>();
+                var index = 1;
+                foreach (var option in key)
+                {
+                    if (option is not ('c' or 't' or 'x' or 'z' or 'f' or 'T'))
+                        return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
+                    expanded.Add("-" + option);
+                    if (option is 'f' or 'T')
+                    {
+                        if (index == textArguments.Count)
+                            return Invalid(invocation, $"tar: option requires an argument -- '{option}'\n");
+                        expanded.Add(textArguments[index++]);
+                    }
+                }
+                while (index < textArguments.Count)
+                    expanded.Add(textArguments[index++]);
+                textArguments = expanded;
+            }
             var tokens = TextToolIO.TokenizeArguments<TarArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             var hasArchive = false;

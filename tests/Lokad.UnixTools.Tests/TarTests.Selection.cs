@@ -8,6 +8,33 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("cfzT", "-archive", "-list")]
+    [InlineData("cTzf", "-list", "-archive")]
+    public async Task TraditionalKey_ConsumesValuesInOptionOrder(string key, string first, string second)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/-list", "source\n");
+        host.AddFile("/source", "payload");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", key, first, second)));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.True(host.ReadFileBytes("/-archive").AsSpan().StartsWith(new byte[] { 0x1f, 0x8b }));
+
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "tf", "-archive")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("source\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("cf")]
+    [InlineData("tfT", "t")]
+    [InlineData("cff", "t", "t", "a")]
+    [InlineData("ctf", "t")]
+    [InlineData("t-f", "t")]
+    public void TraditionalKey_RejectsMalformedRequests(params string[] args) =>
+        Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", args)));
+
+    [Theory]
     [InlineData("-tf", "a", "missing", "a\n")]
     [InlineData("-xf", "a", "missing", "")]
     [InlineData("-tf", "a", "a", "a\n")]
