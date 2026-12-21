@@ -129,7 +129,7 @@ public sealed class SedBlobOutputTests
             ? ["-i.bak", "s/x/y/", "/missing", "/file"]
             : ["-i.bak", "s/x/y/", "/file"]);
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(earlierError ? 2 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(original, await host.FileTree.GetFileContentAsync("/file", CancellationToken.None));
         Assert.Equal("previous backup\n", await EndToEndHarness.ReadFileAsync(host, "/file.bak"));

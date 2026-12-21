@@ -110,7 +110,7 @@ public sealed partial class SedTests
         var paths = missingInput ? new[] { script, "/first", "/missing", "/last" } : new[] { script, "/first", "/empty" };
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", paths)));
 
-        Assert.Equal(missingInput ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(missingInput ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
@@ -128,7 +128,7 @@ public sealed partial class SedTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation(
             "sed", command + ";1q;/never/N", "/first", "/missing")));
 
-        Assert.Equal(readsLaterInput ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(readsLaterInput ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(readsLaterInput ? "x\nx\n" : "x\n", host.GetOutput(FileDescriptor.StdOut));
         if (readsLaterInput)

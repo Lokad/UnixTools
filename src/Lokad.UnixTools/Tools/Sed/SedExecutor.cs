@@ -90,19 +90,27 @@ internal static class SedExecutor
             return 2;
         }
 
-        var hadError = false;
+        var errorStatus = 0;
+        // An unreadable operand (2) takes precedence over processing failures
+        // (1) and a later explicit quit code.
+        void RecordProcessingFailure()
+        {
+            if (errorStatus == 0)
+                errorStatus = 1;
+        }
+
         var commands = new List<SedCommand>();
         using var regexCache = new SedRegexCache(host.MemoryBudget, regexEngine, regexTextMode, cancellationToken);
-        var scriptLoad = await AppendScriptCommandsAsync(
+        var scriptError = await AppendScriptCommandsAsync(
                 host,
                 invocation,
                 regexCache,
                 commands,
                 cancellationToken)
             .ConfigureAwait(false);
-        if (!scriptLoad.IsEmpty)
+        if (!scriptError.IsEmpty)
         {
-            await diagnostics.WriteAsync(scriptLoad, cancellationToken).ConfigureAwait(false);
+            await diagnostics.WriteAsync(scriptError, cancellationToken).ConfigureAwait(false);
             return 2;
         }
 
@@ -122,7 +130,7 @@ internal static class SedExecutor
                         Utf8Text.Encode("sed: -i requires at least one input file\n"),
                         cancellationToken)
                     .ConfigureAwait(false);
-                return 1;
+                return 4;
             }
 
             var processResult = await ProcessDescriptorAsync(
@@ -159,7 +167,7 @@ internal static class SedExecutor
             {
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", path.Display, parentError), cancellationToken)
                     .ConfigureAwait(false);
-                hadError = true;
+                errorStatus = 2;
                 continue;
             }
             var open = await OpenInputAsync(path).ConfigureAwait(false);
@@ -213,16 +221,16 @@ internal static class SedExecutor
 
                 if (processResult.Failed)
                 {
-                    hadError = true;
+                    RecordProcessingFailure();
                     var diagnostic = await ReportProcessingErrorAsync(processResult, activePath.Display).ConfigureAwait(false);
                     if (processResult.WriteFailed
                         || invocation.StdErr == invocation.StdOut && !diagnostic.CanAcceptMore)
-                        return 1;
+                        return errorStatus;
                 }
 
                 if (processResult.ShouldQuit || processResult.OutputStopped)
                 {
-                    return hadError ? 1 : processResult.ExitCode;
+                    return errorStatus != 0 ? errorStatus : processResult.ExitCode;
                 }
 
                 continue;
@@ -231,7 +239,7 @@ internal static class SedExecutor
                 {
                     if (previous.ReadFailure.Error is { } readError)
                     {
-                        hadError = true;
+                        RecordProcessingFailure();
                         await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("sed", activePath.Display, readError), cancellationToken).ConfigureAwait(false);
                     }
                     if (ownsActiveDescriptor)
@@ -341,7 +349,7 @@ internal static class SedExecutor
                         .Append(Utf8Text.Encode(temporaryPath.Path[absolutePath.Path.Length..])).ToMemory();
                     await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", temporaryDisplay, temporaryError), cancellationToken)
                         .ConfigureAwait(false);
-                    hadError = true;
+                    RecordProcessingFailure();
                     continue;
                 }
 
@@ -350,7 +358,7 @@ internal static class SedExecutor
                     await diagnostics.WriteAsync(
                         ShellToolErrors.FormatPathError("sed", path.Display, inputError), cancellationToken)
                         .ConfigureAwait(false);
-                    hadError = true;
+                    RecordProcessingFailure();
                     continue;
                 }
 
@@ -373,7 +381,7 @@ internal static class SedExecutor
                                         .Append(Utf8Text.Encode(invocation.BackupSuffix ?? string.Empty)).ToMemory(), backupCopyError),
                                 cancellationToken)
                             .ConfigureAwait(false);
-                        hadError = true;
+                        RecordProcessingFailure();
                         continue;
                     }
                 }
@@ -391,7 +399,7 @@ internal static class SedExecutor
                                 Utf8Text.Encode(temporaryPath.Path), path.Display, replaceCopyError),
                             cancellationToken)
                         .ConfigureAwait(false);
-                    hadError = true;
+                    RecordProcessingFailure();
                     continue;
                 }
             }
@@ -414,7 +422,7 @@ internal static class SedExecutor
                                     ShellToolErrors.FormatPathError("sed", Utf8Text.Encode(temporaryPath.Path), temporaryDeleteError),
                                     cancellationToken)
                                 .ConfigureAwait(false);
-                            hadError = true;
+                            RecordProcessingFailure();
                         }
                     }
                 }
@@ -426,11 +434,11 @@ internal static class SedExecutor
 
             if (context.ShouldQuit)
             {
-                return hadError ? 1 : context.QuitExitCode;
+                return errorStatus != 0 ? errorStatus : context.QuitExitCode;
             }
         }
 
-        return hadError ? 1 : 0;
+        return errorStatus;
 
         static SedSelectorState[] CreateSelectorStates(int count) =>
             count == 0 ? [] : new SedSelectorState[count];
@@ -446,7 +454,7 @@ internal static class SedExecutor
             var open = await host.OpenFileAsync(input.Lookup, cancellationToken).ConfigureAwait(false);
             if (open.FileDescriptor == null)
             {
-                hadError = true;
+                errorStatus = 2;
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", input.Display, open.Error), cancellationToken).ConfigureAwait(false);
             }
             return open;
@@ -457,12 +465,12 @@ internal static class SedExecutor
             // Await terminal cleanup without allowing it to replace an earlier failure.
             var closeResult = await ShellDescriptorCleanup.CloseAsync(host, descriptor, earlierException: null)
                 .ConfigureAwait(false);
-            if (!failed && !hadError)
+            if (!failed && errorStatus == 0)
             {
                 closeResult.Exception?.Throw();
                 if (closeResult.Error is { } error)
                 {
-                    hadError = true;
+                    RecordProcessingFailure();
                     await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", display, error), cancellationToken).ConfigureAwait(false);
                 }
             }

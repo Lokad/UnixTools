@@ -588,7 +588,7 @@ public sealed partial class SedTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "s/foo/bar/", "/missing.txt", "/present.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(1, exitCode);
+        Assert.Equal(2, exitCode);
         Assert.Equal("bar\n", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("sed: /missing.txt: No such file or directory\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }

@@ -227,6 +227,8 @@
   In-place edits still treat `-` as a filename.
 - Support sed hold space with `h`, `H`, `g`, `G` and `x`, and clear pattern space with `z`.
   Hold space shares the host memory budget and resets between separate inputs.
+- Report sed status 2 when an input cannot be opened, including when a later input
+  issues a quit command. Return 4 for in-place editing without input operands.
 
 ## 0.2.0
 

@@ -122,7 +122,7 @@ public sealed class SedOutputTests
         host.AddFile("/first", "x\n");
         host.AddFile("/unread", "y\n");
 
-        Assert.Equal(1, await Tool("", "/missing", "/first", "/unread")
+        Assert.Equal(2, await Tool("", "/missing", "/first", "/unread")
             .ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("x\n", host.GetOutput(FileDescriptor.StdOut));

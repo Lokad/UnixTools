@@ -183,6 +183,34 @@ public sealed class SedRecordTests
         Assert.Equal(0, files.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-n", "p", "red\n")]
+    [InlineData("-n", "q7", "")]
+    [InlineData("-i", "s/red/blue/", "")]
+    public async Task UnreadableOperandSetsStatusEvenAfterASelectedQuit(string mode, string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "red\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", mode, script, "missing", "input")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(mode == "-i" ? "blue\n" : "red\n", host.ReadFile("/input"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task InPlaceNeedsAnOperand()
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i", "p")));
+
+        Assert.Equal(4, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("requires at least one input file", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.ResolutionBatches);
+    }
+
     [Fact]
     public async Task InPlaceDashIsALiteralFile()
     {
