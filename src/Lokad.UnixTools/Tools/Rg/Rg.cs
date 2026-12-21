@@ -51,6 +51,9 @@ public partial record RgArgs
     [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
     [Argument("Case sensitive.", Short = 's', Long = "case-sensitive", AllowRepeated = true)] public bool CaseSensitive { get; init; }
     [Argument("Glob patterns.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
+    [Argument("ASCII case-insensitive globs.", Long = "iglob", ConsumeNextValueVerbatim = true)] public string[] IgnoreCaseGlobs { get; init; } = [];
+    [Argument("Ignore ASCII case in --glob.", Long = "glob-case-insensitive", AllowRepeated = true)] public bool GlobCaseInsensitive { get; init; }
+    [Argument("Match case in --glob.", Long = "no-glob-case-insensitive", AllowRepeated = true)] public bool NoGlobCaseInsensitive { get; init; }
     [Argument("Search for a pattern; repeat to match any pattern.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string[] Patterns { get; init; } = [];
     [Argument("Read patterns from file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string[] PatternFiles { get; init; } = [];
     [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings", AllowRepeated = true)] public bool FixedString { get; init; }
@@ -104,9 +107,6 @@ public sealed partial class Rg : IShellTool
     /// <summary> Stores the input paths to search. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
-    private readonly IReadOnlyList<RgGlob> _globs;
-    private readonly bool _hasIncludeGlobs;
-    private readonly bool _hasPathGlobs;
     private readonly long _globMemory;
     private readonly RgBinaryMode _binaryMode;
     /// <summary> Borrows the invocation's input; the command caller owns its lifetime. </summary>
@@ -133,7 +133,6 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<SearchPatternFile> patternFiles,
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
-        IReadOnlyList<RgGlob> globs,
         int globBytes,
         RgBinaryMode binaryMode,
         FileDescriptor stdIn,
@@ -149,11 +148,8 @@ public sealed partial class Rg : IShellTool
         _patternFiles = patternFiles;
         _paths = paths;
         _defaultPath = defaultPath;
-        _globs = globs;
-        _hasIncludeGlobs = globs.Any(glob => glob.Action == RgGlobAction.Include);
-        _hasPathGlobs = globs.Any(glob => glob.Target == RgGlobTarget.Path);
-        // Compiled tokens, ranges and segments, including compiler scratch arrays.
-        _globMemory = 128L * globs.Count + 64L * globBytes;
+        // Include per-pattern tables, owned token/segment copies and compiler scratch space.
+        _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
         _binaryMode = binaryMode;
         _stdIn = stdIn;
         _stdOut = stdOut;
@@ -193,6 +189,7 @@ public sealed partial class Rg : IShellTool
         var unrestrictedCount = 0;
         var includeHidden = false;
         var includeZero = false;
+        var ignoreGlobCase = false;
         bool? showLineNumbers = null;
         var showColumn = false;
         var byteOffset = false;
@@ -234,6 +231,7 @@ public sealed partial class Rg : IShellTool
             ListFilesWithMatches = outputMode == OutputMode.FilesWithMatches,
             ListFilesWithoutMatch = outputMode == OutputMode.FilesWithoutMatch,
             IncludeZero = includeZero,
+            GlobCaseInsensitive = ignoreGlobCase,
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
             JsonOutput = outputMode == OutputMode.Json,
@@ -287,17 +285,16 @@ public sealed partial class Rg : IShellTool
 
         // Reuse the search-pattern allowance before allocating compiled glob tables.
         const string globLimitError = "rg: glob patterns exceed the limit of 1MiB or 4096 patterns\n";
-        if (args.Globs.Length > SearchPatternLoader.MaximumCount)
+        if (args.Globs.Length > SearchPatternLoader.MaximumCount - args.IgnoreCaseGlobs.Length)
             return new Error(Utf8Text.Encode(globLimitError), invocation, 2);
         var globBytes = 0;
-        foreach (var glob in args.Globs)
+        foreach (var glob in args.Globs.Concat(args.IgnoreCaseGlobs))
         {
             var length = System.Text.Encoding.UTF8.GetByteCount(glob);
             if (length > SearchPatternLoader.MaximumBytes - globBytes)
                 return new Error(Utf8Text.Encode(globLimitError), invocation, 2);
             globBytes += length;
         }
-        var globs = args.Globs.Select(ParseGlob).ToArray();
 
         var currentDirectory = invocation.CurrentDirectory;
         var defaultPath = new ResolvedPath(ReadOnlyMemory<byte>.Empty, currentDirectory);
@@ -323,7 +320,6 @@ public sealed partial class Rg : IShellTool
             patternFiles,
             paths,
             defaultPath,
-            globs,
             globBytes,
             binaryMode,
             invocation.StdIn,
@@ -333,23 +329,6 @@ public sealed partial class Rg : IShellTool
             args.MaxMatches ?? 0,
             maxFileSize,
             encoding);
-
-        static RgGlob ParseGlob(string value)
-        {
-            var action = value.StartsWith('!') ? RgGlobAction.Exclude : RgGlobAction.Include;
-            var pattern = action == RgGlobAction.Exclude ? value[1..] : value;
-            var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
-            if (scope == RgGlobScope.DirectoriesOnly)
-                pattern = pattern[..^1];
-            var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
-            // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
-            if (pattern.EndsWith("/**", StringComparison.Ordinal))
-                pattern += "/*";
-            if (pattern.StartsWith('/'))
-                pattern = pattern[1..];
-            var segments = pattern.Split('/').Select(segment => Utf8Text.Encode(segment)).ToArray();
-            return new RgGlob(segments, target, action, scope);
-        }
 
         static bool TryParseFileSize(string value, out FileSizeLimit fileSize)
         {
@@ -426,6 +405,8 @@ public sealed partial class Rg : IShellTool
                         case "line-number": showLineNumbers = true; break;
                         case "no-line-number": showLineNumbers = false; break;
                         case "hidden": includeHidden = true; break;
+                        case "glob-case-insensitive": ignoreGlobCase = true; break;
+                        case "no-glob-case-insensitive": ignoreGlobCase = false; break;
                         case "no-hidden": includeHidden = false; break;
                         case "no-text": binaryMode = RgBinaryMode.Automatic; break;
                         case "count": outputMode = OutputMode.Count; break;

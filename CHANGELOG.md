@@ -195,6 +195,8 @@
   context and multiline output.
 - Make ByteGlobPattern own its validated tables. Existing array getters now
   return copies. TokenSpan, RangeSpan and SegmentSpan expose read-only views.
+- Use compiled byte globs for rg, with --iglob and --glob-case-insensitive. Match
+  ? against one byte and apply the --iglob group last.
 
 ## 0.2.0
 

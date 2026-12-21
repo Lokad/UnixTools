@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Linq;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Files;
@@ -9,101 +10,77 @@ namespace Lokad.UnixTools.Tools.Rg;
 
 public sealed partial class Rg
 {
-    private bool ShouldIncludeEntry(ReadOnlyMemory<byte> directory, DirectoryEntry entry, CancellationToken cancellationToken)
+    private sealed class GlobRules
+    {
+        public RgGlob[] Rules { get; }
+        public bool HasIncludes { get; }
+        public bool HasPaths { get; }
+
+        public GlobRules(RgArgs args, CancellationToken cancellationToken)
+        {
+            // ripgrep applies the entire --iglob group after --glob, in group order.
+            Rules = new RgGlob[args.Globs.Length + args.IgnoreCaseGlobs.Length];
+            for (var index = 0; index < Rules.Length; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Rules[index] = index < args.Globs.Length
+                    ? ParseGlob(args.Globs[index], args.GlobCaseInsensitive)
+                    : ParseGlob(args.IgnoreCaseGlobs[index - args.Globs.Length], true);
+            }
+            HasIncludes = Rules.Any(glob => glob.Action == RgGlobAction.Include);
+            HasPaths = Rules.Any(glob => glob.Target == RgGlobTarget.Path);
+        }
+
+        private static RgGlob ParseGlob(string value, bool ignoreCase)
+        {
+            var action = value.StartsWith('!') ? RgGlobAction.Exclude : RgGlobAction.Include;
+            var pattern = action == RgGlobAction.Exclude ? value[1..] : value;
+            var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
+            if (scope == RgGlobScope.DirectoriesOnly)
+                pattern = pattern[..^1];
+            var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
+            // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
+            if (pattern.EndsWith("/**", StringComparison.Ordinal))
+                pattern += "/*";
+            if (pattern.StartsWith('/'))
+                pattern = pattern[1..];
+            var compiled = ByteGlobMatcher.Compile(Utf8Text.Encode(pattern), ByteGlobSeparatorMode.RequireGlobStar);
+            return new RgGlob(compiled, target, action, scope,
+                ignoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive);
+        }
+    }
+
+    private bool ShouldIncludeEntry(GlobRules globs, ReadOnlyMemory<byte> directory,
+        DirectoryEntry entry, CancellationToken cancellationToken)
     {
         if (entry.Kind is not (FilePathKind.File or FilePathKind.Directory))
             return false;
         var hidden = !_args.IncludeHidden && entry.Name.StartsWith('.');
-        if (hidden && !_hasIncludeGlobs)
+        if (hidden && !globs.HasIncludes)
             return false;
         // Listing names never requires opening files or checking binary extensions.
         if (entry.Kind == FilePathKind.File && !_args.ListFiles
             && _binaryMode == RgBinaryMode.Automatic && HasBinaryExtension(entry.Name))
             return false;
-        if (_globs.Count == 0)
+        if (globs.Rules.Length == 0)
             return true;
 
         var name = Utf8Text.Encode(entry.Name);
         ReadOnlyMemory<byte> path = default;
         // Pruning wins over a rule for a descendant: a later rule must select
         // the excluded directory itself before traversal can reach its children.
-        for (var index = _globs.Count - 1; index >= 0; index--)
+        for (var index = globs.Rules.Length - 1; index >= 0; index--)
         {
-            var glob = _globs[index];
+            var glob = globs.Rules[index];
             if (glob.Scope == RgGlobScope.DirectoriesOnly && entry.Kind != FilePathKind.Directory)
                 continue;
             if (glob.Target == RgGlobTarget.Path && path.IsEmpty)
                 path = CombinePath(directory, name);
-            if (MatchesGlob(glob, glob.Target == RgGlobTarget.Path ? path.Span : name.Span, cancellationToken))
+            if (ByteGlobMatcher.IsMatch(glob.Pattern, glob.Target == RgGlobTarget.Path ? path.Span : name.Span,
+                    glob.Sensitivity, ByteGlobSeparatorMode.RequireGlobStar, cancellationToken))
                 return glob.Action == RgGlobAction.Include;
         }
-        return !hidden && (entry.Kind == FilePathKind.Directory || !_hasIncludeGlobs);
-
-        static bool MatchesGlob(RgGlob glob, ReadOnlySpan<byte> text, CancellationToken cancellationToken)
-        {
-            var mask = default(GlobMaskSpan);
-            var remainingSteps = long.MaxValue;
-            if (glob.Target == RgGlobTarget.Basename)
-                return TextGlobMatcher.MatchUtf8(glob.Segments[0].Span, in mask, text,
-                    requireEnd: true, ref remainingSteps, cancellationToken, out _) == GlobMatchResult.Match;
-
-            var segmentIndex = 0;
-            var textPosition = 0;
-            var globStarSegmentIndex = -1;
-            var globStarTextPosition = -1;
-            while (textPosition <= text.Length)
-            {
-                if (segmentIndex < glob.Segments.Length)
-                {
-                    var segment = glob.Segments[segmentIndex].Span;
-                    if (segment.SequenceEqual("**"u8))
-                    {
-                        globStarSegmentIndex = segmentIndex + 1;
-                        globStarTextPosition = textPosition;
-                        segmentIndex++;
-                        continue;
-                    }
-
-                    ReadTextSegment(text, textPosition, out var textSegment, out var nextTextPosition);
-                    if (TextGlobMatcher.MatchUtf8(segment, in mask, textSegment,
-                            requireEnd: true, ref remainingSteps, cancellationToken, out _) == GlobMatchResult.Match)
-                    {
-                        segmentIndex++;
-                        textPosition = nextTextPosition;
-                        continue;
-                    }
-                }
-
-                if (globStarSegmentIndex < 0 || globStarTextPosition > text.Length)
-                    return false;
-
-                ReadTextSegment(text, globStarTextPosition, out _, out globStarTextPosition);
-                segmentIndex = globStarSegmentIndex;
-                textPosition = globStarTextPosition;
-            }
-
-            while (segmentIndex < glob.Segments.Length)
-            {
-                if (!glob.Segments[segmentIndex++].Span.SequenceEqual("**"u8))
-                    return false;
-            }
-            return true;
-
-            static void ReadTextSegment(ReadOnlySpan<byte> value, int position,
-                out ReadOnlySpan<byte> segment, out int nextPosition)
-            {
-                var separator = value[position..].IndexOf((byte)'/');
-                if (separator < 0)
-                {
-                    segment = value[position..];
-                    nextPosition = value.Length + 1;
-                    return;
-                }
-
-                segment = value.Slice(position, separator);
-                nextPosition = position + separator + 1;
-            }
-        }
+        return !hidden && (entry.Kind == FilePathKind.Directory || !globs.HasIncludes);
 
         static ReadOnlyMemory<byte> CombinePath(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right)
         {
@@ -128,5 +105,5 @@ public sealed partial class Rg
     private enum RgGlobAction { Include, Exclude }
     private enum RgGlobScope { FilesAndDirectories, DirectoriesOnly }
     private readonly record struct RgGlob(
-        ReadOnlyMemory<byte>[] Segments, RgGlobTarget Target, RgGlobAction Action, RgGlobScope Scope);
+        ByteGlobPattern Pattern, RgGlobTarget Target, RgGlobAction Action, RgGlobScope Scope, ByteGlobCaseSensitivity Sensitivity);
 }

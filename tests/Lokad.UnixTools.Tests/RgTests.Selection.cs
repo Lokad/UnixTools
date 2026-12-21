@@ -11,6 +11,27 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("M.TXT\nx.txt\n", "--iglob", "*.txt", "-g", "!*.TXT")]
+    [InlineData("M.TXT\nx.txt\n", "--iglob=*.txt", "--iglob", "!z*")]
+    [InlineData("x.txt\n", "--iglob=*.txt", "--iglob", "!m.*")]
+    [InlineData("M.TXT\nx.txt\n", "-g*.txt", "--glob-case-insensitive")]
+    [InlineData("x.txt\n", "--glob-case-insensitive", "-g*.txt", "--no-glob-case-insensitive")]
+    [InlineData("M.TXT\n", "--iglob", "/[m].txt")]
+    [InlineData("é\n", "--iglob", "é")]
+    [InlineData("É\né\n", "-g", "??")]
+    public async Task Rg_GlobGroupsUseAsciiCaseAndByteWildcards(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "M.TXT", "x.txt", "É", "é" })
+            host.AddFile("/" + name, "hit");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["--files", .. arguments])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("ab\n", "-Fxx", "-e", "a", "-e", "ab")]
     [InlineData("ab\n", "--line-regexp", "a|ab")]
     [InlineData("ab\n", "-Px", "-e", "a", "-e", "ab")]

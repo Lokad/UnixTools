@@ -30,6 +30,7 @@ public sealed partial class Rg
     private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
         SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
+        var globs = new GlobRules(_args, cancellationToken);
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
         var hadError = false;
         var output = DescriptorWriteResult.Open;
@@ -286,6 +287,7 @@ public sealed partial class Rg
 
                 return await TraverseDirectoryAsync(
                         host,
+                        globs,
                         path,
                         await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, ListingSnapshots,
                             _args.Quiet ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
@@ -317,6 +319,7 @@ public sealed partial class Rg
 
     private async Task<bool> TraverseDirectoryAsync(
         IShellHost host,
+        GlobRules globs,
         ResolvedPath path,
         DirectoryListingResult listing,
         Func<ResolvedPath, FileSnapshot?, Task<bool>> onFile,
@@ -342,6 +345,7 @@ public sealed partial class Rg
             {
                 if (!await TraverseDirectoryAsync(
                         host,
+                        globs,
                         childPath,
                         directoryListing,
                         onFile,
@@ -362,7 +366,7 @@ public sealed partial class Rg
 
         ReadOnlyMemory<byte> GetGlobDirectoryPath(ShellPath directory)
         {
-            if (!_hasPathGlobs)
+            if (!globs.HasPaths)
                 return ReadOnlyMemory<byte>.Empty;
             var path = directory.Path;
             var root = _defaultPath.Absolute.Path;
@@ -414,7 +418,7 @@ public sealed partial class Rg
                 if (!next.IsDirectory)
                 {
                     var entry = listing.Entries[index++];
-                    if (ShouldIncludeEntry(globDirectory, entry, cancellationToken)
+                    if (ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken)
                         && TryChild(entry.Name, pendingMemory, out var child))
                         yield return (entry, child, null);
                     continue;
@@ -427,7 +431,7 @@ public sealed partial class Rg
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = listing.Entries[index++];
-                    if (!ShouldIncludeEntry(globDirectory, entry, cancellationToken))
+                    if (!ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken))
                         continue;
                     if (TryChild(entry.Name, directoryMemory, out var child))
                     {

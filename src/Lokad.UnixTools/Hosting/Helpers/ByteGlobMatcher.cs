@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Threading;
 
 namespace Lokad.UnixTools.Hosting.Helpers;
 
@@ -175,7 +176,7 @@ public static class ByteGlobMatcher
                 tokenCount,
                 rangeBuffer[..rangeCount],
                 value,
-                sensitivity);
+                sensitivity, CancellationToken.None);
         }
     }
 
@@ -398,8 +399,17 @@ public static class ByteGlobMatcher
         ByteGlobPattern pattern,
         ReadOnlySpan<byte> text,
         ByteGlobCaseSensitivity caseSensitivity,
-        ByteGlobSeparatorMode separatorMode)
+        ByteGlobSeparatorMode separatorMode) =>
+        IsMatch(pattern, text, caseSensitivity, separatorMode, CancellationToken.None);
+
+    internal static bool IsMatch(
+        ByteGlobPattern pattern,
+        ReadOnlySpan<byte> text,
+        ByteGlobCaseSensitivity caseSensitivity,
+        ByteGlobSeparatorMode separatorMode,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var matchesSeparators = separatorMode == ByteGlobSeparatorMode.MatchSeparators;
         if (pattern.MatchesSeparators != matchesSeparators)
         {
@@ -416,7 +426,7 @@ public static class ByteGlobMatcher
                 pattern.TokenSpan.Length,
                 pattern.RangeSpan,
                 text,
-                caseSensitivity);
+                caseSensitivity, cancellationToken);
         }
 
         var segments = pattern.SegmentSpan;
@@ -426,6 +436,7 @@ public static class ByteGlobMatcher
         var globStarTextPosition = -1;
         while (textPosition <= text.Length)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (patternSegmentIndex < segments.Length)
             {
                 var segment = segments[patternSegmentIndex];
@@ -444,7 +455,7 @@ public static class ByteGlobMatcher
                         segment.TokenCount,
                         pattern.RangeSpan,
                         textSegment,
-                        caseSensitivity))
+                        caseSensitivity, cancellationToken))
                 {
                     patternSegmentIndex++;
                     textPosition = nextTextPosition;
@@ -496,7 +507,8 @@ public static class ByteGlobMatcher
         int tokenCount,
         ReadOnlySpan<ByteGlobRange> ranges,
         ReadOnlySpan<byte> text,
-        ByteGlobCaseSensitivity caseSensitivity)
+        ByteGlobCaseSensitivity caseSensitivity,
+        CancellationToken cancellationToken)
     {
         var tokenEnd = tokenStart + tokenCount;
         var tokenIndex = tokenStart;
@@ -505,6 +517,7 @@ public static class ByteGlobMatcher
         var starTextIndex = 0;
         while (textIndex < text.Length)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (tokenIndex < tokenEnd)
             {
                 var token = tokens[tokenIndex];
@@ -519,7 +532,7 @@ public static class ByteGlobMatcher
                         textIndex++;
                         continue;
                     case ByteGlobTokenKind.Bracket:
-                        if (MatchesBracket(token, ranges, text[textIndex], caseSensitivity))
+                        if (MatchesBracket(token, ranges, text[textIndex], caseSensitivity, cancellationToken))
                         {
                             tokenIndex++;
                             textIndex++;
@@ -555,11 +568,13 @@ public static class ByteGlobMatcher
             ByteGlobToken token,
             ReadOnlySpan<ByteGlobRange> ranges,
             byte value,
-            ByteGlobCaseSensitivity caseSensitivity)
+            ByteGlobCaseSensitivity caseSensitivity,
+            CancellationToken cancellationToken)
         {
             var rangeEnd = token.RangeStart + token.RangeCount;
             for (var rangeIndex = token.RangeStart; rangeIndex < rangeEnd; rangeIndex++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var range = ranges[rangeIndex];
                 if (IsInRange(value, range.Start, range.End, caseSensitivity))
                     return !token.Negated;
