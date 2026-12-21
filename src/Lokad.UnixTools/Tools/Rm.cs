@@ -173,9 +173,16 @@ public sealed class Rm : IShellTool
         var childrenRemoved = true;
         for (var index = 0; index < entries.Count; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var entry = entries[index];
-
-            var childPath = path.Child(entry.Name);
+            if (entry.IsDot)
+                continue;
+            if (!path.TryChild(entry.Name, out var childPath))
+            {
+                await ReportResultAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
+                childrenRemoved = false;
+                continue;
+            }
             if (entry.IsDirectory)
             {
                 childrenRemoved &= await RemoveDirectoryRecursiveAsync(host, diagnostics, childPath, cancellationToken)

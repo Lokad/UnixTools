@@ -61,21 +61,24 @@ public sealed class ShellPath
     /// <summary> Returns true if <paramref name="path"/> satisfies all ShellPath constraints. </summary>
     public static bool IsValid(string path)
     {
-        if (path.Length == 0 || path[0] != '/') return false;
-        if (path == "/") return true;
-        if (path[^1] == '/') return false;
-
-        var segments = path.AsSpan(1);
-        foreach (var range in segments.Split('/'))
-        {
-            var seg = segments[range];
-            if (seg.Length == 0) return false;   // double slash
-            if (seg.SequenceEqual(".") || seg.SequenceEqual("..")) return false;
-            foreach (var c in seg)
-                if (IsForbiddenChar(c)) return false;
-        }
-        return true;
+        return !string.IsNullOrEmpty(path) && path[0] == '/' && (path.Length == 1 || IsValidRelative(path.AsSpan(1)));
     }
+
+    private static bool IsValidRelative(ReadOnlySpan<char> path)
+    {
+        foreach (var range in path.Split('/'))
+            if (!IsValidChildName(path[range]))
+                return false;
+        return !path.IsEmpty;
+    }
+
+    internal static bool IsValidChildName(ReadOnlySpan<char> name) =>
+        !name.IsEmpty && !name.SequenceEqual(".") && !name.SequenceEqual("..")
+        && !name.ContainsAnyInRange('\0', '\x1f') && !name.ContainsAny('/', '\x7f');
+
+    // Both callers validate the suffix. The parent is already canonical.
+    private ShellPath(ShellPath parent, string suffix) =>
+        Path = parent.IsRoot ? "/" + suffix : parent.Path + "/" + suffix;
 
     // Forbidden: control chars and DEL.
     internal static bool IsForbiddenChar(char c) =>
@@ -93,15 +96,13 @@ public sealed class ShellPath
     public bool IsEqualToOrParentOf(ShellPath other) =>
         Path == other.Path || IsParentOf(other);
 
-    /// <summary>
-    /// Returns the child path formed by appending <paramref name="name"/> to this path,
-    /// or null if <paramref name="name"/> contains characters forbidden by <see cref="ShellPath"/>.
-    /// </summary>
-    public ShellPath? TryChild(string name)
-    {
-        var combined = IsRoot ? "/" + name : Path + "/" + name;
-        return IsValid(combined) ? new ShellPath(combined) : null;
-    }
+    /// <summary>Appends exactly one child name. Dot entries and relative paths are not child names.</summary>
+    public ShellPath? TryChild(string name) =>
+        IsValidChildName(name) ? new ShellPath(this, name) : null;
+
+    /// <summary>Appends a nonempty relative path of one or more valid segments without normalization.</summary>
+    public ShellPath? TryDescendant(string relativePath) =>
+        IsValidRelative(relativePath) ? new ShellPath(this, relativePath) : null;
 
     /// <summary>
     /// Returns the child path formed by appending <paramref name="name"/> to this path.

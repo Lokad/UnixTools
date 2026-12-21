@@ -81,7 +81,13 @@ internal static class FileTreeWalker
             for (var index = 0; index < listing.Entries.Count; index++)
             {
                 var entry = listing.Entries[index];
-                var child = path.Child(entry.Name);
+                if (entry.IsDot)
+                    continue;
+                if (!path.TryChild(entry.Name, out var child))
+                {
+                    await onError(path.Absolute, DirectoryEntry.InvalidName).ConfigureAwait(false);
+                    return false;
+                }
                 FileTreeEntry? known = null;
                 if (listing.Metadata?[index] is { } metadata && (sizeRequest == FileSizeRequest.KnownOnly || metadata.Size.HasValue))
                 {

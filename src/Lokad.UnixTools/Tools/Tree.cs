@@ -226,12 +226,23 @@ public sealed class Tree : IShellTool
             if (!listing.HasListing || !outputBuffer.IsOpen)
                 return false;
         }
+        var success = listing.IsComplete;
         var entries = listing.Entries;
         var listed = new List<TreeEntry>();
 
         for (var index = 0; index < entries.Count; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var entry = entries[index];
+            if (entry.IsDot)
+                continue;
+            if (!entry.HasValidName)
+            {
+                success = false;
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tree", path.Display, DirectoryEntry.InvalidName),
+                    outputBuffer, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             if (!_args.IncludeDot && entry.Name.Length > 0 && entry.Name[0] == '.')
             {
                 continue;
@@ -255,12 +266,11 @@ public sealed class Tree : IShellTool
         var order = _args.HumanSize ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
         IReadOnlyDictionary<int, FilePathResolutionResult> sizes = new Dictionary<int, FilePathResolutionResult>();
 
-        var success = listing.IsComplete;
         for (var index = 0; index < listed.Count && outputBuffer.IsOpen; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entry = listed[index];
-            var childPath = path.Child(Utf8Text.Decode(entry.Name), FileLinkFollowing.NoFollow);
+            var childPath = path.Child(entries[entry.ListingIndex].Name, FileLinkFollowing.NoFollow);
             var displayName = _args.FullPath ? childPath.Display : entry.Name;
             var indent = BuildIndent(depth + 1);
             long? size = null;

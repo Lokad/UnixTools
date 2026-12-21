@@ -322,7 +322,15 @@ public sealed class Ls : IShellTool
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = listing.Entries[index];
-                    // Hosts list children only, without synthetic '.' and '..' entries.
+                    if (entry.IsDot)
+                        continue;
+                    if (!entry.HasValidName)
+                    {
+                        hadError = true;
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("ls", directory.Display, DirectoryEntry.InvalidName),
+                            output, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
                     if (!_args.IncludeDot && !_args.AlmostAll && entry.Name.Length > 0 && entry.Name[0] == '.')
                         continue;
 

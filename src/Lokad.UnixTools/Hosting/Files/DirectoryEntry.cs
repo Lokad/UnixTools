@@ -11,6 +11,7 @@ public readonly record struct DirectoryEntry
     /// <summary>Creates one child entry, not a parent path or a canonical absolute ShellPath.</summary>
     public DirectoryEntry(string name, FilePathKind kind)
     {
+        ArgumentNullException.ThrowIfNull(name);
         if (name.Length == 0 || name.AsSpan().IndexOfAny('/', '\0') >= 0)
             throw new ArgumentException("A directory child name must be non-empty and cannot contain '/' or NUL.", nameof(name));
         if (kind is not (FilePathKind.File or FilePathKind.Directory or FilePathKind.Other
@@ -24,6 +25,14 @@ public readonly record struct DirectoryEntry
 
     public string Name { get; }
     public FilePathKind Kind { get; }
+    internal bool IsDot => Name is "." or "..";
+
+    // A provider can enumerate names that cannot be addressed as shell paths.
+    // The constructor already rejects separators. Also handle a default entry.
+    internal bool HasValidName => ShellPath.IsValidChildName(Name);
+
+    internal static OperationError InvalidName => new("Invalid directory entry name\n");
+
     public bool IsDirectory => Kind == FilePathKind.Directory;
 
     /// <summary>A regular file version captured when requested and available without loading the child.</summary>

@@ -36,7 +36,7 @@ internal static class ArchiveMemberPath
             return null;
 
         var normalized = NormalizeMemberName(name);
-        return normalized.Length == 0 ? destination : destination.TryChild(normalized);
+        return normalized.Length == 0 ? destination : destination.TryDescendant(normalized);
     }
 
     public static bool MatchesMember(string name, IReadOnlyList<string> filters)

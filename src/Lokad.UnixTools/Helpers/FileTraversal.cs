@@ -143,6 +143,16 @@ internal sealed class FileTraversal
 
         foreach (var entry in listing.Entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.IsDot)
+                continue;
+            if (!entry.HasValidName)
+            {
+                if (!await drainFiles().ConfigureAwait(false) ||
+                    !await ReportErrorAsync(path, DirectoryEntry.InvalidName, onError).ConfigureAwait(false))
+                    return false;
+                continue;
+            }
             if (entry.IsDirectory)
             {
                 if (IsExcludedDirectory(entry.Name))

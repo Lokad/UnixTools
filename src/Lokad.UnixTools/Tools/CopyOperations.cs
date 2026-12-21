@@ -163,6 +163,16 @@ internal sealed class CopyOperations(
             return false;
         }
 
+        foreach (var entry in listing.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!entry.IsDot && !entry.HasValidName)
+            {
+                await ReportPathErrorAsync(source, DirectoryEntry.InvalidName, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+        }
+
         var creation = await host.CreateDirectoryAsync(destination.Lookup, cancellationToken).ConfigureAwait(false);
         if (creation is DirectoryCreationResult.Failed failure)
         {
@@ -173,6 +183,8 @@ internal sealed class CopyOperations(
         var success = true;
         foreach (var entry in listing.Entries)
         {
+            if (entry.IsDot)
+                continue;
             var childSource = source.Child(entry.Name);
             var childDestination = destination.Child(entry.Name);
             var copied = entry.IsDirectory

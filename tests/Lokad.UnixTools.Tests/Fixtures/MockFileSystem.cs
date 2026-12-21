@@ -70,6 +70,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     public Func<ShellPath, FilePathInfoRequest, Task>? AfterGetPathInfo { get; set; }
 
     public Action<ShellPath>? BeforeListDirectory { get; set; }
+    public Func<ShellPath, DirectoryListingResult>? ListingOverride { get; init; }
     public Func<ShellPath, OperationError?>? IncompleteListing { get; init; }
     public Func<ShellPath, Task>? AfterListDirectory { get; set; }
 
@@ -425,6 +426,8 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
             if (node is not DirectoryNode directory)
                 return DirectoryListingResult.Failure(new OperationError("Not a directory\n") { Kind = OperationErrorKind.NotDirectory });
 
+            if (ListingOverride is { } getListing)
+                return getListing(path);
             var entries = new List<DirectoryEntry>(directory.Children.Count);
             List<FileMetadata?>? available = metadata == DirectoryMetadataRequest.Available && IncludeListingMetadata ? [] : null;
             foreach (var entry in directory.Children)

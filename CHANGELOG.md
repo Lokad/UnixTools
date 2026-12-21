@@ -41,11 +41,27 @@
   new names. It checks retained members against archive policy and verifies
   their contents before replacement. Recompression may change compressed
   bytes and extra metadata.
-- `unzip` validates stored and deflated members consistently on both target runtimes. A bad CRC gives status 2 after delivering the decoded bytes to the pipe or file. Later selected members are still processed.
-- `unzip` and `zipinfo` match patterns against the entire member name. Use `dir/*` for descendants and `[*]`, `[?]` or `[[]` for literal wildcards. Unmatched patterns give `unzip -t`, `-p` and extraction status 11 while preserving successful work. Listings return 11 for an empty selection.
-- `zip` accepts `-0` through `-9` and repeated quiet, recursion and path flags. `unzip -n` skips existing files using exclusive creation. `unzip -tq` prints a success summary and `-tqq` suppresses it.
-- `du` accepts repeated flags, `--all`, `--summarize`, `--apparent-size` and `-0` / `--null`. The last unit wins. Decimal and binary formats now round up using invariant `1.5k` and `1.5K` notation. `du -c` includes a subtotal after a missing operand. Conflicting summary options fail before traversal.
-- A default `OperationError` now supplies an LF-terminated fallback. `FileMetadata` rejects negative lengths and `FileIdentity` rejects null scope and key values at construction.
+- `unzip` validates stored and deflated members consistently on both target
+  runtimes. A bad CRC gives status 2 after delivering the decoded bytes to the
+  pipe or file. Later selected members are still processed.
+- `unzip` and `zipinfo` match patterns against the entire member name. Use
+  `dir/*` for descendants and `[*]`, `[?]` or `[[]` for literal wildcards.
+  Unmatched patterns give `unzip -t`, `-p` and extraction status 11 while
+  preserving successful work. Listings return 11 for an empty selection.
+- `zip` accepts `-0` through `-9` and repeated quiet, recursion and path flags.
+  `unzip -n` skips existing files using exclusive creation. `unzip -tq` prints a
+  success summary and `-tqq` suppresses it.
+- `du` accepts repeated flags, `--all`, `--summarize`, `--apparent-size` and `-0`
+  / `--null`. The last unit wins. Decimal and binary formats now round up using
+  invariant `1.5k` and `1.5K` notation. `du -c` includes a subtotal after a
+  missing operand. Conflicting summary options fail before traversal.
+- A default `OperationError` now supplies an LF-terminated fallback.
+  `FileMetadata` rejects negative lengths and `FileIdentity` rejects null scope
+  and key values at construction.
+- `ShellPath.TryChild`, `ShellPath.Child` and the `ResolvedPath` child helpers
+  now accept one segment. Use `ShellPath.TryDescendant` for nested relative
+  paths. Traversals skip dot entries, report unrepresentable names and protect
+  parents from deletion after incomplete walks.
 
 ## 0.2.0
 

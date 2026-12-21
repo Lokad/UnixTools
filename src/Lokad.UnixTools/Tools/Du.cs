@@ -235,7 +235,7 @@ public sealed class Du : IShellTool
         var success = true;
 
         var order = Enumerable.Range(0, listing.Entries.Count)
-            .Where(index => listing.Entries[index].Name is not ("." or "..")).ToArray();
+            .Where(index => !listing.Entries[index].IsDot).ToArray();
         IReadOnlyDictionary<int, FilePathResolutionResult> sizes = new Dictionary<int, FilePathResolutionResult>();
         for (var offset = 0; offset < order.Length; offset++)
         {
@@ -245,7 +245,13 @@ public sealed class Du : IShellTool
 
             var index = order[offset];
             var entry = listing.Entries[index];
-            var childPath = path.Child(entry.Name, FileLinkFollowing.NoFollow);
+            if (!path.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var childPath))
+            {
+                success = false;
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", path.Display, DirectoryEntry.InvalidName),
+                    output, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
 
             if (entry.IsDirectory)
             {

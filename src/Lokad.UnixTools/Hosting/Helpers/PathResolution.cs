@@ -43,17 +43,28 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 
     internal bool TryChild(string name, FileLinkFollowing linkFollowing, out ResolvedPath child)
     {
-        if (string.IsNullOrEmpty(name) || Absolute.TryChild(name) is not { } absolute)
+        if (Absolute.TryChild(name) is not { } absolute)
         {
             child = default;
             return false;
         }
+        child = Append(name, absolute, linkFollowing);
+        return true;
+    }
+
+    // Only canonical member suffixes reach this method, never untrusted directory entries.
+    internal ResolvedPath Descendant(string suffix) =>
+        Absolute.TryDescendant(suffix) is { } absolute
+            ? Append(suffix, absolute, FileLinkFollowing.Follow)
+            : throw new ArgumentException("Expected a canonical relative path.", nameof(suffix));
+
+    private ResolvedPath Append(string name, ShellPath absolute, FileLinkFollowing linkFollowing)
+    {
         var display = Utf8Text.Decode(Display);
         var childDisplay = display.Length == 0 || display[^1] == '/' ? display + name : display + "/" + name;
-        child = new ResolvedPath(Utf8Text.Encode(childDisplay), absolute,
+        return new ResolvedPath(Utf8Text.Encode(childDisplay), absolute,
             new FilePathLookup(RawShellPath.Parse(Lookup.Path.TrimEnd('/') + "/" + name),
                 ShellPath.Root, linkFollowing));
-        return true;
     }
 
     public override string ToString() => Absolute.Path;

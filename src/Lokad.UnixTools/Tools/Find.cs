@@ -316,12 +316,12 @@ public sealed class Find : IShellTool
             for (var index = 0; index < listing.Entries.Count; index++)
             {
                 var entry = listing.Entries[index];
-                if (entry.Name is "." or "..")
+                if (entry.IsDot)
                     continue;
                 if (!path.TryChild(entry.Name, logical ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow, out var childPath))
                 {
                     if (await ReportPathErrorAsync(diagnostics, output, path.Display,
-                            new OperationError("Invalid directory entry name\n"), cancellationToken).ConfigureAwait(false)
+                            DirectoryEntry.InvalidName, cancellationToken).ConfigureAwait(false)
                         == TraversalControl.Quit)
                         return TraversalControl.Quit;
                     descendantListingFailed = true;

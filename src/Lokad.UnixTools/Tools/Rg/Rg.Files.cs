@@ -431,7 +431,21 @@ public sealed partial class Rg
             for (var index = 0; index < listing.Entries.Count;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!listing.Entries[index].IsDirectory)
+                var next = listing.Entries[index];
+                if (!next.HasValidName)
+                {
+                    index++;
+                    if (next.IsDot)
+                        continue;
+                    if (!await flushFiles().ConfigureAwait(false) ||
+                        !await onError(path, DirectoryEntry.InvalidName).ConfigureAwait(false))
+                    {
+                        keepGoing = false;
+                        yield break;
+                    }
+                    continue;
+                }
+                if (!next.IsDirectory)
                 {
                     var entry = listing.Entries[index++];
                     if (ShouldIncludeEntry(globDirectory, entry, cancellationToken)
@@ -443,7 +457,7 @@ public sealed partial class Rg
                 directoryMemory.Resize(0);
                 var directories = new List<(DirectoryEntry Entry, ResolvedPath Path)>();
                 while (index < listing.Entries.Count && listing.Entries[index].IsDirectory
-                    && directories.Count < MaximumDirectories)
+                    && directories.Count < MaximumDirectories && listing.Entries[index].HasValidName)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = listing.Entries[index++];

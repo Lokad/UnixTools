@@ -126,7 +126,7 @@ internal sealed class ArchiveMemberSelector
                     if (other.Lookup == root.Lookup)
                         continue;
                     var path = length == name.Length ? other
-                        : other.Child(name.Span[(length == 0 ? 0 : length + 1)..].ToString());
+                        : other.Descendant(name.Span[(length == 0 ? 0 : length + 1)..].ToString());
                     var resolution = (await host.ResolvePathsAsync([path.Lookup], entry.Metadata.Identity is null
                         ? FilePathInfoRequest.KindOnly : FilePathInfoRequest.Metadata, FileSnapshotRequest.None,
                         cancellationToken).ConfigureAwait(false))[0];

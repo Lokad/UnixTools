@@ -28,10 +28,10 @@ internal static class DirectorySizeBatch
             // A directory requiring its own size is resolved alone.
             if (offset != start && entry.IsDirectory)
                 break;
-            if (listing.Metadata?[index]?.Size == null)
+            if (listing.Metadata?[index]?.Size == null && directory.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var child))
             {
                 indices.Add(index);
-                paths.Add(directory.Child(entry.Name, FileLinkFollowing.NoFollow).Lookup);
+                paths.Add(child.Lookup);
             }
             if (entry.IsDirectory)
                 break;

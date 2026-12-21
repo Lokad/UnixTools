@@ -3,6 +3,8 @@ using Lokad.ContentAddr.Memory;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Tree;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -27,7 +29,7 @@ public sealed class DirectoryListingToolTests
             if (path.Path == "/dir")
                 fileSystem.AddFile("/dir", "replacement");
         };
-        var basic = new BasicShellHost(TreeSource.Empty(), StandardShellTools.Registry,
+        await using var basic = new BasicShellHost(TreeSource.Empty(), StandardShellTools.Registry,
             new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
         var invocation = new CommandInvocation(command,
             arguments.Split(' ').Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
@@ -38,5 +40,59 @@ public sealed class DirectoryListingToolTests
 
         Assert.NotEqual(0, exitCode);
         Assert.Equal($"{command}: /dir: Not a directory\n", fileSystem.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public void ChildRequiresOneSegmentButDescendantSupportsNestedMembers()
+    {
+        var path = PathResolution.ResolveArgument("./dir", ShellPath.Root);
+        Assert.False(path.TryChild("a/b", out _));
+        Assert.Null(path.Absolute.TryChild("a/b"));
+        Assert.Null(path.Absolute.TryDescendant(""));
+        Assert.Null(path.Absolute.TryDescendant("../outside"));
+        Assert.Equal("/dir/a/b", path.Absolute.TryDescendant("a/b")?.Path);
+        Assert.Equal("/./dir/a/b", path.Descendant("a/b").Lookup.Path);
+    }
+
+    [Theory]
+    [InlineData("du", "-a /dir")]
+    [InlineData("tree", "-ah /dir")]
+    [InlineData("ls", "-alR /dir")]
+    [InlineData("find", "/dir")]
+    [InlineData("cp", "-r /dir /copy")]
+    [InlineData("rm", "-rf /dir")]
+    [InlineData("tar", "-cf /out.tar /dir")]
+    [InlineData("zip", "-r /out.zip /dir")]
+    [InlineData("grep", "-Fr text /dir")]
+    [InlineData("rg", "--files --hidden /dir")]
+    public async Task InvalidEntryCannotEscapeTraversalOrAuthorizeParentRemoval(string command, string arguments)
+    {
+        var host = new MockFileSystem
+        {
+            ListingOverride = path =>
+            {
+                Assert.Equal("/dir", path.Path);
+                return DirectoryListingResult.Success([
+                    new DirectoryEntry(".", FilePathKind.Directory), new DirectoryEntry("..", FilePathKind.Directory),
+                    new DirectoryEntry("ok", FilePathKind.File), new DirectoryEntry("a\tb", FilePathKind.File),
+                    default
+                ]);
+            },
+            BeforeDeleteDirectory = _ => Assert.Fail("Cannot delete the parent of an invalid entry")
+        };
+        host.AddFile("/dir/ok", "text\n");
+        await using var basic = new BasicShellHost(TreeSource.Empty(), StandardShellTools.Registry,
+            new MemoryStore(), ShellCaptureLimits.Standard, new Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+        var invocation = new CommandInvocation(command, arguments.Split(' ').Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
+        Assert.True(StandardShellTools.Registry.TryCreateTool(basic, invocation, out var tool));
+        Assert.NotNull(tool);
+
+        Assert.NotEqual(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("Invalid directory entry name", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Single(host.DirectoryListingBatches);
+        Assert.False(host.FileExists("/copy/ok"));
+        Assert.Equal(command != "rm", host.FileExists("/dir/ok"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 }
