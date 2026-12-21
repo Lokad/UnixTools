@@ -6,6 +6,7 @@
     <Using Include="Xunit" />
     <ProjectReference Include="../../src/Lokad.UnixTools/Lokad.UnixTools.csproj" />
     <PackageReference Include="Lokad.Bash" />
+    <PackageReference Include="Lokad.GZip" />
     <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
     <PackageReference Include="Lokad.ContentAddr" />
     <PackageReference Include="PCRE.NET" />

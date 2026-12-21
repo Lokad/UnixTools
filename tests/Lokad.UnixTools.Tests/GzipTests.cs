@@ -248,7 +248,7 @@ public sealed partial class GzipTests
         var tool = Assert.IsType<Gzip>(Gzip.TryParse(BuildInvocation("gzip", "-d", "/data.txt")));
         var exitCode = await tool.ExecuteAsync(fs, CancellationToken.None);
 
-        Assert.Equal(1, exitCode);
+        Assert.Equal(2, exitCode);
         Assert.Contains("unknown suffix", fs.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -307,16 +307,27 @@ public sealed partial class GzipTests
         Assert.Equal("--keep=bad", Assert.Single(parsed.Paths));
     }
 
-    [Fact]
-    public async Task Gzip_NoFilesNoC_ReturnsError()
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("gzip", "-c", "-")]
+    [InlineData("gunzip")]
+    [InlineData("gunzip", "-c", "-")]
+    public async Task Gzip_ReadsStdinAndWritesStdout(string command, params string[] args)
     {
-        var fs = new MockFileSystem();
+        var host = new MockFileSystem();
+        byte[] content = [65, 0, 0xff, 13, 10];
+        host.SetStandardInputBytes(command == "gzip" ? content : CompressBytes(content));
+        host.AddFile("/-", "untouched");
 
-        var tool = Assert.IsType<Gzip>(Gzip.TryParse(BuildInvocation("gzip")));
-        var exitCode = await tool.ExecuteAsync(fs, CancellationToken.None);
-
-        Assert.Equal(1, exitCode);
-        Assert.False(string.IsNullOrEmpty(fs.GetOutput(FileDescriptor.StdErr)));
+        Assert.Equal(0, await RunAsync(host, command, args));
+        var output = host.GetOutputBytes(FileDescriptor.StdOut);
+        if (command == "gzip")
+            AssertMember(output, content);
+        else
+            Assert.Equal(content, output);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("untouched", host.ReadFile("/-"));
+        Assert.False(host.FileExists("/-.gz"));
     }
 
     [Fact]
@@ -344,6 +355,9 @@ public sealed partial class GzipTests
     /// <summary> Compresses bytes using GZipStream for test fixture setup. </summary>
     private static byte[] CompressBytes(byte[] input)
     {
+        // The .NET 10 compressor can emit zero bytes for an empty write.
+        if (input.Length == 0)
+            return Convert.FromHexString("1F8B080000000000000303000000000000000000");
         using var output = new MemoryStream();
         using (var gz = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
         {

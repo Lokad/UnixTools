@@ -3,6 +3,7 @@
     <AllowedPackageReference Include="Lokad.UnixTools" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.PackageSmoke'" />
     <AllowedPackageReference Include="Lokad.Bash" />
     <AllowedPackageReference Include="Lokad.Cli" />
+    <AllowedPackageReference Include="Lokad.GZip" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.Tests'" />
     <AllowedPackageReference Include="PCRE.NET" />
     <AllowedPackageReference Include="Lokad.ContentAddr" />
     <AllowedPackageReference Include="Microsoft.NET.Test.Sdk" />

@@ -57,8 +57,6 @@ public sealed partial class GzipTests
             var blob = await inputs.WriteAsync(bytes, CancellationToken.None);
             sources.Add(TreeSource.BlobFile(path, blob.Size, inputs[blob.Hash]));
         }
-        sources.Add(TreeSource.File("file-0.gz", "previous content"));
-        sources.Add(TreeSource.File("empty.gz", "previous content"));
         var store = new TestContentStore(failCommit: false, failDispose: false);
         var host = new BasicShellHost(TreeSource.Source(sources.ToArray()), StandardShellTools.Registry, store, ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
         store.Writer.BeforeCommit = () => Assert.False(host.FileTree.TryGetDiffForPath("/file-0", out _));
@@ -115,8 +113,7 @@ public sealed partial class GzipTests
         ];
         var store = new TestContentStore(failCommit: false, failDispose: false);
         var host = new BasicShellHost(TreeSource.Source(
-            [..files.Select(file => TreeSource.File(file.Path + ".gz", CompressBytes(file.Content))),
-                TreeSource.File("file-0", "previous content"), TreeSource.File("empty", "previous content")]),
+            [..files.Select(file => TreeSource.File(file.Path + ".gz", CompressBytes(file.Content)))]),
                 StandardShellTools.Registry, store, ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
         store.Writer.BeforeCommit = () => Assert.False(host.FileTree.TryGetDiffForPath("/file-0.gz", out _));
         var arguments = new List<string>();

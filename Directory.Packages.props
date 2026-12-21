@@ -6,6 +6,7 @@
     <PackageVersion Include="Lokad.UnixTools" Version="[$(UnixToolsVersion)]" />
     <PackageVersion Include="Lokad.Bash" Version="0.1.0" />
     <PackageVersion Include="Lokad.Cli" Version="2.0.1" />
+    <PackageVersion Include="Lokad.GZip" Version="0.1.0" />
     <PackageVersion Include="PCRE.NET" Version="1.4.0" />
     <PackageVersion Include="Lokad.ContentAddr" Version="3.0.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

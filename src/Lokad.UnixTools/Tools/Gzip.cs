@@ -49,16 +49,17 @@ public partial record GzipArgs
 /// </remarks>
 public sealed class Gzip : IShellTool
 {
+    private const int BufferSize = 128 * 1024;
+    private static readonly ReadOnlyMemory<byte> EmptyMember =
+        Convert.FromHexString("1F8B080000000000000303000000000000000000");
     private static readonly ReadOnlyMemory<byte> ErrorNoSuchFilePrefix =
         Utf8Text.Encode("gzip: ");
     private static readonly ReadOnlyMemory<byte> ErrorUnknownSuffix =
         Utf8Text.Encode(": unknown suffix -- ignored\n");
-    private static readonly ReadOnlyMemory<byte> ErrorStdinRequiresC =
-        Utf8Text.Encode("gzip: no input files; reading from stdin requires -c\n");
     private static readonly ReadOnlyMemory<byte> ErrorInvalidData =
         Utf8Text.Encode("gzip: invalid compressed data -- format violated\n");
 
-    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly IReadOnlyList<TextInputOperand> _paths;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -68,7 +69,7 @@ public sealed class Gzip : IShellTool
     private readonly CompressionLevel _level;
 
     private Gzip(
-        IReadOnlyList<ResolvedPath> paths,
+        IReadOnlyList<TextInputOperand> paths,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
@@ -105,9 +106,18 @@ public sealed class Gzip : IShellTool
         if (!TryParseArguments(invocation, isGunzip, out var parsed, out var error))
             return new Error(error, invocation, 1);
 
-        var paths = parsed.Paths
-            .Select(path => PathResolution.ResolveReadArgument(path, invocation.CurrentDirectory))
-            .ToArray();
+        var paths = new List<TextInputOperand>(Math.Max(1, parsed.Paths.Count));
+        foreach (var path in parsed.Paths)
+        {
+            if (path == "-")
+                paths.Add(TextInputOperand.StandardInput);
+            else if (PathResolution.TryResolveReadArgument(path, invocation.CurrentDirectory, out var input))
+                paths.Add(new TextInputOperand(input));
+            else
+                return new Error(Utf8Text.Encode($"gzip: invalid path '{path}'\n"), invocation, 1);
+        }
+        if (paths.Count == 0)
+            paths.Add(TextInputOperand.StandardInput);
         return new Gzip(
             paths,
             invocation.StdIn,
@@ -168,36 +178,25 @@ public sealed class Gzip : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var outputOpen = true;
         var hadError = false;
-        if (_paths.Count == 0)
-        {
-            if (!_stdout)
-            {
-                await diagnostics.WriteAsync(ErrorStdinRequiresC, cancellationToken).ConfigureAwait(false);
-                return 1;
-            }
-            return await ProcessInputAsync(_stdIn, ReadOnlyMemory<byte>.Empty, null).ConfigureAwait(false);
-        }
+        var hadWarning = false;
 
-        foreach (var path in _paths)
+        foreach (var operand in _paths)
         {
-            if (!outputOpen || (_stdout && !diagnostics.CanWriteTo(_stdOut)))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!outputOpen || ((_stdout || operand.IsStandardInput) && !diagnostics.CanWriteTo(_stdOut)))
                 break;
-            var pathStr = path.Absolute.Path;
-            string? outputPath = null;
-            if (!_stdout)
+            if (operand.Path is not { } path)
             {
-                if (await PathResolution.CheckMutationParentAsync(host, path.Lookup, path.Absolute, cancellationToken).ConfigureAwait(false) is { } parentError)
-                {
-                    await ReportAsync(path.Display, parentError).ConfigureAwait(false);
-                    continue;
-                }
-                if (_decompress && !pathStr.EndsWith(".gz", StringComparison.Ordinal))
-                {
-                    hadError = true;
-                    await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-                outputPath = _decompress ? pathStr[..^3] : pathStr + ".gz";
+                hadError |= await ProcessInputAsync(_stdIn, ReadOnlyMemory<byte>.Empty, null).ConfigureAwait(false) == Outcome.Failed;
+                continue;
+            }
+
+            var namedOutput = !_stdout;
+            if (namedOutput && await PathResolution.CheckMutationParentAsync(host, path.Lookup, path.Absolute,
+                    cancellationToken).ConfigureAwait(false) is { } parentError)
+            {
+                await ReportAsync(path.Display, parentError).ConfigureAwait(false);
+                continue;
             }
 
             var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
@@ -210,15 +209,39 @@ public sealed class Gzip : IShellTool
             }
 
             var completed = false;
-            int exitCode;
             try
             {
-                ResolvedPath? destination = outputPath is { } output
-                    ? new ResolvedPath(_decompress ? path.Display[..^3]
-                        : ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display).Append(".gz"u8).ToMemory(), new ShellPath(output))
-                    : null;
-                exitCode = await ProcessInputAsync(inputFd, path.Display, destination).ConfigureAwait(false);
-                completed = exitCode == 0 && outputOpen;
+                ResolvedPath? destination = null;
+                if (namedOutput)
+                {
+                    var name = path.Absolute.FileName;
+                    var hasSuffix = name.Length > 3 && name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase);
+                    if (!_decompress && hasSuffix)
+                    {
+                        await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {name[^3..]} suffix -- unchanged\n",
+                            cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (_decompress && (!hasSuffix || name[..^3] is "." or ".."))
+                    {
+                        hadWarning = true;
+                        await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var outputName = _decompress ? name[..^3] : name + ".gz";
+                    if (path.Absolute.Parent?.TryChild(outputName) is not { } output)
+                    {
+                        await ReportAsync(path.Display, new OperationError("Invalid output name\n")).ConfigureAwait(false);
+                        continue;
+                    }
+                    destination = new ResolvedPath(_decompress ? path.Display[..^3]
+                        : ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display).Append(".gz"u8).ToMemory(), output);
+                }
+                var outcome = await ProcessInputAsync(inputFd, path.Display, destination).ConfigureAwait(false);
+                hadError |= outcome == Outcome.Failed;
+                hadWarning |= outcome == Outcome.Skipped;
+                completed = outcome == Outcome.Completed;
             }
             finally
             {
@@ -229,15 +252,14 @@ public sealed class Gzip : IShellTool
                     await ReportAsync(path.Display, error).ConfigureAwait(false);
                 }
             }
-            hadError |= exitCode != 0;
-            if (completed && !_keepOriginal && !_stdout)
+            if (completed && !_keepOriginal && namedOutput)
             {
                 var deleted = await host.DeleteFileAsync(path.Lookup.EntryPath, cancellationToken).ConfigureAwait(false);
                 if (deleted is { } error)
                     await ReportAsync(path.Display, error).ConfigureAwait(false);
             }
         }
-        return hadError || diagnostics.Result.IsError ? 1 : 0;
+        return hadError || diagnostics.Result.IsError ? 1 : hadWarning ? 2 : 0;
 
         async ValueTask ReportAsync(ReadOnlyMemory<byte> display, OperationError error)
         {
@@ -246,52 +268,54 @@ public sealed class Gzip : IShellTool
                 cancellationToken).ConfigureAwait(false);
         }
 
-        async Task<int> ProcessInputAsync(FileDescriptor inputFd, ReadOnlyMemory<byte> inputDisplay, ResolvedPath? outputPath)
+        async Task<Outcome> ProcessInputAsync(FileDescriptor inputFd, ReadOnlyMemory<byte> inputDisplay, ResolvedPath? outputPath)
         {
+            // Charge the read buffer, codec workspace and compression staging
+            // before claiming a name. The allowance is independent of file length.
+            if (!host.MemoryBudget.TryReserve((_decompress ? 2L : 5L) * BufferSize, out var reservation))
+            {
+                await diagnostics.WriteAsync("gzip: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
+                return Outcome.Failed;
+            }
+            using var memory = reservation;
             using var input = new HostDescriptorReadStream(host, inputFd, cancellationToken);
+            FileDescriptor? ownedOutput = null;
+            var completed = false;
             try
             {
-                using Stream? transformed = _decompress
-                    ? new GZipStream(input, CompressionMode.Decompress, leaveOpen: true)
-                    : outputPath is not null ? new CompressionReadStream(input, _level) : null;
-                var source = transformed ?? input;
                 if (outputPath is { } destination)
                 {
-                    var writeError = await host.WriteFileAsync(destination.Lookup, source, FileCreationMode.OpenOrCreate,
-                        cancellationToken).ConfigureAwait(false);
-                    input.ReadFailure.ThrowIfError();
-                    if (writeError is { } error)
+                    var opened = await host.OpenWritableFileAsync(destination.Lookup, WritableFileOpenMode.WriteTruncate,
+                        FileCreationMode.CreateNew, FileWriteRetention.ReleaseOnClose, cancellationToken).ConfigureAwait(false);
+                    if (opened.FileDescriptor is not { } outputFd)
                     {
-                        await ReportAsync(destination.Display, error).ConfigureAwait(false);
-                        return 1;
+                        if (opened.Error is { Kind: OperationErrorKind.AlreadyExists })
+                        {
+                            await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(destination.Display)} already exists, not overwritten\n",
+                                cancellationToken).ConfigureAwait(false);
+                            return Outcome.Skipped;
+                        }
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("gzip", destination.Display, opened.Error),
+                            cancellationToken).ConfigureAwait(false);
+                        return Outcome.Failed;
                     }
+                    ownedOutput = outputFd;
                 }
+
+                using var output = ownedOutput is { } file
+                    ? host.CreateDescriptorWriteStream(file, cancellationToken)
+                    : diagnostics.CreateOutputStream(_stdOut, cancellationToken);
+                if (_decompress)
+                    await DecompressAsync(input, output, cancellationToken).ConfigureAwait(false);
                 else
-                {
-                    using var output = diagnostics.CreateOutputStream(_stdOut, cancellationToken);
-                    if (_decompress)
-                        await source.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
-                    else
-                    {
-                        var compressed = new GZipStream(output, _level, leaveOpen: true);
-                        var copied = false;
-                        try
-                        {
-                            await source.CopyToAsync(compressed, cancellationToken).ConfigureAwait(false);
-                            copied = true;
-                        }
-                        finally
-                        {
-                            await ResourceCleanup.DisposeAsync(compressed, operationFailed: !copied).ConfigureAwait(false);
-                        }
-                    }
-                    input.ReadFailure.ThrowIfError();
-                }
+                    await CompressAsync(input, output, cancellationToken).ConfigureAwait(false);
+                input.ReadFailure.ThrowIfError();
+                cancellationToken.ThrowIfCancellationRequested();
+                completed = true;
             }
             catch (ShellDescriptorReadException exception)
             {
                 await ReportAsync(inputDisplay, exception.Error).ConfigureAwait(false);
-                return 1;
             }
             catch (ShellDescriptorWriteException exception)
             {
@@ -301,22 +325,21 @@ public sealed class Gzip : IShellTool
                     diagnostics.Observe(_stdOut, DescriptorWriteResult.Failure(exception.Error));
                 }
                 await ReportAsync(outputPath?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error).ConfigureAwait(false);
-                return 1;
             }
             catch (ClosedPipeException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (outputPath is not null)
-                {
                     await ReportAsync(outputPath.Value.Display, new OperationError("Output closed before the file was written\n"))
                         .ConfigureAwait(false);
-                    return 1;
+                else
+                {
+                    outputOpen = false;
+                    diagnostics.Observe(_stdOut, DescriptorWriteResult.Closed);
+                    if (input.ReadFailure.Error is { } error)
+                        await ReportAsync(inputDisplay, error).ConfigureAwait(false);
+                    return Outcome.PipeClosed;
                 }
-                outputOpen = false;
-                diagnostics.Observe(_stdOut, DescriptorWriteResult.Closed);
-                if (input.ReadFailure.Error is { } error)
-                    await ReportAsync(inputDisplay, error).ConfigureAwait(false);
-                return hadError ? 1 : 0;
             }
             catch (InvalidDataException)
             {
@@ -324,101 +347,122 @@ public sealed class Gzip : IShellTool
                     await ReportAsync(inputDisplay, error).ConfigureAwait(false);
                 else
                     await diagnostics.WriteAsync(ErrorInvalidData, cancellationToken).ConfigureAwait(false);
-                return 1;
             }
-            return 0;
+            finally
+            {
+                if (ownedOutput is { } descriptor && outputPath is { } destination)
+                {
+                    var published = false;
+                    try
+                    {
+                        var error = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed)
+                            .ConfigureAwait(false);
+                        published = completed && error == null;
+                        if (error is { } failure)
+                            await ReportAsync(destination.Display, failure).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (!published)
+                        {
+                            completed = false;
+                            await RemovePartialAsync(destination).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            return completed ? Outcome.Completed : Outcome.Failed;
+        }
+
+        async Task RemovePartialAsync(ResolvedPath destination)
+        {
+            try
+            {
+                var error = await host.DeleteFileAsync(destination.Lookup.EntryPath, CancellationToken.None).ConfigureAwait(false);
+                if (error is { Kind: not OperationErrorKind.NotFound } failure)
+                    await ReportAsync(destination.Display, failure).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Cleanup of our exclusive creation cannot replace the original exception or cancellation.
+            }
         }
     }
 
-    /// <summary>Adapts gzip's push compressor to the host's streaming file publication API.</summary>
-    /// <remarks>The input is borrowed. Compression and reads advance on the same caller.</remarks>
-    private sealed class CompressionReadStream : Stream
+    private enum Outcome { Completed, Skipped, Failed, PipeClosed }
+
+    private static async Task DecompressAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
-        // Match the previous CopyToAsync read batches. Azure blob streams issue a range
-        // request per async read, so smaller buffers multiply download requests.
-        private const int InputBufferSize = 128 * 1024;
-        private readonly Stream _input;
-        private readonly byte[] _inputBuffer = new byte[InputBufferSize];
-        private readonly MemoryStream _output = new(InputBufferSize);
-        private readonly GZipStream _compressor;
-        private int _readOffset;
-        private bool _finished;
-        private bool _disposed;
-
-        public CompressionReadStream(Stream input, CompressionLevel level)
+        // GZipStream accepts physical EOF even inside a header, DEFLATE block or trailer.
+        // On both supported runtimes it probes for the next member *after* verifying
+        // CRC and length. Give it one non-magic byte in a separate read at EOF.
+        // A complete stream stops there. A truncated stream either fails validation,
+        // consumes the probe as data, or tries to read again. Never emit probe output.
+        var probed = false;
+        using var guarded = new HostDescriptorReadStream(ReadCompressedAsync, cancellationToken);
+        using var decoder = new GZipStream(guarded, CompressionMode.Decompress, leaveOpen: true);
+        var buffer = new byte[BufferSize];
+        while (true)
         {
-            _input = input;
-            _compressor = new GZipStream(_output, level, leaveOpen: true);
-        }
-
-        public override bool CanRead => !_disposed;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (buffer.IsEmpty)
-                return 0;
-
-            while (_readOffset == _output.Length)
+            var count = await decoder.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (count == 0)
             {
-                _output.SetLength(0);
-                _output.Position = 0;
-                _readOffset = 0;
-                if (_finished)
-                    return 0;
-
-                // Drain each block before feeding another. Staging holds only one block's
-                // output plus the compressor's bounded pending data, regardless of file size.
-                // Do not flush between blocks: preserve compression and batch small writes.
-                var count = await _input.ReadAsync(_inputBuffer, cancellationToken).ConfigureAwait(false);
-                if (count == 0)
-                {
-                    _compressor.Dispose();
-                    _finished = true;
-                }
-                else
-                    _compressor.Write(_inputBuffer, 0, count);
+                if (!probed)
+                    throw new InvalidDataException("Unexpected trailing data after gzip member.");
+                return;
             }
-
-            var length = Math.Min(buffer.Length, (int)_output.Length - _readOffset);
-            _output.GetBuffer().AsMemory(_readOffset, length).CopyTo(buffer);
-            _readOffset += length;
-            return length;
+            if (probed)
+                throw new InvalidDataException("Truncated gzip member.");
+            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
         }
 
-        protected override void Dispose(bool disposing)
+        async ValueTask<ByteReadResult> ReadCompressedAsync(Memory<byte> buffer, CancellationToken token)
         {
-            if (disposing && !_disposed)
-            {
-                _disposed = true;
-                // On failure, discard pending output before finalizing the compressor in memory.
-                _output.SetLength(0);
-                _output.Position = 0;
-                _compressor.Dispose();
-                _output.Dispose();
-            }
-            base.Dispose(disposing);
+            if (probed)
+                throw new InvalidDataException("Truncated gzip member.");
+            var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
+            if (count > 0)
+                return ByteReadResult.Success(count, reachedEoF: false);
+            probed = true;
+            buffer.Span[0] = 0xff;
+            return ByteReadResult.Success(1, reachedEoF: false);
+        }
+    }
+
+    // Keep host reads and writes large, even when the compressor writes small blocks.
+    // The compressed buffer holds at most one input batch plus pending DEFLATE data.
+    private async Task CompressAsync(Stream input, Stream output, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[BufferSize];
+        var count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (count == 0)
+        {
+            // .NET 10 emits nothing for an untouched compressor. Supply the complete
+            // empty member produced by gzip -nc on empty stdin.
+            await output.WriteAsync(EmptyMember, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
-        public override void Flush() => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        using var staging = new MemoryStream(2 * BufferSize);
+        using (var compressor = new GZipStream(staging, _level, leaveOpen: true))
+        {
+            do
+            {
+                compressor.Write(buffer, 0, count);
+                await DrainAsync().ConfigureAwait(false);
+                count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            } while (count != 0);
+        }
+        await DrainAsync().ConfigureAwait(false);
+
+        async ValueTask DrainAsync()
+        {
+            if (staging.Length == 0)
+                return;
+            await output.WriteAsync(staging.GetBuffer().AsMemory(0, (int)staging.Length), cancellationToken)
+                .ConfigureAwait(false);
+            staging.SetLength(0);
+        }
     }
 
     private static bool IsGzipName(string name) =>

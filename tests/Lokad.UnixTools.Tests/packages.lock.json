@@ -17,6 +17,12 @@
           "Microsoft.Bcl.AsyncInterfaces": "8.0.0"
         }
       },
+      "Lokad.GZip": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
+      },
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
         "requested": "[17.14.1, )",
@@ -147,6 +153,12 @@
         "dependencies": {
           "Microsoft.Bcl.AsyncInterfaces": "8.0.0"
         }
+      },
+      "Lokad.GZip": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
       },
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
