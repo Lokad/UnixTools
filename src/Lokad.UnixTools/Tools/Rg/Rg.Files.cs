@@ -128,7 +128,7 @@ public sealed partial class Rg
                     cancellationToken.ThrowIfCancellationRequested();
                     var file = discovered.Path;
                     var resolution = discovered.Resolution ?? throw new InvalidOperationException("Search file was not resolved.");
-                    if (resolution.Snapshot is null && resolution.Outcome != FileSnapshotOutcome.NotFile)
+                    if (resolution.Snapshot is null && !discovered.IsExplicitFifo)
                     {
                         if (await SearchPreparedAsync().ConfigureAwait(false))
                             await ReportInputErrorAsync(file, resolution.Error).ConfigureAwait(false);
@@ -149,7 +149,7 @@ public sealed partial class Rg
 
                     fileCount++;
                     // A FIFO has no snapshot; it opens once in operand order during search.
-                    preparedInputs.Add(new SearchInput(file, resolution.Snapshot));
+                    preparedInputs.Add(new SearchInput(file, resolution));
                 }
                 return await SearchPreparedAsync().ConfigureAwait(false);
 
@@ -298,8 +298,7 @@ public sealed partial class Rg
 
             async Task<bool> VisitRootAsync(ResolvedPath path, FilePathResolutionResult info)
             {
-                if (info.Error is null && (info.Info.Kind == FilePathKind.File
-                    || !_args.ListFiles && info.Info.Kind == FilePathKind.Fifo))
+                if (info.Error is null && info.Info.Kind == FilePathKind.File)
                     // Explicit search operands bypass traversal filters, including globs and hidden names.
                     return await pending.AddAsync(path, info.File).ConfigureAwait(false);
 
@@ -311,6 +310,11 @@ public sealed partial class Rg
                 if (kind == FilePathKind.Missing)
                     return !reportMissingPath || await ReportInputErrorAsync(path, error: null).ConfigureAwait(false);
 
+                // Keep a live stream outside the speculative window. In particular, a later
+                // buffered match must not cause a quiet search to skip an earlier FIFO.
+                if (kind == FilePathKind.Fifo && !_args.ListFiles)
+                    return await onFiles([new DiscoveredFile(path, info.File) { IsExplicitFifo = info.File is { IsFifo: true } }])
+                        .ConfigureAwait(false);
                 if (kind != FilePathKind.Directory)
                     return await ReportInputErrorAsync(path, new OperationError("Not a regular file\n")).ConfigureAwait(false);
 

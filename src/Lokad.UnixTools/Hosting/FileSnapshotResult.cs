@@ -28,6 +28,9 @@ public sealed class FileSnapshotResult
     /// <summary>Distinguishes a deliberate non-file rejection from a capture failure.</summary>
     public FileSnapshotOutcome Outcome { get; }
 
+    // Retain the distinction after discovery has separated the capture outcome from path metadata.
+    internal bool IsFifo { get; private init; }
+
     /// <summary>The selected version on success; no descriptor or stream is owned.</summary>
     public FileSnapshot? Snapshot { get; }
 
@@ -46,5 +49,5 @@ public sealed class FileSnapshotResult
         FilePathKind.Other or FilePathKind.BlockDevice or FilePathKind.CharacterDevice
             or FilePathKind.Fifo or FilePathKind.Socket or FilePathKind.SymbolicLink => new OperationError("Not a regular file\n"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
-    });
+    }) { IsFifo = kind == FilePathKind.Fifo };
 }

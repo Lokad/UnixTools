@@ -915,21 +915,14 @@ public sealed partial class Grep : IShellTool
 
         async Task<bool> DiscoverFileAsync(ResolvedPath path, FileSnapshotResult? captured)
         {
-            if (captured?.Outcome == FileSnapshotOutcome.NotFile)
-            {
-                // Explicit FIFOs have no repeatable snapshot. Open the live stream in operand order.
-                if (!await FlushFilesAsync().ConfigureAwait(false))
-                    return false;
-                Accept(await SearchFileAsync(path, captured: null, prepared: null).ConfigureAwait(false));
-                return output.CanAcceptMore;
-            }
             // Early-match modes keep their streaming acquisition behavior. Binary-extension skips
             // never resolve or open their content merely to fill a speculative slot.
-            if (!canReadAhead || _args.IgnoreBinary && _options.IsSearchBinary(path.Absolute.Path))
+            if (!canReadAhead || captured is { IsFifo: true } || _args.IgnoreBinary && _options.IsSearchBinary(path.Absolute.Path))
             {
                 if (!await FlushFilesAsync().ConfigureAwait(false))
                     return false;
-                Accept(await SearchFileAsync(path, captured, prepared: null).ConfigureAwait(false));
+                Accept(await SearchFileAsync(path, captured, prepared: null, allowFifo: captured is { IsFifo: true })
+                    .ConfigureAwait(false));
                 return output.CanAcceptMore;
             }
             if (!captures.HasPendingFiles)
@@ -986,7 +979,7 @@ public sealed partial class Grep : IShellTool
             }
             if (!await DrainAsync().ConfigureAwait(false))
                 return false;
-            Accept(await SearchFileAsync(path, captured, prepared: null).ConfigureAwait(false));
+            Accept(await SearchFileAsync(path, captured, prepared: null, allowFifo: false).ConfigureAwait(false));
             return output.CanAcceptMore;
         }
 
@@ -998,7 +991,7 @@ public sealed partial class Grep : IShellTool
             var opened = await load.ConfigureAwait(false);
             // SearchFileAsync assumes cleanup ownership before reading or writing.
             pending.Release(index);
-            Accept(await SearchFileAsync(path, captured: null, opened).ConfigureAwait(false));
+            Accept(await SearchFileAsync(path, captured: null, opened, allowFifo: false).ConfigureAwait(false));
             return output.CanAcceptMore;
         }
 
@@ -1028,7 +1021,8 @@ public sealed partial class Grep : IShellTool
             output = result.Output;
         }
 
-        async Task<SearchResult> SearchFileAsync(ResolvedPath filePath, FileSnapshotResult? captured, FileOpenResult? prepared)
+        async Task<SearchResult> SearchFileAsync(
+            ResolvedPath filePath, FileSnapshotResult? captured, FileOpenResult? prepared, bool allowFifo)
         {
             var displayPath = filePath.Display;
             if (_args.IgnoreBinary && _options.IsSearchBinary(filePath.Absolute.Path))
@@ -1046,7 +1040,7 @@ public sealed partial class Grep : IShellTool
                 return SearchResult.None;
             }
 
-            var opened = prepared ?? await host.OpenFileAsync(filePath.Lookup, captured, cancellationToken)
+            var opened = prepared ?? await host.OpenInputAsync(filePath.Lookup, captured, allowFifo, cancellationToken)
                 .ConfigureAwait(false);
             if (opened.FileDescriptor is not { } openedDescriptor)
             {

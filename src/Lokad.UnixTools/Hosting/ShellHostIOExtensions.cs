@@ -84,7 +84,7 @@ public static class ShellHostIOExtensions
         return result;
     }
 
-    /// <summary>Captures the current file version and opens an owned read-only descriptor.</summary>
+    /// <summary>Opens an explicit input operand, including a live FIFO, as an owned read-only descriptor.</summary>
     /// <remarks>
     /// Retrieval may be deferred until the first read. Callers scheduling retrieval separately
     /// can prepare snapshots themselves and open them with FileReadOpenMode.Immediate.
@@ -92,18 +92,32 @@ public static class ShellHostIOExtensions
     /// </remarks>
     public static Task<FileOpenResult> OpenFileAsync(
         this IShellHost host, FilePathLookup path, CancellationToken cancellationToken) =>
-        host.OpenFileAsync(path, captured: null, cancellationToken);
+        host.OpenInputAsync(path, captured: null, allowFifo: true, cancellationToken);
 
-    /// <summary>Opens a discovery result, resolving the path only when no result was supplied.</summary>
+    /// <summary>Opens a regular file discovered by traversal, resolving only when no result was supplied.</summary>
     /// <remarks>Capture and open failures are reported without retrying the path against a different version.</remarks>
-    public static async Task<FileOpenResult> OpenFileAsync(
-        this IShellHost host, FilePathLookup path, FileSnapshotResult? captured, CancellationToken cancellationToken)
+    public static Task<FileOpenResult> OpenFileAsync(
+        this IShellHost host, FilePathLookup path, FileSnapshotResult? captured, CancellationToken cancellationToken) =>
+        host.OpenInputAsync(path, captured, allowFifo: false, cancellationToken);
+
+    // Directory traversal and archive creation must never block on a FIFO, even if an entry
+    // changed kind between the directory listing and the capture.
+    internal static async Task<FileOpenResult> OpenInputAsync(
+        this IShellHost host, FilePathLookup path, FileSnapshotResult? captured, bool allowFifo,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            captured ??= (await host.ResolveFileAsync(path, cancellationToken).ConfigureAwait(false)).File;
+            if (captured is null)
+            {
+                var resolved = await host.ResolveFileAsync(path, cancellationToken).ConfigureAwait(false);
+                captured = resolved.File;
+                allowFifo &= resolved.Error is null && resolved.Info.Kind == FilePathKind.Fifo;
+            }
             cancellationToken.ThrowIfCancellationRequested();
+            if (allowFifo && captured is { IsFifo: true })
+                return await host.OpenFifoAsync(path, cancellationToken).ConfigureAwait(false);
             return captured?.Snapshot is { } snapshot
                 ? await host.OpenReadAsync(snapshot, FileReadOpenMode.Deferred, cancellationToken).ConfigureAwait(false)
                 : FileOpenResult.Failed(captured?.Error ?? new OperationError("Cannot open file\n"));
@@ -338,14 +352,16 @@ public static class ShellHostIOExtensions
         cancel.ThrowIfCancellationRequested();
         if (resolved.File == null)
             throw new ArgumentException("The resolution must include a snapshot result.", nameof(resolved));
-        if (resolved.File?.Snapshot is not { } snapshot)
-        {
-            if (resolved.File?.Outcome == FileSnapshotOutcome.NotFile)
-                return TextFileReadResult.NotFile;
-            return TextFileReadResult.OpenFailed(resolved.File?.Error ?? resolved.Error
+        FileOpenResult opened;
+        if (resolved.File.Snapshot is { } snapshot)
+            opened = await host.OpenReadAsync(snapshot, FileReadOpenMode.Deferred, cancel).ConfigureAwait(false);
+        else if (resolved.File.IsFifo && resolved.Error is null && resolved.Info.Kind == FilePathKind.Fifo)
+            opened = await host.OpenFifoAsync(path, cancel).ConfigureAwait(false);
+        else if (resolved.File.Outcome == FileSnapshotOutcome.NotFile)
+            return TextFileReadResult.NotFile;
+        else
+            return TextFileReadResult.OpenFailed(resolved.File.Error ?? resolved.Error
                 ?? new OperationError($"Cannot open file '{path.Path}'\n"));
-        }
-        var opened = await host.OpenReadAsync(snapshot, FileReadOpenMode.Deferred, cancel).ConfigureAwait(false);
         if (opened.FileDescriptor is not { } descriptor)
         {
             cancel.ThrowIfCancellationRequested();

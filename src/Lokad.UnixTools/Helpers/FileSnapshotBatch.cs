@@ -92,4 +92,8 @@ internal sealed class FileSnapshotBatch(
 }
 
 /// <summary>A discovered path with its captured version or failure; null means capture is still needed.</summary>
-internal readonly record struct DiscoveredFile(ResolvedPath Path, FileSnapshotResult? Resolution);
+internal readonly record struct DiscoveredFile(ResolvedPath Path, FileSnapshotResult? Resolution)
+{
+    // Only an explicit operand may consume a live stream. A listed file could change kind before capture.
+    internal bool IsExplicitFifo { get; init; }
+}

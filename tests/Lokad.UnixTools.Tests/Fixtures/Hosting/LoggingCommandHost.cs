@@ -54,6 +54,9 @@ public abstract class LoggingCommandHost(IShellHost inner)
         LogAsync("OpenWritableFileAsync", () => _inner.OpenWritableFileAsync(path, mode, creationMode, retention, cancellationToken),
             DiscardOpenedFileAsync);
 
+    public Task<FileOpenResult> OpenFifoAsync(FilePathLookup path, CancellationToken cancellationToken) =>
+        LogAsync("OpenFifoAsync", () => _inner.OpenFifoAsync(path, cancellationToken), DiscardOpenedFileAsync);
+
     public Task<FileOpenResult> OpenReadAsync(FileSnapshot file, FileReadOpenMode mode, CancellationToken cancellationToken) =>
         LogAsync("OpenReadAsync", () => _inner.OpenReadAsync(file, mode, cancellationToken), DiscardOpenedFileAsync);
 

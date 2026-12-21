@@ -120,6 +120,22 @@ public interface IShellHost
         FilePathLookup path, WritableFileOpenMode mode, FileCreationMode creationMode, FileWriteRetention retention,
         CancellationToken cancellationToken);
 
+    /// <summary>Opens one explicit FIFO operand as an owned sequential input.</summary>
+    /// <remarks>
+    /// ResolvePathsAsync reports Fifo and FileSnapshotResult.NotFile(Fifo) without opening the stream.
+    /// Commands call this operation only when they reach that operand. Preserve traversal and link policy
+    /// and fail if the path no longer names a FIFO. Never substitute regular file content or retry an open.
+    /// Opening may wait for a writer. Honor cancellation and release any resources acquired before failure.
+    /// Return Failed with the provider diagnostic on expected failure. On success leave ReadSize null,
+    /// report sequential access and transfer ownership to the caller until CloseDescriptorAsync.
+    /// Hosts without live inputs retain the default rejection of non-regular files.
+    /// </remarks>
+    Task<FileOpenResult> OpenFifoAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(FileOpenResult.Failed(new OperationError("Not a regular file\n")));
+    }
+
     /// <summary>Opens a snapshot resolved by this host as an owned, read-only descriptor.</summary>
     /// <remarks>
     /// Independent opens must overlap without holding a filesystem lock during content retrieval.
@@ -245,6 +261,7 @@ public interface IShellHost
     /// preserve successful path information; metadata failure must not discard an available snapshot.
     /// Info supplies the entry's kind; snapshot success alone does not classify it as a regular file.
     /// Use the NotFile capture outcome only for rejection by entry kind, not traversal or access failures.
+    /// Live FIFOs return NotFile(FilePathKind.Fifo). Explicit input operands use OpenFifoAsync.
     /// Capture itself fetches no content bytes and allocates no streams or descriptors. Select the version
     /// during the same lookup, before any exact-size retrieval; path edits and deletion never change it.
     /// NoFollow rejects final links for capture, including dangling links; their path information remains available.

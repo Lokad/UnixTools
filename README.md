@@ -33,6 +33,12 @@ Register the selected `Factories` with the host under their bare command names. 
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
+## Live FIFO inputs
+
+For a FIFO path, return `FilePathKind.Fifo` from inspection and `FileSnapshotResult.NotFile(FilePathKind.Fifo)` when capture is requested. Neither operation should start reading or wait for a writer.
+
+Implement `IShellHost.OpenFifoAsync` to accept explicit FIFO operands. Honor the original traversal and final-link policy, support cancellation while waiting for a writer, and return a sequential descriptor with unknown length. The command owns the descriptor until close. Hosts without FIFO support can keep the default rejection. Recursive searches skip FIFOs and never prefetch them.
+
 ## Search
 
 `grep -F`, `rg -F` and `rg --files` work with the default registry. For regex searches supply an [IUnixSearchRegexEngine](src/Lokad.UnixTools/IUnixSearchRegexEngine.cs). The example below uses the optional PCRE.NET provider.

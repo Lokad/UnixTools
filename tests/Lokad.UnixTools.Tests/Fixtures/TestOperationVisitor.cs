@@ -326,6 +326,13 @@ public sealed class TestOperationVisitor : IShellHost, Examples.IBashHostStreams
 
     public List<IReadOnlyList<FilePathLookup>> ResolutionBatches { get; } = [];
 
+    public Func<FilePathLookup, CancellationToken, Task<FileOpenResult>>? OpenFifoOverride { get; init; }
+
+    public Task<FileOpenResult> OpenFifoAsync(FilePathLookup path, CancellationToken cancellationToken) =>
+        OpenFifoOverride?.Invoke(path, cancellationToken)
+        ?? FileHost?.OpenFifoAsync(path, cancellationToken)
+        ?? throw new InvalidOperationException("Unexpected FIFO open.");
+
     public Task<FileOpenResult> OpenReadAsync(FileSnapshot file, FileReadOpenMode mode, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -123,7 +123,7 @@ public sealed partial class Rg
             }
             var opened = file.Snapshot is { } snapshot
                 ? await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, cancellationToken).ConfigureAwait(false)
-                : await host.OpenFileAsync(file.Path.Lookup, cancellationToken).ConfigureAwait(false);
+                : await host.OpenInputAsync(file.Path.Lookup, file.Resolution, allowFifo: true, cancellationToken).ConfigureAwait(false);
             var descriptor = opened.FileDescriptor;
 
             if (descriptor is not { } openedDescriptor)
@@ -278,7 +278,10 @@ public sealed partial class Rg
     /// <summary>
     ///     Couples a resolved file path with the snapshot selected during search preparation.
     /// </summary>
-    private readonly record struct SearchInput(ResolvedPath Path, FileSnapshot? Snapshot);
+    private readonly record struct SearchInput(ResolvedPath Path, FileSnapshotResult Resolution)
+    {
+        public FileSnapshot? Snapshot => Resolution.Snapshot;
+    }
 
     private readonly record struct SmallFileLoadResult(
         ReadOnlyMemory<byte> Content, OperationError? OpenError, OperationError? ReadError, DescriptorCloseResult Close);
