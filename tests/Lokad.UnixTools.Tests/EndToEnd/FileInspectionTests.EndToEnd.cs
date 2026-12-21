@@ -30,10 +30,28 @@ public sealed class FileInspectionTestsEndToEnd
             + "/binary.sample: data\n"
             + "/text.sample: ASCII text\n"
             + "/utf8-bom: Unicode text, UTF-8 text\n"
-            + "/folder: directory\n",
+            + "/folder: directory\n"
+            + "/missing: cannot open `/missing' (No such file or directory)\n",
             result.StdOut);
-        Assert.Equal("file: /missing: No such file or directory\n", result.StdErr);
-        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("file -", "/dev/stdin: ASCII text\n", 0)]
+    [InlineData("file -b - ./- -", "ASCII text\nempty\nempty\n", 0)]
+    [InlineData("file --brief -b ./-", "empty\n", 0)]
+    [InlineData("file -bb ./- ./-", "./-: empty\n./-: empty\n", 0)]
+    [InlineData("file -bbb ./- ./-", "empty\nempty\n", 0)]
+    [InlineData("file -b missing ./-", "cannot open `missing' (No such file or directory)\nempty\n", 0)]
+    [InlineData("file -bE missing ./-", "ERROR: cannot stat `missing' (No such file or directory)\nempty\n", 1)]
+    public async Task BriefAndMissingModesRespectOperandOrder(string script, string expected, int status)
+    {
+        var tree = EndToEndHarness.BuildTree([("/-", "")]);
+        var result = await EndToEndHarness.RunScriptAsync("printf 'text\\n' | " + script, tree);
+        Assert.Equal(status, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
     }
 
     [Theory]

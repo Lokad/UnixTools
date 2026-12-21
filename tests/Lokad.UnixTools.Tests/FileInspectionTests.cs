@@ -12,6 +12,50 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FileInspectionTests
 {
     [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task AssignmentsAndUndecodableOperandsFailBeforeLookup(bool assignment, int status)
+    {
+        var host = new MockFileSystem();
+        var value = assignment ? ShellValue.FromText("--brief=0") : ShellValue.FromBytes(new byte[] { 0xff });
+        var invocation = new CommandInvocation("file", [value], ShellPath.Root, [], null, null, null);
+        var tool = Assert.IsType<Error>(FileInspection.TryParse(invocation));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.StartsWith(assignment ? "file: " : "shell: ", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task StdinBorrowsTheDescriptorAndNeverResolvesADash()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("abc"u8.ToArray(), ByteReadResult.Success(3, reachedEoF: true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await ParseFile(["-"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.ResolutionBatches);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Equal("/dev/stdin: ASCII text\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+    }
+
+    [Theory]
+    [InlineData("-hL", FileLinkFollowing.Follow, FilePathKind.Directory, "directory")]
+    [InlineData("-Lh", FileLinkFollowing.NoFollow, FilePathKind.SymbolicLink, "symbolic link")]
+    [InlineData("--no-dereference", FileLinkFollowing.NoFollow, FilePathKind.SymbolicLink, "symbolic link")]
+    public async Task LastLinkModeControlsTheCapturedLookup(
+        string option, FileLinkFollowing policy, FilePathKind kind, string description)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(kind));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var command = ParseFile(["-b", option, "dir/../link"], FileDescriptor.StdErr);
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        var lookup = Assert.Single(Assert.Single(host.ResolutionBatches));
+        Assert.Equal("/dir/../link", lookup.Path);
+        Assert.Equal(policy, lookup.LinkFollowing);
+        Assert.Equal(Utf8Text.EncodeLine(description).ToArray(), Assert.Single(host.Appends).Content);
+    }
+
+    [Theory]
     [InlineData("Permission denied\n")]
     [InlineData("Permission denied\r\n")]
     [InlineData("Permission denied\n\n")]
@@ -328,7 +372,7 @@ public sealed class FileInspectionTests
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
-        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfoError(new OperationError("lookup failed\n"));
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
         host.EnqueueAppendResult(writeFailure ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Closed);
 

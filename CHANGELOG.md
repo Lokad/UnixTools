@@ -125,6 +125,9 @@
   those switches. Both `basename` and `dirname` accept `--` and `-z` on raw path bytes.
 - `nl` pads negative numbers after the sign and counts past 32-bit boundaries. `column`
   skips blank rows unless `-L` is set and releases reader storage between inputs.
+- `file -` samples borrowed stdin. `-b` omits names, `-h` and `-L` select link handling.
+  A confirmed missing path now gets a description on stdout and succeeds by default, as in
+  file 5.48. Use `-E` to fail on missing paths. Other host failures still use stderr.
 
 ## 0.2.0
 

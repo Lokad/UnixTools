@@ -132,8 +132,11 @@ public sealed class Gzip : IShellTool
         out ReadOnlyMemory<byte> error)
     {
         parsed = default;
-        if (!TextToolIO.TryTokenizeFlags<GzipArgs>(invocation, "gzip", out var tokens, out error))
+        if (!TextToolIO.TryTokenizeFlags<GzipArgs>(invocation, "gzip", out var tokens, out var flagError))
+        {
+            error = flagError.Message;
             return false;
+        }
         try
         {
             var level = CompressionLevel.Optimal;
@@ -153,6 +156,7 @@ public sealed class Gzip : IShellTool
                     level = CompressionLevel.Optimal;
             }
             var args = Parser.ParseTokenized<GzipArgs>(new TokenizedArguments(tokens));
+            error = ReadOnlyMemory<byte>.Empty;
             parsed = new GzipArguments(decompressByDefault || args.Decompress || args.Test,
                 args.KeepOriginal, args.Stdout, level, args.Paths) { Test = args.Test };
             return true;

@@ -223,13 +223,16 @@ internal static class TextToolIO
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    /// <summary>Separates a command option error from a shell decoding or copy failure.</summary>
+    internal readonly record struct FlagError(ReadOnlyMemory<byte> Message, bool InvalidOption);
+
     /// <summary>Tokenizes an ASCII flag-only schema, retaining legacy byte-valued errors.</summary>
     public static bool TryTokenizeFlags<TArgs>(CommandInvocation invocation, string commandName,
-        out IReadOnlyList<ITokenizedArguments> arguments, out ReadOnlyMemory<byte> error)
+        out IReadOnlyList<ITokenizedArguments> arguments, out FlagError error)
         where TArgs : ICliParsed<TArgs>
     {
         arguments = [];
-        error = ReadOnlyMemory<byte>.Empty;
+        error = default;
 
         // Reject assignments even if the value is empty or non-UTF-8. Preserve
         // raw diagnostics and the first error in argument order.
@@ -247,8 +250,11 @@ internal static class TextToolIO
             }
         }
 
-        if (!invocation.TryGetTextArguments(out var decoded, out error))
+        if (!invocation.TryGetTextArguments(out var decoded, out var decodeError))
+        {
+            error = new FlagError(decodeError, InvalidOption: false);
             return false;
+        }
 
         try
         {
@@ -274,7 +280,7 @@ internal static class TextToolIO
             return false;
         }
 
-        ReadOnlyMemory<byte> FindFlagError()
+        FlagError FindFlagError()
         {
             var knownShort = new HashSet<byte>();
             var knownLong = new HashSet<ShellValue>();
@@ -286,7 +292,7 @@ internal static class TextToolIO
                     if (!System.Text.Unicode.Utf8.IsValid(item.ArgumentValue.Bytes.Span))
                     {
                         invocation.TryDecodeArgument(item.ArgumentValue, out _, out var decodeError);
-                        return decodeError;
+                        return new FlagError(decodeError, InvalidOption: false);
                     }
                     continue;
                 }
@@ -297,7 +303,7 @@ internal static class TextToolIO
                 if (!valid && !item.HasValue)
                 {
                     if (!invocation.TryChargeArgumentCopies(shortOption ? 2 : item.LongName.Bytes.Length * 2L + 3, out var copyError))
-                        return copyError;
+                        return new FlagError(copyError, InvalidOption: false);
                     var name = shortOption ? ((char)item.ShortName).ToString()
                         : Encoding.Latin1.GetString(item.LongName.Bytes.Span);
                     try
@@ -322,7 +328,7 @@ internal static class TextToolIO
                     .Append(shortOption ? ": invalid option -- -"u8 : ": invalid option -- --"u8);
                 if (shortOption) message.Append(item.ShortName);
                 else message.Append(item.LongName.Bytes);
-                return message.Append((byte)'\n').ToMemory();
+                return new FlagError(message.Append((byte)'\n').ToMemory(), InvalidOption: true);
             }
             throw new InvalidOperationException("The flag-only tokenizer failed without an invalid flag or operand.");
         }

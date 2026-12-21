@@ -77,7 +77,7 @@ public sealed class Cat : IShellTool
         try
         {
             if (!TextToolIO.TryTokenizeFlags<CatArgs>(invocation, "cat", out var tokens, out var error))
-                return new Error(error, invocation, 1);
+                return new Error(error.Message, invocation, 1);
             args = Parser.ParseTokenized<CatArgs>(new TokenizedArguments(tokens));
         }
         catch (ParseException ex)
