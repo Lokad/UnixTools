@@ -64,6 +64,9 @@
   parents from deletion after incomplete walks.
 - `du` counts known file identities once, leaves unidentified files independent
   and applies the last of `-H`, `-L` and `-P` when traversing links.
+- `chmod +x` validates distinct traversal spellings independently. `mkdir`
+  accepts repeated `-p` and `--parents` and validates the final `-m` / `--mode`
+  before creation. The host still controls permissions.
 
 ## 0.2.0
 

@@ -14,20 +14,22 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Creates directories.")]
+[Arguments("Creates directories.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record MkdirArgs
 {
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
-    [Argument("Create parent directories.", Short = 'p')] public bool Parents { get; init; }
-    [Argument("Mode (ignored).", Short = 'm')] public string? Mode { get; init; }
+    [Argument("Create parent directories.", Short = 'p', Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
+    [Argument("Validate mode syntax without changing permissions.", Short = 'm', Long = "mode",
+        ConsumeNextValueVerbatim = true)] public string? Mode { get; init; }
     [Argument("Directories to create.", Name = "dir")] public RawShellPath[] Dirs { get; init; } = [];
 }
 
 /// <summary> A minimal implementation of the mkdir tool. </summary>
 /// <remarks>
-/// Supports <c>-p</c> and accepts <c>-m</c> (mode ignored), per requirements.
+/// The host owns permissions. <c>-m</c> validates syntax only.
 /// </remarks>
 public sealed class Mkdir : IShellTool
 {
@@ -83,6 +85,9 @@ public sealed class Mkdir : IShellTool
             return new Error(Utf8Text.Encode($"mkdir: {ex.Message}\n"), invocation, 2);
         }
 
+        if (args.Mode is { } mode && !IsValidMode(mode))
+            return new Error(Utf8Text.Encode($"mkdir: invalid mode '{mode}'\n"), invocation, 1);
+
         if (args.Dirs.Length == 0)
         {
             return new Error(Utf8Text.Encode("mkdir: missing operand\n"), invocation, 1);
@@ -94,6 +99,56 @@ public sealed class Mkdir : IShellTool
             .ToList();
 
         return new Mkdir(paths, invocation.StdErr, args);
+    }
+
+    private static bool IsValidMode(ReadOnlySpan<char> mode)
+    {
+        if (mode.IsEmpty)
+            return false;
+        if (char.IsAsciiDigit(mode[0]))
+            return IsOctal(mode);
+
+        foreach (var range in mode.Split(','))
+        {
+            var clause = mode[range];
+            var index = 0;
+            while (index < clause.Length && clause[index] is 'u' or 'g' or 'o' or 'a')
+                index++;
+            var explicitWho = index > 0;
+            if (index == clause.Length)
+                return false;
+            while (index < clause.Length)
+            {
+                if (clause[index++] is not ('+' or '-' or '='))
+                    return false;
+                if (index < clause.Length && char.IsAsciiDigit(clause[index]))
+                {
+                    if (explicitWho || !IsOctal(clause[index..]))
+                        return false;
+                    break;
+                }
+                if (index < clause.Length && clause[index] is 'u' or 'g' or 'o')
+                    index++;
+                else
+                    while (index < clause.Length && clause[index] is 'r' or 'w' or 'x' or 'X' or 's' or 't')
+                        index++;
+            }
+        }
+        return true;
+
+        static bool IsOctal(ReadOnlySpan<char> digits)
+        {
+            var value = 0;
+            foreach (var digit in digits)
+            {
+                if (digit is < '0' or > '7')
+                    return false;
+                value = value * 8 + digit - '0';
+                if (value > 0xfff)
+                    return false;
+            }
+            return true;
+        }
     }
 
     /// <summary>

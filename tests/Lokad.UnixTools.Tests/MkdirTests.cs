@@ -15,6 +15,39 @@ namespace Lokad.UnixTools.Tests;
 public sealed class MkdirTests
 {
     [Theory]
+    [InlineData("-m999")]
+    [InlineData("-m10000")]
+    [InlineData("--mode=u+7")]
+    [InlineData("-mug")]
+    [InlineData("-mg+ur")]
+    [InlineData("--mode=,a+x")]
+    [InlineData("--mode=a+x,")]
+    [InlineData("-mu+r,,g-w")]
+    public async Task InvalidModeCannotCreateAnyDirectory(string option)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Mkdir.TryParse(BuildInvocation("mkdir", "-p", "a/b", option, "c")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("invalid mode", host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(await DirectoryExistsAsync(host, "/a"));
+        Assert.False(await DirectoryExistsAsync(host, "/c"));
+    }
+
+    [Theory]
+    [InlineData("-m0755")]
+    [InlineData("--mode=00007777")]
+    [InlineData("--mode=u=rwx,g=u,o-rwx")]
+    [InlineData("-m+rX-w")]
+    [InlineData("-m=0700")]
+    public async Task RepeatedParentsAndFinalModeAreValidatedTogether(string option)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Mkdir>(Mkdir.TryParse(BuildInvocation("mkdir", "-pp", "--parents", "-m999", option, "a/b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.True(await DirectoryExistsAsync(host, "/a/b"));
+    }
+
+    [Theory]
     [InlineData(false, "/file/../new", 1)]
     [InlineData(true, "/file/../new", 1)]
     [InlineData(false, "/missing/../new", 1)]

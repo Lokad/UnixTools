@@ -24,6 +24,23 @@ public sealed class ChmodTests
     }
 
     [Fact]
+    public async Task CanonicalAliasesKeepTheirTraversalRequirements()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/x", "content");
+        var invocation = new CommandInvocation("chmod",
+            new[] { "+x", "x", "x/", "missing/../x", "x" }.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], null, null, null);
+        var tool = Assert.IsType<Chmod>(Chmod.TryParse(invocation));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new[] { "/x", "/x/", "/missing/../x" },
+            Assert.Single(host.PathInfoBatches).Paths.Select(path => path.Path));
+        Assert.Contains("'x/': Not a directory", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Contains("'missing/../x': No such file", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("content", host.ReadFile("/x"));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_BatchesDistinctPathsAndPreservesLookupErrors()
     {
         var invocation = new CommandInvocation("chmod",

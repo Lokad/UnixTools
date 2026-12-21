@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -90,18 +89,18 @@ public sealed class Chmod : IShellTool
     /// </summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        var paths = new PathLookupBatch<ShellPath>();
+        var paths = new PathLookupBatch<FilePathLookup>();
         foreach (var path in _paths)
-            paths.Add(path.Absolute);
+            paths.Add(path.Lookup);
         var infos = await host.ResolvePathsAsync(
-            paths.Paths.Select(path => new FilePathLookup(path, FileLinkFollowing.Follow)).ToArray(),
+            paths.Paths,
             FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
             .ConfigureAwait(false);
 
         var hadError = false;
         foreach (var path in _paths)
         {
-            var info = infos[paths[path.Absolute]];
+            var info = infos[paths[path.Lookup]];
             if (info.Error is null && info.Info.Kind == FilePathKind.File)
                 continue;
 
