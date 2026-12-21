@@ -11,6 +11,20 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FileInspectionTests
 {
+    [Fact]
+    public async Task GeneratedHelpRemainsAvailableAlongsideTheCommandOption()
+    {
+        var metadata = FileInspectionArgs.Help();
+        Assert.Contains(metadata.Options, option => option.Label.Contains("--no-dereference", StringComparison.Ordinal));
+        var host = new MockFileSystem();
+        var tool = FileInspection.TryParse(BuildInvocation("file", "--help"));
+        Assert.NotNull(tool);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("--no-dereference", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.ResolutionBatches);
+    }
+
     [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 2)]

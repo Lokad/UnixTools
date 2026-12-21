@@ -32,7 +32,7 @@ public partial record FileInspectionArgs
     public bool NoDereference { get; init; }
 
     [Argument("Display help.", Long = "help", IsHelp = true)]
-    public bool Help { get; init; }
+    public bool ShowHelp { get; init; }
 
     [Argument("Files to inspect. Use - for standard input.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
@@ -115,7 +115,7 @@ public sealed class FileInspection : IShellTool
             return new Error(Utf8Text.Encode($"file: {ex.Message}\n"), invocation, 1);
         }
 
-        if (args.Help)
+        if (args.ShowHelp)
             return TextToolHelp.FromArguments<FileInspectionArgs>("file", invocation.StdOut, failureExitCode: 1);
         if (args.Files.Length == 0)
             return new Error(Utf8Text.Encode("file: missing operand\n"), invocation, 1);
