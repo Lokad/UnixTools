@@ -54,7 +54,7 @@ public sealed class XargsTestsEndToEnd
         var input = Encoding.UTF8.GetBytes(
             "/root/alpha '/root/two words' \"/root/three words\" /root/four\\ five\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs basename", tree, input);
+        var result = await EndToEndHarness.RunScriptAsync("xargs basename -a", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("alpha\ntwo words\nthree words\nfour five\n", result.StdOut);
