@@ -231,6 +231,8 @@
   issues a quit command. Return 4 for in-place editing without input operands.
 - Match and print find paths using the caller's spelling. The implicit starting point
   displays as `.` and wildcard predicates include dotfiles.
+- `find -printf` now writes only the requested bytes. Add `\n` to formats used as lines.
+  Parse directives once, preserve octal bytes and use GNU fractional seconds for timestamps.
 
 ## 0.2.0
 

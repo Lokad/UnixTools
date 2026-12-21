@@ -18,7 +18,7 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary> Finds filesystem entries using predicates and actions. </summary>
-public sealed class Find : IShellTool
+public sealed partial class Find : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: find [-H|-L|-P] [PATH...] [EXPRESSION]
@@ -55,7 +55,7 @@ public sealed class Find : IShellTool
 
         Printf fields: %p %f %h %H %P %s %b %k %S %d %M %m %t %y %%.
         Time fields include %TY, %Tm, %Td and %T@. Escapes include \n, \t, \0, \c, \\.
-        A final LF is added unless the formatted output ends in LF or NUL.
+        Include \n or \0 explicitly to terminate each formatted record.
 
         -P inspects links (default). -H follows links on starting paths only.
         -L and -follow follow links throughout the traversal.
@@ -578,17 +578,8 @@ public sealed class Find : IShellTool
                 await context.Output.FlushAsync().ConfigureAwait(false);
                 return true;
             case TermKind.Printf:
-                await ExecutePrintfAsync(
-                        context.Host,
-                        context.Output,
-                        term,
-                        context.Path,
-                        context.RootPath,
-                        context.Depth,
-                        context.Kind,
-                        context.VisitCache,
-                        context.CancellationToken)
-                    .ConfigureAwait(false);
+                if (term.Format is { } format)
+                    await format.WriteAsync(context).ConfigureAwait(false);
                 return true;
             case TermKind.Ls:
                 await ExecuteLsAsync().ConfigureAwait(false);
@@ -616,221 +607,6 @@ public sealed class Find : IShellTool
             default:
                 return true;
         }
-
-        static async Task ExecutePrintfAsync(
-            IShellHost host,
-            ShellOutputBuffer output,
-            Term term,
-            ReadOnlyMemory<byte> path,
-            ReadOnlyMemory<byte> rootPath,
-            int depth,
-            FilePathKind kind,
-            VisitCache visit,
-            CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var format = Utf8Text.Decode(term.Pattern);
-            var needsSize = term.SizeRequest == FileSizeRequest.Exact;
-            var needsModifiedAt = format.Contains("%t", StringComparison.Ordinal)
-                || format.Contains("%T", StringComparison.Ordinal);
-            var needsPermission = format.Contains("%M", StringComparison.Ordinal)
-                || format.Contains("%m", StringComparison.Ordinal);
-            var size = 0L;
-            var modifiedAt = DateTimeOffset.MinValue;
-            var effectiveAccess = FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute;
-            if (needsSize || needsModifiedAt || needsPermission)
-            {
-                await EnsureMetadataAsync(host, visit,
-                    needsSize ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly, cancellationToken).ConfigureAwait(false);
-                var metadata = visit.Metadata;
-                if (needsSize)
-                    size = metadata.GetRequiredSize();
-                if (needsModifiedAt)
-                    modifiedAt = metadata.ModifiedAt;
-                if (needsPermission)
-                    effectiveAccess = metadata.EffectiveAccess;
-            }
-
-            var pathText = Utf8Text.Decode(path);
-            var rootText = Utf8Text.Decode(rootPath);
-            // Cache only distinct fields, never a list of format tokens or a rendered record.
-            // Validation and writing share these values, including repeated path directives.
-            var fields = new Dictionary<char, string>();
-            var times = new Dictionary<char, string>();
-            var offset = 0;
-            while (offset < format.Length)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!TryReadPart(ref offset, out _, out var error))
-                    throw new FindRuntimeErrorException(error);
-            }
-
-            offset = 0;
-            var terminated = false;
-            while (output.IsOpen && offset < format.Length)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                // The same parser has validated the entire record without publishing a prefix.
-                TryReadPart(ref offset, out var text, out _);
-                if (!text.IsEmpty)
-                    terminated = text.Span[^1] is '\n' or '\0';
-                await output.WriteUtf8Async(text).ConfigureAwait(false);
-            }
-            if (!terminated)
-                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-            // Flush before evaluating another action, including -exec or -delete.
-            await output.FlushAsync().ConfigureAwait(false);
-
-            bool TryReadPart(ref int position, out ReadOnlyMemory<char> text, out string error)
-            {
-                text = default;
-                error = "";
-                if (format[position] == '%' && position + 1 < format.Length)
-                {
-                    var specifier = format[position + 1];
-                    position += 2;
-                    string? value;
-                    if (specifier == 'T')
-                    {
-                        var timeSpecifier = position < format.Length ? format[position++] : '+';
-                        if (!times.TryGetValue(timeSpecifier, out value))
-                        {
-                            if (!GnuDateFormatting.TryFormatFindTimeDirective(modifiedAt, timeSpecifier, out value))
-                            {
-                                error = $"'%T{timeSpecifier}' is not supported on this system.";
-                                return false;
-                            }
-                            times.Add(timeSpecifier, value);
-                        }
-                    }
-                    else if (!fields.TryGetValue(specifier, out value))
-                    {
-                        var field = specifier switch
-                        {
-                            'p' => pathText,
-                            'f' => ShellPathText.GetBaseName(ShellValue.FromBytes(path)).ToUtf8String(),
-                            'h' => GetDirectoryName(pathText),
-                            'H' => rootText,
-                            'P' => GetPathRelativeToRoot(pathText, rootText),
-                            's' => size.ToString(),
-                            'b' => NumberFormatting.GetBlockCount(size, 512).ToString(),
-                            'k' => NumberFormatting.GetBlockCount(size, 1024).ToString(),
-                            'S' => size == 0 ? "1.0" : ((double)NumberFormatting.GetBlockCount(size, 512) * 512 / size)
-                                .ToString("G", CultureInfo.InvariantCulture),
-                            'd' => depth.ToString(),
-                            'M' => PermissionFormatting.FormatSymbolic(kind, effectiveAccess),
-                            'm' => PermissionFormatting.FormatOctal(effectiveAccess),
-                            't' => modifiedAt.ToString("ddd MMM dd HH:mm:ss yyyy", CultureInfo.InvariantCulture),
-                            'y' => kind switch
-                            {
-                                FilePathKind.Directory => "d",
-                                FilePathKind.File => "f",
-                                FilePathKind.BlockDevice => "b",
-                                FilePathKind.CharacterDevice => "c",
-                                FilePathKind.Fifo => "p",
-                                FilePathKind.Socket => "s",
-                                FilePathKind.SymbolicLink => "l",
-                                _ => "?"
-                            },
-                            '%' => "%",
-                            _ => null
-                        };
-                        if (field == null)
-                        {
-                            error = $"'%{specifier}' is not supported on this system.";
-                            return false;
-                        }
-                        value = field;
-                        fields.Add(specifier, value);
-                    }
-                    text = value.AsMemory();
-                    return true;
-                }
-
-                var start = position++;
-                if (format[start] == '\\' && position < format.Length)
-                {
-                    var escaped = format[position++];
-                    if (escaped == 'c')
-                    {
-                        position = format.Length;
-                        return true;
-                    }
-                    var literal = escaped switch
-                    {
-                        'a' => "\a",
-                        'b' => "\b",
-                        'f' => "\f",
-                        'n' => "\n",
-                        'r' => "\r",
-                        't' => "\t",
-                        'v' => "\v",
-                        '0' => "\0",
-                        '\\' => "\\",
-                        _ => null
-                    };
-                    if (literal != null)
-                    {
-                        text = literal.AsMemory();
-                        return true;
-                    }
-                    if (escaped is >= '1' and <= '7')
-                    {
-                        var octal = escaped - '0';
-                        var digits = 1;
-                        while (digits < 3 && position < format.Length && format[position] is >= '0' and <= '7')
-                        {
-                            octal = octal * 8 + format[position++] - '0';
-                            digits++;
-                        }
-                        text = ((char)octal).ToString().AsMemory();
-                        return true;
-                    }
-                    // Unknown escapes keep both characters. Include the following literal run
-                    // so a surrogate pair after a backslash is encoded together.
-                }
-
-                var next = format.AsSpan(position).IndexOfAny('%', '\\');
-                position = next < 0 ? format.Length : position + next;
-                text = format.AsMemory(start, position - start);
-                return true;
-            }
-        }
-    }
-
-    private static string GetDirectoryName(string path)
-    {
-        if (string.IsNullOrEmpty(path) || path == "/")
-        {
-            return string.Empty;
-        }
-
-        var trimmed = path.TrimEnd('/');
-        var index = trimmed.LastIndexOf('/');
-        if (index <= 0)
-        {
-            return "/";
-        }
-
-        return trimmed[..index];
-    }
-
-    private static string GetPathRelativeToRoot(string path, string root)
-    {
-        if (string.Equals(path, root, StringComparison.Ordinal))
-        {
-            return string.Empty;
-        }
-
-        root = root.TrimEnd('/');
-        if (root.Length == 0)
-        {
-            return path.TrimStart('/');
-        }
-
-        return path.StartsWith(root + "/", StringComparison.Ordinal)
-            ? path[(root.Length + 1)..]
-            : path;
     }
 
     /// <summary>
@@ -1467,6 +1243,7 @@ public sealed class Find : IShellTool
         public bool Negated { get; init; }
         public TypeKind Type { get; init; }
         public ReadOnlyMemory<byte> Pattern { get; init; }
+        public PrintFormat? Format { get; init; }
         public bool IgnoreCase { get; init; }
         public NumericComparison NumericCompare { get; init; }
         public int NumericValue { get; init; }
@@ -1480,10 +1257,7 @@ public sealed class Find : IShellTool
         public FileSizeRequest SizeRequest => Kind switch
         {
             TermKind.Size or TermKind.Empty or TermKind.Ls => FileSizeRequest.Exact,
-            TermKind.Printf when Pattern.Span.IndexOf("%s"u8) >= 0
-                || Pattern.Span.IndexOf("%b"u8) >= 0
-                || Pattern.Span.IndexOf("%k"u8) >= 0
-                || Pattern.Span.IndexOf("%S"u8) >= 0 => FileSizeRequest.Exact,
+            TermKind.Printf when Format is { NeedsSize: true } => FileSizeRequest.Exact,
             _ => FileSizeRequest.KnownOnly
         };
     }
@@ -1946,7 +1720,12 @@ public sealed class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new Term(TermKind.Printf) { Pattern = Utf8Text.Encode(text) });
+            // The compiled action owns the encoded literal bytes and at most
+            // two parts per directive, including spare list capacity.
+            if (!_invocation.TryChargeArgumentCopies(Encoding.UTF8.GetByteCount(text)
+                    + 48L * text.AsSpan().Count('%'), out _error))
+                return false;
+            AddTerm(new Term(TermKind.Printf) { Format = new PrintFormat(text) });
             return true;
         }
 

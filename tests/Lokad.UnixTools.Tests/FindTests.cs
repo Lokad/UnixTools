@@ -61,7 +61,7 @@ public sealed class FindTests
                 [.. arguments, "-type", type, "!", "-type", "f", "!", "-type", "d", "!", "-empty", "-printf", "%y"])));
 
             Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-            Assert.Equal(type + "\n", Utf8Text.Decode(Assert.Single(host.Appends).Content));
+            Assert.Equal(type, Utf8Text.Decode(Assert.Single(host.Appends).Content));
             Assert.Single(host.PathInfoRequests);
         }
     }
@@ -71,8 +71,8 @@ public sealed class FindTests
     [InlineData(true, new[] { "-type", "f", "-print", "-delete" }, "")]
     [InlineData(false, new[] { "-type", "d", "-print" }, "")]
     [InlineData(true, new[] { "-name", "special", "-empty", "-print" }, "")]
-    [InlineData(false, new[] { "-printf", "%y" }, "?\n")]
-    [InlineData(true, new[] { "-printf", "%y" }, "?\n")]
+    [InlineData(false, new[] { "-printf", "%y" }, "?")]
+    [InlineData(true, new[] { "-printf", "%y" }, "?")]
     public async Task Find_PreservesSpecialKindsFromOperandsAndDirectoryEntries(
         bool child, string[] expression, string expectedOutput)
     {
@@ -500,7 +500,7 @@ public sealed class FindTests
         fileSystem.AddFile("/docs/notes.txt", "notes");
         fileSystem.AddFile("/readme.md", "readme");
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-printf", "%d %p")));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-printf", "%d %p\\n")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
@@ -526,11 +526,11 @@ public sealed class FindTests
             "-name",
             "file.txt",
             "-printf",
-            "%T")));
+            "%T+")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("2024-01-02+03:04:05+00:00\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("2024-01-02+03:04:05.0000000000", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -550,7 +550,7 @@ public sealed class FindTests
             "-name",
             "file.txt",
             "-printf",
-            "%TU %TW")));
+            "%TU %TW\\n")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
@@ -564,7 +564,7 @@ public sealed class FindTests
         fileSystem.AddDirectory("/docs", permission: FileTreePermission.ReadOnly);
         fileSystem.AddFile("/file.txt", "data", permission: FileTreePermission.ReadWrite);
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-printf", "%M %p")));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-printf", "%M %p\\n")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
@@ -580,7 +580,7 @@ public sealed class FindTests
         fileSystem.AddDirectory("/docs", permission: FileTreePermission.ReadOnly);
         fileSystem.AddFile("/file.txt", "data", permission: FileTreePermission.ReadWrite);
 
-        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-printf", "%m %p")));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "/", "-maxdepth", "1", "-printf", "%m %p\\n")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);

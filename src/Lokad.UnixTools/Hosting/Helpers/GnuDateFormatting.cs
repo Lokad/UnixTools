@@ -441,12 +441,16 @@ public static class GnuDateFormatting
         Format(DateTimeOffset.UnixEpoch, format);
     }
 
+    internal static string FormatFindTimestamp(DateTimeOffset value) =>
+        value.ToString("ddd MMM ", Culture) + value.Day.ToString(Culture).PadLeft(2)
+        + value.ToString(" HH:mm:ss.fffffff'000' yyyy", Culture);
+
     public static bool TryFormatFindTimeDirective(DateTimeOffset value, char specifier, out string result)
     {
         var text = specifier switch
         {
-            '@' => value.ToUnixTimeSeconds().ToString(Culture),
-            '+' => value.ToString("yyyy-MM-dd+HH:mm:ss.FFFFFFFK", Culture),
+            '@' => value.ToUnixTimeSeconds().ToString(Culture) + value.ToString(".fffffff'000'", Culture),
+            '+' => value.ToString("yyyy-MM-dd+HH:mm:ss.fffffff'000'", Culture),
             'H' => value.ToString("HH", Culture),
             'I' => value.ToString("hh", Culture),
             'k' => value.Hour.ToString(Culture).PadLeft(2, ' '),
@@ -454,15 +458,19 @@ public static class GnuDateFormatting
             'M' => value.ToString("mm", Culture),
             'p' => value.ToString("tt", Culture),
             'r' => value.ToString("hh:mm:ss tt", Culture),
-            'S' => value.ToString("ss.FFFFFFF", Culture),
-            'T' => value.ToString("HH:mm:ss.FFFFFFF", Culture),
-            'X' => value.ToString("T", Culture),
-            'Z' => value.ToString("zzz", Culture),
+            'S' => value.ToString("ss.fffffff'000'", Culture),
+            'T' or 'X' => value.ToString("HH:mm:ss.fffffff'000'", Culture),
+            'Z' => value.Offset == TimeSpan.Zero ? "UTC" : value.ToString("zzz", Culture),
+            'z' => value.ToString("zzz", Culture).Replace(":", "", StringComparison.Ordinal),
+            '%' => "%",
             'a' => value.ToString("ddd", Culture),
             'A' => value.ToString("dddd", Culture),
             'b' => value.ToString("MMM", Culture),
             'B' => value.ToString("MMMM", Culture),
-            'c' => value.ToString("ddd MMM dd HH:mm:ss yyyy", Culture),
+            'c' => value.ToString("ddd MMM ", Culture) + value.Day.ToString(Culture).PadLeft(2)
+                + value.ToString(" HH:mm:ss yyyy", Culture),
+            'C' => (value.Year / 100).ToString("00", Culture),
+            'e' => value.Day.ToString(Culture).PadLeft(2),
             'd' => value.ToString("dd", Culture),
             'D' => value.ToString("MM/dd/yy", Culture),
             'F' => value.ToString("yyyy-MM-dd", Culture),

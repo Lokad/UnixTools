@@ -43,10 +43,9 @@ public sealed class FindPrintfTests
             _ => root
         });
         var bytes = host.ReadFileBytes("/out");
-        Assert.Equal(field.Length * Repetitions + 1, bytes.Length);
+        Assert.Equal(field.Length * Repetitions, bytes.Length);
         for (var index = 0; index < Repetitions; index++)
             Assert.True(bytes.AsSpan(index * field.Length, field.Length).SequenceEqual(field));
-        Assert.Equal((byte)'\n', bytes[^1]);
         Assert.InRange(host.MaximumOpenFileAppendLength, 1, 64 * 1024);
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
@@ -105,18 +104,16 @@ public sealed class FindPrintfTests
     }
 
     [Theory]
-    [InlineData("", "\n")]
-    [InlineData("%", "%\n")]
-    [InlineData("%%", "%\n")]
-    [InlineData("%P", "\n")]
-    [InlineData(@"x\c%F", "x\n")]
-    [InlineData(@"\c%F", "\n")]
+    [InlineData("", "")]
+    [InlineData("%%", "%")]
+    [InlineData("%P", "")]
+    [InlineData(@"x\c%F", "x")]
+    [InlineData(@"\c%F", "")]
     [InlineData(@"\n\c%F", "\n")]
     [InlineData(@"\0", "\0")]
-    [InlineData(@"\012", "\u000012\n")]
-    [InlineData(@"\101\777", "Aǿ\n")]
-    [InlineData(@"\q\%p", "\\q\\%p\n")]
-    [InlineData(@"\", "\\\n")]
+    [InlineData(@"\012", "\n")]
+    [InlineData(@"\q\%p", "\\q\\%p")]
+    [InlineData(@"\", "\\")]
     public async Task Formatting_PreservesEscapesAndTerminators(string format, string expected)
     {
         var host = new MockFileSystem();
@@ -126,6 +123,69 @@ public sealed class FindPrintfTests
 
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task OctalEscapesEmitSingleBytes()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+
+        Assert.Equal(0, await Parse("/a", "-printf", @"\101\777\000x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 65, 255, 0, 120 }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task MissingSpecifierRejectsTheWholeRecord()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+
+        Assert.Equal(1, await Parse("/a", "-printf", "prefix%").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("% at end", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("a", "a||.|a|a")]
+    [InlineData("./a", "./a||.|./a|a")]
+    [InlineData("/a", "/a|||/a|a")]
+    [InlineData("d/", "d/||.|d/|d/")]
+    [InlineData("d//", "d//||.|d//|d/")]
+    public async Task PathFieldsRetainRelativeRoot(string root, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+        host.AddDirectory("/d");
+        Assert.Equal(0, await Parse(root, "-printf", "%p|%P|%h|%H|%f").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("%%s%%k%%t%%M%%T@%%m", "%s%k%t%M%T@%m")]
+    [InlineData(@"ok\c%s%M%T@", "ok")]
+    public async Task LiteralFieldsRequireNoMetadata(string format, string expected)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([new DirectoryEntry("child", FilePathKind.File)]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(0, await Parse("dir", "-printf", format).ExecuteAsync(host, CancellationToken.None));
+        Assert.Single(host.PathInfoRequests);
+        Assert.Equal([expected, expected], host.Appends.Select(a => Encoding.UTF8.GetString(a.Content)));
+    }
+
+    [Fact]
+    public async Task TimeFieldsUseFractionalSecondsEvenBeforeTheEpoch()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "", DateTimeOffset.UnixEpoch.AddTicks(-9999000));
+
+        Assert.Equal(0, await Parse("/a", "-printf", "%T@ %TS %TT %t").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("-1.0001000000 59.0001000000 23:59:59.0001000000 Wed Dec 31 23:59:59.0001000000 1969",
+            host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -144,8 +204,8 @@ public sealed class FindPrintfTests
 
     [Theory]
     [InlineData("/a -name absent -printf '%F'", "")]
-    [InlineData("/a -printf before -exec echo middle {} \\; -printf after", "before\nmiddle /a\nafter\n")]
-    [InlineData("/a -printf before -print -printf after", "before\n/a\nafter\n")]
+    [InlineData("/a -printf before -exec echo middle {} \\; -printf after", "beforemiddle /a\nafter")]
+    [InlineData("/a -printf before -print -printf after", "before/a\nafter")]
     public async Task Formatting_PreservesExpressionEvaluation(string arguments, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "")]);
