@@ -143,7 +143,6 @@ public sealed class FindPrintfTests
     }
 
     [Theory]
-    [InlineData("/missing -printf '%F'", "")]
     [InlineData("/a -name absent -printf '%F'", "")]
     [InlineData("/a -printf before -exec echo middle {} \\; -printf after", "before\nmiddle /a\nafter\n")]
     [InlineData("/a -printf before -print -printf after", "before\n/a\nafter\n")]

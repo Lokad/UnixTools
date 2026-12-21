@@ -37,9 +37,13 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 
     public bool TryChild(string name, out ResolvedPath child) => TryChild(name, FileLinkFollowing.Follow, out child);
 
-    private bool TryChild(string name, FileLinkFollowing linkFollowing, out ResolvedPath child)
+    internal ResolvedPath WithLinkFollowing(FileLinkFollowing policy) =>
+        policy == Lookup.LinkFollowing ? this :
+            new ResolvedPath(Display, Absolute, new FilePathLookup(Lookup.EntryPath, policy));
+
+    internal bool TryChild(string name, FileLinkFollowing linkFollowing, out ResolvedPath child)
     {
-        if (Absolute.TryChild(name) is not { } absolute)
+        if (string.IsNullOrEmpty(name) || Absolute.TryChild(name) is not { } absolute)
         {
             child = default;
             return false;

@@ -89,7 +89,7 @@ public sealed class FindTests
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(expectedOutput, string.Concat(host.Appends.Select(append => Utf8Text.Decode(append.Content))));
-        Assert.Equal(child ? [new FilePathLookup(new ShellPath("/root"), FileLinkFollowing.Follow)] : Array.Empty<FilePathLookup>(), host.DirectoryListingRequests);
+        Assert.Equal(child ? [new FilePathLookup(new ShellPath("/root"), FileLinkFollowing.NoFollow)] : Array.Empty<FilePathLookup>(), host.DirectoryListingRequests);
         Assert.Single(host.PathInfoRequests);
     }
 

@@ -21,7 +21,7 @@ namespace Lokad.UnixTools.Tools;
 public sealed class Find : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
-        Usage: find [PATH...] [EXPRESSION]
+        Usage: find [-H|-L|-P] [PATH...] [EXPRESSION]
         Walk PATHs (default '.') and print matching paths unless an output,
         -exec or -delete action is specified.
 
@@ -57,7 +57,8 @@ public sealed class Find : IShellTool
         Time fields include %TY, %Tm, %Td and %T@. Escapes include \n, \t, \0, \c, \\.
         A final LF is added unless the formatted output ends in LF or NUL.
 
-        -H, -L, -P and -follow are accepted and do not change traversal.
+        -P inspects links (default). -H follows links on starting paths only.
+        -L and -follow follow links throughout the traversal.
         --help displays this help and exits without walking paths or running actions.
 
         Example:
@@ -91,6 +92,7 @@ public sealed class Find : IShellTool
     private readonly bool _mayStopTraversal;
     /// <summary>Gets whether expressions run before or after a directory's children.</summary>
     private readonly TraversalOrder _traversalOrder;
+    private readonly LinkMode _linkMode;
 
     private Find(
         IReadOnlyList<ResolvedPath> paths,
@@ -102,6 +104,7 @@ public sealed class Find : IShellTool
         int minDepth,
         bool mayStopTraversal,
         TraversalOrder traversalOrder,
+        LinkMode linkMode,
         bool hasExplicitAction,
         FileSizeRequest sizeRequestBeforeMutation)
     {
@@ -114,6 +117,7 @@ public sealed class Find : IShellTool
         _minDepth = minDepth;
         _mayStopTraversal = mayStopTraversal;
         _traversalOrder = traversalOrder;
+        _linkMode = linkMode;
         _hasExplicitAction = hasExplicitAction;
         _sizeRequestBeforeMutation = sizeRequestBeforeMutation;
     }
@@ -142,16 +146,19 @@ public sealed class Find : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         try
         {
-            foreach (var t in _paths)
+            foreach (var operand in _paths)
             {
+                var root = operand.WithLinkFollowing(_linkMode == LinkMode.Physical
+                    ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
                 var control = await TraversePathAsync(
                         host,
                         output,
                         diagnostics,
-                        t,
-                        t,
+                        root,
+                        root,
                         0,
-                        knownKind: null,
+                        listed: null,
+                        ancestors: null,
                         cancellationToken)
                     .ConfigureAwait(false);
                 if (control == TraversalControl.Quit)
@@ -189,6 +196,24 @@ public sealed class Find : IShellTool
         }
     }
 
+    private enum LinkMode { Physical, FollowRoots, FollowAll }
+
+    /// <summary>Track only the active branch so a sibling may revisit the same directory.</summary>
+    private sealed class DirectoryAncestor(DirectoryAncestor? parent, FileIdentity? identity, int followedLinks)
+    {
+        private DirectoryAncestor? Parent { get; } = parent;
+        private FileIdentity? Identity { get; } = identity;
+        public int FollowedLinks { get; } = followedLinks;
+
+        public bool Contains(FileIdentity candidate)
+        {
+            for (var entry = this; entry != null; entry = entry.Parent)
+                if (entry.Identity == candidate)
+                    return true;
+            return false;
+        }
+    }
+
     private async Task<TraversalControl> TraversePathAsync(
         IShellHost host,
         ShellOutputBuffer output,
@@ -196,35 +221,73 @@ public sealed class Find : IShellTool
         ResolvedPath path,
         ResolvedPath rootPath,
         int depth,
-        FilePathKind? knownKind,
+        FilePathInfo? listed,
+        DirectoryAncestor? ancestors,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!output.IsOpen)
             return TraversalControl.Quit;
         if (_maxDepth.HasValue && depth > _maxDepth.Value)
-        {
             return TraversalControl.Continue;
-        }
 
-        FilePathKind kind;
-        if (knownKind is { } listedKind)
-            kind = listedKind;
+        var logical = _linkMode == LinkMode.FollowAll;
+        var followedLinks = ancestors?.FollowedLinks ?? 0;
+        var followChild = logical && listed is { Kind: FilePathKind.SymbolicLink };
+        // A host may omit identities. Bound link expansion even on such hosts.
+        if (followChild && ++followedLinks > 40)
+            return await ReportPathErrorAsync(diagnostics, output, path.Display,
+                new OperationError("Too many levels of symbolic links\n"), cancellationToken).ConfigureAwait(false);
+
+        FilePathInfo info;
+        if (listed is { } known && !followChild
+            && (!logical || known.Kind != FilePathKind.Directory || known.HasMetadata))
+        {
+            info = known;
+        }
         else
         {
-            var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.KindOnly,
+            var request = logical ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
+            var result = (await host.ResolvePathsAsync([path.Lookup], request,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
             if (result.Error is { } error)
                 return await ReportPathErrorAsync(diagnostics, output, path.Display, error, cancellationToken).ConfigureAwait(false);
-            kind = result.Info.Kind;
-        }
-        if (kind == FilePathKind.Missing)
-        {
-            return TraversalControl.Continue;
+            info = result.Info;
+            if (info.Kind == FilePathKind.Missing && path.Lookup.LinkFollowing == FileLinkFollowing.Follow)
+            {
+                // A dangling link is still an entry. Use its own metadata for later predicates.
+                path = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
+                var link = (await host.ResolvePathsAsync([path.Lookup], request,
+                    FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+                if (link.Error is { } linkError)
+                    return await ReportPathErrorAsync(diagnostics, output, path.Display, linkError, cancellationToken).ConfigureAwait(false);
+                info = link.Info;
+            }
         }
 
+        if (info.Kind == FilePathKind.Missing)
+            return depth == 0
+                ? await ReportPathErrorAsync(diagnostics, output, path.Display, null, cancellationToken).ConfigureAwait(false)
+                : TraversalControl.Continue;
+
+        var kind = info.Kind;
         var isDirectory = kind == FilePathKind.Directory;
+        var metadata = new MetadataCache(path);
+        if (info.HasMetadata)
+        {
+            metadata.Metadata = info.Metadata;
+            metadata.Loaded = true;
+        }
+        if (logical && isDirectory)
+        {
+            var identity = info.HasMetadata ? info.Metadata.Identity : null;
+            if (identity != null && ancestors?.Contains(identity) == true)
+                return await ReportPathErrorAsync(diagnostics, output, path.Display,
+                    new OperationError("File system loop detected\n"), cancellationToken).ConfigureAwait(false);
+            ancestors = new DirectoryAncestor(ancestors, identity, followedLinks);
+        }
         var evaluation = _traversalOrder == TraversalOrder.PreOrder
-            ? await EvaluateTermsAsync(host, output, diagnostics, path, rootPath, kind, depth, descendantListingFailed: false, cancellationToken)
+            ? await EvaluateTermsAsync(host, output, diagnostics, metadata, rootPath, kind, depth, descendantListingFailed: false, cancellationToken)
                 .ConfigureAwait(false)
             : default;
         if (evaluation.Control != TraversalControl.Continue)
@@ -235,13 +298,14 @@ public sealed class Find : IShellTool
         var descendantListingFailed = false;
         if (isDirectory && (_maxDepth == null || depth < _maxDepth.Value) && !evaluation.Prune)
         {
-            var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, DirectorySnapshotRequest.None,
+            var listing = await host.ListDirectoryAsync(path.Lookup,
+                logical ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None, DirectorySnapshotRequest.None,
                 depth == 0 && _maxDepth == null && !_mayStopTraversal
                     ? DirectoryAccessPattern.RecursiveTraversal : DirectoryAccessPattern.SingleDirectory,
                 cancellationToken).ConfigureAwait(false);
             if (listing.Error is { } error)
             {
-                var control = await ReportPathErrorAsync(diagnostics, output, Utf8Text.Encode(path.Lookup.Path), error, cancellationToken)
+                var control = await ReportPathErrorAsync(diagnostics, output, path.Display, error, cancellationToken)
                     .ConfigureAwait(false);
                 // A search can still visit known children. A deletion must leave a partially
                 // enumerated subtree alone and protect its ancestors from deletion.
@@ -249,19 +313,26 @@ public sealed class Find : IShellTool
                     return control;
                 descendantListingFailed = true;
             }
-            foreach (var entry in listing.Entries)
+            for (var index = 0; index < listing.Entries.Count; index++)
             {
-                var childPath = path.Child(entry.Name, FileLinkFollowing.NoFollow);
-                var control = await TraversePathAsync(
-                        host,
-                        output,
-                        diagnostics,
-                        childPath,
-                        rootPath,
-                        depth + 1,
-                        entry.Kind,
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                var entry = listing.Entries[index];
+                if (entry.Name is "." or "..")
+                    continue;
+                if (!path.TryChild(entry.Name, logical ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow, out var childPath))
+                {
+                    if (await ReportPathErrorAsync(diagnostics, output, path.Display,
+                            new OperationError("Invalid directory entry name\n"), cancellationToken).ConfigureAwait(false)
+                        == TraversalControl.Quit)
+                        return TraversalControl.Quit;
+                    descendantListingFailed = true;
+                    continue;
+                }
+
+                var childInfo = listing.Metadata?[index] is { } childMetadata
+                    ? new FilePathInfo(entry.Kind, childMetadata)
+                    : FilePathInfo.FromKind(entry.Kind);
+                var control = await TraversePathAsync(host, output, diagnostics, childPath, rootPath,
+                    depth + 1, childInfo, ancestors, cancellationToken).ConfigureAwait(false);
                 if (control == TraversalControl.Quit)
                 {
                     return TraversalControl.Quit;
@@ -272,7 +343,7 @@ public sealed class Find : IShellTool
 
         if (_traversalOrder == TraversalOrder.PostOrder)
         {
-            evaluation = await EvaluateTermsAsync(host, output, diagnostics, path, rootPath, kind, depth, descendantListingFailed, cancellationToken)
+            evaluation = await EvaluateTermsAsync(host, output, diagnostics, metadata, rootPath, kind, depth, descendantListingFailed, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -285,19 +356,19 @@ public sealed class Find : IShellTool
         IShellHost host,
         ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics,
-        ResolvedPath path,
+        MetadataCache metadataCache,
         ResolvedPath rootPath,
         FilePathKind kind,
         int depth,
         bool descendantListingFailed,
         CancellationToken cancellationToken)
     {
+        var path = metadataCache.Path;
         // Output and predicates must name the same entry as the preserved lookup.
         var pathBytes = Utf8Text.Encode(path.Lookup.Path);
         var rootPathBytes = Utf8Text.Encode(rootPath.Lookup.Path);
         var displayPath = path.Display;
         var name = ShellPathText.GetBaseName(ShellValue.FromBytes(pathBytes)).Bytes;
-        var metadataCache = new MetadataCache(path);
         var eligible = depth >= _minDepth;
         var context = new EvaluationContext(
             host,
@@ -397,7 +468,7 @@ public sealed class Find : IShellTool
 
     private async Task<TraversalControl> ReportPathErrorAsync(
         ShellDiagnosticWriter diagnostics, ShellOutputBuffer output, ReadOnlyMemory<byte> path,
-        OperationError error, CancellationToken cancellationToken)
+        OperationError? error, CancellationToken cancellationToken)
     {
         _hadError = true;
         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("find", path, error),
@@ -1552,6 +1623,7 @@ public sealed class Find : IShellTool
         private bool _hasPrune;
         /// <summary>Deletion requires evaluating directories after their children.</summary>
         private TraversalOrder _traversalOrder;
+        private LinkMode _linkMode;
         /// <summary>Tracks whether the expression contains an explicit action.</summary>
         private bool _hasExplicitAction;
 
@@ -1609,8 +1681,14 @@ public sealed class Find : IShellTool
                             continue;
                         }
 
-                        if (IsSymlinkMode(item.ShortName))
+                        if (_parsingPaths && _paths.Count == 0 && IsSymlinkMode(item.ShortName))
                         {
+                            _linkMode = item.ShortName switch
+                            {
+                                (byte)'H' => LinkMode.FollowRoots,
+                                (byte)'L' => LinkMode.FollowAll,
+                                _ => LinkMode.Physical
+                            };
                             continue;
                         }
 
@@ -1629,11 +1707,6 @@ public sealed class Find : IShellTool
                             }
                             return new TextToolHelp(HelpMessage, _invocation.StdOut, failureExitCode: 1);
                         }
-                        if (_parsingPaths && IsSymlinkOption(name))
-                        {
-                            continue;
-                        }
-
                         _parsingPaths = false;
                         if (!_invocation.TryDecodeArgument(item.Value, out var optionValue, out _error)
                             || !ParseLongOption(parser, name, optionValue, item.HasValue))
@@ -1673,6 +1746,7 @@ public sealed class Find : IShellTool
                 _minDepth,
                 _mayStopTraversal,
                 _traversalOrder,
+                _linkMode,
                 _hasExplicitAction,
                 _expressionTokens.Any(static token => token.Kind == ExpressionTokenKind.Term
                     && token.Term.SizeRequest == FileSizeRequest.Exact)
@@ -1702,6 +1776,7 @@ public sealed class Find : IShellTool
 
             if (string.Equals(name, OptionFollow, StringComparison.Ordinal))
             {
+                _linkMode = LinkMode.FollowAll;
                 return true;
             }
 
@@ -2195,12 +2270,6 @@ public sealed class Find : IShellTool
         /// </summary>
         private static bool IsSymlinkMode(byte option) =>
             option is (byte)'L' or (byte)'H' or (byte)'P';
-
-        /// <summary>
-        /// Returns true when a long option selects symlink handling mode.
-        /// </summary>
-        private static bool IsSymlinkOption(string name) =>
-            string.Equals(name, OptionFollow, StringComparison.Ordinal);
 
         private bool TryReadValue(
             CommandLineOptionParser parser,

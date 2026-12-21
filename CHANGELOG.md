@@ -8,6 +8,9 @@
 - `find -size` now rounds up to whole units and defaults to 512-byte blocks.
   For exact bytes use `-size Nc`. Check scripts using `-delete` before upgrading.
   The supported suffixes are `b`, `c`, `w`, `k`, `M` and `G`.
+- `find` inspects symbolic links by default and with `-P`. Use `-H` to follow
+  starting links or `-L` or `-follow` to follow links throughout the walk.
+  Missing starting paths now report an error and set a failing exit status.
 
 ## 0.2.0
 
