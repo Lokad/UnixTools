@@ -15,6 +15,8 @@ namespace Lokad.UnixTools.Tools;
 public partial record MvArgs
 {
     [Argument("No-clobber: do not overwrite.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
+    [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
+    public bool Verbose { get; init; }
     [Argument("Place all sources in this directory.", Short = 't', Long = "target-directory", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] TargetDirectories { get; init; } = [];
     [Argument("Treat the destination as the exact target.", Short = 'T', Long = "no-target-directory", AllowRepeated = true)]
@@ -29,16 +31,18 @@ public sealed class Mv : IShellTool
     private readonly TransferOperands _operands;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdErr;
+    private readonly FileDescriptor _stdOut;
     /// <summary> Gets the parsed arguments. </summary>
     private readonly MvArgs _args;
 
     private Mv(
         TransferOperands operands,
-        FileDescriptor stdErr,
+        CommandInvocation invocation,
         MvArgs args)
     {
         _operands = operands;
-        _stdErr = stdErr;
+        _stdErr = invocation.StdErr;
+        _stdOut = invocation.StdOut;
         _args = args;
     }
 
@@ -75,7 +79,7 @@ public sealed class Mv : IShellTool
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, false,
                 invocation.CurrentDirectory, out var operands, out var error))
             return new Error(Utf8Text.Encode($"mv: {error}\n"), invocation, 1);
-        return new Mv(operands, invocation.StdErr, args);
+        return new Mv(operands, invocation, args);
     }
 
     /// <summary>
@@ -84,8 +88,9 @@ public sealed class Mv : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, TransferKind.Move, _args.NoClobber, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _args.NoClobber, _operands);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
@@ -93,6 +98,8 @@ public sealed class Mv : IShellTool
 
         foreach (var operand in _operands.Sources)
         {
+            if (!verbose.CanContinue)
+                break;
             var source = operand.WithLinkFollowing(FileLinkFollowing.NoFollow);
             var target = destinationIsDirectory && !source.Absolute.IsRoot
                 ? _operands.Target.Child(source.Absolute.FileName, FileLinkFollowing.NoFollow)
@@ -103,7 +110,7 @@ public sealed class Mv : IShellTool
                 hadError = true;
         }
 
-        return hadError ? 1 : 0;
+        return hadError || verbose.Failed ? 1 : 0;
     }
 
     /// <summary>

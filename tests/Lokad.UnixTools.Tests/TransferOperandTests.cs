@@ -149,6 +149,79 @@ public sealed class TransferOperandTests
         }
     }
 
+    [Theory]
+    [InlineData("cp", "'keep me' -> 'out/keep me'\n")]
+    [InlineData("mv", "renamed 'keep me' -> 'out/keep me'\n")]
+    public async Task VerboseOnlyReportsSuccessfulTransfers(string command, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/keep me", "A");
+        host.AddFile("/skip", "B");
+        host.AddFile("/out/skip", "old");
+
+        Assert.Equal(1, await RunAsync(host, command, "-nvv", "--verbose", "skip", "missing", "keep me", "out"));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("A", host.ReadFile("/out/keep me"));
+        Assert.Equal("old", host.ReadFile("/out/skip"));
+        Assert.Equal("B", host.ReadFile("/skip"));
+    }
+
+    [Theory]
+    [InlineData("cp", true)]
+    [InlineData("cp", false)]
+    [InlineData("mv", true)]
+    [InlineData("mv", false)]
+    public async Task TerminalVerboseOutputStopsBeforeNextSource(string command, bool failed)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        host.AddDirectory("/out");
+        host.BeforeAppend = (descriptor, _, _) =>
+        {
+            if (descriptor == FileDescriptor.StdOut)
+            {
+                if (failed)
+                    host.AppendError = new OperationError("write failed\n");
+                else
+                    host.AppendRemainsOpen = false;
+            }
+        };
+
+        Assert.Equal(failed ? 1 : 0, await RunAsync(host, command, "-v", "a", "b", "out"));
+        Assert.Equal("A", host.ReadFile("/out/a"));
+        Assert.Equal("B", host.ReadFile("/b"));
+        Assert.False(host.FileExists("/out/b"));
+        Assert.DoesNotContain(host.PathInfoBatches.SelectMany(batch => batch.Paths), path => path.Path == "/b");
+    }
+
+    [Fact]
+    public async Task RecursiveVerboseOutputDistinguishesMergedAndCreatedDirectories()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/src/sub/f", "content");
+        host.AddDirectory("/out/src");
+
+        Assert.Equal(0, await RunAsync(host, "cp", "-rv", "src", "out"));
+        Assert.Equal("'src/sub' -> 'out/src/sub'\n'src/sub/f' -> 'out/src/sub/f'\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("content", host.ReadFile("/out/src/sub/f"));
+    }
+
+    [Theory]
+    [InlineData("d//sub/file", "d -> out/d\nd//sub -> out/d//sub\n'd//sub/file' -> 'out/d//sub/file'\n")]
+    [InlineData("/d/sub/file", "/d -> out/d\n/d/sub -> out/d/sub\n'/d/sub/file' -> 'out/d/sub/file'\n")]
+    public async Task ParentsAnnouncesEachNewPrefix(string path, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/sub/file", "content");
+        host.AddDirectory("/out");
+
+        Assert.Equal(0, await RunAsync(host, "cp", "--parents", "--verbose", path, "out/"));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("content", host.ReadFile("/out/d/sub/file"));
+    }
+
     private static Task<int> RunAsync(IShellHost host, string name, params string[] arguments)
     {
         var invocation = new CommandInvocation(name, arguments.Select(ShellValue.FromText).ToArray(),

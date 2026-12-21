@@ -18,6 +18,8 @@ public partial record CpArgs
     [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
     [Argument("Preserve source paths inside an existing destination directory.", Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
+    [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
+    public bool Verbose { get; init; }
     [Argument("Place all sources in this directory.", Short = 't', Long = "target-directory", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] TargetDirectories { get; init; } = [];
     [Argument("Treat the destination as the exact target.", Short = 'T', Long = "no-target-directory", AllowRepeated = true)]
@@ -36,18 +38,19 @@ public sealed class Cp : IShellTool
     private readonly ShellPath _currentDirectory;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdErr;
+    private readonly FileDescriptor _stdOut;
     /// <summary> Gets the parsed arguments. </summary>
     private readonly CpArgs _args;
 
     private Cp(
         TransferOperands operands,
-        ShellPath currentDirectory,
-        FileDescriptor stdErr,
+        CommandInvocation invocation,
         CpArgs args)
     {
         _operands = operands;
-        _currentDirectory = currentDirectory;
-        _stdErr = stdErr;
+        _currentDirectory = invocation.CurrentDirectory;
+        _stdErr = invocation.StdErr;
+        _stdOut = invocation.StdOut;
         _args = args;
     }
 
@@ -84,7 +87,7 @@ public sealed class Cp : IShellTool
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, args.Parents,
                 invocation.CurrentDirectory, out var operands, out var error))
             return new Error(Utf8Text.Encode($"cp: {error}\n"), invocation, 1);
-        return new Cp(operands, invocation.CurrentDirectory, invocation.StdErr, args);
+        return new Cp(operands, invocation, args);
     }
 
     /// <summary>
@@ -93,14 +96,15 @@ public sealed class Cp : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, TransferKind.Copy, _args.NoClobber, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _args.NoClobber, _operands);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
         var destinationIsDirectory = mode == TargetMode.Directory;
 
-        for (var index = 0; index < _operands.Sources.Count; index++)
+        for (var index = 0; index < _operands.Sources.Count && verbose.CanContinue; index++)
         {
             var source = _args.Recursive
                 ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)
@@ -120,7 +124,7 @@ public sealed class Cp : IShellTool
             }
         }
 
-        return hadError ? 1 : 0;
+        return hadError || verbose.Failed ? 1 : 0;
 
         async Task<bool> CopyPathAsync(ResolvedPath source, RawShellPath sourceArgument)
         {
@@ -209,14 +213,31 @@ public sealed class Cp : IShellTool
 
             if (parentDirectory is { } directory)
             {
-                var parentError = await host.EnsureDirectoryAsync(directory, cancellationToken).ConfigureAwait(false);
-                if (parentError is { } error)
+                foreach (var step in directory.CreationSteps())
                 {
-                    var slash = target.Display.Span.LastIndexOf((byte)'/');
-                    var parentDisplay = target.Display[..(slash == 0 ? 1 : slash)];
-                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("cp", parentDisplay, error), cancellationToken)
-                        .ConfigureAwait(false);
-                    return false;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = await host.CreateDirectoryAsync(step, cancellationToken).ConfigureAwait(false);
+                    if (result is DirectoryCreationResult.Failed failure)
+                    {
+                        var slash = target.Display.Span.LastIndexOf((byte)'/');
+                        var parentDisplay = target.Display[..(slash == 0 ? 1 : slash)];
+                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("cp", parentDisplay, failure.Error),
+                            cancellationToken).ConfigureAwait(false);
+                        return false;
+                    }
+                    if (_args.Verbose && result is DirectoryCreationResult.Created)
+                    {
+                        // GNU --parents reports each new prefix without quoting.
+                        var remaining = target.Lookup.Path.Length - step.Path.Length;
+                        if (remaining >= sourceArgument.Raw.Length)
+                            continue;
+                        var sourceDisplay = sourceArgument.Raw[..^remaining];
+                        var destinationDisplay = Utf8Text.Decode(target.Display)[..^remaining];
+                        await verbose.WriteLineAsync($"{sourceDisplay} -> {destinationDisplay}", cancellationToken)
+                            .ConfigureAwait(false);
+                        if (!verbose.CanContinue)
+                            return true;
+                    }
                 }
             }
 

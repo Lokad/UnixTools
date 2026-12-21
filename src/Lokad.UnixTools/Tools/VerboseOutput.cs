@@ -9,6 +9,7 @@ internal sealed class VerboseOutput(IShellHost host, string command, FileDescrip
     ShellDiagnosticWriter diagnostics, bool enabled)
 {
     private DescriptorWriteResult _result = DescriptorWriteResult.Open;
+    public bool Enabled => enabled;
     public bool CanContinue => !enabled || _result.CanAcceptMore && diagnostics.CanWriteTo(output);
     public bool Failed => _result.IsError;
 

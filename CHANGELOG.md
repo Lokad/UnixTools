@@ -262,6 +262,8 @@
   verbose output stops further mutations.
 - `cp -r` rejects links it cannot preserve, including links found in a directory listing.
   Recursive reads and copies keep the host's final-link check through the transfer.
+- `cp -v` and `mv -v` report completed transfers, including new recursive directories
+  and `cp --parents` prefixes. Skips and failures produce no success messages.
 
 ## 0.2.0
 

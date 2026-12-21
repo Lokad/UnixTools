@@ -55,7 +55,8 @@ internal readonly record struct TransferOperands(
 
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
 internal sealed class CopyOperations(
-    IShellHost host, ShellDiagnosticWriter diagnostics, TransferKind operation, bool noClobber, TransferOperands operands)
+    IShellHost host, ShellDiagnosticWriter diagnostics, VerboseOutput verbose, TransferKind operation,
+    bool noClobber, TransferOperands operands)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
@@ -194,7 +195,16 @@ internal sealed class CopyOperations(
             written.Add(destination.Absolute, SourceName(source));
             _writtenBytes = nextBytes;
         }
+        if (verbose.Enabled)
+            await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    private ValueTask ReportTransferAsync(ResolvedPath source, ResolvedPath destination, CancellationToken token)
+    {
+        var prefix = operation == TransferKind.Move ? "renamed " : "";
+        return verbose.WriteLineAsync(
+            $"{prefix}{UnixPathFormatting.Quote(source.Display)} -> {UnixPathFormatting.Quote(destination.Display)}", token);
     }
 
     // Dot segments can be removed, but a link followed by ".." can reach a
@@ -246,9 +256,13 @@ internal sealed class CopyOperations(
             return false;
         }
 
+        if (verbose.Enabled && creation is DirectoryCreationResult.Created)
+            await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
         var success = true;
         foreach (var entry in listing.Entries)
         {
+            if (!verbose.CanContinue)
+                break;
             if (entry.IsDot)
                 continue;
             // The final component can change between listing and opening.
