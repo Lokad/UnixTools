@@ -25,7 +25,7 @@ public partial record GrepArgs
     [Argument("Separate context groups.", Long = "group-separator", ConsumeNextValueVerbatim = true)] public string? GroupSeparator { get; init; }
     [Argument("Suppress context separators.", Long = "no-group-separator", AllowRepeated = true)] public bool NoGroupSeparator { get; init; }
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
-    [Argument("Recursive.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
+    [Argument("Recursive.", ShortNames = new[] { 'r', 'R' }, LongNames = new[] { "recursive", "dereference-recursive" }, AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
     [Argument("List matching files only.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesOnly { get; init; }
@@ -143,7 +143,7 @@ public sealed partial class Grep : IShellTool
         new('P', "perl-regexp", GrepBooleanOptions.UsePerlRegex, false),
         new('q', "quiet", GrepBooleanOptions.Quiet, false),
         new('r', "recursive", GrepBooleanOptions.Recursive, false),
-        new('R', "", GrepBooleanOptions.Recursive, false),
+        new('R', "dereference-recursive", GrepBooleanOptions.Recursive, false),
         new('e', "regexp", GrepBooleanOptions.None, true),
         new('a', "text", GrepBooleanOptions.Text, false),
         new('H', "with-filename", GrepBooleanOptions.ShowFilename, false),
@@ -182,7 +182,8 @@ public sealed partial class Grep : IShellTool
         + "  -A, --after-context=NUM       print NUM lines after matches\n"
         + "  -B, --before-context=NUM      print NUM lines before matches\n"
         + "  -C, --context=NUM             print NUM lines before and after matches\n"
-        + "  -r, -R, --recursive           search directories recursively\n"
+        + "  -r, --recursive               search directories recursively\n"
+        + "  -R, --dereference-recursive   also follow symbolic links during traversal\n"
         + "  -I                            ignore binary files\n"
         + "      --binary-files=TYPE       TYPE is binary, text or without-match\n"
         + "  -d, --directories=ACTION      read, skip or recurse into directories\n"
@@ -266,6 +267,7 @@ public sealed partial class Grep : IShellTool
         var patternFiles = new List<SearchPatternFile>();
         var filters = new List<FilterSource>();
         var directories = FileTraversal.DirectoryMode.Read;
+        var dereference = false;
         string? groupSeparator = "--";
         var binaryMode = GrepBinaryMode.Default;
         var currentDirectory = invocation.CurrentDirectory;
@@ -281,7 +283,10 @@ public sealed partial class Grep : IShellTool
             var classified = new List<ITokenizedArguments>();
             while (tokens.Shift() is { } token)
             {
-                if (token is LongArg { Name: "recursive" }
+                if (token is LongArg { Name: "dereference-recursive" }
+                    || token is ShortArgSet recursion && recursion.Options.Contains('R'))
+                    dereference = true;
+                if (token is LongArg { Name: "recursive" or "dereference-recursive" }
                     || token is ShortArgSet flags && (flags.Options.Contains('r') || flags.Options.Contains('R')))
                     directories = FileTraversal.DirectoryMode.Recurse;
                 if (token is LongArg { Name: "no-group-separator" })
@@ -422,6 +427,8 @@ public sealed partial class Grep : IShellTool
             AfterContext = args.AfterContext ?? args.Context
         };
 
+        if (dereference && directories == FileTraversal.DirectoryMode.Recurse)
+            directories = FileTraversal.DirectoryMode.Dereference;
         return new Grep(
             options,
             inlinePatterns,
@@ -876,7 +883,7 @@ public sealed partial class Grep : IShellTool
                     await SearchStandardInputAsync().ConfigureAwait(false);
                 }
                 else if (!await traversal.TraverseAsync(host, path, DiscoverFileAsync, ReportTraversalErrorAsync,
-                            FlushFilesAsync, cancellationToken).ConfigureAwait(false)
+                            ReportLoopAsync, FlushFilesAsync, cancellationToken).ConfigureAwait(false)
                          || !await captures.FlushAsync().ConfigureAwait(false))
                     break;
                 if (!output.CanAcceptMore || _args.Quiet && anyMatch)
@@ -1055,6 +1062,16 @@ public sealed partial class Grep : IShellTool
         {
             while (output.CanAcceptMore && pendingFiles.Count > 0)
                 await ConsumeFirstAsync().ConfigureAwait(false);
+            return output.CanAcceptMore;
+        }
+
+        async Task<bool> ReportLoopAsync(ResolvedPath path)
+        {
+            await ReportFileErrorAsync(diagnostics,
+                Utf8Text.Encode($"grep: {Utf8Text.Decode(path.Display)}: warning: recursive directory loop\n"), cancellationToken)
+                .ConfigureAwait(false);
+            if (!diagnostics.CanWriteTo(_stdOut))
+                output = diagnostics.Result;
             return output.CanAcceptMore;
         }
 

@@ -215,6 +215,8 @@
   --json-flat for the original schema.
 - Read bounded .rgignore, .ignore and .gitignore files under rg search roots.
   Honor --no-ignore, -u and explicit glob precedence.
+- Follow encountered symbolic links with `grep -R` and `rg -L`. Stop at ancestor loops while
+  allowing independent paths to the same directory.
 
 ## 0.2.0
 

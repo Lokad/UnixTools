@@ -72,6 +72,8 @@ public partial record RgArgs
     [Argument("Preview long lines instead of omitting them.", Long = "max-columns-preview", AllowRepeated = true)] public bool MaxColumnsPreview { get; init; }
     [Argument("Restore omission of long lines.", Long = "no-max-columns-preview", AllowRepeated = true)] public bool NoMaxColumnsPreview { get; init; }
     [Argument("Restore automatic binary detection.", Long = "no-text", AllowRepeated = true)] public bool NoText { get; init; }
+    [Argument("Follow symbolic links.", Short = 'L', Long = "follow", AllowRepeated = true)] public bool Follow { get; init; }
+    [Argument("Skip encountered symbolic links.", Long = "no-follow", AllowRepeated = true)] public bool NoFollow { get; init; }
     [Argument("Exclude hidden files.", Long = "no-hidden", AllowRepeated = true)] public bool NoHidden { get; init; }
     [Argument("Count individual occurrences.", Long = "count-matches", AllowRepeated = true)] public bool CountMatches { get; init; }
     [Argument("Search binary files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
@@ -210,6 +212,7 @@ public sealed partial class Rg : IShellTool
         var binaryMode = RgBinaryMode.Automatic;
         var unrestrictedCount = 0;
         var includeHidden = false;
+        var follow = false;
         var includeZero = false;
         var ignoreGlobCase = false;
         var skipDot = false;
@@ -263,6 +266,7 @@ public sealed partial class Rg : IShellTool
             NoLineNumber = showLineNumbers == false,
             FlatJson = outputMode == OutputMode.FlatJson,
             IncludeHidden = includeHidden,
+            Follow = follow,
             NoIgnore = skipDot && skipVcs,
             NoIgnoreDot = skipDot,
             NoIgnoreVcs = skipVcs,
@@ -398,6 +402,7 @@ public sealed partial class Rg : IShellTool
                         if (option == 'n') showLineNumbers = true;
                         if (option == 'N') showLineNumbers = false;
                         if (option == '.') includeHidden = true;
+                        if (option == 'L') follow = true;
                         if (option == 'l') outputMode = OutputMode.FilesWithMatches;
                         if (option == 'c') outputMode = OutputMode.Count;
                         if (option == 'H') filenameMode = FilenameMode.Show;
@@ -437,6 +442,8 @@ public sealed partial class Rg : IShellTool
                         case "line-number": showLineNumbers = true; break;
                         case "no-line-number": showLineNumbers = false; break;
                         case "hidden": includeHidden = true; break;
+                        case "follow": follow = true; break;
+                        case "no-follow": follow = false; break;
                         case "glob-case-insensitive": ignoreGlobCase = true; break;
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
                         case "no-ignore": skipDot = skipVcs = true; break;

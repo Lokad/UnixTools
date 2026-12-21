@@ -196,22 +196,6 @@ public sealed class Find : IShellTool
         }
     }
 
-    /// <summary>Track only the active branch so a sibling may revisit the same directory.</summary>
-    private sealed class DirectoryAncestor(DirectoryAncestor? parent, FileIdentity? identity, int followedLinks)
-    {
-        private DirectoryAncestor? Parent { get; } = parent;
-        private FileIdentity? Identity { get; } = identity;
-        public int FollowedLinks { get; } = followedLinks;
-
-        public bool Contains(FileIdentity candidate)
-        {
-            for (var entry = this; entry != null; entry = entry.Parent)
-                if (entry.Identity == candidate)
-                    return true;
-            return false;
-        }
-    }
-
     private async Task<TraversalControl> TraversePathAsync(
         IShellHost host,
         ShellOutputBuffer output,

@@ -248,7 +248,7 @@ public sealed partial class Rg
             {
                 var batch = roots.Skip(offset).Take(ResolutionBatchSize).ToArray();
                 var resolvedRoots = await host.ResolvePathsAsync(batch.Select(root => root.Lookup).ToArray(),
-                    FilePathInfoRequest.KindOnly, !_args.ListFiles
+                    _args.Follow ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly, !_args.ListFiles
                         ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
                 for (var index = 0; index < batch.Length; index++)
                 {
@@ -297,14 +297,12 @@ public sealed partial class Rg
                         path,
                         depth: 0,
                         inherited: default,
-                        await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, ListingSnapshots,
+                        _args.Follow ? DirectoryAncestor.Root(info.Info) : null,
+                        await host.ListDirectoryAsync(path.Lookup,
+                            _args.Follow ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None, ListingSnapshots,
                             QuietSearch || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
                             cancellationToken).ConfigureAwait(false),
-                        async (filePath, snapshot) =>
-                        {
-                            return await pending.AddAsync(filePath,
-                                snapshot is { } file ? FileSnapshotResult.Success(file) : null).ConfigureAwait(false);
-                        },
+                        pending.AddAsync,
                         ReportInputErrorAsync, pending.FlushAsync,
                         budget, pendingMemory,
                         cancellationToken)
@@ -325,14 +323,18 @@ public sealed partial class Rg
     private DirectorySnapshotRequest ListingSnapshots => NeedsFileSnapshots
         ? DirectorySnapshotRequest.CaptureAvailable : DirectorySnapshotRequest.None;
 
+    private readonly record struct Discovery(ResolvedPath Path, FileSnapshotResult? File,
+        DirectoryListingResult? Listing, DirectoryAncestor? Ancestors);
+
     private async Task<bool> TraverseDirectoryAsync(
         IShellHost host,
         GlobRules globs,
         ResolvedPath path,
         ulong depth,
         IgnoreRules inherited,
+        DirectoryAncestor? ancestors,
         DirectoryListingResult listing,
-        Func<ResolvedPath, FileSnapshot?, Task<bool>> onFile,
+        Func<ResolvedPath, FileSnapshotResult?, Task<bool>> onFile,
         Func<ResolvedPath, OperationError?, Task<bool>> onError,
         Func<Task<bool>> flushFiles,
         SearchBudget budget,
@@ -357,11 +359,14 @@ public sealed partial class Rg
             ignore = rules;
         }
         using var orderMemory = new MemoryCapacity(budget.MemoryBudget, 0);
-        var entries = OrderEntries(listing.Entries);
+        var entries = listing.Entries;
+        var order = OrderEntries(entries);
+        int EntryIndex(int index) => order?[index] ?? index;
+        DirectoryEntry EntryAt(int index) => entries[EntryIndex(index)];
         var keepGoing = true;
         using var directoryMemory = new MemoryCapacity(budget.MemoryBudget, 0);
         var globDirectory = GetGlobDirectoryPath(path.Absolute);
-        await foreach (var (entry, childPath, childListing) in ListEntriesAsync().ConfigureAwait(false))
+        await foreach (var (childPath, capture, childListing, parents) in ListEntriesAsync().ConfigureAwait(false))
         {
             if (childListing is { } directoryListing)
             {
@@ -371,6 +376,7 @@ public sealed partial class Rg
                         childPath,
                         depth + 1,
                         ignore,
+                        parents,
                         directoryListing,
                         onFile,
                         onError, flushFiles,
@@ -382,7 +388,7 @@ public sealed partial class Rg
                 continue;
             }
 
-            if (!await onFile(childPath, entry.Snapshot).ConfigureAwait(false))
+            if (!await onFile(childPath, capture).ConfigureAwait(false))
                 return false;
         }
 
@@ -390,25 +396,25 @@ public sealed partial class Rg
 
         // Sort siblings only. Keep command-line roots in operand order and visit a
         // directory's descendants before the next sibling, even if its name shares a prefix.
-        IReadOnlyList<DirectoryEntry> OrderEntries(IReadOnlyList<DirectoryEntry> source)
+        int[]? OrderEntries(IReadOnlyList<DirectoryEntry> source)
         {
             if (_order == PathOrder.Discovery || source.Count < 2)
-                return source;
+                return null;
 
             orderMemory.Grow(128L + 112L * source.Count);
-            var sorted = new List<(ReadOnlyMemory<byte> Key, DirectoryEntry Entry)>(source.Count);
-            foreach (var entry in source)
+            var sorted = new List<(ReadOnlyMemory<byte> Key, int Index)>(source.Count);
+            for (var index = 0; index < source.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var name = entry.Name ?? string.Empty;
+                var name = source[index].Name ?? string.Empty;
                 orderMemory.Grow(Encoding.UTF8.GetByteCount(name));
-                sorted.Add((Utf8Text.Encode(name), entry));
+                sorted.Add((Utf8Text.Encode(name), index));
             }
             sorted.SortWithCancellation((left, right) => _order == PathOrder.Ascending
                 ? ByteMemoryComparer.Compare(left.Key.Span, right.Key.Span)
                 : ByteMemoryComparer.Compare(right.Key.Span, left.Key.Span), cancellationToken);
-            var result = sorted.Select(pair => pair.Entry).ToArray();
-            orderMemory.Resize(32L + 32L * result.Length);
+            var result = sorted.Select(pair => pair.Index).ToArray();
+            orderMemory.Resize(32L + 4L * result.Length);
             return result;
         }
 
@@ -443,13 +449,13 @@ public sealed partial class Rg
 
         // Batch consecutive directory siblings, preserving depth-first file visits and diagnostics.
         // Drain before another host listing request; keep batches across already-listed siblings.
-        async IAsyncEnumerable<(DirectoryEntry Entry, ResolvedPath Path, DirectoryListingResult? Listing)> ListEntriesAsync()
+        async IAsyncEnumerable<Discovery> ListEntriesAsync()
         {
             const int MaximumDirectories = 32;
             for (var index = 0; index < entries.Count;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var next = entries[index];
+                var next = EntryAt(index);
                 if (!next.HasValidName)
                 {
                     index++;
@@ -463,29 +469,84 @@ public sealed partial class Rg
                     }
                     continue;
                 }
+                if (ancestors != null && next.Kind is FilePathKind.SymbolicLink or FilePathKind.Directory)
+                {
+                    var listed = listing.Metadata?[EntryIndex(index)];
+                    index++;
+                    var atLimit = _args.MaxDepth is { } maximum && depth + 1 >= maximum;
+                    if (next.IsDirectory && (atLimit || !Include(next)))
+                        continue;
+                    if (!await flushFiles().ConfigureAwait(false))
+                    {
+                        keepGoing = false;
+                        yield break;
+                    }
+                    // A link may become a file, in which case pending owns the path.
+                    directoryMemory.Resize(0);
+                    if (!TryChild(next.Name, directoryMemory, out var child))
+                        continue;
+                    var result = await ancestors.ResolveChildAsync(host, child, next, listed,
+                        NeedsFileSnapshots ? FileSnapshotRequest.Capture : FileSnapshotRequest.None,
+                        cancellationToken).ConfigureAwait(false);
+                    if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
+                    {
+                        if (!await onError(child, result.Error).ConfigureAwait(false))
+                        {
+                            keepGoing = false;
+                            yield break;
+                        }
+                        continue;
+                    }
+                    if (result.Info.Kind == FilePathKind.File && Include(new DirectoryEntry(next.Name, FilePathKind.File)))
+                    {
+                        var bytes = directoryMemory.Bytes;
+                        directoryMemory.Resize(0);
+                        pendingMemory.Grow(bytes);
+                        yield return new Discovery(child, result.File, null, null);
+                        continue;
+                    }
+                    if (result.Info.Kind != FilePathKind.Directory ||
+                        !next.IsDirectory && !Include(new DirectoryEntry(next.Name, FilePathKind.Directory)))
+                        continue;
+                    if (ancestors.Descend(next, result.Info) is not { } parents)
+                    {
+                        if (!await onError(child, new OperationError("File system loop found\n")).ConfigureAwait(false))
+                        {
+                            keepGoing = false;
+                            yield break;
+                        }
+                        continue;
+                    }
+                    if (atLimit)
+                        continue;
+                    var nested = await host.ListDirectoryAsync(child.Lookup, DirectoryMetadataRequest.Available,
+                        ListingSnapshots, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
+                    yield return new Discovery(child, null, nested, parents);
+                    continue;
+                }
                 if (!next.IsDirectory)
                 {
-                    var entry = entries[index++];
-                    if (ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken)
-                        && TryChild(entry.Name, pendingMemory, out var child))
-                        yield return (entry, child, null);
+                    index++;
+                    if (Include(next) && TryChild(next.Name, pendingMemory, out var child))
+                        yield return new Discovery(child,
+                            next.Snapshot is { } snap ? FileSnapshotResult.Success(snap) : null, null, null);
                     continue;
                 }
 
                 directoryMemory.Resize(0);
-                var directories = new List<(DirectoryEntry Entry, ResolvedPath Path)>();
-                while (index < entries.Count && entries[index].IsDirectory
-                    && directories.Count < MaximumDirectories && entries[index].HasValidName)
+                var directories = new List<ResolvedPath>();
+                while (index < entries.Count && EntryAt(index).IsDirectory
+                    && directories.Count < MaximumDirectories && EntryAt(index).HasValidName)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var entry = entries[index++];
+                    var entry = EntryAt(index++);
                     if (_args.MaxDepth is { } limit && depth + 1 >= limit
-                        || !ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken))
+                        || !Include(entry))
                         continue;
                     if (TryChild(entry.Name, directoryMemory, out var child))
                     {
                         directoryMemory.Grow(DiscoveryEntryMemoryBytes);
-                        directories.Add((entry, child));
+                        directories.Add(child);
                     }
                 }
                 if (directories.Count == 0)
@@ -496,15 +557,18 @@ public sealed partial class Rg
                     yield break;
                 }
                 var listings = await host.ListDirectoriesAsync(
-                    directories.Select(directory => directory.Path.Lookup).ToArray(), DirectoryMetadataRequest.None, ListingSnapshots,
+                    directories.Select(directory => directory.Lookup).ToArray(), DirectoryMetadataRequest.None, ListingSnapshots,
                     DirectoryAccessPattern.SingleDirectory,
                     cancellationToken).ConfigureAwait(false);
                 for (var i = 0; i < directories.Count; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return (directories[i].Entry, directories[i].Path, listings[i]);
+                    yield return new Discovery(directories[i], null, listings[i], null);
                 }
             }
+
+            bool Include(DirectoryEntry entry) =>
+                ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken);
 
             bool TryChild(string name, MemoryCapacity memory, out ResolvedPath child)
             {

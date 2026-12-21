@@ -22,7 +22,7 @@ internal sealed class FileTraversal(
     IReadOnlyList<string> excludedDirectories,
     FileTraversal.DirectoryMode directories)
 {
-    internal enum DirectoryMode { Read, Recurse, Skip }
+    internal enum DirectoryMode { Read, Recurse, Dereference, Skip }
     internal readonly record struct Rule(ReadOnlyMemory<byte> Pattern, bool Include);
 
     /// <summary>
@@ -41,18 +41,30 @@ internal sealed class FileTraversal(
     /// <param name="drainFiles">Processes pending files before another listing or a thrown lookup failure; false stops traversal.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>False when the consumer stops; true when the path finishes, including reported errors.</returns>
-    internal async Task<bool> TraverseAsync(
+    internal Task<bool> TraverseAsync(
         IShellHost host,
         ResolvedPath path,
         Func<ResolvedPath, FileSnapshotResult?, Task<bool>> onFile,
         Func<ResolvedPath, OperationError, Task<bool>>? onError,
         Func<Task<bool>> drainFiles,
+        CancellationToken cancellationToken) =>
+        TraverseAsync(host, path, onFile, onError, null, drainFiles, cancellationToken);
+
+    internal async Task<bool> TraverseAsync(
+        IShellHost host,
+        ResolvedPath path,
+        Func<ResolvedPath, FileSnapshotResult?, Task<bool>> onFile,
+        Func<ResolvedPath, OperationError, Task<bool>>? onError,
+        Func<ResolvedPath, Task<bool>>? onLoop,
+        Func<Task<bool>> drainFiles,
         CancellationToken cancellationToken)
     {
+        var follow = directories == DirectoryMode.Dereference;
         FilePathResolutionResult result;
         try
         {
-            result = await host.ResolveFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+            result = await host.ResolveFileAsync(path.Lookup,
+                follow ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
@@ -83,7 +95,8 @@ internal sealed class FileTraversal(
                 return await ReportErrorAsync(path, new OperationError("Is a directory\n"), onError).ConfigureAwait(false);
             }
 
-            return await TraverseDirectoryAsync(host, path, onFile, onError, drainFiles, cancellationToken).ConfigureAwait(false);
+            return await TraverseDirectoryAsync(host, path, follow ? DirectoryAncestor.Root(result.Info) : null,
+                onFile, onError, onLoop, drainFiles, cancellationToken).ConfigureAwait(false);
         }
 
         if (kind == FilePathKind.Missing)
@@ -105,14 +118,17 @@ internal sealed class FileTraversal(
     private async Task<bool> TraverseDirectoryAsync(
         IShellHost host,
         ResolvedPath path,
+        DirectoryAncestor? ancestors,
         Func<ResolvedPath, FileSnapshotResult?, Task<bool>> onFile,
         Func<ResolvedPath, OperationError, Task<bool>>? onError,
+        Func<ResolvedPath, Task<bool>>? onLoop,
         Func<Task<bool>> drainFiles,
         CancellationToken cancellationToken)
     {
         if (!await drainFiles().ConfigureAwait(false))
             return false;
-        var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None,
+        var listing = await host.ListDirectoryAsync(path.Lookup,
+            ancestors == null ? DirectoryMetadataRequest.None : DirectoryMetadataRequest.Available,
             DirectorySnapshotRequest.CaptureAvailable, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
@@ -121,9 +137,10 @@ internal sealed class FileTraversal(
                 return keepGoing;
         }
 
-        foreach (var entry in listing.Entries)
+        for (var index = 0; index < listing.Entries.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var entry = listing.Entries[index];
             if (entry.IsDot)
                 continue;
             if (!entry.HasValidName)
@@ -133,22 +150,54 @@ internal sealed class FileTraversal(
                     return false;
                 continue;
             }
-            if (entry.IsDirectory)
+            if (entry.IsDirectory && IsExcludedDirectory(entry.Name))
+                continue;
+            var kind = entry.Kind;
+            var captured = entry.Snapshot is { } snapshot ? FileSnapshotResult.Success(snapshot) : null;
+            ResolvedPath? resolved = null;
+            DirectoryAncestor? next = null;
+            if (ancestors != null && kind is FilePathKind.SymbolicLink or FilePathKind.Directory)
             {
-                if (IsExcludedDirectory(entry.Name))
+                if (!await drainFiles().ConfigureAwait(false))
+                    return false;
+                var child = path.Child(entry.Name);
+                resolved = child;
+                var result = await ancestors.ResolveChildAsync(host, child, entry, listing.Metadata?[index],
+                    FileSnapshotRequest.Capture, cancellationToken).ConfigureAwait(false);
+                if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
+                {
+                    if (!await ReportErrorAsync(child, result.Error ?? new OperationError("No such file or directory\n"),
+                            onError).ConfigureAwait(false))
+                        return false;
                     continue;
-
-                var childPath = path.Child(entry.Name);
-                if (!await TraverseDirectoryAsync(host, childPath, onFile, onError, drainFiles, cancellationToken).ConfigureAwait(false))
+                }
+                kind = result.Info.Kind;
+                captured = result.File;
+                if (kind == FilePathKind.Directory)
+                {
+                    if (!entry.IsDirectory && IsExcludedDirectory(entry.Name))
+                        continue;
+                    next = ancestors.Descend(entry, result.Info);
+                    if (next == null)
+                    {
+                        if (onLoop != null && !await onLoop(child).ConfigureAwait(false))
+                            return false;
+                        continue;
+                    }
+                }
+            }
+            if (kind == FilePathKind.Directory)
+            {
+                if (!await TraverseDirectoryAsync(host, resolved ?? path.Child(entry.Name), next,
+                        onFile, onError, onLoop, drainFiles, cancellationToken).ConfigureAwait(false))
                     return false;
                 continue;
             }
 
-            if (entry.Kind != FilePathKind.File || rules.Count > 0 && ShouldSkipFile(Utf8Text.Encode(entry.Name).Span, cancellationToken))
+            if (kind != FilePathKind.File || rules.Count > 0 && ShouldSkipFile(Utf8Text.Encode(entry.Name).Span, cancellationToken))
                 continue;
 
-            var filePath = path.Child(entry.Name);
-            var captured = entry.Snapshot is { } snapshot ? FileSnapshotResult.Success(snapshot) : null;
+            var filePath = resolved ?? path.Child(entry.Name);
             if (!await onFile(filePath, captured).ConfigureAwait(false))
                 return false;
         }
