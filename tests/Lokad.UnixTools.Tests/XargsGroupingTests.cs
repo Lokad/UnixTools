@@ -20,7 +20,7 @@ public sealed class XargsGroupingTests
     [InlineData("-L1 --max-procs=1 -P1", "a b\nc d", "a b\nc d\n")]
     public async Task LogicalLinesGroupCompleteInputItems(string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs " + options + " echo", EndToEndHarness.BuildTree([]), Encoding.UTF8.GetBytes(input));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -34,7 +34,7 @@ public sealed class XargsGroupingTests
     [InlineData("-I@ --max-lines=2 echo @", "@ a b c\n", "--replace", "--max-lines/-l")]
     public async Task OnlyTheLastGroupingRuleApplies(string options, string expected, string prior, string next)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs " + options, EndToEndHarness.BuildTree([]), "a b\nc\n"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);

@@ -5,7 +5,7 @@ public sealed class WhichTestsEndToEnd
     [Fact]
     public async Task Which_MissingOperandReportsDiagnostic()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which",
             EndToEndHarness.BuildTree([]));
 
@@ -17,7 +17,7 @@ public sealed class WhichTestsEndToEnd
     [Fact]
     public async Task Which_UsesBuiltInRegistryAndReportsMissingCommands()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which cat which dirname missing",
             EndToEndHarness.BuildTree([]));
 
@@ -29,7 +29,7 @@ public sealed class WhichTestsEndToEnd
     [Fact]
     public async Task Which_ReturnsRunnableCanonicalBuiltInPaths()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which basename; /usr/bin/basename /a/b",
             EndToEndHarness.BuildTree([]));
 
@@ -41,7 +41,7 @@ public sealed class WhichTestsEndToEnd
     [Fact]
     public async Task Which_RejectsArbitraryMissingCommandPaths()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which /missing/cat",
             EndToEndHarness.BuildTree([]));
 
@@ -53,7 +53,7 @@ public sealed class WhichTestsEndToEnd
     [Fact]
     public async Task ArbitraryCommandPaths_DoNotInvokeSuffixMatchingBuiltIns()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "/missing/cat /input",
             EndToEndHarness.BuildTree([("/input", "content")]));
 

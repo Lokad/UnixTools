@@ -102,7 +102,7 @@ public sealed partial class CpTests
         var script = "echo original > /file; mkdir /dir; echo original > /dir/file; "
             + "for n in {1..20}; do " + command + "; done";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty(), store);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty(), store);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

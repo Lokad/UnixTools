@@ -18,7 +18,7 @@ public sealed class SortCheckTests
     public async Task CheckReportsOnlyFirstDisorderAccordingToSelectedKeys(
         string options, string input, int code, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options} -", EndToEndHarness.BuildTree([]),
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options} -", EndToEndHarness.BuildTree([]),
             System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(code, result.ExitCode);
@@ -35,7 +35,7 @@ public sealed class SortCheckTests
     [InlineData("-c /a /b")]
     public async Task ConflictsFailBeforeInputOrOutput(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options}", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options}", EndToEndHarness.BuildTree([]));
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.NotEmpty(result.StdErr);
@@ -45,7 +45,7 @@ public sealed class SortCheckTests
     [Fact]
     public async Task ExplicitDashReadsStandardInputAndDotSlashDashIsAFile()
     {
-        var result = await EndToEndHarness.RunScriptAsync("sort - ./- - /a",
+        await using var result = await EndToEndHarness.RunScriptAsync("sort - ./- - /a",
             EndToEndHarness.BuildTree([("/-", "c\n"), ("/a", "a\n")]), "b\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -58,7 +58,7 @@ public sealed class SortCheckTests
     [InlineData("sort -o- /a && cat ./-")]
     public async Task OutputCanReplaceInputOrUseLiteralDash(string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([("/a", "b\na\n")]));
+        await using var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([("/a", "b\na\n")]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\nb\n", result.StdOut);
         Assert.Empty(result.StdErr);

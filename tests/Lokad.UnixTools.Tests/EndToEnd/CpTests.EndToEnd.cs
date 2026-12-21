@@ -15,7 +15,7 @@ public sealed class CpTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "original"), ("/dir/child.txt", "keep")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("same file", result.StdErr);
@@ -29,7 +29,7 @@ public sealed class CpTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "hello\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("hello\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dest.txt"));
@@ -42,7 +42,7 @@ public sealed class CpTestsEndToEnd
             ["/dir"],
             [("/source.txt", "content\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dir", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("content\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dir/source.txt"));
@@ -56,7 +56,7 @@ public sealed class CpTestsEndToEnd
             ("/dest.txt", "old\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp -n /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp -n /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("old\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dest.txt"));
@@ -74,7 +74,7 @@ public sealed class CpTestsEndToEnd
                 ("/target/src/existing.txt", "old\n")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp -rn /src /target", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp -rn /src /target", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("old\n", await EndToEndHarness.ReadFileAsync(result.Host, "/target/src/existing.txt"));
@@ -91,7 +91,7 @@ public sealed class CpTestsEndToEnd
                 ("/src/sub/two.txt", "two\n")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp -r /src /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp -r /src /dest", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("one\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dest/one.txt"));
@@ -103,7 +103,7 @@ public sealed class CpTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "hello\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         var diff = result.Host.FileTree.GetDiff();
@@ -119,7 +119,7 @@ public sealed class CpTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo hello > /new.txt; cp /new.txt /copy.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo hello > /new.txt; cp /new.txt /copy.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         var diff = result.Host.FileTree.GetDiff();
@@ -141,7 +141,7 @@ public sealed class CpTestsEndToEnd
                         TreeSource.File("source.txt", "hello\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly)),
                     defaultPermission, store: new MemoryStore(), new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes)), StandardShellTools.Registry, ShellCaptureLimits.Standard);
 
-            var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", host);
+            await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dest.txt", host);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal("hello\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dest.txt"));
@@ -166,7 +166,7 @@ public sealed class CpTestsEndToEnd
                             TreeSource.File("one.txt", "one\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly))),
                     defaultPermission, store: new MemoryStore(), new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes)), StandardShellTools.Registry, ShellCaptureLimits.Standard);
 
-            var result = await EndToEndHarness.RunScriptAsync("cp -r /src /dest", host);
+            await using var result = await EndToEndHarness.RunScriptAsync("cp -r /src /dest", host);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal("one\n", await EndToEndHarness.ReadFileAsync(result.Host, "/dest/one.txt"));
@@ -190,7 +190,7 @@ public sealed class CpTestsEndToEnd
                 TreeSource.File("target.txt", "old\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly)),
             TreeSource.File("source.txt", "new\n", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: /dst/target.txt: Permission denied\n", result.StdErr);
@@ -204,7 +204,7 @@ public sealed class CpTestsEndToEnd
             TreeSource.Directory("dst", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly),
             TreeSource.File("source.txt", "new\n", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: /dst/target.txt: Permission denied\n", result.StdErr);
@@ -226,7 +226,7 @@ public sealed class CpTestsEndToEnd
                 TreeSource.File("one.txt", "new-one\n", DateTimeOffset.UnixEpoch),
                 TreeSource.File("two.txt", "new-two\n", DateTimeOffset.UnixEpoch)));
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /src/one.txt /src/two.txt /dst", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /src/one.txt /src/two.txt /dst", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: /dst/one.txt: Permission denied\n", result.StdErr);
@@ -245,7 +245,7 @@ public sealed class CpTestsEndToEnd
                 TreeSource.File("one.txt", "new-one\n", DateTimeOffset.UnixEpoch),
                 TreeSource.File("two.txt", "new-two\n", DateTimeOffset.UnixEpoch)));
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /src/one.txt /src/two.txt /dst", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /src/one.txt /src/two.txt /dst", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -267,7 +267,7 @@ public sealed class CpTestsEndToEnd
                 TreeSource.File("target.txt", "old\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly)),
             TreeSource.File("source.txt", "new\n", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt 2> /err", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp /source.txt /dst/target.txt 2> /err", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdErr);

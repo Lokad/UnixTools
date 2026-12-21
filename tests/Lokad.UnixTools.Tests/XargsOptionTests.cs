@@ -44,7 +44,7 @@ public sealed class XargsOptionTests
     public async Task Evaluation_MatchesRecordedGnuBehavior(
         string caseId, string script, string inputHex, int exitCode, string outputHex, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), Convert.FromHexString(inputHex));
 
         Assert.True(result.ExitCode == exitCode, $"{caseId}: expected {exitCode}, got {result.ExitCode}");
@@ -70,7 +70,7 @@ public sealed class XargsOptionTests
     public async Task EmptyReplacement_RejectsNonadvancingTemplate()
     {
         // GNU MSYS hangs on this combination; the bounded engine must fail, not reproduce that loop.
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs -0 -I '' printf '<%s>' item", EndToEndHarness.BuildTree([]), new byte[] { 0 });
 
         Assert.Equal(1, result.ExitCode);

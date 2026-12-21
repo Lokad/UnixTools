@@ -150,7 +150,7 @@ public sealed class FindPrintfTests
     {
         var tree = EndToEndHarness.BuildTree([("/a", "")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("find " + arguments, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find " + arguments, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);

@@ -27,7 +27,7 @@ public sealed class CmpTests
     public async Task RepeatedLimitsIntersectAndPositionsStartAfterSkips(string options, int code, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "a\n0123456789"), ("/b", "b\n012345678X")]);
-        var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /a /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /a /b", tree);
         Assert.Equal(code, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -41,7 +41,7 @@ public sealed class CmpTests
     public async Task SeparateOffsetsAndImplicitStdin(string command)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "xybody"), ("/b", "zbody")]);
-        var result = await EndToEndHarness.RunScriptAsync(command, tree, "zbody"u8.ToArray());
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree, "zbody"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
@@ -56,7 +56,7 @@ public sealed class CmpTests
     [InlineData("-i1:2:3")]
     public async Task InvalidRangesFailBeforeOpeningInputs(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /missing /other", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /missing /other", EndToEndHarness.BuildTree([]));
         Assert.Equal(2, result.ExitCode);
         Assert.DoesNotContain("missing", result.StdErr);
         Assert.Contains("invalid", result.StdErr);
@@ -81,7 +81,7 @@ public sealed class CmpTests
     [InlineData(1, "ody")]
     public async Task LimitDoesNotConsumeTheRestOfStdin(int limit, string remainder)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"cmp -n{limit} -i2:0 - /a && cat", EndToEndHarness.BuildTree([("/a", "body")]), "xybody"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(remainder, result.StdOut);
@@ -118,7 +118,7 @@ public sealed class CmpTests
     {
         var tree = EndToEndHarness.BuildTree([("/left", left), ("/right", right)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right", tree);
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(stdout, result.StdOut);
@@ -132,7 +132,7 @@ public sealed class CmpTests
     {
         var tree = EndToEndHarness.BuildTree([("/file", "axd\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree, "abc\n"u8.ToArray());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree, "abc\n"u8.ToArray());
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("2 142 170\n3 143 144\n", result.StdOut);
@@ -145,7 +145,7 @@ public sealed class CmpTests
     [InlineData("--silent --verbose")]
     public async Task Verbose_RejectsSilentModeBeforeOpeningInputs(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"cmp {options} /missing /missing", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
@@ -160,7 +160,7 @@ public sealed class CmpTests
             ("/left", new string('a', 256 * 1024)),
             ("/right", new string('b', 256 * 1024))]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right | head -3", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cmp -l /left /right | head -3", tree);
 
         // Shell pipelines preserve cmp's status 1 for different inputs.
         Assert.Equal(1, result.ExitCode);

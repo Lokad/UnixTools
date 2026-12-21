@@ -7,7 +7,7 @@ public sealed class UniqTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\na\nb\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("uniq /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("uniq /file.txt", tree);
 
         Assert.Equal("a\nb\n", result.StdOut);
     }
@@ -17,7 +17,7 @@ public sealed class UniqTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\na\nb\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("uniq -c /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("uniq -c /file.txt", tree);
 
         Assert.Equal("      2 a\n      1 b\n", result.StdOut);
     }
@@ -27,7 +27,7 @@ public sealed class UniqTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\na\nb\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("uniq -d /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("uniq -d /file.txt", tree);
 
         Assert.Equal("a\n", result.StdOut);
     }
@@ -37,7 +37,7 @@ public sealed class UniqTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\na\nb\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("uniq -u /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("uniq -u /file.txt", tree);
 
         Assert.Equal("b\n", result.StdOut);
     }
@@ -47,7 +47,7 @@ public sealed class UniqTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "A\na\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("uniq -i /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("uniq -i /file.txt", tree);
 
         Assert.Equal("A\n", result.StdOut);
     }

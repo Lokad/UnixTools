@@ -20,7 +20,7 @@ public sealed class TextInputTestsEndToEnd
     [InlineData("printf first > before; printf second > after; cat before - after 0>/dev/null; printf '<%s>' \"$?\"", "firstsecond<1>", "cat: -: Bad file descriptor\n")]
     public async Task StdinOperandsAndFailureContinuation(string script, string output, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, result.StdOut);
         Assert.Equal(error, result.StdErr);
@@ -34,7 +34,7 @@ public sealed class TextInputTestsEndToEnd
     {
         foreach (var redirection in new[] { "2>&-", "2>&0" })
         {
-            var result = await EndToEndHarness.RunScriptAsync(
+            await using var result = await EndToEndHarness.RunScriptAsync(
                 $"printf 'a\\nb\\n' | {command} absent-input - {redirection}", EndToEndHarness.BuildTree([]));
             Assert.Equal(1, result.ExitCode);
             Assert.Equal(output, result.StdOut);

@@ -39,7 +39,7 @@ public sealed class ByteTrTests
     [InlineData("printf '[=x]' | tr -d '[=*2]x=]'\n", "5B")]
     public async Task Evaluation_PreservesCommandArgumentBytes(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
@@ -133,7 +133,7 @@ public sealed class ByteTrTests
     public async Task Evaluation_PreservesSetSemanticsAndDiagnostics(
         string script, int exitCode, string outputHex, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
@@ -194,7 +194,7 @@ public sealed class ByteTrTests
     [Fact]
     public async Task Evaluation_ReportsRawInvalidOption()
     {
-        var result = await EndToEndHarness.RunScriptAsync("tr $'-\\377'\n", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("tr $'-\\377'\n", EndToEndHarness.BuildTree([]));
         var expected = ByteMemoryBuilder.CreateUnaccounted(0).Append("tr: invalid option -- '"u8)
             .Append(0xff).Append("'\nTry 'tr --help' for more information.\n"u8);
 

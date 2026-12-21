@@ -11,7 +11,7 @@ public sealed class CopyMoveFailureTestsEndToEnd
         var tree = EndToEndHarness.BuildTree(["/dest/src/bad"], [
             ("/src/bad", "keep"), ("/src/good", "copy"), ("/later", "later copy")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"{command} /src /later /dest 2>/errors", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} /src /later /dest 2>/errors", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);

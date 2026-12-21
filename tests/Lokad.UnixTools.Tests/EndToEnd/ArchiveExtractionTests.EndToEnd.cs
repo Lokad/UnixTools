@@ -22,7 +22,7 @@ public sealed class ArchiveExtractionTestsEndToEnd
             "printf 'changed\\n' > /src/a.txt &&",
             "cd /tmp/copy &&",
             extract);
-        var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

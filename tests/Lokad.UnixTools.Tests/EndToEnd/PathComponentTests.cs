@@ -14,7 +14,7 @@ public sealed class PathComponentTests
     [InlineData("dirname a/b -z", "a\0")]
     public async Task OptionsAndOperandsPreserveLexicalSpelling(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
         Assert.Equal(expected, result.StdOut);
@@ -29,7 +29,7 @@ public sealed class PathComponentTests
     [InlineData("dirname --")]
     public async Task RejectsInvalidOptionsOrArityBeforeOutput(string script)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(1, result.ExitCode);
         Assert.NotEmpty(result.StdErr);
         Assert.Empty(result.StdOut);

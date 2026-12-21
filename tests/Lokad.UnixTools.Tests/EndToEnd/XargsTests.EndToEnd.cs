@@ -10,7 +10,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = new byte[65537];
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -0 echo 2>/errors", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -0 echo 2>/errors", tree, input);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -24,7 +24,7 @@ public sealed class XargsTestsEndToEnd
     public async Task Xargs_PreservesCarriageReturns(string command, string expected)
     {
         var tree = EndToEndHarness.BuildTree([]);
-        var result = await EndToEndHarness.RunScriptAsync(command, tree, Encoding.UTF8.GetBytes("a\rb\rc\r\n"));
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree, Encoding.UTF8.GetBytes("a\rb\rc\r\n"));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -40,7 +40,7 @@ public sealed class XargsTestsEndToEnd
             "echo item | xargs sh -c 'echo child >&3'; " +
             "exec 3>&-; exec 9>&-; echo out:; cat /out; echo other:; cat /other";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("out:\nchild\nother:\n", result.StdOut);
@@ -54,7 +54,7 @@ public sealed class XargsTestsEndToEnd
         var input = Encoding.UTF8.GetBytes(
             "/root/alpha '/root/two words' \"/root/three words\" /root/four\\ five\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs basename -a", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs basename -a", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("alpha\ntwo words\nthree words\nfour five\n", result.StdOut);
@@ -70,7 +70,7 @@ public sealed class XargsTestsEndToEnd
         ]);
         var input = Encoding.UTF8.GetBytes("/root/two words.txt\0/root/three words.txt\0");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -0 cat", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -0 cat", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("two\nthree\n", result.StdOut);
@@ -91,7 +91,7 @@ public sealed class XargsTestsEndToEnd
             ("/files", "/two words.txt\n/owner's.txt\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {option} cat < /files", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {option} cat < /files", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("two\nowner\n", result.StdOut);
@@ -106,7 +106,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes(", a'b,,c\n d,");
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {options} echo '[{{}}]'", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {options} echo '[{{}}]'", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("[]\n[ a'b]\n[]\n[c\n d]\n", result.StdOut);
@@ -119,7 +119,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("alpha\ntwo words\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -I '{}' echo 'item={}'", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -I '{}' echo 'item={}'", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("item=alpha\nitem=two words\n", result.StdOut);
@@ -132,7 +132,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("alpha\nbeta\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -I{} echo 'pre-{}-post'", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -I{} echo 'pre-{}-post'", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("pre-alpha-post\npre-beta-post\n", result.StdOut);
@@ -145,7 +145,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("two words\0three words\0");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -0 -I '{}' echo '[{}]'", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -0 -I '{}' echo '[{}]'", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("[two words]\n[three words]\n", result.StdOut);
@@ -160,7 +160,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("alpha\n");
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo '/{{}}'", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo '/{{}}'", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/alpha\n", result.StdOut);
@@ -176,7 +176,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("a b c d e\n");
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo batch", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo batch", tree, input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("batch a b\nbatch c d\nbatch e\n", result.StdOut);
@@ -190,7 +190,7 @@ public sealed class XargsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {option} -r echo should-not-run", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {option} -r echo should-not-run", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -204,7 +204,7 @@ public sealed class XargsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo prefix", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"xargs {option} echo prefix", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("prefix\n", result.StdOut);
@@ -217,7 +217,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("/missing.txt\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs cat", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs cat", tree, input);
 
         Assert.Equal(123, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -229,7 +229,7 @@ public sealed class XargsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -z echo", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -z echo", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -242,7 +242,7 @@ public sealed class XargsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([]);
         var input = Encoding.UTF8.GetBytes("'unterminated\n");
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs echo", tree, input);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs echo", tree, input);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -254,7 +254,7 @@ public sealed class XargsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs --help", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs --help", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Usage: xargs", result.StdOut);
@@ -268,7 +268,7 @@ public sealed class XargsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("xargs -h", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("xargs -h", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);

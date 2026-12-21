@@ -36,7 +36,7 @@ public sealed class TrapTests
     [InlineData("trap '(trap \"echo child\" EXIT; false; exit); echo subshell:$?' EXIT; exit 7", 7, "child\nsubshell:1\n")]
     public async Task ExitHandlersRespectStatusAndShellScope(string script, int status, string stdout)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(stdout, result.StdOut);
@@ -50,7 +50,7 @@ public sealed class TrapTests
     [InlineData("trap 'echo cleanup' EXIT; exec ./missing-script", "")]
     public async Task ExecLookupFailuresRunCleanupBeforeLosingBindings(string script, string stdout)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(127, result.ExitCode);
         Assert.Equal(stdout, result.StdOut);
@@ -63,7 +63,7 @@ public sealed class TrapTests
         const string migration = "mkdir /lock; trap 'rmdir /lock' EXIT HUP INT TERM; rmdir /lock; trap - EXIT HUP INT TERM";
         var tree = EndToEndHarness.BuildTree([("/migration.sh", migration)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sh /migration.sh && echo next; test ! -d /lock", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sh /migration.sh && echo next; test ! -d /lock", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("next\n", result.StdOut);
@@ -76,7 +76,7 @@ public sealed class TrapTests
         var tree = EndToEndHarness.BuildTree([
             ("/migration.sh", "mkdir /lock; trap 'rmdir /lock; echo cleaned:$?' EXIT HUP INT TERM; exit 7")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sh /migration.sh; echo caller:$?; test ! -d /lock", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sh /migration.sh; echo caller:$?; test ! -d /lock", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("cleaned:0\ncaller:7\n", result.StdOut);
@@ -88,7 +88,7 @@ public sealed class TrapTests
     {
         var tree = EndToEndHarness.BuildTree([("/setup.sh", "trap 'echo cleanup' EXIT; echo sourced")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("source /setup.sh; echo caller", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("source /setup.sh; echo caller", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("sourced\ncaller\ncleanup\n", result.StdOut);
@@ -101,7 +101,7 @@ public sealed class TrapTests
         const string script = "trap 'echo parent' EXIT; (trap -p); saved=$(trap -p EXIT); "
             + "(trap 'echo hup' HUP; trap -p); trap - EXIT; eval \"$saved\"; trap -p TERM";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("trap -- 'echo parent' EXIT\ntrap -- 'echo hup' SIGHUP\nparent\n", result.StdOut);
@@ -113,7 +113,7 @@ public sealed class TrapTests
     {
         const string script = "trap 'echo cleanup' 0 sigterm SIGINT hup; trap -p TERM EXIT HUP; trap - EXIT HUP INT TERM";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("trap -- 'echo cleanup' SIGTERM\ntrap -- 'echo cleanup' EXIT\ntrap -- 'echo cleanup' SIGHUP\n", result.StdOut);
@@ -125,7 +125,7 @@ public sealed class TrapTests
     {
         const string script = """trap "printf '%s\n' \"can't\"" EXIT; saved=$(trap -p); trap - EXIT; eval "$saved";""";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("can't\n", result.StdOut);
@@ -139,7 +139,7 @@ public sealed class TrapTests
     [InlineData("trap 'echo cleanup' EXIT; f() { { exit 7; } > /log; }; f", "cleanup\n", "")]
     public async Task CleanupUsesActiveShellRedirections(string script, string log, string stderr)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(7, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -155,7 +155,7 @@ public sealed class TrapTests
     {
         var script = "trap 'echo parent' EXIT; (" + mutation + "; eval \"$(trap -p)\")";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("parent\n", result.StdOut);
@@ -165,7 +165,7 @@ public sealed class TrapTests
     [Fact]
     public async Task InvalidConditionsReportFailureWithoutDiscardingValidRegistrations()
     {
-        var result = await EndToEndHarness.RunScriptAsync("trap 'echo cleanup' EXIT invalid HUP; echo status:$?", TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync("trap 'echo cleanup' EXIT invalid HUP; echo status:$?", TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("status:1\ncleanup\n", result.StdOut);
@@ -175,7 +175,7 @@ public sealed class TrapTests
     [Fact]
     public async Task TrapParticipatesInBuiltinLookupAndHelp()
     {
-        var result = await EndToEndHarness.RunScriptAsync("command -v trap; help trap; builtin trap 'echo cleanup' EXIT", TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync("command -v trap; help trap; builtin trap 'echo cleanup' EXIT", TreeSource.Empty());
 
         Assert.Equal(0, result.ExitCode);
         Assert.StartsWith("trap\ntrap:", result.StdOut);
@@ -189,7 +189,7 @@ public sealed class TrapTests
     [InlineData("trap ''")]
     public async Task MissingConditionsAreUsageErrors(string script)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, TreeSource.Empty());
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("trap:", result.StdErr);
@@ -198,7 +198,7 @@ public sealed class TrapTests
     [Fact]
     public async Task TrapHelpUsesStandardOutput()
     {
-        var result = await EndToEndHarness.RunScriptAsync("trap --help", TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync("trap --help", TreeSource.Empty());
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("EXIT", result.StdOut);
@@ -208,7 +208,7 @@ public sealed class TrapTests
     [Fact]
     public async Task HandlerExpansionFailurePreservesOriginalExitStatus()
     {
-        var result = await EndToEndHarness.RunScriptAsync("trap 'echo ${missing:?bad}' EXIT; exit 7", TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync("trap 'echo ${missing:?bad}' EXIT; exit 7", TreeSource.Empty());
 
         Assert.Equal(7, result.ExitCode);
         Assert.Contains("missing: bad", result.StdErr);

@@ -15,7 +15,7 @@ public sealed class SdiffOptionsTests
             ("/b", "same\nabc123456789123456789\n\nend\nlast\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -32,7 +32,7 @@ public sealed class SdiffOptionsTests
     public async Task FormattingRespectsControlBytesAndBinaryMode(string options, string left, string right, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/a", left), ("/b", right)]);
-        var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -46,7 +46,7 @@ public sealed class SdiffOptionsTests
     [InlineData("--width=-2")]
     public async Task InvalidAndConflictingWidthsFailBeforeOpeningFiles(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sdiff {options} /a /b", EndToEndHarness.BuildTree([]));
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Contains("width", result.StdErr);
@@ -55,7 +55,7 @@ public sealed class SdiffOptionsTests
     [Fact]
     public async Task SuppressingSharedStdinLeavesItUnread()
     {
-        var result = await EndToEndHarness.RunScriptAsync("sdiff -s - - && cat",
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff -s - - && cat",
             EndToEndHarness.BuildTree([]), "a\nb\n"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\nb\n", result.StdOut);

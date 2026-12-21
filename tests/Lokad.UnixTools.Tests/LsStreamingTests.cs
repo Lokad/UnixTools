@@ -165,7 +165,7 @@ public sealed class LsStreamingTests
             ("/work/root/報告/file", "")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /work; " + listing, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /work; " + listing, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("./root/:\n.hidden\n報告\n\n./root/.hidden:\nfile\n\n./root/報告:\nfile\n", result.StdOut);
@@ -178,7 +178,7 @@ public sealed class LsStreamingTests
         var tree = EndToEndHarness.BuildTree(
             Enumerable.Range(0, 10_000).Select(i => ($"/root/file{i:D5}", "")).ToArray());
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -R /root | head -n 3", tree)
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -R /root | head -n 3", tree)
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(0, result.ExitCode);

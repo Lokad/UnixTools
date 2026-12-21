@@ -19,7 +19,7 @@ public sealed class RgOutputTests
     [InlineData("printf 'needle\\n' | rg -0nc needle - /dir", "<stdin>\0" + "1\n/dir/A [x] & é.txt\0" + "1\n")]
     public async Task NullSeparatorsComposeWithOutputModes(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script,
+        await using var result = await EndToEndHarness.RunScriptAsync(script,
             EndToEndHarness.BuildTree([("/dir/A [x] & é.txt", "needle needle\nother\n")]));
 
         Assert.Equal(0, result.ExitCode);
@@ -36,8 +36,8 @@ public sealed class RgOutputTests
         foreach (var arguments in new[] { "--json hit /a.txt", "--json -l hit /a.txt",
                      "--json --files /a.txt", "--json hit /b.png", "hit /b.png" })
         {
-            var baseline = await EndToEndHarness.RunScriptAsync("rg " + arguments, tree);
-            var result = await EndToEndHarness.RunScriptAsync("rg " + option + " " + arguments, tree);
+            await using var baseline = await EndToEndHarness.RunScriptAsync("rg " + arguments, tree);
+            await using var result = await EndToEndHarness.RunScriptAsync("rg " + option + " " + arguments, tree);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(baseline.StdOut, result.StdOut);

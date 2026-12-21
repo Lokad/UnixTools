@@ -10,7 +10,7 @@ public sealed class HeadTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"head -c {count}; printf '|'; cat", tree, "abcdef\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -23,7 +23,7 @@ public sealed class HeadTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("head -n 2 /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("head -n 2 /file.txt", tree);
 
         Assert.Equal("a\nb\n", result.StdOut);
     }
@@ -33,7 +33,7 @@ public sealed class HeadTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "abcdef\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("head -c 3 /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("head -c 3 /file.txt", tree);
 
         Assert.Equal("abc", result.StdOut);
     }
@@ -43,7 +43,7 @@ public sealed class HeadTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("head -1 /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("head -1 /file.txt", tree);
 
         Assert.Equal("a\n", result.StdOut);
         Assert.Equal(0, result.ExitCode);
@@ -55,7 +55,7 @@ public sealed class HeadTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("head -n 2 /file.txt | head -n1", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("head -n 2 /file.txt | head -n1", tree);
 
         Assert.Equal("a\n", result.StdOut);
         Assert.Equal(0, result.ExitCode);
@@ -69,7 +69,7 @@ public sealed class HeadTestsEndToEnd
         var largeContent = string.Concat(Enumerable.Repeat(line, 20000));
         var tree = EndToEndHarness.BuildTree([("/big.txt", largeContent)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cat /big.txt | head -n 5", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cat /big.txt | head -n 5", tree);
 
         Assert.Equal(string.Concat(Enumerable.Repeat(line, 5)), result.StdOut);
         Assert.Equal(0, result.ExitCode);

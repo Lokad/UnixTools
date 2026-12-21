@@ -6,7 +6,7 @@ public sealed class EchoTestsEndToEnd
     public async Task RegisteredEchoConsumesRepeatedOptionGroupsAndStopsAtBackslashC()
     {
         // A bare echo in this fixture is a builtin owned by the Bash dependency.
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "/usr/bin/echo -neE -e 'one\\ttwo\\c' three", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
@@ -23,7 +23,7 @@ public sealed class EchoTestsEndToEnd
     [InlineData("/usr/bin/echo hello 1<>/dev/null", 0)]
     public async Task Echo_RespectsNullDeviceAccess(string script, int expectedExitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(expectedExitCode, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -34,7 +34,7 @@ public sealed class EchoTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo hello world", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo hello world", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("hello world\n", result.StdOut);
@@ -45,7 +45,7 @@ public sealed class EchoTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("\n", result.StdOut);
@@ -56,7 +56,7 @@ public sealed class EchoTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo hi > /out.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo hi > /out.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -68,7 +68,7 @@ public sealed class EchoTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo -n HELLO_WORLD > /out.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo -n HELLO_WORLD > /out.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -83,7 +83,7 @@ public sealed class EchoTestsEndToEnd
             ("/b.txt", "b")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; echo '*.txt'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; echo '*.txt'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("*.txt\n", result.StdOut);
@@ -97,7 +97,7 @@ public sealed class EchoTestsEndToEnd
             ("/b.txt", "b")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; echo \"*.txt\"", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; echo \"*.txt\"", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("*.txt\n", result.StdOut);
@@ -112,7 +112,7 @@ public sealed class EchoTestsEndToEnd
             ("/note.md", "n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; echo *.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; echo *.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         var parts = result.StdOut.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -130,7 +130,7 @@ public sealed class EchoTestsEndToEnd
             ("/axc", "c")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; echo a*'[bc]'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; echo a*'[bc]'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ax[bc]\n", result.StdOut);

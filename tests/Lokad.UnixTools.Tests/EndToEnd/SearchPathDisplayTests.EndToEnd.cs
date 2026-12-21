@@ -13,7 +13,7 @@ public sealed class SearchPathDisplayTestsEndToEnd
                 ("/repo/src/a.txt", "hit\n")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /repo; grep -r hit .", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /repo; grep -r hit .", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("./src/a.txt:hit\n", result.StdOut);
@@ -29,7 +29,7 @@ public sealed class SearchPathDisplayTestsEndToEnd
                 ("/repo/src/a.txt", "hit\n")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /repo; rg hit ./src/a.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /repo; rg hit ./src/a.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("./src/a.txt:hit\n", result.StdOut);

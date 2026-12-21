@@ -12,7 +12,7 @@ public sealed class RmdirTestsEndToEnd
     public async Task ParentsStopAtOperandBoundaryInWorkingDirectory(string flags)
     {
         var tree = EndToEndHarness.BuildTree(["/cwd/a/b/c"], []);
-        var result = await EndToEndHarness.RunScriptAsync($"cd cwd; rmdir {flags} a//b/c/", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd cwd; rmdir {flags} a//b/c/", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -24,7 +24,7 @@ public sealed class RmdirTestsEndToEnd
     public async Task ParentFailureStopsThatBranchAndContinuesNextOperand()
     {
         var tree = EndToEndHarness.BuildTree(["/a/b/leaf", "/a/b/keep", "/other/dir"], []);
-        var result = await EndToEndHarness.RunScriptAsync("rmdir -p a/b/leaf other/dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rmdir -p a/b/leaf other/dir", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("rmdir: a/b: Directory not empty\n", result.StdErr);
@@ -40,7 +40,7 @@ public sealed class RmdirTestsEndToEnd
     public async Task RemoveDirectoryModeDeletesEmptyDirectoriesAndFiles(string script)
     {
         var tree = TreeSource.Source(TreeSource.Directory("empty"), TreeSource.File("file", "x"));
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
         Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/empty"));
@@ -53,7 +53,7 @@ public sealed class RmdirTestsEndToEnd
     public async Task OnlyRecursiveModeDescendsIntoNonemptyDirectory(string flags, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/dir/file", "x")]);
-        var result = await EndToEndHarness.RunScriptAsync($"rm {flags} dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"rm {flags} dir", tree);
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(status != 0, await EndToEndHarness.FileExistsAsync(result.Host, "/dir/file"));
         Assert.Equal(status == 0 ? "" : "rm: dir: Directory not empty\n", result.StdErr);
@@ -74,7 +74,7 @@ public sealed class RmdirTestsEndToEnd
         var tree = TreeSource.Source(TreeSource.Directory("empty"), TreeSource.File("file", "keep"),
             TreeSource.Directory("parent", TreeSource.Directory("child"), TreeSource.File("nested", "keep")));
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Empty(result.Host.FileTree.GetDiff().Changes);
@@ -91,7 +91,7 @@ public sealed class RmdirTestsEndToEnd
         var tree = TreeSource.Source(TreeSource.Directory("empty"), TreeSource.Directory("other"),
             TreeSource.Directory("parent", TreeSource.Directory("child")));
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -109,7 +109,7 @@ public sealed class RmdirTestsEndToEnd
             TreeSource.Directory("checkpoint", TreeSource.File("inside", "first")),
             TreeSource.Directory("remaining", TreeSource.File("keep", "second"))));
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -129,7 +129,7 @@ public sealed class RmdirTestsEndToEnd
         var tree = TreeSource.Source(TreeSource.Directory("dir",
             TreeSource.File("file", "keep"), TreeSource.Directory("sub")));
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(error, result.StdErr);
@@ -152,7 +152,7 @@ public sealed class RmdirTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/empty", "/-p"], []);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(error, result.StdErr);
@@ -167,7 +167,7 @@ public sealed class RmdirTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.Directory("dir", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("rmdir /dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rmdir /dir", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("rmdir: /dir: Permission denied\n", result.StdErr);
@@ -184,7 +184,7 @@ public sealed class RmdirTestsEndToEnd
                 FileTreePermission.ReadOnly,
                 TreeSource.Directory("dir", DateTimeOffset.UnixEpoch, FileTreePermission.ReadWrite)));
 
-        var result = await EndToEndHarness.RunScriptAsync("rmdir /parent/dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rmdir /parent/dir", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("rmdir: /parent/dir: Permission denied\n", result.StdErr);
@@ -197,7 +197,7 @@ public sealed class RmdirTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.Directory("dir", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("rmdir /dir 2> /err", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rmdir /dir 2> /err", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdErr);

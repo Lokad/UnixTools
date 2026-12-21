@@ -12,7 +12,7 @@ public sealed class CommTestsEndToEnd
     public async Task OrderCheckingChangesThePointAtWhichOutputStops(string options, string output, string errors)
     {
         var tree = EndToEndHarness.BuildTree([("/left", "c\na\nb\n"), ("/right", "a\nb\nc\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"comm {options} left right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {options} left right", tree);
 
         Assert.Equal(errors.Length == 0 ? 0 : 1, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -25,7 +25,7 @@ public sealed class CommTestsEndToEnd
     public async Task AutomaticChecksAllowMatchingUnsortedStreams(string options, string output, string errors)
     {
         var tree = EndToEndHarness.BuildTree([("/left", "c\na\nb\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"comm {options} left left", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {options} left left", tree);
 
         Assert.Equal(errors.Length == 0 ? 0 : 1, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -39,7 +39,7 @@ public sealed class CommTestsEndToEnd
     public async Task TotalsIncludeSuppressedColumns(string options, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/left", "a\nd"), ("/right", "a\nb\nc\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"comm {options} left right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {options} left right", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -49,7 +49,7 @@ public sealed class CommTestsEndToEnd
     [Fact]
     public async Task DelimitersMustAgreeBeforeOpeningFiles()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "comm --output-delimiter=a --output-delimiter=b missing missing", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
@@ -61,7 +61,7 @@ public sealed class CommTestsEndToEnd
     public async Task NulModeRetainsLfAndTerminatesTheLastRecordAndTotal()
     {
         var tree = EndToEndHarness.BuildTree([("/a", "a\nb\0c"), ("/b", "a\nb\0d\0")]);
-        var result = await EndToEndHarness.RunScriptAsync("comm -zz --zero-terminated --total a b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("comm -zz --zero-terminated --total a b", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("\t\ta\nb\0c\0\td\01\t1\t1\ttotal\0", result.StdOut);
@@ -71,7 +71,7 @@ public sealed class CommTestsEndToEnd
     [Fact]
     public async Task SharedStdinYieldsInterleavedRecordsBeforeTheDiagnostic()
     {
-        var result = await EndToEndHarness.RunScriptAsync("printf 'a\\nb\\nc\\nd\\n' | comm - -",
+        await using var result = await EndToEndHarness.RunScriptAsync("printf 'a\\nb\\nc\\nd\\n' | comm - -",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);

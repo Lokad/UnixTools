@@ -14,7 +14,7 @@ public sealed class SortMergeTests
         var tree = EndToEndHarness.BuildTree([
             ("/a", "1 z\n1 a\n3 z\n"), ("/b", "1 k\n2 a\n4 k\n"), ("/names", "a\0b\0")
         ]);
-        var result = await EndToEndHarness.RunScriptAsync($"sort {arguments}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {arguments}", tree);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -24,7 +24,7 @@ public sealed class SortMergeTests
     public async Task NumericMergeWithStdinPreservesNulRecordsAndCompletesTheFinalRecord()
     {
         var tree = EndToEndHarness.BuildTree([("/a", "2\0" + "10\0")]);
-        var result = await EndToEndHarness.RunScriptAsync("sort -mnz - /a -", tree, "1\03"u8.ToArray());
+        await using var result = await EndToEndHarness.RunScriptAsync("sort -mnz - /a -", tree, "1\03"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1\0" + "2\0" + "3\0" + "10\0", result.StdOut);
         Assert.Empty(result.StdErr);
@@ -34,7 +34,7 @@ public sealed class SortMergeTests
     public async Task MergeWithOrderCheckChecksTheSingleInput()
     {
         var tree = EndToEndHarness.BuildTree([("/a", "b\na\n")]);
-        var result = await EndToEndHarness.RunScriptAsync("sort -cm /a", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sort -cm /a", tree);
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal("sort: /a:2: disorder: a\n", result.StdErr);

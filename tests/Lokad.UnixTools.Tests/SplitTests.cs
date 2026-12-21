@@ -189,7 +189,7 @@ public sealed partial class SplitTests
     [InlineData("😀")]
     public async Task Split_ReportsUnknownUnicodeShortOptionsWithoutCorruptingText(string character)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -" + character, TreeSource.Empty());
 
         Assert.Equal(1, result.ExitCode);

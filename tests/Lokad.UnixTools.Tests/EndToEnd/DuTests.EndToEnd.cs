@@ -10,7 +10,7 @@ public sealed class DuTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/data/a.csv", new string('a', 4096)), ("/data/b.csv", "small")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"du {option} /data/a.csv /data/b.csv", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"du {option} /data/a.csv /data/b.csv", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -26,7 +26,7 @@ public sealed class DuTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/data/a.csv", new string('a', 4096)), ("/data/sub/b.csv", new string('b', 2048))]);
 
-        var result = await EndToEndHarness.RunScriptAsync(command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -39,7 +39,7 @@ public sealed class DuTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/data/a.csv", new string('a', 512)), ("/data/b.csv", new string('b', 512))]);
 
-        var result = await EndToEndHarness.RunScriptAsync("du -ch /data/a.csv /data/b.csv", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("du -ch /data/a.csv /data/b.csv", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -52,7 +52,7 @@ public sealed class DuTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/data/a.csv", new string('a', 4096)), ("/data/sub/b.csv", new string('b', 2048))]);
 
-        var result = await EndToEndHarness.RunScriptAsync("du -ah --max-depth 1 /data", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("du -ah --max-depth 1 /data", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

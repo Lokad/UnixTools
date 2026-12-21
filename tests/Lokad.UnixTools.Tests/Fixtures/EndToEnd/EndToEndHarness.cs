@@ -22,63 +22,67 @@ public static class EndToEndHarness
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        IFileTreeSource tree,
-        ReadOnlyMemory<byte> standardInput = default)
+    public static Task<ExecutionResult> RunScriptAsync(string script, IFileTreeSource tree) =>
+        RunScriptAsync(script, tree, ReadOnlyMemory<byte>.Empty);
+
+    public static Task<ExecutionResult> RunScriptAsync(string script, IFileTreeSource tree, ReadOnlyMemory<byte> standardInput) =>
+        RunScriptAsync(script, tree, standardInput, DefaultTimeout);
+
+    public static Task<ExecutionResult> RunScriptAsync(string script, IFileTreeSource tree, IStore store) =>
+        RunScriptAsync(script, tree, store, ReadOnlyMemory<byte>.Empty);
+
+    public static Task<ExecutionResult> RunScriptAsync(
+        string script, IFileTreeSource tree, IStore store, ReadOnlyMemory<byte> standardInput) =>
+        RunScriptAsync(script, tree, store, standardInput, DefaultTimeout);
+
+    public static Task<ExecutionResult> RunScriptAsync(
+        string script, IFileTreeSource tree, ReadOnlyMemory<byte> standardInput, TimeSpan timeout) =>
+        RunOwnedAsync(script, tree, new MemoryStore(), standardInput, timeout, null);
+
+    public static Task<ExecutionResult> RunScriptAsync(
+        string script, IFileTreeSource tree, IStore store, ReadOnlyMemory<byte> standardInput, TimeSpan timeout) =>
+        RunOwnedAsync(script, tree, store, standardInput, timeout, null);
+
+    public static Task<ExecutionResult> RunScriptAsync(string script, IFileTreeSource tree, EvaluationOptions options) =>
+        RunScriptAsync(script, tree, options, ReadOnlyMemory<byte>.Empty);
+
+    public static Task<ExecutionResult> RunScriptAsync(
+        string script, IFileTreeSource tree, EvaluationOptions options, ReadOnlyMemory<byte> standardInput) =>
+        RunOwnedAsync(script, tree, new MemoryStore(), standardInput, DefaultTimeout, options);
+
+    private static async Task<ExecutionResult> RunOwnedAsync(
+        string script, IFileTreeSource tree, IStore store, ReadOnlyMemory<byte> standardInput,
+        TimeSpan timeout, EvaluationOptions? options)
     {
-        return await RunScriptAsync(script, tree, standardInput, DefaultTimeout).ConfigureAwait(false);
+        var parsed = Parser.Parse(script);
+        var host = new BasicShellHost(tree, StandardShellTools.Registry, store, ShellCaptureLimits.Standard,
+            new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.EvaluationBytes));
+        try
+        {
+            return await RunParsedScriptAsync(parsed, script, host, standardInput, timeout, options, ownsHost: true)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure)
+        {
+            try { await host.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            throw;
+        }
     }
 
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        IFileTreeSource tree,
-        IStore store,
-        ReadOnlyMemory<byte> standardInput = default)
-    {
-        return await RunScriptAsync(script, tree, store, standardInput, DefaultTimeout).ConfigureAwait(false);
-    }
+    /// <summary>A supplied host belongs to the caller, including after failure or timeout.</summary>
+    public static Task<ExecutionResult> RunScriptAsync(string script, BasicShellHost host) =>
+        RunScriptAsync(script, host, ReadOnlyMemory<byte>.Empty);
 
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        IFileTreeSource tree,
-        ReadOnlyMemory<byte> standardInput,
-        TimeSpan timeout)
-    {
-        var host = new BasicShellHost(tree, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.EvaluationBytes));
-        return await RunScriptAsync(script, host, standardInput, timeout, null).ConfigureAwait(false);
-    }
+    public static Task<ExecutionResult> RunScriptAsync(
+        string script, BasicShellHost host, ReadOnlyMemory<byte> standardInput) =>
+        RunParsedScriptAsync(Parser.Parse(script), script, host, standardInput, DefaultTimeout, null, ownsHost: false);
 
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        IFileTreeSource tree,
-        IStore store,
-        ReadOnlyMemory<byte> standardInput,
-        TimeSpan timeout)
-    {
-        var host = new BasicShellHost(tree, StandardShellTools.Registry, store, ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.EvaluationBytes));
-        return await RunScriptAsync(script, host, standardInput, timeout, null).ConfigureAwait(false);
-    }
-
-    private static Task<ExecutionResult> RunScriptAsync(
-        string script,
-        BasicShellHost host,
-        ReadOnlyMemory<byte> standardInput,
-        TimeSpan timeout,
-        EvaluationOptions? options)
-    {
-        return RunParsedScriptAsync(Parser.Parse(script), script, host, standardInput, timeout, options);
-    }
-
-    /// <summary>Executes raw source through the same timeout and host harness as text fixtures.</summary>
+    /// <summary>Executes raw source through the same timeout handling, borrowing the caller's host.</summary>
     public static Task<ExecutionResult> RunSourceAsync(
-        ReadOnlyMemory<byte> source,
-        BasicShellHost host,
-        TimeSpan timeout)
-    {
-        return RunParsedScriptAsync(Parser.Parse(source), Convert.ToHexString(source.Span), host,
-            ReadOnlyMemory<byte>.Empty, timeout, null);
-    }
+        ReadOnlyMemory<byte> source, BasicShellHost host, TimeSpan timeout) =>
+        RunParsedScriptAsync(Parser.Parse(source), Convert.ToHexString(source.Span), host,
+            ReadOnlyMemory<byte>.Empty, timeout, null, ownsHost: false);
 
     private static async Task<ExecutionResult> RunParsedScriptAsync(
         ParsedScript parsed,
@@ -86,7 +90,8 @@ public static class EndToEndHarness
         BasicShellHost host,
         ReadOnlyMemory<byte> standardInput,
         TimeSpan timeout,
-        EvaluationOptions? options)
+        EvaluationOptions? options,
+        bool ownsHost)
     {
         var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(parsed, options: options);
         if (!standardInput.IsEmpty)
@@ -113,32 +118,14 @@ public static class EndToEndHarness
                 124,
                 Decode(host.StandardOutput.Content),
                 FormattableString.Invariant($"End-to-end script exceeded timeout of {timeout.TotalSeconds:0.##} seconds.\n{scriptDescription}\n"),
-                host);
+                host, ownsHost);
         }
 
         return new ExecutionResult(
             evaluation.LastExitCode ?? 0,
             Decode(host.StandardOutput.Content),
             Decode(host.StandardError.Content),
-            host);
-    }
-
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        IFileTreeSource tree,
-        EvaluationOptions options,
-        ReadOnlyMemory<byte> standardInput = default)
-    {
-        var host = new BasicShellHost(tree, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.EvaluationBytes));
-        return await RunScriptAsync(script, host, standardInput, DefaultTimeout, options).ConfigureAwait(false);
-    }
-
-    public static async Task<ExecutionResult> RunScriptAsync(
-        string script,
-        BasicShellHost host,
-        ReadOnlyMemory<byte> standardInput = default)
-    {
-        return await RunScriptAsync(script, host, standardInput, DefaultTimeout, null).ConfigureAwait(false);
+            host, ownsHost);
     }
 
     public static IFileTreeSource BuildTree(IEnumerable<(string Path, string Content)> files)
@@ -226,23 +213,19 @@ public static class EndToEndHarness
         }
     }
 
-    public readonly struct ExecutionResult
+    /// <summary>
+    /// Dispose after the last assertion on live descriptors or file content. Results own hosts
+    /// constructed from fixture trees. Explicitly supplied hosts stay with the caller.
+    /// </summary>
+    public sealed class ExecutionResult(
+        int exitCode, string stdout, string stderr, BasicShellHost host, bool ownsHost) : IAsyncDisposable
     {
-        public ExecutionResult(int exitCode, string stdout, string stderr, BasicShellHost host)
-        {
-            ExitCode = exitCode;
-            StdOut = stdout;
-            StdErr = stderr;
-            Host = host;
-        }
+        public int ExitCode { get; } = exitCode;
+        public string StdOut { get; } = stdout;
+        public string StdErr { get; } = stderr;
+        public BasicShellHost Host { get; } = host;
 
-        public int ExitCode { get; }
-
-        public string StdOut { get; }
-
-        public string StdErr { get; }
-
-        public BasicShellHost Host { get; }
+        public ValueTask DisposeAsync() => ownsHost ? Host.DisposeAsync() : ValueTask.CompletedTask;
     }
 
     private static string Decode(ReadOnlyMemory<byte> content)

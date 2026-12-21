@@ -17,7 +17,7 @@ public sealed class SortOrderingTests
         string options, string input, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/input", input)]);
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options} /input", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options} /input", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -36,7 +36,7 @@ public sealed class SortOrderingTests
     [InlineData("-k1,1V -k2,2gh")]
     public async Task ConflictsOnAnyEffectiveKeyFailBeforeOpeningInputs(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options} /missing", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options} /missing", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -61,7 +61,7 @@ public sealed class SortOrderingTests
     public async Task StableFieldsUseBytePositionsAndIndependentBlankModifiers(
         string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options}", EndToEndHarness.BuildTree([]),
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options}", EndToEndHarness.BuildTree([]),
             System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -76,7 +76,7 @@ public sealed class SortOrderingTests
     [InlineData("-k1,0")]
     public async Task RejectsMalformedKeyPositions(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options} /missing", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options} /missing", EndToEndHarness.BuildTree([]));
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Contains("invalid key", result.StdErr);

@@ -11,7 +11,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf 'alpha>>>\\ntext <<<beta\\n' | sed ':a;N;$!ba;s/>>>\\ntext <<</\\n/g'", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -24,7 +24,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "foo bar\nfoo\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed 's/foo/baz/' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed 's/foo/baz/' /file.txt", tree);
 
         Assert.Equal("baz bar\nbaz\n", result.StdOut);
     }
@@ -34,7 +34,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "foo foo\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed 's/foo/bar/g' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed 's/foo/bar/g' /file.txt", tree);
 
         Assert.Equal("bar bar\n", result.StdOut);
     }
@@ -47,7 +47,7 @@ public sealed class SedTestsEndToEnd
 
         await using var host = new BasicShellHost(tree, StandardShellTools.Registry, new MemoryStore(),
             ShellCaptureLimits.Standard, new MemoryGovernor(16L * 1024 * 1024));
-        var result = await EndToEndHarness.RunScriptAsync("sed -n -f /script.sed /file.txt 2>/errors", host);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n -f /script.sed /file.txt 2>/errors", host);
         var errors = await EndToEndHarness.ReadFileAsync(result.Host, "/errors");
 
         Assert.Equal(2, result.ExitCode);
@@ -61,8 +61,8 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "cat\nother\n")]);
 
-        var inserted = await EndToEndHarness.RunScriptAsync("sed '2i inserted' /file.txt", tree);
-        var printed = await EndToEndHarness.RunScriptAsync("sed -n 's/cat/dog/p' /file.txt", tree);
+        await using var inserted = await EndToEndHarness.RunScriptAsync("sed '2i inserted' /file.txt", tree);
+        await using var printed = await EndToEndHarness.RunScriptAsync("sed -n 's/cat/dog/p' /file.txt", tree);
 
         Assert.Equal("cat\ninserted\nother\n", inserted.StdOut);
         Assert.Equal("dog\n", printed.StdOut);
@@ -77,7 +77,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "one\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed '1i inserted  ' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed '1i inserted  ' /file.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("inserted  \none\n", result.StdOut);
@@ -89,7 +89,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2p' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2p' /file.txt", tree);
 
         Assert.Equal("a\nb\n", result.StdOut);
     }
@@ -99,7 +99,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\tb\nc\nd\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2l' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2l' /file.txt", tree);
 
         Assert.Equal("a\\tb$\nc$\n", result.StdOut);
     }
@@ -109,7 +109,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\tb\nc\nd\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2{l;}' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2{l;}' /file.txt", tree);
 
         Assert.Equal("a\\tb$\nc$\n", result.StdOut);
     }
@@ -122,7 +122,7 @@ public sealed class SedTestsEndToEnd
             ("/b.txt", "b1\nb2\n"),
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '$!p' /a.txt /b.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '$!p' /a.txt /b.txt", tree);
 
         Assert.Equal("a1\na2\nb1\n", result.StdOut);
     }
@@ -132,7 +132,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed '2Q7' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed '2Q7' /file.txt", tree);
 
         Assert.Equal(7, result.ExitCode);
         Assert.Equal("a\n", result.StdOut);
@@ -146,7 +146,7 @@ public sealed class SedTestsEndToEnd
             ("/file.txt", "a\nb\nc\n"),
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed --quiet --file=/script.sed /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed --quiet --file=/script.sed /file.txt", tree);
 
         Assert.Equal("a\nc\n", result.StdOut);
     }
@@ -156,7 +156,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -i.bak 's/a/b/' /file.txt", tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -i.bak 's/a/b/' /file.txt", tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("b\n", await EndToEndHarness.ReadFileAsync(result.Host, "/file.txt"));
@@ -168,7 +168,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "foofoo\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed --regexp-extended 's/(foo)+/bar/' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed --regexp-extended 's/(foo)+/bar/' /file.txt", tree);
 
         Assert.Equal("bar\n", result.StdOut);
     }
@@ -178,7 +178,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n -e 's/a/b/' -e p /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n -e 's/a/b/' -e p /file.txt", tree);
 
         Assert.Equal("b\n", result.StdOut);
     }
@@ -188,7 +188,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "plusSign: nonzero}\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sed '1s/plusSign: nonzero}/plusSign: nonzero ; textColor: #(color)}/;1s/color/mainColor/' /file.txt",
             tree);
 
@@ -200,7 +200,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "first\nsecond\nthird\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -e '1a inserted' -e '2c\\changed' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -e '1a inserted' -e '2c\\changed' /file.txt", tree);
 
         Assert.Equal("first\ninserted\nchanged\nthird\n", result.StdOut);
     }
@@ -210,7 +210,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "first\nsecond\nthird\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -e '1a inserted;2p' -e '2,3c\\changed' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -e '1a inserted;2p' -e '2,3c\\changed' /file.txt", tree);
 
         Assert.Equal("first\ninserted;2p\nchanged\n", result.StdOut);
     }
@@ -220,7 +220,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed --help | head -n 1", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed --help | head -n 1", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("Usage: sed [OPTION]... SCRIPT [FILE]...\n", result.StdOut);
@@ -232,7 +232,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "keep\nmatch this\nskip\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '/match/p' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '/match/p' /file.txt", tree);
 
         Assert.Equal("match this\n", result.StdOut);
     }
@@ -242,7 +242,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nstop\nc\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '2,/stop/p' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '2,/stop/p' /file.txt", tree);
 
         Assert.Equal("b\nstop\n", result.StdOut);
     }
@@ -252,7 +252,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nmark\nc\nd\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -n '/mark/,3p' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '/mark/,3p' /file.txt", tree);
 
         Assert.Equal("mark\nc\n", result.StdOut);
     }
@@ -262,7 +262,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "keep\nstart\nmiddle\nend\nkeep2\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed '2,/end/d' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed '2,/end/d' /file.txt", tree);
 
         Assert.Equal("keep\nkeep2\n", result.StdOut);
     }
@@ -272,7 +272,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "keep\nstart\nmiddle\nend\nkeep2\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed '/start/,4d' /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sed '/start/,4d' /file.txt", tree);
 
         Assert.Equal("keep\nkeep2\n", result.StdOut);
     }
@@ -282,7 +282,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -i 's/a/b/' /file.txt", tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -i 's/a/b/' /file.txt", tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -297,7 +297,7 @@ public sealed class SedTestsEndToEnd
             + "schema S.ExampleRows\nkeep\n";
         var tree = EndToEndHarness.BuildTree([("/file.txt", original)]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             """sed -i.bak '\|import "/modules/shared" as S|d; s/schema S\.ExampleRows/schema ExampleRows/' /file.txt""",
             tree, new MemoryStore());
 
@@ -314,7 +314,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "path|other\npath\nother\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             """sed -E -i '\|^(path\|other)[|]|d' /file.txt""", tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
@@ -332,7 +332,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", input)]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -349,7 +349,7 @@ public sealed class SedTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "d\n5\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree, new MemoryStore());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -368,7 +368,7 @@ public sealed class SedTestsEndToEnd
                 blob: null,
                 permission: FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("sed -i 's/a/b/' /file.txt", tree, new MemoryStore());
+        await using var result = await EndToEndHarness.RunScriptAsync("sed -i 's/a/b/' /file.txt", tree, new MemoryStore());
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);

@@ -27,7 +27,7 @@ public sealed class XargsInputSyntaxTests
     public async Task Evaluation_MatchesRecordedGnuBehavior(
         string caseId, string script, string inputHex, int exitCode, string outputHex, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), Convert.FromHexString(inputHex));
 
         Assert.True(result.ExitCode == exitCode, $"{caseId}: expected {exitCode}, got {result.ExitCode}");

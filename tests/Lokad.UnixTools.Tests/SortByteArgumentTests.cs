@@ -58,7 +58,7 @@ public sealed class SortByteArgumentTests
     [InlineData("printf '10\\n2\\n1\\n' | sort -nn --numeric-sort\n", 0, "310A320A31300A", "")]
     public async Task SeparatorMatchesRecordedNativeBytes(string script, int status, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
@@ -85,8 +85,8 @@ public sealed class SortByteArgumentTests
             ? "b\0a\0b\0"u8.ToArray()
             : " 10 v2\n2 v10\n-1 v1\nA\nb\nA\n"u8.ToArray();
         var tree = EndToEndHarness.BuildTree([]);
-        var shortResult = await EndToEndHarness.RunScriptAsync("sort -" + shortName, tree, input);
-        var longResult = await EndToEndHarness.RunScriptAsync("sort --" + longName, tree, input);
+        await using var shortResult = await EndToEndHarness.RunScriptAsync("sort -" + shortName, tree, input);
+        await using var longResult = await EndToEndHarness.RunScriptAsync("sort --" + longName, tree, input);
 
         Assert.Equal(shortResult.ExitCode, longResult.ExitCode);
         Assert.Equal(shortResult.Host.StandardOutput.Content.ToArray(), longResult.Host.StandardOutput.Content.ToArray());
@@ -119,7 +119,7 @@ public sealed class SortByteArgumentTests
     [Fact]
     public async Task TerminatorKeepsOptionLookingFilenameAnOperand()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t: -k2,2n -- -input",
             EndToEndHarness.BuildTree([("/-input", "b:2\na:1\n")]));
 
@@ -142,7 +142,7 @@ public sealed class SortByteArgumentTests
     [InlineData("sort ''", "sort: invalid value ``\n")]
     public async Task InvalidArgumentsReturnCommandErrors(string script, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(diagnostic, result.StdErr);
@@ -154,7 +154,7 @@ public sealed class SortByteArgumentTests
     [InlineData("sort --$'\\377'", "sort: unknown option `--", "`\n")]
     public async Task InvalidOptionDiagnosticsRetainBytes(string script, string prefix, string suffix)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         var expected = ByteMemoryBuilder.CreateUnaccounted(0).Append(Utf8Text.Encode(prefix))
             .Append((byte)0xff).Append(Utf8Text.Encode(suffix)).ToMemory();
 

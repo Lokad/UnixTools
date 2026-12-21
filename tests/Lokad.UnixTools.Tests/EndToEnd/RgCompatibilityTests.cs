@@ -16,22 +16,22 @@ public sealed class RgCompatibilityTests
             ("/empty-first.txt", "\nx\n")
         ]);
 
-        var nonEmptyFirst = await EndToEndHarness.RunScriptAsync(
+        await using var nonEmptyFirst = await EndToEndHarness.RunScriptAsync(
             $"printf 'x\\n' | rg {options} -o -f /non-empty-first.txt",
             tree);
-        var nonEmptyFirstCount = await EndToEndHarness.RunScriptAsync(
+        await using var nonEmptyFirstCount = await EndToEndHarness.RunScriptAsync(
             $"printf 'x\\n' | rg {options} -c -o -f /non-empty-first.txt",
             tree);
-        var nonEmptyFirstAfterEmptyMatch = await EndToEndHarness.RunScriptAsync(
+        await using var nonEmptyFirstAfterEmptyMatch = await EndToEndHarness.RunScriptAsync(
             $"printf 'yx\\n' | rg {options} -o -f /non-empty-first.txt",
             tree);
-        var nonEmptyFirstWithoutNonEmptyMatch = await EndToEndHarness.RunScriptAsync(
+        await using var nonEmptyFirstWithoutNonEmptyMatch = await EndToEndHarness.RunScriptAsync(
             $"printf 'y\\n' | rg {options} -c -o -f /non-empty-first.txt",
             tree);
-        var emptyFirst = await EndToEndHarness.RunScriptAsync(
+        await using var emptyFirst = await EndToEndHarness.RunScriptAsync(
             $"printf 'x\\n' | rg {options} -o -f /empty-first.txt",
             tree);
-        var emptyFirstCount = await EndToEndHarness.RunScriptAsync(
+        await using var emptyFirstCount = await EndToEndHarness.RunScriptAsync(
             $"printf 'x\\n' | rg {options} -c -o -f /empty-first.txt",
             tree);
 
@@ -48,31 +48,31 @@ public sealed class RgCompatibilityTests
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var unicode = await EndToEndHarness.RunScriptAsync(
+        await using var unicode = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -o '.'",
             tree);
-        var multilineUnicode = await EndToEndHarness.RunScriptAsync(
+        await using var multilineUnicode = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -U -o '.'",
             tree);
-        var pcreUnicode = await EndToEndHarness.RunScriptAsync(
+        await using var pcreUnicode = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -P -o '.'",
             tree);
-        var twoUnicodeScalars = await EndToEndHarness.RunScriptAsync(
+        await using var twoUnicodeScalars = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -c -o '..'",
             tree);
-        var emptyFixedCount = await EndToEndHarness.RunScriptAsync(
+        await using var emptyFixedCount = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\né\\n' | rg -F -c -o ''",
             tree);
-        var lineStartCount = await EndToEndHarness.RunScriptAsync(
+        await using var lineStartCount = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\nb\\n' | rg -c -o '^'",
             tree);
-        var multilineLineStartCount = await EndToEndHarness.RunScriptAsync(
+        await using var multilineLineStartCount = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\nb\\n' | rg -U -c -o '^'",
             tree);
-        var multilineTrailingEof = await EndToEndHarness.RunScriptAsync(
+        await using var multilineTrailingEof = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\nb\\n' | rg -U -c -o '\\z'",
             tree);
-        var emptyInput = await EndToEndHarness.RunScriptAsync(
+        await using var emptyInput = await EndToEndHarness.RunScriptAsync(
             "printf '' | rg -U -c -o ''",
             tree);
 
@@ -98,34 +98,34 @@ public sealed class RgCompatibilityTests
             ("/empty-first.txt", "\né\n")
         ]);
 
-        var accentedCase = await EndToEndHarness.RunScriptAsync(
+        await using var accentedCase = await EndToEndHarness.RunScriptAsync(
             "printf 'É\\n' | rg -F -i -o 'é'",
             tree);
-        var compatibilityFold = await EndToEndHarness.RunScriptAsync(
+        await using var compatibilityFold = await EndToEndHarness.RunScriptAsync(
             "printf 'K\\n' | rg -F -i -o 'k'",
             tree);
-        var reverseCompatibilityFold = await EndToEndHarness.RunScriptAsync(
+        await using var reverseCompatibilityFold = await EndToEndHarness.RunScriptAsync(
             "printf 'k\\n' | rg -F -i -o 'K'",
             tree);
-        var adjacentUnicodeWord = await EndToEndHarness.RunScriptAsync(
+        await using var adjacentUnicodeWord = await EndToEndHarness.RunScriptAsync(
             "printf 'éé\\n' | rg -F -w -o 'é'",
             tree);
-        var asciiPatternBeforeUnicodeWord = await EndToEndHarness.RunScriptAsync(
+        await using var asciiPatternBeforeUnicodeWord = await EndToEndHarness.RunScriptAsync(
             "printf 'xé\\n' | rg -F -w -q 'x'",
             tree);
-        var quietCase = await EndToEndHarness.RunScriptAsync(
+        await using var quietCase = await EndToEndHarness.RunScriptAsync(
             "printf 'É\\n' | rg -F -i -q 'é'",
             tree);
-        var uppercaseSmartCase = await EndToEndHarness.RunScriptAsync(
+        await using var uppercaseSmartCase = await EndToEndHarness.RunScriptAsync(
             "printf 'é\\n' | rg -F -S -q 'É'",
             tree);
-        var lowercaseSmartCase = await EndToEndHarness.RunScriptAsync(
+        await using var lowercaseSmartCase = await EndToEndHarness.RunScriptAsync(
             "printf 'É\\n' | rg -F -S -q 'é'",
             tree);
-        var nonEmptyFirst = await EndToEndHarness.RunScriptAsync(
+        await using var nonEmptyFirst = await EndToEndHarness.RunScriptAsync(
             "printf 'É\\n' | rg -F -i -o -f /non-empty-first.txt",
             tree);
-        var emptyFirstCount = await EndToEndHarness.RunScriptAsync(
+        await using var emptyFirstCount = await EndToEndHarness.RunScriptAsync(
             "printf 'É\\n' | rg -F -i -c -o -f /empty-first.txt",
             tree);
 
@@ -151,22 +151,22 @@ public sealed class RgCompatibilityTests
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var defaultRegex = await EndToEndHarness.RunScriptAsync(
+        await using var defaultRegex = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -c -o 'x*'",
             tree);
-        var pcre2Regex = await EndToEndHarness.RunScriptAsync(
+        await using var pcre2Regex = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -P -c -o 'x*'",
             tree);
-        var adjacentPositive = await EndToEndHarness.RunScriptAsync(
+        await using var adjacentPositive = await EndToEndHarness.RunScriptAsync(
             "printf 'xy\\n' | rg -c -o 'x*'",
             tree);
-        var unicodeAssertion = await EndToEndHarness.RunScriptAsync(
+        await using var unicodeAssertion = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -c -o '\\B'",
             tree);
-        var pcre2Lookahead = await EndToEndHarness.RunScriptAsync(
+        await using var pcre2Lookahead = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -P -c -o '(?=x*)'",
             tree);
-        var pcre2ResetStart = await EndToEndHarness.RunScriptAsync(
+        await using var pcre2ResetStart = await EndToEndHarness.RunScriptAsync(
             "printf '😀\\n' | rg -P -c -o '\\K'",
             tree);
 
@@ -189,22 +189,22 @@ public sealed class RgCompatibilityTests
             ("/patterns.txt", "\\b\nx*\n")
         ]);
 
-        var unicodeMatch = await EndToEndHarness.RunScriptAsync(
+        await using var unicodeMatch = await EndToEndHarness.RunScriptAsync(
             $"printf 'é\\n' | rg {options} -o '\\w*'",
             tree);
-        var unicodeCount = await EndToEndHarness.RunScriptAsync(
+        await using var unicodeCount = await EndToEndHarness.RunScriptAsync(
             $"printf 'é\\n' | rg {options} -c -o '\\w*'",
             tree);
-        var emptyUnicodeCount = await EndToEndHarness.RunScriptAsync(
+        await using var emptyUnicodeCount = await EndToEndHarness.RunScriptAsync(
             $"printf '😀\\n' | rg {options} -c -o '\\w*'",
             tree);
-        var mixedAlternatives = await EndToEndHarness.RunScriptAsync(
+        await using var mixedAlternatives = await EndToEndHarness.RunScriptAsync(
             $"printf '😀\\n' | rg {options} -c -o -f /patterns.txt",
             tree);
-        var inlineMixedAlternatives = await EndToEndHarness.RunScriptAsync(
+        await using var inlineMixedAlternatives = await EndToEndHarness.RunScriptAsync(
             $"printf '😀\\n' | rg {options} -c -o '\\b|x*'",
             tree);
-        var consumingByteAlternative = await EndToEndHarness.RunScriptAsync(
+        await using var consumingByteAlternative = await EndToEndHarness.RunScriptAsync(
             $"printf '😀\\n' | rg {options} -c -o '\\x80|x*'",
             tree);
 
@@ -225,13 +225,13 @@ public sealed class RgCompatibilityTests
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var count = await EndToEndHarness.RunScriptAsync(
+        await using var count = await EndToEndHarness.RunScriptAsync(
             $"printf 'y' | rg {options} -c -o 'x*'",
             tree);
-        var output = await EndToEndHarness.RunScriptAsync(
+        await using var output = await EndToEndHarness.RunScriptAsync(
             $"printf 'y' | rg {options} -o 'x*'",
             tree);
-        var soleTerminalMatch = await EndToEndHarness.RunScriptAsync(
+        await using var soleTerminalMatch = await EndToEndHarness.RunScriptAsync(
             $"printf 'y' | rg {options} -o '\\z'",
             tree);
 
@@ -247,13 +247,13 @@ public sealed class RgCompatibilityTests
             ("/patterns.txt", "\r\n")
         ]);
 
-        var regex = await EndToEndHarness.RunScriptAsync(
+        await using var regex = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\r\\n' | rg -c '\\r'",
             tree);
-        var nullable = await EndToEndHarness.RunScriptAsync(
+        await using var nullable = await EndToEndHarness.RunScriptAsync(
             "printf 'y\\r\\n' | rg -c -o 'x*'",
             tree);
-        var patternFile = await EndToEndHarness.RunScriptAsync(
+        await using var patternFile = await EndToEndHarness.RunScriptAsync(
             "printf 'a\\r\\n' | rg -F -c -o -f /patterns.txt",
             tree);
 
@@ -271,10 +271,10 @@ public sealed class RgCompatibilityTests
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var word = await EndToEndHarness.RunScriptAsync(
+        await using var word = await EndToEndHarness.RunScriptAsync(
             $"printf 'y\\n' | rg {options} -c -o 'x*'",
             tree);
-        var unicode = await EndToEndHarness.RunScriptAsync(
+        await using var unicode = await EndToEndHarness.RunScriptAsync(
             $"printf '😀\\n' | rg {options} -c -o 'x*'",
             tree);
 
@@ -290,13 +290,13 @@ public sealed class RgCompatibilityTests
             ("/patterns.txt", "\na\n")
         ]);
 
-        var regex = await EndToEndHarness.RunScriptAsync(
+        await using var regex = await EndToEndHarness.RunScriptAsync(
             "printf 'a b\n' | rg -c -o -w ''",
             tree);
-        var fixedString = await EndToEndHarness.RunScriptAsync(
+        await using var fixedString = await EndToEndHarness.RunScriptAsync(
             "printf 'a b\n' | rg -F -c -o -w ''",
             tree);
-        var patternFile = await EndToEndHarness.RunScriptAsync(
+        await using var patternFile = await EndToEndHarness.RunScriptAsync(
             "printf 'a b\n' | rg -c -o -w -f /patterns.txt",
             tree);
 
@@ -316,7 +316,7 @@ public sealed class RgCompatibilityTests
             ("/file.txt", "needle\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"rg -I {options} needle /file.txt",
             tree);
 

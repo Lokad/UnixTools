@@ -6,7 +6,7 @@ public sealed class TeeTestsEndToEnd
     [InlineData("tee --unknown", "tee")]
     public async Task InvalidOperands_ReturnCommandDiagnostics(string script, string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.StartsWith(command + ":", result.StdErr);
@@ -16,7 +16,7 @@ public sealed class TeeTestsEndToEnd
     public async Task Tee_CopiesBinaryInputWithoutWaitingForNewlines()
     {
         var input = new byte[] { 0, 1, 2, (byte)'x', (byte)'\n', 0xFF, 0x80 };
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "tee /copy > /mirror",
             EndToEndHarness.BuildTree([]),
             input);
@@ -34,7 +34,7 @@ public sealed class TeeTestsEndToEnd
         var content = new string('x', 400_000) + "\n";
         var tree = EndToEndHarness.BuildTree([("/source", content)]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "cat /source | tee /copy > /mirror",
             tree);
 
@@ -44,7 +44,7 @@ public sealed class TeeTestsEndToEnd
         Assert.Equal(content, await EndToEndHarness.ReadFileAsync(result.Host, "/copy"));
         Assert.Equal(content, await EndToEndHarness.ReadFileAsync(result.Host, "/mirror"));
 
-        var appended = await EndToEndHarness.RunScriptAsync(
+        await using var appended = await EndToEndHarness.RunScriptAsync(
             "echo tail | tee -a /copy > /dev/null; tail -n 1 /copy",
             result.Host);
         Assert.Equal("tail\n", appended.StdOut);
@@ -54,7 +54,7 @@ public sealed class TeeTestsEndToEnd
     [Fact]
     public async Task Tee_AppendsOncePerRepeatedDestinationOperand()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "echo copy | tee -a /output ./output > /dev/null; cat /output",
             EndToEndHarness.BuildTree([("/output", "start\n")]));
 

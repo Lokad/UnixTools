@@ -18,7 +18,7 @@ public sealed class WcTestsEndToEnd
             TreeSource.File("empty", string.Empty),
             TreeSource.Directory("dev", TreeSource.File("null", "shadowed")));
 
-        var result = await EndToEndHarness.RunScriptAsync("wc -c /large /large /empty /dev/null", tree, store);
+        await using var result = await EndToEndHarness.RunScriptAsync("wc -c /large /large /empty /dev/null", tree, store);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -30,7 +30,7 @@ public sealed class WcTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "one two\nthree\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("wc /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("wc /file.txt", tree);
 
         Assert.Equal(" 2  3 14 /file.txt\n", result.StdOut);
     }
@@ -40,7 +40,7 @@ public sealed class WcTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("wc -l /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("wc -l /file.txt", tree);
 
         Assert.Equal("2 /file.txt\n", result.StdOut);
     }
@@ -50,7 +50,7 @@ public sealed class WcTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "ab\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("wc -m /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("wc -m /file.txt", tree);
 
         Assert.Equal("3 /file.txt\n", result.StdOut);
     }
@@ -69,7 +69,7 @@ public sealed class WcTestsEndToEnd
         var blob = await store.WriteAsync(input, CancellationToken.None);
         var tree = TreeSource.Source(TreeSource.BlobFile("input", input.Length, store[blob.Hash]));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "wc /input; wc -c < /input; tee < /input | wc -l",
             tree, store, ReadOnlyMemory<byte>.Empty, TimeSpan.FromSeconds(30));
 

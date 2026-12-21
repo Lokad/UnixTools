@@ -14,7 +14,7 @@ public sealed class LsTestsEndToEnd
             ["/docs"],
             [("/readme.md", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls /", tree);
 
         Assert.Equal("docs\nreadme.md\n", result.StdOut);
     }
@@ -34,7 +34,7 @@ public sealed class LsTestsEndToEnd
             ("/dir/visible", "xx")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
@@ -48,7 +48,7 @@ public sealed class LsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/dir/file", "x"), ("/-all", "x")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(expectedExitCode, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
@@ -60,7 +60,7 @@ public sealed class LsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/empty"], [("/hidden/.keep", "")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("""
+        await using var result = await EndToEndHarness.RunScriptAsync("""
             for folder in /empty /hidden; do
               if [ -z "$(ls -A "$folder")" ]; then
                 echo "$folder: empty"
@@ -80,7 +80,7 @@ public sealed class LsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -l /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -l /file.txt", tree);
 
         Assert.Equal("-rwxrwxrwx 4 /file.txt\n", result.StdOut);
     }
@@ -92,7 +92,7 @@ public sealed class LsTestsEndToEnd
             ("/file with\\slash.txt", "data")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -lb /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -lb /", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("-rwxrwxrwx 4 file\\ with\\\\slash.txt\n", result.StdOut);
@@ -118,7 +118,7 @@ public sealed class LsTestsEndToEnd
                     DiffContentSource.FromBlob(store[written.Hash], content.Length))
             ], ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -l /out.txt", host);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -l /out.txt", host);
 
         Assert.Equal("-rwxrwxrwx 8 /out.txt\n", result.StdOut);
     }
@@ -128,7 +128,7 @@ public sealed class LsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", new string('a', 2048))]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -lh /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -lh /file.txt", tree);
 
         Assert.Equal("-rwxrwxrwx 2K /file.txt\n", result.StdOut);
     }
@@ -139,7 +139,7 @@ public sealed class LsTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.Directory("docs", FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -l /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -l /", tree);
 
         Assert.Equal("dr-xr-xr-x 0 docs\n", result.StdOut);
     }
@@ -151,7 +151,7 @@ public sealed class LsTestsEndToEnd
             ["/tmp"],
             [("/tmp/script.sh", "echo hi\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -ld /tmp", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -ld /tmp", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("drwxrwxrwx 0 /tmp\n", result.StdOut);
@@ -166,7 +166,7 @@ public sealed class LsTestsEndToEnd
             ("/a.txt", "a")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -S /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -S /", tree);
 
         Assert.Equal("b.txt\na.txt\n", result.StdOut);
     }
@@ -180,7 +180,7 @@ public sealed class LsTestsEndToEnd
             ("/note.txt", "n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; ls *.sample", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; ls *.sample", tree);
 
         Assert.Equal("a.sample\nb.sample\n", result.StdOut);
     }
@@ -195,7 +195,7 @@ public sealed class LsTestsEndToEnd
                 ("/b.sample", "b")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; ls *", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; ls *", tree);
 
         Assert.Equal("b.sample:\nb.sample\n\ndir:\na.sample\n", result.StdOut);
     }
@@ -210,7 +210,7 @@ public sealed class LsTestsEndToEnd
                 ("/clean/Groupa/b.sample", "b")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "ls -ld /clean/GroupA /clean/Groupa 2>/dev/null",
             tree);
 
@@ -231,7 +231,7 @@ public sealed class LsTestsEndToEnd
                 ("/file.txt", "data", new DateTimeOffset(2024, 01, 02, 03, 04, 05, TimeSpan.Zero))
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "ls -lt --time-style='+%Y-%m-%d %H:%M:%S' /file.txt",
             tree);
 
@@ -253,7 +253,7 @@ public sealed class LsTestsEndToEnd
             [("/dir", modifiedAt)],
             [("/--full-time", "data", modifiedAt)]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
@@ -267,7 +267,7 @@ public sealed class LsTestsEndToEnd
             ["/dir"],
             [("/dir/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("ls -R /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -R /", tree);
 
         Assert.Contains("/:\n", result.StdOut);
         Assert.Contains("dir:\n", result.StdOut);

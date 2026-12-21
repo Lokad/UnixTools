@@ -10,7 +10,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("sep='\\t'; sort -t \"$sep\" /missing.txt", "sort: multi-character tab ‘\\\\t’\n")]
     public async Task Sort_RejectsInvalidExpandedSeparator(string script, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(diagnostic, result.StdErr);
@@ -20,7 +20,7 @@ public sealed class SortTestsEndToEnd
     [Fact]
     public async Task Sort_BackslashZeroSelectsNulFields()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t '\\0' -k2,2nr",
             EndToEndHarness.BuildTree([]),
             "a\02\nc\010\nb\01\n"u8.ToArray());
@@ -34,7 +34,7 @@ public sealed class SortTestsEndToEnd
     public async Task Sort_ReadsNumericRecordsFromShellLoop()
     {
         // Exceed the pipe's 64 queued chunks without running thousands of shell commands.
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "for i in {128..1}; do echo $i; done | sort -n",
             EndToEndHarness.BuildTree([]));
 
@@ -49,7 +49,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("sort -t : -k2,2", "a:a\r\nz:a\n", "z:a\na:a\r\n")]
     public async Task Sort_PreservesCarriageReturnsInKeysAndUniqueRecords(string script, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -62,7 +62,7 @@ public sealed class SortTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/input", new string('\n', 2 * 1024 * 1024))]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort /input 2>/error | head -n 1; cat /error", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -73,7 +73,7 @@ public sealed class SortTestsEndToEnd
     [Fact]
     public async Task Sort_ShellExpandsFlagsAndRedirectsThePipeline()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "flags=-nru; printf '10 b\\n2 a\\n10 c\\n1 d\\n' | sort \"$flags\" > /out && cat /out",
             EndToEndHarness.BuildTree([]));
 
@@ -87,7 +87,7 @@ public sealed class SortTestsEndToEnd
     {
         var input = "two\0one\0three\0"u8.ToArray();
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -z",
             EndToEndHarness.BuildTree([]),
             input);
@@ -105,7 +105,7 @@ public sealed class SortTestsEndToEnd
             ("/a.txt", "a")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("find / -type f -print0 | sort -z", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find / -type f -print0 | sort -z", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/a.txt\0/b.txt\0", result.StdOut);
@@ -115,7 +115,7 @@ public sealed class SortTestsEndToEnd
     [Fact]
     public async Task Sort_PreservesCarriageReturnsInNewlineTerminatedRecords()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort",
             EndToEndHarness.BuildTree([]),
             "b\r\na\r\n"u8.ToArray());
@@ -130,7 +130,7 @@ public sealed class SortTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.tsv", "b\t2\na\t10\nc\t1\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sort -t $'\\t' -k2,2nr /file.tsv", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sort -t $'\\t' -k2,2nr /file.tsv", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\t10\nb\t2\nc\t1\n", result.StdOut);
@@ -147,7 +147,7 @@ public sealed class SortTestsEndToEnd
             ("/input.tsv", "c\tA\t10\nd\tB\t1\nb\tA\t2\na\tA\t2\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sort -t $'\\t' " + keys + " /input.tsv", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sort -t $'\\t' " + keys + " /input.tsv", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\tA\t2\nb\tA\t2\nc\tA\t10\nd\tB\t1\n", result.StdOut);
@@ -157,7 +157,7 @@ public sealed class SortTestsEndToEnd
     [Fact]
     public async Task Sort_RepeatedKeysFollowCommandLinePriority()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t: -k3,3n -k2,2",
             EndToEndHarness.BuildTree([]),
             "c:A:10\nd:B:1\nb:A:2\na:A:2\n"u8.ToArray());
@@ -170,7 +170,7 @@ public sealed class SortTestsEndToEnd
     [Fact]
     public async Task Sort_ThreeKeysUseIndependentModifiers()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t: -k2f,2 -k3,3nr -k4,4V",
             EndToEndHarness.BuildTree([]),
             "z:Beta:2:v1\ny:alpha:2:v10\nx:Alpha:10:v2\nw:ALPHA:10:v1\nv:alpha:2:v2\n"u8.ToArray());
@@ -186,7 +186,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("-n -k2f,2 -k3,3r", "y:ALPHA:2\nx:alpha:10\nz:beta:20\n")]
     public async Task Sort_OnlyUnmodifiedKeysInheritGlobalOptions(string options, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t: " + options,
             EndToEndHarness.BuildTree([]),
             "z:beta:20\ny:ALPHA:2\nx:alpha:10\n"u8.ToArray());
@@ -201,7 +201,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("-fr", "a:x\nB:x\n")]
     public async Task Sort_EqualKeysUseWholeRecordAndGlobalReverse(string options, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort " + options + " -t: -k2,2",
             EndToEndHarness.BuildTree([]),
             "a:x\nB:x\n"u8.ToArray());
@@ -222,7 +222,7 @@ public sealed class SortTestsEndToEnd
             ("/second", $"a:A:010{terminator}b:A:2{terminator}a:B:01")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort -t: " + options + " -k2,2 -k3,3n /first /second", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -274,7 +274,7 @@ public sealed class SortTestsEndToEnd
         "0\n0x1p-16445\ninf\n")]
     public async Task Sort_UniqueUsesKeyComparisons(string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort " + options, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -294,7 +294,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("-zdu", "a\nb\0ab\0", "a\nb\0ab\0")]
     public async Task Sort_ZeroTerminatedRecordsUseLfAsABlank(string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sort " + options, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);

@@ -21,7 +21,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("--characters --bytes -w2", "a\tb\rc", "a\t\nb\r\nc")]
     public async Task Fold_SeparatesByteCharacterAndColumnWidths(string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold " + options, EndToEndHarness.BuildTree([]), Utf8Text.Encode(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -38,7 +38,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("/usr/bin/fold --width=4")]
     public async Task Fold_WrapsStandardInput(string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             command, EndToEndHarness.BuildTree([]), "abcdefghij\nlast"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -63,7 +63,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("abc", int.MaxValue, "abc")]
     public async Task Fold_PreservesCharactersAndLineEndings(string input, int width, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"fold -w {width}", EndToEndHarness.BuildTree([]), Utf8Text.Encode(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -75,7 +75,7 @@ public sealed class FoldTestsEndToEnd
     public async Task Fold_DefaultsToEightyColumns()
     {
         var firstLine = new string('x', 80);
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold", EndToEndHarness.BuildTree([]), Utf8Text.Encode(firstLine + "end"));
 
         Assert.Equal(0, result.ExitCode);
@@ -86,7 +86,7 @@ public sealed class FoldTestsEndToEnd
     [Fact]
     public async Task Fold_ProcessesFilesAndStdinInOrderWithSeparateColumnCounts()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold -w 4 /first - /last",
             EndToEndHarness.BuildTree([("/first", "abc"), ("/last", "ghijk")]),
             "def"u8.ToArray());
@@ -99,7 +99,7 @@ public sealed class FoldTestsEndToEnd
     [Fact]
     public async Task Fold_ContinuesAfterMissingInputAndReportsFailure()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold -w 4 /missing /input",
             EndToEndHarness.BuildTree([("/input", "abcde")]));
 
@@ -116,7 +116,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("-w")]
     public async Task Fold_RejectsInvalidOrUnsupportedOptions(string arguments)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold " + arguments, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
@@ -127,7 +127,7 @@ public sealed class FoldTestsEndToEnd
     [Fact]
     public async Task Fold_IsDiscoverableAndProvidesHelp()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "command -v fold; fold --help", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
@@ -139,7 +139,7 @@ public sealed class FoldTestsEndToEnd
     [Fact]
     public async Task Fold_PreservesColumnCountsAcrossInputBatches()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "fold -w 180", EndToEndHarness.BuildTree([]),
             Utf8Text.Encode(new string('x', 180_000) + "end"));
 
@@ -151,7 +151,7 @@ public sealed class FoldTestsEndToEnd
     [Fact]
     public async Task Fold_StreamsLongLinesIntoAnEarlyClosingPipeline()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "set -o pipefail; fold -w 180 | head -n 2",
             EndToEndHarness.BuildTree([]), Utf8Text.Encode(new string('x', 400_000)));
 

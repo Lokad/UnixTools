@@ -169,7 +169,7 @@ public sealed partial class RgTests
         var files = Enumerable.Range(0, SearchTestTools.FileLimit + 1)
             .Select(index => ($"/large/file-{index:D4}.txt", "xx"))
             .Append(("/target.txt", "x"));
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "rg --max-filesize 1 x /", EndToEndHarness.BuildTree(files));
 
         Assert.Equal(0, result.ExitCode);
@@ -184,7 +184,7 @@ public sealed partial class RgTests
     [InlineData("rg --max-filesize 0 -f /patterns < /input")]
     public async Task Rg_MaxFileSizeDoesNotFilterStdinOrPatternFiles(string script)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script,
+        await using var result = await EndToEndHarness.RunScriptAsync(script,
             EndToEndHarness.BuildTree([("/input", "needle\n"), ("/patterns", "needle\n")]));
 
         Assert.Equal(0, result.ExitCode);

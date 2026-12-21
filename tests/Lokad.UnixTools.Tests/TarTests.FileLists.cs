@@ -66,7 +66,7 @@ public sealed partial class TarTests
             ("/input/a.txt", "alpha"),
             ("/input/group with spaces/b.txt", "bravo")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "find /input -type f | tar -czf - -T - | tar -tzf -", tree);
 
         Assert.Equal(0, result.ExitCode);

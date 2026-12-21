@@ -7,7 +7,7 @@ public sealed class TrTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "tr '[:lower:]' '[:upper:]'",
             tree,
             "hello Lokad\n"u8.ToArray());
@@ -21,7 +21,7 @@ public sealed class TrTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "tr -cs '[:alnum:]' '[\\n*]'",
             tree,
             "abc--123   def"u8.ToArray());
@@ -35,7 +35,7 @@ public sealed class TrTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo abc | tr a-z A-Z", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo abc | tr a-z A-Z", tree);
 
         Assert.Equal("ABC\n", result.StdOut);
     }

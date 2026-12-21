@@ -60,7 +60,7 @@ public sealed class IconvTests
     [InlineData("--from-code UTF-16 --to-code UTF-8")]
     public async Task ObservedHeaderPipelineWorks(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"head -c 16000 | iconv {options} | head -n 1",
             EndToEndHarness.BuildTree([]),
             Convert.FromHexString("FFFE4100090042000A003100090032000A00"));
@@ -655,7 +655,7 @@ public sealed class IconvTests
     [Fact]
     public async Task RegisteredCommandSupportsPipelinesAndExplicitOutput()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf 'café\\r\\n' | /usr/bin/iconv -tUTF-16 -o/out; iconv -fUTF-16 /out",
             EndToEndHarness.BuildTree([]));
 

@@ -13,7 +13,7 @@ public sealed class SearchArgumentTests
     [InlineData("rg -g '-😁' -i😀 alpha /file")]
     public async Task GeneratedOptions_ReportCompleteUnicodeNamesWithoutAbortingTheShell(string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             command + "; printf 'after:%s\\n' \"$?\"",
             EndToEndHarness.BuildTree([("/file", "alpha\n")]));
 
@@ -30,7 +30,7 @@ public sealed class SearchArgumentTests
     [InlineData("rg -f '-i😀' /file", "/file:-n😀\n")]
     public async Task GeneratedOptions_KeepUnicodeValuesAndLiteralOperands(string command, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([
+        await using var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([
             ("/file", "-n😀\n-i😀\n"), ("/-n😀", "alpha\n"), ("/-i😀", "-n😀\n")]));
 
         Assert.Equal(0, result.ExitCode);

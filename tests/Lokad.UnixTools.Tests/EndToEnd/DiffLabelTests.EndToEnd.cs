@@ -25,7 +25,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal($"--- {leftName}\n+++ {rightName}\n@@ -1 +1 @@\n-old\n+new\n", result.StdOut);
@@ -39,7 +39,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"diff -U0 -Lbefore -Lafter {operands}", tree, System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(1, result.ExitCode);
@@ -55,7 +55,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {format} -Lbefore -Lafter /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {format} -Lbefore -Lafter /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
@@ -70,7 +70,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "same\n"), ("/right", right)]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} -Lbefore -Lafter /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} -Lbefore -Lafter /left /right", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -104,8 +104,8 @@ public sealed class DiffLabelTestsEndToEnd
 
         foreach (var labels in new[] { "", "-Lbefore -Lafter" })
         {
-            var expected = await EndToEndHarness.RunScriptAsync($"diff {labels} {equivalent} /left /right", tree);
-            var actual = await EndToEndHarness.RunScriptAsync($"diff {labels} {options} /left /right", tree);
+            await using var expected = await EndToEndHarness.RunScriptAsync($"diff {labels} {equivalent} /left /right", tree);
+            await using var actual = await EndToEndHarness.RunScriptAsync($"diff {labels} {options} /left /right", tree);
 
             Assert.Equal(1, expected.ExitCode);
             Assert.Equal(expected.ExitCode, actual.ExitCode);
@@ -121,7 +121,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff -Lbefore -Lafter {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff -Lbefore -Lafter {options} /left /right", tree);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("expects a value", result.StdErr);
@@ -136,7 +136,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains(diagnostic, result.StdErr);
@@ -148,7 +148,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/right", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("diff -u -Lbefore -Lafter /missing /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -u -Lbefore -Lafter /missing /right", tree);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("/missing", result.StdErr);
@@ -163,7 +163,7 @@ public sealed class DiffLabelTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([($"/{left}", "old\n"), ($"/{right}", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff -u -Lbefore -Lafter -- {left} {right}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff -u -Lbefore -Lafter -- {left} {right}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- before\n+++ after\n@@ -1 +1 @@\n-old\n+new\n", result.StdOut);

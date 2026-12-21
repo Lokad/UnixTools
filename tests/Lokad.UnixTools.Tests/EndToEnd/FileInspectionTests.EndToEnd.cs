@@ -19,7 +19,7 @@ public sealed class FileInspectionTestsEndToEnd
             TreeSource.File("utf8-bom", [0xEF, 0xBB, 0xBF, 0x68, 0x69], DateTimeOffset.UnixEpoch),
             TreeSource.Directory("folder", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "file /image.png /table.csv /renamed.xlsx /binary.sample /text.sample /utf8-bom /folder /missing",
             tree);
 
@@ -48,7 +48,7 @@ public sealed class FileInspectionTestsEndToEnd
     public async Task BriefAndMissingModesRespectOperandOrder(string script, string expected, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/-", "")]);
-        var result = await EndToEndHarness.RunScriptAsync("printf 'text\\n' | " + script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("printf 'text\\n' | " + script, tree);
         Assert.Equal(status, result.ExitCode);
         Assert.Empty(result.StdErr);
         Assert.Equal(expected, result.StdOut);
@@ -58,7 +58,7 @@ public sealed class FileInspectionTestsEndToEnd
     [InlineData("file", "file")]
     public async Task InvalidOperands_ReturnCommandDiagnostics(string script, string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.StartsWith(command + ":", result.StdErr);

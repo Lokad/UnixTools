@@ -27,8 +27,8 @@ public sealed class RepeatedOptionsTests
         var input = "a:first\na:first\nb:second\n"u8.ToArray();
         var tree = TreeSource.Source(TreeSource.File("a", "a\nb\n"), TreeSource.File("b", "b\nc\n"),
             TreeSource.Directory("dir", TreeSource.Directory("child"), TreeSource.File("data", "hidden")));
-        var reference = await EndToEndHarness.RunScriptAsync(once, tree, input);
-        var actual = await EndToEndHarness.RunScriptAsync(repeated, tree, input);
+        await using var reference = await EndToEndHarness.RunScriptAsync(once, tree, input);
+        await using var actual = await EndToEndHarness.RunScriptAsync(repeated, tree, input);
         Assert.Equal(status, reference.ExitCode);
         Assert.Equal(status, actual.ExitCode);
         Assert.Equal(reference.StdOut, actual.StdOut);
@@ -40,7 +40,7 @@ public sealed class RepeatedOptionsTests
     public async Task RepeatedAppendWithOptionTerminatorWritesExactlyOnce()
     {
         var tree = TreeSource.Source(TreeSource.File("--append", "before\n"));
-        var result = await EndToEndHarness.RunScriptAsync("tee -aa --append -- --append", tree, "after\n"u8.ToArray());
+        await using var result = await EndToEndHarness.RunScriptAsync("tee -aa --append -- --append", tree, "after\n"u8.ToArray());
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("after\n", result.StdOut);
         Assert.Equal("before\nafter\n", await EndToEndHarness.ReadFileAsync(result.Host, "/--append"));

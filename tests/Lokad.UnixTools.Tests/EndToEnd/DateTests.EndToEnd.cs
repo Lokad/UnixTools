@@ -8,7 +8,7 @@ public sealed class DateTestsEndToEnd
     public async Task RegistryAndComposition_UseCurrentTime()
     {
         var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which date; command -v date; stamp=$(/usr/bin/date -u +%s); echo \"$stamp\" > /time; cat /time | cat",
             EndToEndHarness.BuildTree([]));
         var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -26,7 +26,7 @@ public sealed class DateTestsEndToEnd
     [Fact]
     public async Task TimezoneEnvironment_DoesNotChangeUtcOutput()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "TZ=America/New_York date '+%Z %z' | cat; date --utc '+%Z %:z' > /time; cat /time",
             EndToEndHarness.BuildTree([]));
 
@@ -39,7 +39,7 @@ public sealed class DateTestsEndToEnd
     public async Task IsoOutput_UsesUtcThroughRegistryAndRedirection()
     {
         var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "TZ=America/New_York /usr/bin/date -uIs > /stamp; cat /stamp | cat",
             EndToEndHarness.BuildTree([]));
         var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -60,7 +60,7 @@ public sealed class DateTestsEndToEnd
     [InlineData("date +%s +%Y")]
     public async Task InvalidArgumentsOrMissingPaths_ReportFailure(string script)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -70,7 +70,7 @@ public sealed class DateTestsEndToEnd
     [Fact]
     public async Task Help_ExplainsUtcAndReadOnlyScope()
     {
-        var result = await EndToEndHarness.RunScriptAsync("date --help", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("date --help", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("UTC", result.StdOut);
@@ -85,7 +85,7 @@ public sealed class DateTestsEndToEnd
     [Fact]
     public async Task InputConversion_SelectsMondayFilesAndSupportsBatchPipelines()
     {
-        var result = await EndToEndHarness.RunScriptAsync("""
+        await using var result = await EndToEndHarness.RunScriptAsync("""
             for d in 2026-01-04 2026-01-05 2026-01-06; do
               if [ "$(/usr/bin/date -d "$d" +%u)" = 1 ]; then echo "$d"; fi
             done > /mondays

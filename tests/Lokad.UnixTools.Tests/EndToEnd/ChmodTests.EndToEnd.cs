@@ -9,7 +9,7 @@ public sealed class ChmodTestsEndToEnd
             ["/directory"],
             [("/one", "one"), ("/two", "two")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "chmod +x /one /missing /directory /two",
             tree);
 
@@ -30,7 +30,7 @@ public sealed class ChmodTestsEndToEnd
             ("/two", "two")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("chmod +x -- /one /two", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("chmod +x -- /one /two", tree);
 
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
@@ -50,7 +50,7 @@ public sealed class ChmodTestsEndToEnd
         string expectedError,
         int expectedExitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script,
             EndToEndHarness.BuildTree([("/file", "data")]));
 

@@ -49,7 +49,7 @@ public sealed class RecursiveDirectoryTransferTests
     {
         var tree = EndToEndHarness.BuildTree(["/parent"], [("/src/child", "copy"), ("/file", "keep")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"{command} /src {destination}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} /src {destination}", tree);
 
         Assert.Equal(exitCode, result.ExitCode);
         if (exitCode == 0)
@@ -72,7 +72,7 @@ public sealed class RecursiveDirectoryTransferTests
         foreach (var command in new[] { "cp -r", "mv" })
         {
             var tree = EndToEndHarness.BuildTree(["/src/nested"], [("/src/file", "keep")]);
-            var result = await EndToEndHarness.RunScriptAsync($"{command} {source} {destination}", tree);
+            await using var result = await EndToEndHarness.RunScriptAsync($"{command} {source} {destination}", tree);
 
             Assert.Equal(1, result.ExitCode);
             Assert.NotEmpty(result.StdErr);
@@ -87,7 +87,7 @@ public sealed class RecursiveDirectoryTransferTests
     public async Task FlagsDoNotAllowCopyingIntoMissingDescendant(string command, string flag)
     {
         var tree = EndToEndHarness.BuildTree([], [("/src/file", "keep")]);
-        var result = await EndToEndHarness.RunScriptAsync($"{command} {flag} /src /src/copy", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} {flag} /src /src/copy", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.NotEmpty(result.StdErr);
@@ -103,7 +103,7 @@ public sealed class RecursiveDirectoryTransferTests
     {
         var tree = EndToEndHarness.BuildTree(["/src2"], [("/src/file.txt", "content\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -124,7 +124,7 @@ public sealed class RecursiveDirectoryTransferTests
     {
         var tree = EndToEndHarness.BuildTree(["/src/child", "/out/child"], [("/src/file", "content")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -137,7 +137,7 @@ public sealed class RecursiveDirectoryTransferTests
         var tree = EndToEndHarness.BuildTree([
             ("/src/.hidden", "hidden"), ("/src/nested/file", "nested"), ("/out/keep", "keep")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cp -r /src/. /out/", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp -r /src/. /out/", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -153,7 +153,7 @@ public sealed class RecursiveDirectoryTransferTests
     {
         var tree = EndToEndHarness.BuildTree(["/src/nested/src"], [("/src/file.txt", "content\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -167,7 +167,7 @@ public sealed class RecursiveDirectoryTransferTests
     {
         var tree = EndToEndHarness.BuildTree(["/src/nested"], [("/other/file.txt", "content\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("to itself or a subdirectory", result.StdErr);

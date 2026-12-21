@@ -12,7 +12,7 @@ public sealed class MvTestsEndToEnd
             TreeSource.Directory("src", TreeSource.Directory("a", TreeSource.Directory("b",
                 TreeSource.File("file", "original"))))));
         // Renaming /parent/src is rejected at its readonly parent before any children move.
-        var result = await EndToEndHarness.RunScriptAsync(prepare + "; mv /parent/src /dest", source);
+        await using var result = await EndToEndHarness.RunScriptAsync(prepare + "; mv /parent/src /dest", source);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /parent/src: Permission denied\n", result.StdErr);
@@ -37,7 +37,7 @@ public sealed class MvTestsEndToEnd
     [InlineData("mkdir -p src dest/src; printf a >src/a; printf b >dest/src/b; mv src dest 2>/dev/null; printf '%s\\n' \"$?\"; cat src/a dest/src/b", "1\nab")]
     public async Task Mv_DirectoryRenamesPreserveFilesAndOpenWriters(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -55,7 +55,7 @@ public sealed class MvTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/src/file", "source"), (existing, "keep"), ("/later", "later")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"mv {(noClobber ? "-n" : "--")} /src /later /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"mv {(noClobber ? "-n" : "--")} /src /later /dest", tree);
 
         Assert.Equal(noClobber ? 0 : 1, result.ExitCode);
         Assert.Equal(noClobber ? "" : "mv: /dest/src: Directory not empty\n", result.StdErr);
@@ -70,7 +70,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = TreeSource.Source(TreeSource.Directory("src", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /src: Permission denied\n", result.StdErr);
@@ -83,7 +83,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "hello\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/source.txt"));
@@ -97,7 +97,7 @@ public sealed class MvTestsEndToEnd
             ["/src", "/dest"],
             [("/src/one.txt", "one\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.False(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/src"));
@@ -113,7 +113,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "hello\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         var diff = result.Host.FileTree.GetDiff();
@@ -132,7 +132,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("echo hello > /new.txt; mv /new.txt /moved.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("echo hello > /new.txt; mv /new.txt /moved.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         var diff = result.Host.FileTree.GetDiff();
@@ -149,7 +149,7 @@ public sealed class MvTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.File("source.txt", "hello\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dest.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /source.txt: Permission denied\n", result.StdErr);
@@ -167,7 +167,7 @@ public sealed class MvTestsEndToEnd
                 FileTreePermission.ReadOnly,
                 TreeSource.File("one.txt", "one\n", DateTimeOffset.UnixEpoch)));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /src: Permission denied\n", result.StdErr);
@@ -184,7 +184,7 @@ public sealed class MvTestsEndToEnd
             TreeSource.File("z-remaining.txt", "remaining\n", DateTimeOffset.UnixEpoch,
                 blob: null, permission: FileTreePermission.ReadOnly)));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src /dest", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -204,7 +204,7 @@ public sealed class MvTestsEndToEnd
                 FileTreePermission.ReadOnly,
                 TreeSource.File("file.txt", "hello\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadWrite)));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src/file.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src/file.txt /dest.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /src/file.txt: Permission denied\n", result.StdErr);
@@ -223,7 +223,7 @@ public sealed class MvTestsEndToEnd
                 TreeSource.File("target.txt", "old\n", DateTimeOffset.UnixEpoch, blob: null, permission: FileTreePermission.ReadOnly)),
             TreeSource.File("source.txt", "new\n", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dst/target.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dst/target.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /dst/target.txt: Permission denied\n", result.StdErr);
@@ -238,7 +238,7 @@ public sealed class MvTestsEndToEnd
             TreeSource.Directory("dst", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly),
             TreeSource.File("source.txt", "new\n", DateTimeOffset.UnixEpoch));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dst/target.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /source.txt /dst/target.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /dst/target.txt: Permission denied\n", result.StdErr);
@@ -251,7 +251,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/x", "new\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /x /a/b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /x /a/b", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /a/b: No such file or directory\n", result.StdErr);
@@ -274,7 +274,7 @@ public sealed class MvTestsEndToEnd
                 TreeSource.File("one.txt", "new-one\n", DateTimeOffset.UnixEpoch),
                 TreeSource.File("two.txt", "new-two\n", DateTimeOffset.UnixEpoch)));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src/one.txt /src/two.txt /dst", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src/one.txt /src/two.txt /dst", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mv: /dst/one.txt: Permission denied\n", result.StdErr);
@@ -289,7 +289,7 @@ public sealed class MvTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/source.txt", "new\n"), ("/dest.txt", "old\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mv -n /source.txt /dest.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv -n /source.txt /dest.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(await EndToEndHarness.FileExistsAsync(result.Host, "/source.txt"));
@@ -307,7 +307,7 @@ public sealed class MvTestsEndToEnd
                 TreeSource.File("one.txt", "new-one\n", DateTimeOffset.UnixEpoch),
                 TreeSource.File("two.txt", "new-two\n", DateTimeOffset.UnixEpoch)));
 
-        var result = await EndToEndHarness.RunScriptAsync("mv /src/one.txt /src/two.txt /dst", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mv /src/one.txt /src/two.txt /dst", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(

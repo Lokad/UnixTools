@@ -12,7 +12,7 @@ public sealed class JoinTestsEndToEnd
             ("/bad", "H,KEY\na,a\nb,c\nc,b\n"),
             ("/good", "H,KEY\nz,a\nz,b\nz,c\n")
         ]);
-        var result = await EndToEndHarness.RunScriptAsync($"join -t, --header -j2 {arguments}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join -t, --header -j2 {arguments}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -28,7 +28,7 @@ public sealed class JoinTestsEndToEnd
     public async Task OnlyStrictModeChecksBothCompleteGroupsBeforeEmittingPairs(string arguments, string expected, string diagnostic)
     {
         var tree = EndToEndHarness.BuildTree([("/bad", "b,0\nb,1\na,2\n"), ("/good", "b,0\nc,2\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"join -t, {arguments}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join -t, {arguments}", tree);
 
         Assert.Equal(diagnostic == "" ? 0 : 1, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -42,7 +42,7 @@ public sealed class JoinTestsEndToEnd
     public async Task CaseFoldingIsSharedByMatchingGroupingAndOrderChecks(string options, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/l", "A,L1\na,L2\nB,L3\n"), ("/r", "a,R1\nA,R2\nb,R3\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"join -t, {options} l r", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join -t, {options} l r", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -64,7 +64,7 @@ public sealed class JoinTestsEndToEnd
             ("/l", "id,L,S\na,A\nb,,xx,yy\nx,X\n"),
             ("/r", "ID,R\na,n,plus\nb,\nc,C\n")
         ]);
-        var result = await EndToEndHarness.RunScriptAsync($"join {options} l r", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join {options} l r", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -83,7 +83,7 @@ public sealed class JoinTestsEndToEnd
     [InlineData("-o 0,,1.1")]
     public async Task InvalidOptionOccurrencesPrecedeInputErrors(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"join {options} missing other", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"join {options} missing other", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -95,7 +95,7 @@ public sealed class JoinTestsEndToEnd
     public async Task NulModeUsesTheSelectedFieldAndRetainsLf()
     {
         var tree = EndToEndHarness.BuildTree([("/l", "first\nline,a\0next,b"), ("/r", "right,a\0other,c")]);
-        var result = await EndToEndHarness.RunScriptAsync("join -zz --zero-terminated -t, -j2 l r", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("join -zz --zero-terminated -t, -j2 l r", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a,first\nline,right\0", result.StdOut);
@@ -106,7 +106,7 @@ public sealed class JoinTestsEndToEnd
     public async Task ExplicitEmptySeparatorUsesTheWholeRecord()
     {
         var tree = EndToEndHarness.BuildTree([("/l", "a x\nb y\n"), ("/r", "a z\nb y\n")]);
-        var result = await EndToEndHarness.RunScriptAsync("join -t '' l r", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("join -t '' l r", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("b y\n", result.StdOut);
@@ -117,7 +117,7 @@ public sealed class JoinTestsEndToEnd
     public async Task OnlyUnpairedSkipsEntireDuplicateGroupsOnBothSides()
     {
         var tree = EndToEndHarness.BuildTree([("/l", "a x\na y\nb z\n"), ("/r", "a 1\na 2\na 3\nc 4\n")]);
-        var result = await EndToEndHarness.RunScriptAsync("join -v1 -v2 l r", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("join -v1 -v2 l r", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("b z\nc 4\n", result.StdOut);

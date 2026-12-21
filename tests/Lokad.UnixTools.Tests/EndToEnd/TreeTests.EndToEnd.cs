@@ -9,7 +9,7 @@ public sealed class TreeTestsEndToEnd
             ["/docs"],
             [("/docs/readme.txt", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("tree /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("tree /", tree);
 
         Assert.Equal("/\n  docs\n    readme.txt\n", result.StdOut);
     }
@@ -21,7 +21,7 @@ public sealed class TreeTestsEndToEnd
             ["/docs"],
             [("/docs/readme.txt", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("tree -L 1 /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("tree -L 1 /", tree);
 
         Assert.Equal("/\n  docs\n", result.StdOut);
     }
@@ -33,7 +33,7 @@ public sealed class TreeTestsEndToEnd
             ["/docs"],
             [("/docs/readme.txt", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("tree -d /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("tree -d /", tree);
 
         Assert.Equal("/\n  docs\n", result.StdOut);
     }
@@ -45,7 +45,7 @@ public sealed class TreeTestsEndToEnd
             ["/docs"],
             [("/docs/readme.txt", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("tree -f /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("tree -f /", tree);
 
         Assert.Equal("/\n  /docs\n    /docs/readme.txt\n", result.StdOut);
     }
@@ -57,7 +57,7 @@ public sealed class TreeTestsEndToEnd
             ["/docs"],
             [("/docs/readme.txt", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("tree -I docs /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("tree -I docs /", tree);
 
         Assert.Equal("/\n", result.StdOut);
     }

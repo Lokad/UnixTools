@@ -11,7 +11,7 @@ public sealed class FindTestsEndToEnd
     [InlineData("find -- --help", "/--help\n")]
     public async Task Find_HelpLookingValuesRemainData(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script,
+        await using var result = await EndToEndHarness.RunScriptAsync(script,
             EndToEndHarness.BuildTree([("/input", "data"), ("/--help", "data")]));
 
         Assert.Equal(0, result.ExitCode);
@@ -22,7 +22,7 @@ public sealed class FindTestsEndToEnd
     [Fact]
     public async Task Find_RedirectedHelpDoesNotDeleteInputs()
     {
-        var result = await EndToEndHarness.RunScriptAsync("find /input -delete --help > /usage; cat /input",
+        await using var result = await EndToEndHarness.RunScriptAsync("find /input -delete --help > /usage; cat /input",
             EndToEndHarness.BuildTree([("/input", "data")]));
 
         Assert.Equal(0, result.ExitCode);
@@ -34,7 +34,7 @@ public sealed class FindTestsEndToEnd
     [Fact]
     public async Task Find_HelpRejectsAnInlineValue()
     {
-        var result = await EndToEndHarness.RunScriptAsync("find --help=yes", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("find --help=yes", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -50,7 +50,7 @@ public sealed class FindTestsEndToEnd
             "find /input.txt -exec sh -c 'echo child >&3' \\;; " +
             "exec 3>&-; exec 9>&-; echo out:; cat /out; echo other:; cat /other";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("out:\nchild\nother:\n", result.StdOut);
@@ -67,7 +67,7 @@ public sealed class FindTestsEndToEnd
                 ("/readme.md", "readme")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/\n/docs\n/docs/notes.txt\n/readme.md\n", result.StdOut);
@@ -80,7 +80,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/docs/notes.txt", "notes")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 0", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 0", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/\n", result.StdOut);
@@ -96,7 +96,7 @@ public sealed class FindTestsEndToEnd
                 ("/readme.md", "readme")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs\n/docs/notes.txt\n/readme.md\n", result.StdOut);
@@ -112,7 +112,7 @@ public sealed class FindTestsEndToEnd
                 ("/readme.md", "readme")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -type f", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -type f", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/readme.md\n", result.StdOut);
@@ -125,7 +125,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/docs/notes.txt", "notes")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -type d", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -type d", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs\n", result.StdOut);
@@ -136,7 +136,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -type l", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -type l", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -150,7 +150,7 @@ public sealed class FindTestsEndToEnd
             ("/readme.txt", "readme")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name readme.md", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name readme.md", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/readme.md\n", result.StdOut);
@@ -164,7 +164,7 @@ public sealed class FindTestsEndToEnd
             ("/readme.txt", "readme")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name '*.md'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name '*.md'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/readme.md\n", result.StdOut);
@@ -180,7 +180,7 @@ public sealed class FindTestsEndToEnd
             ]);
 
         var script = @"find / -type f -printf '%s %p' 2>/dev/null | sort -n | tail -1";
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal("6 /big.txt\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
@@ -201,7 +201,7 @@ public sealed class FindTestsEndToEnd
             ]);
 
         var script = @"find / -type f -printf '%s %p\n' | sort -nr | head -n 3";
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(
             "10 /docs/reports/big.txt\n7 /docs/reports/medium.txt\n3 /small.txt\n",
@@ -220,7 +220,7 @@ public sealed class FindTestsEndToEnd
                 ("/readme.md", "readme")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -printf '%d %p'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -printf '%d %p'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0 /\n1 /docs\n2 /docs/notes.txt\n1 /readme.md\n", result.StdOut);
@@ -234,7 +234,7 @@ public sealed class FindTestsEndToEnd
     public async Task Find_RootBaseNameIsConsistentForPrintfAndName(string root)
     {
         var tree = EndToEndHarness.BuildTree([]);
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"find {root} -maxdepth 0 -printf '<%f>\\n'; find {root} -maxdepth 0 -name / -print", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -251,7 +251,7 @@ public sealed class FindTestsEndToEnd
                 ("/file.txt", "data", new DateTimeOffset(2024, 01, 02, 03, 04, 05, TimeSpan.Zero))
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -printf '%T'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -printf '%T'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("2024-01-02+03:04:05+00:00\n", result.StdOut);
@@ -265,7 +265,7 @@ public sealed class FindTestsEndToEnd
             TreeSource.Directory("docs", FileTreePermission.ReadOnly),
             TreeSource.File("file.txt", "data", modifiedAt: null, blob: null, permission: FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -printf '%M %p'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -printf '%M %p'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("drwxrwxrwx /\ndr-xr-xr-x /docs\n-rwxrwxrwx /file.txt\n", result.StdOut);
@@ -279,7 +279,7 @@ public sealed class FindTestsEndToEnd
             TreeSource.Directory("docs", FileTreePermission.ReadOnly),
             TreeSource.File("file.txt", "data", modifiedAt: null, blob: null, permission: FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -printf '%m %p'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -printf '%m %p'", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("777 /\n555 /docs\n777 /file.txt\n", result.StdOut);
@@ -291,7 +291,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -printf '%F'", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -printf '%F'", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -303,7 +303,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/Readme.MD", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -iname readme.md", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -iname readme.md", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/Readme.MD\n", result.StdOut);
@@ -314,7 +314,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/Readme.MD", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -iname \"*.md\"", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -iname \"*.md\"", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/Readme.MD\n", result.StdOut);
@@ -327,7 +327,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/docs/notes.txt", "notes")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -path /docs/notes.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -path /docs/notes.txt", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs/notes.txt\n", result.StdOut);
@@ -340,7 +340,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/docs/Notes.TXT", "notes")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -ipath /DOCS/NOTES.TXT", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -ipath /DOCS/NOTES.TXT", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs/Notes.TXT\n", result.StdOut);
@@ -353,7 +353,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/readme.md", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "cd /; find / -mindepth 1 \\( -name readme.md -o -name docs \\)",
             tree);
 
@@ -369,7 +369,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/readme.md", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -not -name readme.md", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -not -name readme.md", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs\n", result.StdOut);
@@ -382,7 +382,7 @@ public sealed class FindTestsEndToEnd
             ["/docs"],
             [("/readme.md", "readme")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 ! -name readme.md", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 ! -name readme.md", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs\n", result.StdOut);
@@ -398,7 +398,7 @@ public sealed class FindTestsEndToEnd
             ("/keep.txt", "keep")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name skip -prune -print", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name skip -prune -print", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/skip\n", result.StdOut);
@@ -409,7 +409,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -print0", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -print0", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/file.txt\0", result.StdOut);
@@ -424,7 +424,7 @@ public sealed class FindTestsEndToEnd
                 ("/file.txt", "data", new DateTimeOffset(2024, 01, 02, 03, 04, 05, TimeSpan.Zero))
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "find / -maxdepth 1 -name file.txt -ls",
             tree);
 
@@ -443,7 +443,7 @@ public sealed class FindTestsEndToEnd
                 ("/second/a.txt", "b")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name a.txt -exec echo {} \\;", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name a.txt -exec echo {} \\;", tree);
 
         Assert.Equal(0, result.ExitCode);
         var lines = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -462,7 +462,7 @@ public sealed class FindTestsEndToEnd
                 ("/second/a.txt", "b")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name a.txt -exec echo {} +", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name a.txt -exec echo {} +", tree);
 
         Assert.Equal(0, result.ExitCode);
         var parts = result.StdOut.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -482,7 +482,7 @@ public sealed class FindTestsEndToEnd
                 ("/old.txt", "o", now.AddDays(-2))
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -mtime +1", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -mtime +1", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/old.txt\n", result.StdOut);
@@ -499,7 +499,7 @@ public sealed class FindTestsEndToEnd
                 ("/old.txt", "o", now.AddMinutes(-90))
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -mmin -10", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -mmin -10", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/recent.txt\n", result.StdOut);
@@ -512,9 +512,8 @@ public sealed class FindTestsEndToEnd
             ("/two blocks", new string('a', 1025)),
             ("/three blocks", new string('b', 2049))
         ]);
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "find / -type f -size 2k -print0 | xargs -0 printf '<%s>'", tree);
-        await using var host = result.Host;
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("</two blocks>", result.StdOut);
         Assert.Empty(result.StdErr);
@@ -530,7 +529,7 @@ public sealed class FindTestsEndToEnd
                 ("/content.txt", "x")
             ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -empty", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -empty", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/empty\n/empty.txt\n", result.StdOut);
@@ -541,7 +540,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find -unknown", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find -unknown", tree);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal("find: unknown predicate: -unknown\n", result.StdErr);
@@ -552,7 +551,7 @@ public sealed class FindTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /; find -L / -maxdepth 1", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find -L / -maxdepth 1", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/\n/file.txt\n", result.StdOut);

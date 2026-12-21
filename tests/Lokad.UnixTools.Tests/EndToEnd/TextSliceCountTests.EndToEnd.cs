@@ -55,7 +55,7 @@ public sealed class TextSliceCountTestsEndToEnd
 
         foreach (var script in new[] { command + " /input", "cat /input | " + command })
         {
-            var result = await EndToEndHarness.RunScriptAsync(script, tree);
+            await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Empty(result.StdErr);
@@ -84,7 +84,7 @@ public sealed class TextSliceCountTestsEndToEnd
     [InlineData("tail", "--zero-terminated=", "invalid option -- --zero-terminated")]
     public async Task InvalidCountsHaveDistinctDiagnostics(string tool, string arguments, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             tool + " " + arguments, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
@@ -100,7 +100,7 @@ public sealed class TextSliceCountTestsEndToEnd
     [InlineData("head -n$'\\377'")]
     public async Task CountsRequireUtf8(string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(command, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -119,7 +119,7 @@ public sealed class TextSliceCountTestsEndToEnd
     public async Task HeaderModesAndBorrowedStdinFollowOperandOrder(string command, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/-", "c\nd\n"), ("/empty", "")]);
-        var result = await EndToEndHarness.RunScriptAsync("printf 'a\\nb' | " + command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("printf 'a\\nb' | " + command, tree);
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
         Assert.Equal(expected, result.StdOut);

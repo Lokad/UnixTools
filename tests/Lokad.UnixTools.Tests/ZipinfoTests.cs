@@ -259,7 +259,7 @@ public sealed class ZipinfoTests
     public async Task RegisteredCommands_RunThroughTheShell(string command)
     {
         var tree = EndToEndHarness.BuildTree([("/a.txt", "alpha\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"zip /bundle.zip /a.txt && {command} /bundle.zip", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"zip /bundle.zip /a.txt && {command} /bundle.zip", tree);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a.txt\n", result.StdOut);
         Assert.Empty(result.StdErr);

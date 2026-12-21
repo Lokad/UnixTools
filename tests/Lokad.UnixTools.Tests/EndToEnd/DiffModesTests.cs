@@ -12,7 +12,7 @@ public sealed class DiffModesTests
     public async Task BinaryClassificationPrecedesComparisonOptions(string options, int code, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "a\0\n"), ("/b", "A\0\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
 
         Assert.Equal(code, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -26,7 +26,7 @@ public sealed class DiffModesTests
     {
         var suffix = new string('x', offset - 2) + "\0\n";
         var tree = EndToEndHarness.BuildTree([("/a", "a\n" + suffix)]);
-        var result = await EndToEndHarness.RunScriptAsync("diff /a -", tree, System.Text.Encoding.UTF8.GetBytes("b\n" + suffix));
+        await using var result = await EndToEndHarness.RunScriptAsync("diff /a -", tree, System.Text.Encoding.UTF8.GetBytes("b\n" + suffix));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -48,7 +48,7 @@ public sealed class DiffModesTests
         string options, string left, string right, int code, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/a", left), ("/b", right)]);
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
 
         Assert.Equal(code, result.ExitCode);
         Assert.Equal(output, result.StdOut);
@@ -58,7 +58,7 @@ public sealed class DiffModesTests
     [Fact]
     public async Task ReportIdenticalWorksWithSharedStdin()
     {
-        var result = await EndToEndHarness.RunScriptAsync("diff --report-identical-files - -", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("diff --report-identical-files - -", EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("Files - and - are identical\n", result.StdOut);
         Assert.Empty(result.StdErr);

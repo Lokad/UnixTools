@@ -34,7 +34,7 @@ public sealed class RgSelectionTests
             ("/work/ab.txt", "hello\n"), ("/work/abc.txt", "hello\n"),
             ("/work/sub/a.txt", "hello\n"), ("/work/.hidden.txt", "hello\n"),
             ("/work/.private/inside.txt", "hello\n")]);
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(expected.Length == 0 ? 1 : 0, result.ExitCode);
         Assert.Equal(expected.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(),
@@ -48,7 +48,7 @@ public sealed class RgSelectionTests
     public async Task GlobTokensDoNotTreatFilenameCharactersAsSyntax(string pattern, string output, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/literal/*ba.txt", "hello\n"), ("/literal/[a].txt", "hello\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"rg -g '{pattern}' hello /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"rg -g '{pattern}' hello /", tree);
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -74,7 +74,7 @@ public sealed class RgSelectionTests
     public async Task OrdersHiddenAndBinaryOptions(string options, string output, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/.hidden.txt", "hit\n"), ("/asset.png", "head\0hit\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /", tree);
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(),
             result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order());
@@ -97,7 +97,7 @@ public sealed class RgSelectionTests
     public async Task BinarySearchesPreserveSummaryOptions(string options, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/asset.png", "head\0hit hit\nhit\n")]);
-        var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /asset.png", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /asset.png", tree);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -109,7 +109,7 @@ public sealed class RgSelectionTests
     [InlineData("-uuu -a -u")]
     public async Task RejectsExcessUnrestrictedFlags(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /",
+        await using var result = await EndToEndHarness.RunScriptAsync($"rg {options} hit /",
             EndToEndHarness.BuildTree([]));
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -127,7 +127,7 @@ public sealed class RgSelectionTests
     public async Task DoesNotInterpretOptionValuesAsModeFlags(string script, string output, int status)
     {
         var tree = EndToEndHarness.BuildTree([("/uuuu", "missing\n"), ("/aaaa", "-uuu\n"), ("/-uuu", "-uuu\n")]);
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
         Assert.Equal(output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(),
             result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order());
         Assert.Equal(status, result.ExitCode);

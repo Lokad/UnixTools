@@ -20,7 +20,7 @@ public sealed class XargsSizeTests
     [InlineData("-s9 echo abc", "", "abc\n")]
     public async Task ByteLimitsCountTheCommandAndEachTerminator(string command, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs " + command, EndToEndHarness.BuildTree([]), Encoding.UTF8.GetBytes(input));
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -36,7 +36,7 @@ public sealed class XargsSizeTests
     [InlineData("-s0 -s9 echo", "a", "", "should be >= 1")]
     public async Task OversizeBatchPreservesCompletedCommands(string command, string input, string prior, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs " + command, EndToEndHarness.BuildTree([]), Encoding.UTF8.GetBytes(input));
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(prior, result.StdOut);
@@ -46,7 +46,7 @@ public sealed class XargsSizeTests
     [Fact]
     public async Task VerbosePrintsTheExpandedArgumentsBeforeEachLaunch()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs -tt --verbose -0 -n2 echo 2>&1", EndToEndHarness.BuildTree([]),
             "a b\0\0c'd\0*\0"u8.ToArray());
         Assert.Equal(0, result.ExitCode);

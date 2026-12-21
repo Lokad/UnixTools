@@ -19,7 +19,7 @@ public sealed class ArchivePipelineTestsEndToEnd
     [InlineData("zip -j - /input.bin", "P")]
     public async Task Head_stops_archive_output_without_failing_the_pipeline(string command, string firstByte)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"{command} | head -c 1 && echo done", CreateInputTree());
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} | head -c 1 && echo done", CreateInputTree());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(firstByte + "done\n", result.StdOut);
@@ -32,7 +32,7 @@ public sealed class ArchivePipelineTestsEndToEnd
     [InlineData("gzip -dc /input.bin /input.gz", "x", "gzip: invalid compressed data -- format violated\n")]
     public async Task Head_preserves_earlier_gzip_failure(string command, string firstByte, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"{command} | head -c 1 && echo done", CreateInputTree());
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} | head -c 1 && echo done", CreateInputTree());
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(firstByte, result.StdOut);

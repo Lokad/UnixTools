@@ -17,7 +17,7 @@ public sealed class StatTestsEndToEnd
     [InlineData("-c '-%n'", "-/a\n")]
     public async Task LastExplicitFormatSelectsEscapingAndTerminator(string options, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat " + options + " /a", EndToEndHarness.BuildTree([("/a", "A\n")]));
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -29,7 +29,7 @@ public sealed class StatTestsEndToEnd
     [InlineData("--cached=")]
     public async Task InvalidCacheHintsFailBeforeLookup(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync("stat " + options + " /missing", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync("stat " + options + " /missing", EndToEndHarness.BuildTree([]));
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("--cached", result.StdErr);
         Assert.DoesNotContain("missing", result.StdErr);
@@ -47,7 +47,7 @@ public sealed class StatTestsEndToEnd
                 modifiedAt: new DateTimeOffset(2024, 01, 02, 00, 00, 00, TimeSpan.Zero),
                 FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%A|%a|%F' /writeable.txt",
             tree);
 
@@ -67,7 +67,7 @@ public sealed class StatTestsEndToEnd
                 modifiedAt: new DateTimeOffset(2024, 01, 02, 00, 00, 00, TimeSpan.Zero),
                 FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%A|%a|%F' /readonly.txt",
             tree);
 
@@ -86,7 +86,7 @@ public sealed class StatTestsEndToEnd
                 modifiedAt: new DateTimeOffset(2024, 01, 02, 00, 00, 00, TimeSpan.Zero),
                 FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%A|%a|%F' /workspace",
             tree);
 
@@ -105,7 +105,7 @@ public sealed class StatTestsEndToEnd
                 modifiedAt: new DateTimeOffset(2024, 01, 02, 00, 00, 00, TimeSpan.Zero),
                 FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%A|%a|%F' /archive",
             tree);
 
@@ -122,7 +122,7 @@ public sealed class StatTestsEndToEnd
         var tree = TreeSource.Source(
             CreateFile("report.txt", "data", statusChangedAt, modifiedAt, FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%n|%s|%F|%A|%a|%U|%G|%Y|%Z|%X' /report.txt",
             tree);
 
@@ -141,7 +141,7 @@ public sealed class StatTestsEndToEnd
         var tree = TreeSource.Source(
             CreateDirectory("docs", statusChangedAt, modifiedAt, FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%n|%s|%F|%A|%a|%U|%G|%Y|%Z|%X' /docs",
             tree);
 
@@ -160,7 +160,7 @@ public sealed class StatTestsEndToEnd
         var tree = TreeSource.Source(
             CreateFile("times.txt", "abc", statusChangedAt, modifiedAt, FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%x|%y|%z' /times.txt",
             tree);
 
@@ -179,7 +179,7 @@ public sealed class StatTestsEndToEnd
         var tree = TreeSource.Source(
             CreateFile("access.txt", "abcd", statusChangedAt, modifiedAt, FileTreePermission.ReadWrite));
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%X|%Z' /access.txt",
             tree);
 
@@ -196,7 +196,7 @@ public sealed class StatTestsEndToEnd
         var tree = TreeSource.Source(
             CreateFile("archive.bin", "payload", statusChangedAt, modifiedAt, FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("stat -t /archive.bin", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("stat -t /archive.bin", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
@@ -210,7 +210,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat --printf '%n|%s' /note.txt",
             tree);
 
@@ -224,7 +224,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             @"stat --printf '%n\n%s\n' /note.txt",
             tree);
 
@@ -241,7 +241,7 @@ public sealed class StatTestsEndToEnd
             ("/beta.txt", "hello")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "stat -c '%n|%s' /alpha.txt /beta.txt",
             tree);
 
@@ -261,7 +261,7 @@ public sealed class StatTestsEndToEnd
             Array.Empty<(string Path, DateTimeOffset ModifiedAt)>(),
             [("/note.txt", "hello", modifiedAt)]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"stat --cached={mode} -c '%n|%s|%Y' /note.txt",
             tree);
 
@@ -275,7 +275,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("stat -c '%i' /note.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("stat -c '%i' /note.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -287,7 +287,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("stat -c '%h' /note.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("stat -c '%h' /note.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -299,7 +299,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("stat -c '%d' /note.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("stat -c '%d' /note.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -311,7 +311,7 @@ public sealed class StatTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/note.txt", "hello")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("stat -f /note.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("stat -f /note.txt", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);

@@ -11,7 +11,7 @@ public sealed class SortFileListTests
             ("/a b", "b\n"), ("/-dash", "a\n"), ("/lettre-é", "c\n"),
             ("/list", "a b\0-dash\0lettre-é")
         ]);
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options}", tree, System.Text.Encoding.UTF8.GetBytes(stdin));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options}", tree, System.Text.Encoding.UTF8.GetBytes(stdin));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\nb\nc\n", result.StdOut);
@@ -30,7 +30,7 @@ public sealed class SortFileListTests
     public async Task InvalidListsProduceNoSortedRecords(string options, string stdin)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "a\n"), ("/b", "b\n"), ("/names", "-\0")]);
-        var result = await EndToEndHarness.RunScriptAsync($"sort {options}", tree, System.Text.Encoding.UTF8.GetBytes(stdin));
+        await using var result = await EndToEndHarness.RunScriptAsync($"sort {options}", tree, System.Text.Encoding.UTF8.GetBytes(stdin));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -41,7 +41,7 @@ public sealed class SortFileListTests
     public async Task InvalidHostPathDoesNotReplaceOutput()
     {
         var tree = EndToEndHarness.BuildTree([("/out", "original")]);
-        var result = await EndToEndHarness.RunScriptAsync("sort -o /out --files0-from=- || cat /out",
+        await using var result = await EndToEndHarness.RunScriptAsync("sort -o /out --files0-from=- || cat /out",
             tree, new byte[] { 0xff, 0 });
 
         Assert.Equal(0, result.ExitCode);

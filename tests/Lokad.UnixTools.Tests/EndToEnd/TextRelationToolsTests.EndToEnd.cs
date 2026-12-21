@@ -5,7 +5,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Diff_DefaultReportsChangedLineRanges()
     {
-        var result = await RunAsync("diff /old /new");
+        await using var result = await RunAsync("diff /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("2c2,3\n< b\n---\n> c\n> d\n", result.StdOut);
@@ -15,7 +15,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Diff_UnifiedIncludesContextAndHeaders()
     {
-        var result = await RunAsync("diff -u /old /new");
+        await using var result = await RunAsync("diff -u /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -35,7 +35,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", "first\nnew\nlast\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n@@ -2 +2 @@\n-old\n+new\n", result.StdOut);
@@ -59,7 +59,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", "a\nb\nc\nd\nnew\ne\nf\ng\nh\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n" + hunk, result.StdOut);
@@ -75,7 +75,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", original), ("/right", current)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("diff -U0 /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -U0 /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n" + hunk, result.StdOut);
@@ -87,7 +87,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-U1", "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")]
     public async Task Diff_ContextCountReadsStandardInput(string option, string hunk)
     {
-        var result = await RunAsync($"cat /old | diff {option} - /new");
+        await using var result = await RunAsync($"cat /old | diff {option} - /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- -\n+++ /new\n" + hunk, result.StdOut);
@@ -105,7 +105,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-U2147483648")]
     public async Task Diff_InvalidContextCountReportsTrouble(string options)
     {
-        var result = await RunAsync($"diff {options} /old /new");
+        await using var result = await RunAsync($"diff {options} /old /new");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -117,7 +117,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-q -U0")]
     public async Task Diff_BriefReportsOnlyThatFilesDiffer(string options)
     {
-        var result = await RunAsync($"diff {options} /old /new");
+        await using var result = await RunAsync($"diff {options} /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("Files /old and /new differ\n", result.StdOut);
@@ -130,7 +130,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-U2147483647")]
     public async Task Diff_EqualFilesExitSuccessfullyWithoutOutput(string options)
     {
-        var result = await RunAsync($"diff {options} /old /same");
+        await using var result = await RunAsync($"diff {options} /old /same");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -146,7 +146,7 @@ public sealed class TextRelationToolsTestsEndToEnd
         var content = string.Concat(Enumerable.Repeat("x\n", 2_100));
         var tree = EndToEndHarness.BuildTree([("/left", content), ("/right", content)]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {option} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {option} /left /right", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -166,7 +166,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", prefix + "new\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("diff -U2100 /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -U2100 /left /right", tree);
 
         var start = prefixCount - contextCount + 1;
         var expectedContext = string.Concat(lines.TakeLast(contextCount).Select(line => " " + line));
@@ -188,7 +188,7 @@ public sealed class TextRelationToolsTestsEndToEnd
         var current = "one\nnew-a\nc1\nc2\nc3\nc4\nc5\nnew-b\nend\n";
         var tree = EndToEndHarness.BuildTree([("/left", original), ("/right", current)]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"diff {option} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {option} /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(hunkCount, result.StdOut.Split('\n').Count(line => line.StartsWith("@@ ")));
@@ -198,7 +198,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Diff_UnifiedComposesWithPipelineConsumers()
     {
-        var result = await RunAsync("diff -u /old /new | head -n 4");
+        await using var result = await RunAsync("diff -u /old /new | head -n 4");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /old\n+++ /new\n@@ -1,2 +1,3 @@\n a\n", result.StdOut);
@@ -210,7 +210,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "a"), ("/right", "b")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("diff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -221,7 +221,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Paste_DefaultMergesCorrespondingLines()
     {
-        var result = await RunAsync("paste /columns-left /columns-right");
+        await using var result = await RunAsync("paste /columns-left /columns-right");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\t1\nb\t2\n\t3\n", result.StdOut);
@@ -231,7 +231,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Paste_SerialCyclesCustomDelimiters()
     {
-        var result = await RunAsync("paste -s -d',;' /three-lines");
+        await using var result = await RunAsync("paste -s -d',;' /three-lines");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a,b;c\n", result.StdOut);
@@ -240,7 +240,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Paste_ReadsExplicitStandardInput()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "paste - /columns-right",
             BuildTree(),
             "x\ny\n"u8.ToArray());
@@ -254,7 +254,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("diff")]
     public async Task ComparisonWithStandardInputTwiceRecognizesTheSameDescriptor(string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"{command} - -",
             BuildTree(),
             "a\nb\n"u8.ToArray());
@@ -267,7 +267,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Comm_DefaultEmitsThreeColumns()
     {
-        var result = await RunAsync("comm /set-left /set-right");
+        await using var result = await RunAsync("comm /set-left /set-right");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\n\t\tb\n\tc\n", result.StdOut);
@@ -277,7 +277,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Comm_SuppressionFlagsCompose()
     {
-        var result = await RunAsync("comm -12 /set-left /set-right");
+        await using var result = await RunAsync("comm -12 /set-left /set-right");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("b\n", result.StdOut);
@@ -288,7 +288,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "a\r\n"), ("/right", "a\r\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("comm -12 /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("comm -12 /left /right", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\r\n", result.StdOut);
@@ -297,7 +297,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Join_DefaultJoinsOnFirstBlankSeparatedField()
     {
-        var result = await RunAsync("join /join-space-left /join-space-right");
+        await using var result = await RunAsync("join /join-space-left /join-space-right");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("b left right\n", result.StdOut);
@@ -309,7 +309,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("join -t, -11 -21 -o0,1.2,2.2 -a1 -a2 /join-left /join-right")]
     public async Task Join_SupportsKeysProjectionAndUnpairedRows(string script)
     {
-        var result = await RunAsync(script);
+        await using var result = await RunAsync(script);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
@@ -321,7 +321,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Join_CachesCompactRepeatedProjectionsForDuplicateGroups()
     {
-        var result = await RunAsync(
+        await using var result = await RunAsync(
             "join -t, -o 2.3,1.2,1.2,0,2.2,2.2 /join-left /join-right");
 
         Assert.Equal(0, result.ExitCode);
@@ -334,7 +334,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Cmp_ReportsFirstDifferingByteAndLine()
     {
-        var result = await RunAsync("cmp /old /new");
+        await using var result = await RunAsync("cmp /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("/old /new differ: byte 3, line 2\n", result.StdOut);
@@ -344,7 +344,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Cmp_SilentSuppressesDifferenceOutput()
     {
-        var result = await RunAsync("cmp -s /old /new");
+        await using var result = await RunAsync("cmp -s /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -354,7 +354,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Cmp_EqualFilesExitSuccessfully()
     {
-        var result = await RunAsync("cmp /old /same");
+        await using var result = await RunAsync("cmp /old /same");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -365,7 +365,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/short", "a"), ("/long", "ab")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cmp /short /long", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cmp /short /long", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -375,7 +375,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Cmp_SilentSuppressesOpenErrors()
     {
-        var result = await RunAsync("cmp -s /missing /same");
+        await using var result = await RunAsync("cmp -s /missing /same");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -385,7 +385,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Sdiff_FormatsCommonChangedAndInsertedRows()
     {
-        var result = await RunAsync("sdiff /old /new");
+        await using var result = await RunAsync("sdiff /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("a" + new string('\t', 8) + "a\n" +
@@ -397,7 +397,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Sdiff_EqualFilesRenderSideBySideAndExitSuccessfully()
     {
-        var result = await RunAsync("sdiff /old /same");
+        await using var result = await RunAsync("sdiff /old /same");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
@@ -410,7 +410,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Sdiff_WithStandardInputTwiceReadsAndRendersItOnce()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sdiff - -",
             BuildTree(),
             "a\nb\n"u8.ToArray());
@@ -426,7 +426,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Sdiff_PreservesMissingFinalNewlineForRepeatedStandardInput()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "sdiff - -",
             BuildTree(),
             "a"u8.ToArray());
@@ -447,7 +447,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", left), ("/right", right)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         var leftColumn = left.TrimEnd('\n');
         var rightColumn = right.TrimEnd('\n');
@@ -467,7 +467,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", new string('r', 80) + "\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(new string('l', 61) + " |\t" + new string('r', 61) + "\n", result.StdOut);
@@ -481,7 +481,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", new string('b', 60) + "öy\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -497,7 +497,7 @@ public sealed class TextRelationToolsTestsEndToEnd
         var right = new string('語', 30) + "o\u0308y\n";
         var tree = EndToEndHarness.BuildTree([("/left", left), ("/right", right)]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -513,7 +513,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", "\t" + new string('r', 57) + "tail\n")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("sdiff /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("x" + new string('\t', 7) + "      |\t\t" + new string('r', 53) + "\n", result.StdOut);
@@ -522,7 +522,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task MissingInputUsesConventionalDiagnosticWithoutRuntimeDetails()
     {
-        var result = await RunAsync("diff /missing /new");
+        await using var result = await RunAsync("diff /missing /new");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(string.Empty, result.StdOut);
@@ -538,7 +538,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("sdiff")]
     public async Task TextRelationToolsExposeDiscoverableHelp(string command)
     {
-        var result = await RunAsync(command + " --help");
+        await using var result = await RunAsync(command + " --help");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Usage: " + command, result.StdOut);

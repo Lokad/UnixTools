@@ -15,7 +15,7 @@ public sealed class MkdirTestsEndToEnd
     [InlineData("mkdir /new//", 0, false)]
     public async Task Mkdir_ValidatesTraversalBeforeCreatingTheTarget(string command, int exitCode, bool createsParent)
     {
-        var result = await EndToEndHarness.RunScriptAsync(command, TreeSource.Source(TreeSource.File("file", "keep")));
+        await using var result = await EndToEndHarness.RunScriptAsync(command, TreeSource.Source(TreeSource.File("file", "keep")));
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(exitCode == 0, await EndToEndHarness.DirectoryExistsAsync(result.Host, "/new"));
@@ -36,7 +36,7 @@ public sealed class MkdirTestsEndToEnd
     {
         var tree = TreeSource.Source(TreeSource.Directory("dir"), TreeSource.File("file", "keep"));
 
-        var result = await EndToEndHarness.RunScriptAsync(command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree);
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(exitCode == 0, string.IsNullOrEmpty(result.StdErr));
@@ -46,7 +46,7 @@ public sealed class MkdirTestsEndToEnd
     [Fact]
     public async Task Mkdir_WithoutPDoesNotCreateMissingParents()
     {
-        var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b/c", TreeSource.Empty());
+        await using var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b/c", TreeSource.Empty());
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mkdir: /a/b/c: No such file or directory\n", result.StdErr);
@@ -59,7 +59,7 @@ public sealed class MkdirTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mkdir /dir", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mkdir /dir", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/dir"));
@@ -70,7 +70,7 @@ public sealed class MkdirTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([]);
 
-        var result = await EndToEndHarness.RunScriptAsync("mkdir -p /a/b/c", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mkdir -p /a/b/c", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(await EndToEndHarness.DirectoryExistsAsync(result.Host, "/a"));
@@ -87,7 +87,7 @@ public sealed class MkdirTestsEndToEnd
                 DateTimeOffset.UnixEpoch,
                 FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("mkdir: /a/b: Permission denied\n", result.StdErr);
@@ -103,7 +103,7 @@ public sealed class MkdirTestsEndToEnd
                 DateTimeOffset.UnixEpoch,
                 FileTreePermission.ReadOnly));
 
-        var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b 2> /err", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("mkdir /a/b 2> /err", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.StdErr);

@@ -13,9 +13,9 @@ public sealed class FindExecPathTests
     [Fact]
     public async Task SemicolonDoesNotInventAPathOperand()
     {
-        var result = await EndToEndHarness.RunScriptAsync(@"find a -exec rm b \;",
+        await using var result = await EndToEndHarness.RunScriptAsync(@"find a -exec rm b \;",
             EndToEndHarness.BuildTree([("/a", "xx"), ("/b", "B")]));
-        await using var host = result.Host;
+        var host = result.Host;
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
@@ -91,7 +91,7 @@ public sealed class FindExecPathTests
     {
         var script = "cd /work; find " + ShellArgumentEscaping.EscapeArgument(root)
             + " -type f -exec sh -c 'printf %s \"$@\"' find-sh {} " + (batched ? "+" : "\\;");
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([("/work/input", "")]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([("/work/input", "")]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -105,7 +105,7 @@ public sealed class FindExecPathTests
     {
         var script = "cd /work; find " + ShellArgumentEscaping.EscapeArgument(root)
             + " -exec sh -c 'printf \"%s\\n\" \"$@\"' find-sh {} \\;";
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([("/work/input", "")]));
 
         Assert.Equal(0, result.ExitCode);
@@ -144,7 +144,7 @@ public sealed class FindExecPathTests
     {
         var script = "cd /work/nested; find ../inputs -type f -exec cat {} "
             + (batched ? "+" : "\\;");
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script,
             EndToEndHarness.BuildTree(["/work/nested"], [("/work/inputs/input", "payload")]));
 

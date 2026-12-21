@@ -37,7 +37,7 @@ public sealed partial class HeadTests
     [InlineData("exec 3<<<abcdef; head -c1 <&3; read -r rest <&3; printf '<%s>' \"$rest\"", "a<bcdef>", "")]
     public async Task Head_InputOrderLimitsAndDiagnostics(string script, string output, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Encoding.UTF8.GetBytes(output), result.Host.StandardOutput.Content.ToArray());
         Assert.Equal(Encoding.UTF8.GetBytes(error), result.Host.StandardError.Content.ToArray());
@@ -51,7 +51,7 @@ public sealed partial class HeadTests
     [InlineData("exec 3<<<$'a\\nb\\nc'; head -n1 <&3; read -r rest <&3; printf '<%s>' \"$rest\"", "a\n<b>", "")]
     public async Task Head_PreservesThePlatformReadContract(string script, string output, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, result.StdOut);
         Assert.Equal(error, result.StdErr);
@@ -60,7 +60,7 @@ public sealed partial class HeadTests
     [Fact]
     public async Task Head_ByteLimitPreservesUndecodableAndNulBytes()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf '\\377\\000\\r\\nZ' | head -c4; printf '<%s>' \"$?\"",
             EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);

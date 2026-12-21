@@ -13,7 +13,7 @@ public sealed class XargsSourceTests
     [InlineData("-a/items")]
     public async Task ArgumentFileLeavesStandardInputForTheChild(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf payload | xargs " + options + " cat", EndToEndHarness.BuildTree([("/items", "-\n")]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("payload", result.StdOut);
@@ -51,7 +51,7 @@ public sealed class XargsSourceTests
     [InlineData("-E stop -I@ echo @", "a stop\nstop\nignored\n", "a stop\n")]
     public async Task EndMarkerMatchesACompleteParsedItem(string options, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "xargs " + options, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);

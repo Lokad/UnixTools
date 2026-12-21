@@ -28,7 +28,7 @@ public sealed class RgOptionTests
             ("/input", "alpha.*\nbeta\ngamma\n-dash\n--help\n"),
             ("/patterns", "gamma\n"),
             ("/--help", "gamma\n")]);
-        var result = await EndToEndHarness.RunScriptAsync(script, tree, "beta\nskip\ngamma\n"u8.ToArray());
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree, "beta\nskip\ngamma\n"u8.ToArray());
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -40,7 +40,7 @@ public sealed class RgOptionTests
     [InlineData("rg -e alpha -e '[' /input", "regex parse error")]
     public async Task ExplicitPatternErrorsKeepExitStatusTwo(string script, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script,
+        await using var result = await EndToEndHarness.RunScriptAsync(script,
             EndToEndHarness.BuildTree([("/input", "alpha\n")]));
 
         Assert.Equal(2, result.ExitCode);
@@ -68,7 +68,7 @@ public sealed class RgOptionTests
     public async Task MultilineSelectionRestartsAssertionsBeforeCountingAndPrinting(
         string input, string arguments, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -85,7 +85,7 @@ public sealed class RgOptionTests
     [InlineData("--context=-1 -A1 -B1")]
     public async Task NegativeContextCountsAreRejected(string arguments)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " hit",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " hit",
             EndToEndHarness.BuildTree([]), "hit\n"u8.ToArray());
 
         Assert.Equal(2, result.ExitCode);
@@ -102,7 +102,7 @@ public sealed class RgOptionTests
     public async Task ContextSeparatesDisjointGroupsAndKeepsSurroundingLinesWhole(string arguments, string expected)
     {
         var input = "first\nhit hit\ntail\ngap\nbefore\nhit\nend\n"u8.ToArray();
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments, EndToEndHarness.BuildTree([]), input);
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments, EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -115,7 +115,7 @@ public sealed class RgOptionTests
     public async Task ContextSeparatesFilesWithOutput(string options, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/a", "hit\nafter\n"), ("/skip", "miss\n"), ("/b", "before\nhit\n")]);
-        var result = await EndToEndHarness.RunScriptAsync("rg " + options + " hit /a /skip /b", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + options + " hit /a /skip /b", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -135,7 +135,7 @@ public sealed class RgOptionTests
     public async Task ContextUsesIndependentBeforeAndAfterCounts(string arguments, string expected)
     {
         var input = System.Text.Encoding.UTF8.GetBytes("first\nbefore\nhit\nafter\nlast\n");
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments, EndToEndHarness.BuildTree([]), input);
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments, EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -155,7 +155,7 @@ public sealed class RgOptionTests
     public async Task BoundedFixedMultilineSearchPreservesLookahead(
         string input, string arguments, string patterns, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([("/patterns", patterns)]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(exitCode, result.ExitCode);
@@ -179,7 +179,7 @@ public sealed class RgOptionTests
     {
         var input = prefix + new string('a', 4000) + "!\n";
         var tree = EndToEndHarness.BuildTree(file ? [("/input", input)] : []);
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "rg " + arguments + " 'hit|^(a+)+$'" + (file ? " /input" : ""), tree,
             file ? System.Array.Empty<byte>() : System.Text.Encoding.UTF8.GetBytes(input));
 
@@ -204,7 +204,7 @@ public sealed class RgOptionTests
         string prefix, string pattern, string arguments, string expected)
     {
         var input = System.Text.Encoding.UTF8.GetBytes(prefix + new string('a', 4000) + "!\n");
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -m 1 '" + pattern + "'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -m 1 '" + pattern + "'",
             EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(0, result.ExitCode);
@@ -216,7 +216,7 @@ public sealed class RgOptionTests
     public async Task MultilineMatchLimitStillReportsFailureWithinSelectedLine()
     {
         var input = System.Text.Encoding.UTF8.GetBytes("hit " + new string('a', 4000) + "!\n");
-        var result = await EndToEndHarness.RunScriptAsync("rg -UPc -m 1 'hit|(a+)+$'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg -UPc -m 1 'hit|(a+)+$'",
             EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(2, result.ExitCode);
@@ -242,7 +242,7 @@ public sealed class RgOptionTests
     public async Task MultilineMatchLimitKeepsFinalSelectedLines(
         string input, string arguments, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -262,7 +262,7 @@ public sealed class RgOptionTests
     public async Task InvertedMultilineSearchRestartsAfterExcludedLines(
         string input, string arguments, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(exitCode, result.ExitCode);
@@ -279,7 +279,7 @@ public sealed class RgOptionTests
     {
         // Keep -m as a selected-line limit even where native multiline PCRE
         // stops excluding matches and selects the rest of the input instead.
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), "a\nb\na\nc\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -292,7 +292,7 @@ public sealed class RgOptionTests
     {
         // A blank line stops this anchored search; both remaining lines are selected.
         // Do not rematch the final line and turn its two characters into two counts.
-        var result = await EndToEndHarness.RunScriptAsync("rg -UPvc '\\G.'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg -UPvc '\\G.'",
             EndToEndHarness.BuildTree([]), "aa\n\naa\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -308,7 +308,7 @@ public sealed class RgOptionTests
     [InlineData("-UPco", "(?!\\B)", "3\n")]
     public async Task PreservesNegativeAssertionsAroundUnicode(string arguments, string pattern, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '" + pattern + "'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '" + pattern + "'",
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes("éβ\n"));
 
         Assert.Equal(0, result.ExitCode);
@@ -355,7 +355,7 @@ public sealed class RgOptionTests
     [InlineData("-UPc '.*'", "3\n", 0)]
     public async Task SearchesPipedInput(string arguments, string output, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf 'hit hit\\nmiss\\nhit\\n' | rg " + arguments,
             EndToEndHarness.BuildTree([]));
 
@@ -372,7 +372,7 @@ public sealed class RgOptionTests
     public async Task SearchesBinaryExtensionAndNulBytes(string arguments, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/input.ref", "hit\0tail\n")]);
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " hit /input.ref", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " hit /input.ref", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/input.ref:" + output, result.StdOut);
@@ -388,7 +388,7 @@ public sealed class RgOptionTests
     [InlineData("last", "-Uo '$'", "last\n")]
     public async Task HandlesEmptyMatchesAndUnterminatedInput(string input, string arguments, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "rg " + arguments, EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -399,7 +399,7 @@ public sealed class RgOptionTests
     [Fact]
     public async Task CountsRepeatedFixedStringOccurrences()
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg -Fco ' '",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg -Fco ' '",
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(new string(' ', 1_024)));
 
         Assert.Empty(result.StdErr);
@@ -425,7 +425,7 @@ public sealed class RgOptionTests
     [InlineData("é\n", "-UPco '(*NO_JIT)(?!.)'", "1\n")]
     public async Task PreservesRegexSemanticsForCountsAndMultiline(string input, string arguments, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -436,7 +436,7 @@ public sealed class RgOptionTests
     [Fact]
     public async Task JsonOverridesCounts()
     {
-        var result = await EndToEndHarness.RunScriptAsync("printf 'hit\\n' | rg -c --json hit",
+        await using var result = await EndToEndHarness.RunScriptAsync("printf 'hit\\n' | rg -c --json hit",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
@@ -462,7 +462,7 @@ public sealed class RgOptionTests
     [InlineData("aa\n", "-UPo '\\b|a*'", "a\n")]
     public async Task CombinesMultilineAndEmptyAlternatives(string input, string arguments, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -476,7 +476,7 @@ public sealed class RgOptionTests
     [InlineData("\na\n", "5\n")]
     public async Task FixedCountsPreserveEmptyPatternPriority(string patterns, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg -Fco -f /patterns",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg -Fco -f /patterns",
             EndToEndHarness.BuildTree([("/patterns", patterns)]), "aa\nb\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -495,7 +495,7 @@ public sealed class RgOptionTests
     [InlineData("aa\nbb\naa\nbb\n", "-Uo '(?:a|\\n)*'", "aa\naa\n", 0)]
     public async Task RespectsEmptyMatchConstraints(string input, string arguments, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments,
             EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));
 
         Assert.Equal(exitCode, result.ExitCode);
@@ -508,7 +508,7 @@ public sealed class RgOptionTests
     [InlineData("-UFwo")]
     public async Task FixedWordSearchRetainsPatternsAfterEmptyAlternative(string arguments)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
             EndToEndHarness.BuildTree([("/patterns", "\na\n")]), "a\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -531,7 +531,7 @@ public sealed class RgOptionTests
     public async Task EmptyWordPatternsPreserveUnicodeCaseAndPriority(
         string arguments, string patterns, string input, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
             EndToEndHarness.BuildTree([("/patterns", "\n" + patterns + "\n")]),
             System.Text.Encoding.UTF8.GetBytes(input + "\n"));
 
@@ -549,7 +549,7 @@ public sealed class RgOptionTests
     [InlineData("-UFwico", "\u0301É")]
     public async Task EmptyWordPatternsRejectUnmatchedOrEmbeddedLiterals(string arguments, string input)
     {
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
             EndToEndHarness.BuildTree([("/patterns", "\né\n")]),
             System.Text.Encoding.UTF8.GetBytes(input + "\n"));
 
@@ -564,7 +564,7 @@ public sealed class RgOptionTests
     public async Task CountsEmptyMatchesAfterMalformedUtf8(string arguments)
     {
         byte[] input = [0x80, 0x81, (byte)'\n'];
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '.*'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '.*'",
             EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(0, result.ExitCode);
@@ -581,7 +581,7 @@ public sealed class RgOptionTests
     public async Task CountsNonemptyMatchesAroundMalformedUtf8(string arguments, string pattern)
     {
         byte[] input = [0xc3, 0xa9, 0xff, 0xc3, 0xa9, (byte)'\n'];
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '" + pattern + "'",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " '" + pattern + "'",
             EndToEndHarness.BuildTree([]), input);
 
         Assert.Equal(0, result.ExitCode);
@@ -600,7 +600,7 @@ public sealed class RgOptionTests
             .Select(index => "wörd" + index.ToString("D4") + new string('x', 40)).ToArray();
         var patterns = "\n" + string.Join('\n', literals) + "\n";
         var input = arguments.Contains('i') ? literals[^1].ToUpperInvariant() : literals[^1];
-        var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
+        await using var result = await EndToEndHarness.RunScriptAsync("rg " + arguments + " -f /patterns",
             EndToEndHarness.BuildTree([("/patterns", patterns)]),
             System.Text.Encoding.UTF8.GetBytes(input + "\n"));
 

@@ -5,7 +5,7 @@ public sealed class ArchiveCreationTestsEndToEnd
     [Fact]
     public async Task Zip_StdinListFeedsStdoutArchiveWithContents()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "printf 'file\\n' | zip -@ - | unzip -p -", EndToEndHarness.BuildTree([("/file", "payload")]));
 
         Assert.Equal(0, result.ExitCode);
@@ -23,7 +23,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             [("/input/first deck.pdf", "first"), ("/input/second.PDF", "second"),
              ("/input/ignore.txt", "ignore"), ("/list", "first deck.pdf\n./second.PDF")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"cd /input && {command} && unzip -l /tmp/presentations.zip", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -48,7 +48,7 @@ public sealed class ArchiveCreationTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/dir/input", "payload")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"{create} /archive {operands} && {list} /archive", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{create} /archive {operands} && {list} /archive", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -76,7 +76,7 @@ public sealed class ArchiveCreationTestsEndToEnd
         var tree = EndToEndHarness.BuildTree([
             ("/dir/input", "payload"), ("/paths", "/dir\n/missing/../dir\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.NotEmpty(result.StdErr);
@@ -101,7 +101,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             ("/work/a.txt", "local"), ("/a.txt", "root"),
             ("/work/d/child", "child"), ("/d", "file")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create} {operands}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create} {operands}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("conflicting archive member", result.StdErr);
@@ -116,7 +116,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             ("/work/d/local", "local"), ("/d/root", "root")]);
         var script = $"cd /work && {create} d /d && mkdir /copy && cd /copy && {extract}";
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -136,7 +136,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             ("/work/d/nested/file", "local"), ("/d/nested/file", "root"),
             ("/paths", "d\n/d\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("conflicting archive member: d/nested/file", result.StdErr);
@@ -147,7 +147,7 @@ public sealed class ArchiveCreationTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([
             ("/work/d/file", "unselected"), ("/d/file", "selected")]);
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "cd /work && zip /archive d /d/file && mkdir /copy && cd /copy && unzip /archive", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -162,7 +162,7 @@ public sealed class ArchiveCreationTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/tmp/empty"], []);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd /tmp/empty && {create} && {list}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd /tmp/empty && {create} && {list}", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -187,7 +187,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             "mkdir /copy && cd /copy &&",
             extract);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -211,7 +211,7 @@ public sealed class ArchiveCreationTestsEndToEnd
             "mkdir /copy && cd /copy &&",
             extract);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

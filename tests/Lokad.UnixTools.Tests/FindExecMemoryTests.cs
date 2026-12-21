@@ -155,7 +155,7 @@ public sealed class FindExecMemoryTests
     [InlineData("\\;", 0)]
     public async Task FailureStatus_PreservesTheDifferenceBetweenBatchedAndPredicateExec(string terminator, int expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync("find /input -exec sh -c 'exit 7' find-sh {} " + terminator,
+        await using var result = await EndToEndHarness.RunScriptAsync("find /input -exec sh -c 'exit 7' find-sh {} " + terminator,
             EndToEndHarness.BuildTree([("/input", "")]));
 
         Assert.Equal(expected, result.ExitCode);

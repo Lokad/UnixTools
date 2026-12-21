@@ -16,7 +16,7 @@ public sealed class ExprTestsEndToEnd
     [InlineData("expr ''", "\n", 1)]
     public async Task LengthPreservesLiteralSpellingAndBindsBeforeArithmetic(string command, string output, int status)
     {
-        var result = await EvaluationTestHelper.RunAsync(command);
+        await using var result = await EvaluationTestHelper.RunAsync(command);
 
         Assert.Equal(output, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -40,7 +40,7 @@ public sealed class ExprTestsEndToEnd
     public async Task Arithmetic_PreservesArgumentSemanticsAndExitStatus(
         string script, string output, int status)
     {
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal(output, result.StdOut);
         Assert.Empty(result.StdErr);
@@ -62,7 +62,7 @@ public sealed class ExprTestsEndToEnd
     [InlineData("expr 1 '<' 2", "syntax error", 2)]
     public async Task InvalidArithmetic_ReportsFailureWithoutOutput(string script, string error, int status)
     {
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Empty(result.StdOut);
         Assert.Equal($"expr: {error}\n", result.StdErr);
@@ -81,7 +81,7 @@ public sealed class ExprTestsEndToEnd
     [InlineData("9223372036854775808")]
     public async Task Operands_RequireCompleteDecimalIntegers(string operand)
     {
-        var result = await EvaluationTestHelper.RunAsync($"expr {operand} + 1");
+        await using var result = await EvaluationTestHelper.RunAsync($"expr {operand} + 1");
 
         Assert.Empty(result.StdOut);
         Assert.Equal("expr: expected a signed 64-bit decimal integer\n", result.StdErr);
@@ -91,7 +91,7 @@ public sealed class ExprTestsEndToEnd
     [Fact]
     public async Task RecordedCounter_ProducesDistinctNumberedAnchors()
     {
-        var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
+        await using var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
             "number=0",
             "for file in first second third",
             "do",
@@ -111,7 +111,7 @@ public sealed class ExprTestsEndToEnd
     [Fact]
     public async Task ExitStatusSubstitutionAndRedirection_PreserveResults()
     {
-        var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
+        await using var result = await EvaluationTestHelper.RunAsync(string.Join("\n",
             "expr 1 - 1",
             "printf '%s\\n' \"$?\"",
             "value=$(expr 2 + 4)",
@@ -129,7 +129,7 @@ public sealed class ExprTestsEndToEnd
     {
         var script = "expr " + string.Concat(Enumerable.Repeat("'(' ", 1000))
             + "1 " + string.Concat(Enumerable.Repeat("')' ", 1000));
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Empty(result.StdOut);
         Assert.Equal("expr: expression nesting limit exceeded\n", result.StdErr);

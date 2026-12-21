@@ -18,7 +18,7 @@ public sealed class ReadlinkTests
     [InlineData("-m", "/work/file\n/work/missing\n/work/sub\n/work/sub\n/work/file\n/work/sub\n/work/file/child\n/work/missing/child\n", 0)]
     public async Task ModesCheckDirectoriesRemovedByNormalization(string mode, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"cd /work/sub; readlink {mode} ../file ../missing ../sub/ ./ ../missing/../file ../file/../sub ../file/child ../missing/child",
             EndToEndHarness.BuildTree(["/work/sub"], [("/work/file", "")]));
 
@@ -33,7 +33,7 @@ public sealed class ReadlinkTests
     [InlineData("-m", "/work/file\n/work/missing\n/work/sub\n", 0)]
     public async Task TrailingSlashesDistinguishFilesDirectoriesAndMissingLeaves(string mode, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"cd /work; readlink {mode} file/ missing/// sub//",
             EndToEndHarness.BuildTree(["/work/sub"], [("/work/file", "")]));
 
@@ -53,7 +53,7 @@ public sealed class ReadlinkTests
     [InlineData("--canonicalize-missing '/sp ace/é/file'", "/sp ace/é/file\n", 0)]
     public async Task AcceptsAliasesCombinedRepeatedAndInterspersedOptions(string arguments, string expected, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"readlink {arguments}", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"readlink {arguments}", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -71,7 +71,7 @@ public sealed class ReadlinkTests
     public async Task WritesDelimitersAndWarnsWhenNoNewlineHasMultipleOperands(
         string arguments, string expected, bool warning, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync($"readlink {arguments}", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"readlink {arguments}", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -91,7 +91,7 @@ public sealed class ReadlinkTests
     public async Task AppliesDiagnosticOptionsInOrder(string arguments, bool verbose)
     {
         var script = arguments.StartsWith("POSIXLY_CORRECT") ? arguments : $"readlink {arguments}";
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([("/file", "")]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([("/file", "")]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -101,7 +101,7 @@ public sealed class ReadlinkTests
     [Fact]
     public async Task PosixStopsOptionsAtTheFirstOperand()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "POSIXLY_CORRECT=1 readlink -f /first -e /second",
             EndToEndHarness.BuildTree([]));
 
@@ -117,7 +117,7 @@ public sealed class ReadlinkTests
     [InlineData("readlink -help", "readlink: invalid option '-h'\n")]
     public async Task ReportsUsageErrorsEvenInQuietMode(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -154,7 +154,7 @@ public sealed class ReadlinkTests
     [Fact]
     public async Task RegisteredCommandSupportsAbsoluteInvocationAndHelp()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "which readlink; /usr/bin/readlink --help --unknown; readlink --version",
             EndToEndHarness.BuildTree([]));
 
@@ -169,7 +169,7 @@ public sealed class ReadlinkTests
     [Fact]
     public async Task RejectedOperandsDoNotPreventOtherPathsFromBeingPrinted()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "readlink -mv '' /../escape /valid",
             EndToEndHarness.BuildTree([]));
 
@@ -186,7 +186,7 @@ public sealed class ReadlinkTests
     public async Task EnforcesPathLimitsBeforeDiscardingComponents(string mode, int length, bool components)
     {
         var raw = components ? string.Concat(Enumerable.Repeat("./", length)) + "file" : "/" + new string('a', length);
-        var result = await EndToEndHarness.RunScriptAsync($"readlink {mode} -v '{raw}' /valid", EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync($"readlink {mode} -v '{raw}' /valid", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("4096-character or 64-component limit", result.StdErr);

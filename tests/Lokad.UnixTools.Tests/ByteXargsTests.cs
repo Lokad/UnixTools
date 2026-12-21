@@ -15,7 +15,7 @@ public sealed class ByteXargsTests
         "78617267733A20696E76616C6964206E756D6265722022FF2220666F72202D6E206F7074696F6E0A54727920277861726773202D2D68656C702720666F72206D6F726520696E666F726D6174696F6E2E0A")]
     public async Task Evaluation_ContinuesAfterByteOptions(string command, int status, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             command + "; printf 'after:%s\\n' \"$?\"", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
@@ -57,7 +57,7 @@ public sealed class ByteXargsTests
     [InlineData("printf '\\376,\\375,' | xargs -d , echo", "FE20FD0A")]
     public async Task Evaluation_PreservesBytesWithExplicitDelimiters(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
@@ -81,7 +81,7 @@ public sealed class ByteXargsTests
     [InlineData("printf '\\xff\\0' | xargs -0 sh -c 'printf \"<%s>\" \"$1\"' sh\n", "3CFF3E")]
     public async Task Evaluation_PreservesCommandArgumentBytes(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
@@ -100,7 +100,7 @@ public sealed class ByteXargsTests
     public async Task Evaluation_MatchesRecordedGnuBehavior(
         string caseId, string script, string inputHex, int exitCode, string outputHex, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), Convert.FromHexString(inputHex));
 
         Assert.True(result.ExitCode == exitCode, $"{caseId}: expected {exitCode}, got {result.ExitCode}");
@@ -115,7 +115,7 @@ public sealed class ByteXargsTests
     [InlineData("xargs $'-\\377'\n", "78617267733A20696E76616C6964206F7074696F6E202D2D2027FF270A54727920277861726773202D2D68656C702720666F72206D6F726520696E666F726D6174696F6E2E0A")]
     public async Task Evaluation_PreservesRawOptionErrorBytes(string script, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.Host.StandardOutput.Content.ToArray());

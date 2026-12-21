@@ -25,7 +25,7 @@ public sealed class SplitTestsEndToEnd
     public async Task Split_ByteSizeUnitsSetTheActualChunkBoundary(string text, long expected)
     {
         var inputLength = expected <= 2 * 1024 * 1024 ? (int)expected + 1 : 7;
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             ShellArgumentEscaping.JoinArguments(["split", "--bytes=" + text]),
             EndToEndHarness.BuildTree([]), new MemoryStore(), new byte[inputLength]);
 
@@ -53,7 +53,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("9223372036854775808")]
     public async Task Split_InvalidByteSizesFailBeforeReadingInput(string text)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             ShellArgumentEscaping.JoinArguments(["split", "--bytes=" + text, "/missing"]),
             EndToEndHarness.BuildTree([]));
 
@@ -71,7 +71,7 @@ public sealed class SplitTestsEndToEnd
     public async Task Split_ByteChunksPreserveBinaryData(string script)
     {
         byte[] input = [0, 0xFF, (byte)'\r', (byte)'\n', 0x80, 0, 42];
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script,
             TreeSource.Source(TreeSource.File("input", input)),
             new MemoryStore(),
@@ -99,7 +99,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("-da3", "000", "001")]
     public async Task Split_UsesRequestedOutputNames(string options, string first, string second)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"split -b2 {options} --additional-suffix=.txt - /part",
             EndToEndHarness.BuildTree([]), new MemoryStore(), "abcd"u8.ToArray());
 
@@ -115,7 +115,7 @@ public sealed class SplitTestsEndToEnd
     public async Task Split_DefaultSuffixesGrowWithoutChangingSortOrder(
         string options, int transition, string previous, string next)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"split -b1 {options} - /p", EndToEndHarness.BuildTree([]),
             new MemoryStore(), new byte[transition + 1]);
 
@@ -131,7 +131,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("split -b2", "abcd", true)]
     public async Task Split_ByteModeDoesNotCreateAnEmptyTrailingFile(string script, string input, bool exists)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), new MemoryStore(), Utf8Text.Encode(input));
 
         Assert.Equal(0, result.ExitCode);
@@ -155,7 +155,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("split -b", "expects a value")]
     public async Task Split_InvalidOptionsDoNotCreateFiles(string script, string diagnostic)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             script, EndToEndHarness.BuildTree([]), new MemoryStore(), "content"u8.ToArray());
 
         Assert.Equal(1, result.ExitCode);
@@ -173,7 +173,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("--numeric-suffixes=100 --help")]
     public async Task Split_HelpAvoidsInputAndOutputAccess(string arguments)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split " + arguments, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
@@ -193,7 +193,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("--unknown")]
     public async Task Split_InvalidOptionsBeforeHelpStillFail(string arguments)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split " + arguments + " --help", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
@@ -205,7 +205,7 @@ public sealed class SplitTestsEndToEnd
     [Fact]
     public async Task Split_TerminatorAndOptionLookingSuffixRemainData()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -b1 --additional-suffix --help -- - --help",
             EndToEndHarness.BuildTree([]), new MemoryStore(), "x"u8.ToArray());
 
@@ -221,7 +221,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("--bytes=b")]
     public async Task Split_UnitOnlyByteCountIsOneValue(string options)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             $"split {options}", EndToEndHarness.BuildTree([]), new MemoryStore(), "content"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
@@ -233,7 +233,7 @@ public sealed class SplitTestsEndToEnd
     [Fact]
     public async Task Split_AutomaticSuffixGrowthRetainsTheOutputFileCap()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -b1 - /p", EndToEndHarness.BuildTree([]), new MemoryStore(), new byte[677]);
 
         Assert.Equal(1, result.ExitCode);
@@ -251,7 +251,7 @@ public sealed class SplitTestsEndToEnd
             ["/parts"],
             [("/input", "a\nb\nc")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             command + "; cat /parts/aa /parts/ab",
             tree,
             new MemoryStore());
@@ -269,7 +269,7 @@ public sealed class SplitTestsEndToEnd
         var input = new byte[400_000];
         Array.Fill(input, (byte)'x');
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -l 1 - /part",
             EndToEndHarness.BuildTree([]),
             new MemoryStore(),
@@ -285,7 +285,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("split -l 0", "split")]
     public async Task InvalidOperands_ReturnCommandDiagnostics(string script, string command)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.StartsWith(command + ":", result.StdErr);
@@ -295,7 +295,7 @@ public sealed class SplitTestsEndToEnd
     public async Task Split_PreservesCrAndBinaryBytesAtLineBoundaries()
     {
         var input = new byte[] { 0, 0xFF, (byte)'\r', (byte)'\n', 0x80, (byte)'\r' };
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -l 1 - /part",
             EndToEndHarness.BuildTree([]),
             new MemoryStore(),
@@ -314,7 +314,7 @@ public sealed class SplitTestsEndToEnd
     [InlineData("x\n", true)]
     public async Task Split_DoesNotCreateAnEmptyTrailingChunk(string input, bool firstExists)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split -l 1",
             EndToEndHarness.BuildTree([]),
             new MemoryStore(),
@@ -331,7 +331,7 @@ public sealed class SplitTestsEndToEnd
     public async Task Split_DefaultsToOneThousandLinesPerChunk()
     {
         var first = string.Concat(Enumerable.Repeat("x\n", 1000));
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "split",
             EndToEndHarness.BuildTree([]),
             new MemoryStore(),

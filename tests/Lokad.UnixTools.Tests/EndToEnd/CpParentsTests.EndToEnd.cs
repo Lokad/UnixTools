@@ -15,7 +15,7 @@ public sealed class CpParentsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree(["/tmp/out"], [
             ("/src/dir/a.txt", "script\n"), ("/src/b.txt", "script\n")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd /src; cp --parents {source} /tmp/out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd /src; cp --parents {source} /tmp/out", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -34,7 +34,7 @@ public sealed class CpParentsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree(["/out"], [
             ("/src/one/a.txt", "first"), ("/src/two words/a.txt", "second")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /src; " + command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /src; " + command, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -48,7 +48,7 @@ public sealed class CpParentsTestsEndToEnd
     public async Task Parents_RequiresAnExistingDestinationDirectory(string destination)
     {
         var tree = EndToEndHarness.BuildTree([("/src/a.txt", "source"), ("/file", "unchanged")]);
-        var result = await EndToEndHarness.RunScriptAsync($"cp --parents /src/a.txt {destination}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cp --parents /src/a.txt {destination}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: target is not a directory\n", result.StdErr);
@@ -60,7 +60,7 @@ public sealed class CpParentsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([
             ("/src/a.txt", "source"), ("/other/b.txt", "other"), ("/out/src", "unchanged")]);
-        var result = await EndToEndHarness.RunScriptAsync("cp --parents /src/a.txt /other/b.txt /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp --parents /src/a.txt /other/b.txt /out", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: /out/src: File exists\n", result.StdErr);
@@ -74,7 +74,7 @@ public sealed class CpParentsTestsEndToEnd
     public async Task Parents_HonorsOverwriteOptions(string options, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/src/a.txt", "new"), ("/out/src/a.txt", "old")]);
-        var result = await EndToEndHarness.RunScriptAsync($"cp --parents {options} /src/a.txt /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cp --parents {options} /src/a.txt /out", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -87,7 +87,7 @@ public sealed class CpParentsTestsEndToEnd
         var tree = EndToEndHarness.BuildTree(["/src/dir"], [
             ("/src/a.txt", "new"), ("/out/dir", "blocking file"), ("/out/a.txt", "old")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents dir/../a.txt /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents dir/../a.txt /out", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("cp: /out/dir/..: File exists\n", result.StdErr);
@@ -100,7 +100,7 @@ public sealed class CpParentsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/src/dir", "/out"], [("/src/a.txt", "source")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents dir/../a.txt /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents dir/../a.txt /out", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -113,7 +113,7 @@ public sealed class CpParentsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/src/dir", "/out"], [("/src/file", "copy")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("cd /src; cp -r --parents dir/.. /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cd /src; cp -r --parents dir/.. /out", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("copy", await EndToEndHarness.ReadFileAsync(result.Host, "/out/file"));
@@ -127,7 +127,7 @@ public sealed class CpParentsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/out"], [("/src/child", "copy"), ("/file", "keep")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cp --parents /src/child {destination}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cp --parents /src/child {destination}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.Host.FileTree.GetDiff().Changes);
@@ -143,13 +143,13 @@ public sealed class CpParentsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree(["/out"], [("/src/a.txt", "source")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd /src; cp --parents {source} /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd /src; cp --parents {source} /out", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal($"cp: {source}: {error}\n", result.StdErr);
         Assert.Empty(result.Host.FileTree.GetDiff().Changes);
 
-        var retry = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents a.txt /out", result.Host);
+        await using var retry = await EndToEndHarness.RunScriptAsync("cd /src; cp --parents a.txt /out", result.Host);
         Assert.Equal(0, retry.ExitCode);
         Assert.Equal("source", await EndToEndHarness.ReadFileAsync(retry.Host, "/out/a.txt"));
     }
@@ -161,7 +161,7 @@ public sealed class CpParentsTestsEndToEnd
     public async Task Parents_CopiesDirectoriesRecursively(string source)
     {
         var tree = EndToEndHarness.BuildTree(["/out"], [("/src/dir/a.txt", "source")]);
-        var result = await EndToEndHarness.RunScriptAsync($"cp -r --parents {source} /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cp -r --parents {source} /out", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -176,7 +176,7 @@ public sealed class CpParentsTestsEndToEnd
     public async Task Parents_RejectsInvalidCopiesBeforeCreatingDirectories(string command, string error)
     {
         var tree = EndToEndHarness.BuildTree(["/out", "/src/out"], [("/src/dir/a.txt", "source")]);
-        var result = await EndToEndHarness.RunScriptAsync(command, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(command, tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains(error, result.StdErr);
@@ -189,7 +189,7 @@ public sealed class CpParentsTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.Directory("out", DateTimeOffset.UnixEpoch, FileTreePermission.ReadOnly),
             TreeSource.Directory("src", TreeSource.File("a.txt", "source", DateTimeOffset.UnixEpoch)));
-        var result = await EndToEndHarness.RunScriptAsync("cp --parents /src/a.txt /out 2>/errors", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("cp --parents /src/a.txt /out 2>/errors", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -206,7 +206,7 @@ public sealed class CpParentsTestsEndToEnd
         var destination = "/" + (depthLimit ? string.Join('/', Enumerable.Repeat("out", 16)) : new string('d', 2200));
         var tree = EndToEndHarness.BuildTree([destination], [(source, "source")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cp --parents {source} {destination}", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cp --parents {source} {destination}", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("path exceeds", result.StdErr);
@@ -219,7 +219,7 @@ public sealed class CpParentsTestsEndToEnd
         var currentDirectory = "/" + string.Join('/', Enumerable.Repeat("src", 64));
         var tree = EndToEndHarness.BuildTree(["/out"], [(currentDirectory + "/a.txt", "source")]);
 
-        var result = await EndToEndHarness.RunScriptAsync($"cd {currentDirectory}; cp --parents a.txt /out", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"cd {currentDirectory}; cp --parents a.txt /out", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("path exceeds", result.StdErr);

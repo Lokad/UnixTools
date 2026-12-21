@@ -37,7 +37,7 @@ public sealed class SeqTestsEndToEnd
     [InlineData("seq 0 -9223372036854775808 -9223372036854775808", "0\n-9223372036854775808\n")]
     public async Task IntegerRangesAndPadding(string script, string expected)
     {
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
@@ -65,7 +65,7 @@ public sealed class SeqTestsEndToEnd
     [InlineData("seq 1 -w 3")]
     public async Task InvalidArgumentsDoNotProducePartialOutput(string script)
     {
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -75,7 +75,7 @@ public sealed class SeqTestsEndToEnd
     [Fact]
     public async Task RecordedNumberedFileLoopRunsEveryIteration()
     {
-        var result = await EvaluationTestHelper.RunAsync(
+        await using var result = await EvaluationTestHelper.RunAsync(
             "count=0; for i in $(seq -w 8 10); do " +
             "printf 'Items_%s.sample\\n' \"$i\"; count=$((count+1)); done; printf 'count=%s\\n' \"$count\"");
 
@@ -87,7 +87,7 @@ public sealed class SeqTestsEndToEnd
     [Fact]
     public async Task LargeRangeStopsWhenHeadClosesThePipe()
     {
-        var result = await EvaluationTestHelper.RunAsync("seq 9223372036854775807 | head -3");
+        await using var result = await EvaluationTestHelper.RunAsync("seq 9223372036854775807 | head -3");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1\n2\n3\n", result.StdOut);
@@ -97,7 +97,7 @@ public sealed class SeqTestsEndToEnd
     [Fact]
     public async Task RangeSpanningOutputBuffersReachesItsLastNumber()
     {
-        var result = await EvaluationTestHelper.RunAsync("seq 13000 | tail -3");
+        await using var result = await EvaluationTestHelper.RunAsync("seq 13000 | tail -3");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("12998\n12999\n13000\n", result.StdOut);
@@ -107,7 +107,7 @@ public sealed class SeqTestsEndToEnd
     [Fact]
     public async Task RegisteredCommandSupportsCanonicalPathAndRedirection()
     {
-        var result = await EvaluationTestHelper.RunAsync("which seq; /usr/bin/seq 2 > /numbers; cat /numbers");
+        await using var result = await EvaluationTestHelper.RunAsync("which seq; /usr/bin/seq 2 > /numbers; cat /numbers");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/usr/bin/seq\n1\n2\n", result.StdOut);
@@ -117,7 +117,7 @@ public sealed class SeqTestsEndToEnd
     [Fact]
     public async Task HelpDocumentsSupportedForms()
     {
-        var result = await EvaluationTestHelper.RunAsync("seq --help");
+        await using var result = await EvaluationTestHelper.RunAsync("seq --help");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("FIRST INCREMENT LAST", result.StdOut);

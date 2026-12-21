@@ -26,7 +26,7 @@ public sealed class FindQuitTests
             ("/second/needle", "")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync(script, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -38,7 +38,7 @@ public sealed class FindQuitTests
     {
         var tree = EndToEndHarness.BuildTree([("/clean/sample.sample", "payload")]);
 
-        var result = await EndToEndHarness.RunScriptAsync(
+        await using var result = await EndToEndHarness.RunScriptAsync(
             "cat \"$(find /clean -maxdepth 1 -name 'sample.sample' -print -quit)\"", tree);
 
         Assert.Equal(0, result.ExitCode);
@@ -53,7 +53,7 @@ public sealed class FindQuitTests
     {
         var tree = EndToEndHarness.BuildTree(["/empty"], []);
 
-        var result = await EndToEndHarness.RunScriptAsync("find /empty " + expression, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find /empty " + expression, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
@@ -74,7 +74,7 @@ public sealed class FindQuitTests
             ("/later/last", "")
         ]);
 
-        var result = await EndToEndHarness.RunScriptAsync("find /tree /later " + expression, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find /tree /later " + expression, tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -90,7 +90,7 @@ public sealed class FindQuitTests
     {
         var tree = EndToEndHarness.BuildTree([("/tree/child", "")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("find /tree -maxdepth 0 -delete -quit", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find /tree -maxdepth 0 -delete -quit", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("find: cannot delete /tree:", result.StdErr);
@@ -104,7 +104,7 @@ public sealed class FindQuitTests
     {
         var tree = EndToEndHarness.BuildTree([("/tree/child", "")]);
 
-        var result = await EndToEndHarness.RunScriptAsync("find /tree " + expression, tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("find /tree " + expression, tree);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("-delete cannot be combined with -prune", result.StdErr);
