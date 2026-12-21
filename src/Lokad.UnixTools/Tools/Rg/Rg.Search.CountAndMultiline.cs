@@ -93,7 +93,7 @@ public sealed partial class Rg
                     await writer.WriteAsync(path.Display).ConfigureAwait(false);
                     await writer.WriteByteAsync(_args.Null ? (byte)0 : (byte)':').ConfigureAwait(false);
                 }
-                await writer.WriteInt32Async(matchCount).ConfigureAwait(false);
+                await writer.WriteIntegerAsync(matchCount).ConfigureAwait(false);
                 await writer.WriteByteAsync((byte)'\n').ConfigureAwait(false);
                 await writer.FlushAsync().ConfigureAwait(false);
                 output = writer.Result;
@@ -123,7 +123,7 @@ public sealed partial class Rg
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
                 : MatchTraversal.Occurrences;
             var retainSelectedLines = !summary && (!onlyMatching || HasContext);
-            var selected = new List<int>();
+            var selected = new List<(int Line, int? Column)>();
             var accepted = new List<MatchSpan>();
             var pendingMatchLines = new MatchSpan(0, 0);
             var selectionMatchCount = 0;
@@ -169,9 +169,14 @@ public sealed partial class Rg
                 var firstNewLine = Math.Max(startLine, lastMatchedLine + 1);
                 matchedLineCount += Math.Max(0, lastLine - firstNewLine + 1);
                 if (_args.InvertMatch)
-                    AddSelectedLines(lastMatchedLine + 1, startLine - 1);
-                else
-                    AddSelectedLines(firstNewLine, lastLine);
+                    AddSelectedLines(lastMatchedLine + 1, startLine - 1, null);
+                else if (firstNewLine <= lastLine)
+                {
+                    // A match spanning several records reports its initial column on every line.
+                    int? column = _args.Column && retainSelectedLines && !onlyMatching
+                        ? span.Start - content.Span[..span.Start].LastIndexOf((byte)'\n') : null;
+                    AddSelectedLines(firstNewLine, lastLine, column);
+                }
                 lastMatchedLine = Math.Max(lastMatchedLine, lastLine);
                 currentByte = lastByte;
                 currentLine = lastLine;
@@ -284,9 +289,9 @@ public sealed partial class Rg
             if (!hasMatch)
                 return new SearchOutcome(false, false, DescriptorWriteResult.Open);
             if (_args.InvertMatch)
-                AddSelectedLines(lastMatchedLine + 1, totalLines - 1);
+                AddSelectedLines(lastMatchedLine + 1, totalLines - 1, null);
 
-            void AddSelectedLines(int first, int last)
+            void AddSelectedLines(int first, int last, int? column)
             {
                 if (!retainSelectedLines)
                     return;
@@ -296,22 +301,23 @@ public sealed partial class Rg
                     if (_args.InvertMatch && selectedLimit > 0 && selected.Count >= selectedLimit)
                         break;
                     budget.AddLine(0);
-                    selected.Add(line);
+                    selected.Add((line, column));
                 }
             }
 
             var output = DescriptorWriteResult.Open;
-            var lastSelectedLine = onlyMatching ? lastMatchedLine : selected[^1];
+            var lastSelectedLine = onlyMatching ? lastMatchedLine : selected[^1].Line;
             var outputLineCount = (int)Math.Min(totalLines, (long)lastSelectedLine + _afterContext + 1);
             var start = 0;
             var selectedIndex = 0;
             var occurrenceIndex = 0;
+            var occurrenceColumn = 0;
             for (var line = 0; line < outputLineCount && output.CanAcceptMore; line++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var newline = content.Span[start..].IndexOf((byte)'\n');
                 var end = newline < 0 ? content.Length : start + newline + 1;
-                var isSelected = selectedIndex < selected.Count && selected[selectedIndex] == line;
+                var isSelected = selectedIndex < selected.Count && selected[selectedIndex].Line == line;
                 if (isSelected)
                     selectedIndex++;
 
@@ -322,14 +328,15 @@ public sealed partial class Rg
                         await WriteOccurrencesAsync(line + 1, start, end).ConfigureAwait(false);
                 }
                 else if (isSelected)
-                    await WriteLineAsync(line + 1, content[start..end], LineKind.Matching).ConfigureAwait(false);
+                    await WriteLineAsync(line + 1, content[start..end], LineKind.Matching,
+                        start, selected[selectedIndex - 1].Column).ConfigureAwait(false);
                 else
                 {
                     // A line shared by overlapping context groups is emitted just once.
-                    var before = selectedIndex < selected.Count && selected[selectedIndex] - line <= _beforeContext;
-                    var after = selectedIndex > 0 && line - selected[selectedIndex - 1] <= _afterContext;
+                    var before = selectedIndex < selected.Count && selected[selectedIndex].Line - line <= _beforeContext;
+                    var after = selectedIndex > 0 && line - selected[selectedIndex - 1].Line <= _afterContext;
                     if (before || after)
-                        await WriteLineAsync(line + 1, content[start..end], LineKind.Context).ConfigureAwait(false);
+                        await WriteLineAsync(line + 1, content[start..end], LineKind.Context, start, null).ConfigureAwait(false);
                 }
                 start = end;
             }
@@ -344,19 +351,24 @@ public sealed partial class Rg
                     var span = accepted[occurrenceIndex];
                     if (span.Start > bodyEnd)
                         break;
+                    if (span.Start >= start)
+                        occurrenceColumn = span.Start - start + 1;
                     if (span.Length == 0)
                     {
                         if (patterns.PrintEmptyMultilineMatches)
-                            await WriteLineAsync(lineNumber, ReadOnlyMemory<byte>.Empty, LineKind.OnlyMatching).ConfigureAwait(false);
+                            await WriteLineAsync(lineNumber, ReadOnlyMemory<byte>.Empty, LineKind.OnlyMatching,
+                                span.Start, occurrenceColumn).ConfigureAwait(false);
                         else if (span.Start == content.Length && accepted.Count == 1)
-                            await WriteLineAsync(lineNumber, content[start..end], LineKind.OnlyMatching).ConfigureAwait(false);
+                            await WriteLineAsync(lineNumber, content[start..end], LineKind.OnlyMatching,
+                                span.Start, occurrenceColumn).ConfigureAwait(false);
                     }
                     else
                     {
                         var first = Math.Max(start, span.Start);
                         var last = Math.Min(bodyEnd, span.Start + span.Length);
                         if (first < last)
-                            await WriteLineAsync(lineNumber, content[first..last], LineKind.OnlyMatching).ConfigureAwait(false);
+                            await WriteLineAsync(lineNumber, content[first..last], LineKind.OnlyMatching,
+                                span.Start, occurrenceColumn).ConfigureAwait(false);
                         // A match spanning several lines will contribute again on the next line.
                         if (span.Start + span.Length > end)
                             break;
@@ -365,9 +377,9 @@ public sealed partial class Rg
                 }
             }
 
-            async Task WriteLineAsync(int lineNumber, ReadOnlyMemory<byte> line, LineKind kind)
+            async Task WriteLineAsync(int lineNumber, ReadOnlyMemory<byte> line, LineKind kind, long offset, int? column)
             {
-                output = await WriteOutputLineAsync(host, path, new LineInfo(lineNumber, line, kind),
+                output = await WriteOutputLineAsync(host, path, new LineInfo(lineNumber, line, kind, offset, column),
                     groups, budget, cancellationToken).ConfigureAwait(false);
             }
         }

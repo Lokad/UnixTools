@@ -151,7 +151,7 @@ public sealed partial class Rg
             return matched;
         }
 
-        public IEnumerable<ReadOnlyMemory<byte>> EnumerateOnlyMatches(
+        public IEnumerable<MatchSpan> EnumerateLineMatches(
             ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
         {
             var line = new ByteLine(content).Content;
@@ -167,11 +167,11 @@ public sealed partial class Rg
                     continue;
                 if (span.Length == 0 && span.Start == content.Length && !seen)
                 {
-                    yield return line;
+                    yield return new MatchSpan(0, line.Length);
                     yield break;
                 }
                 seen = true;
-                yield return line.Slice(span.Start, span.Length);
+                yield return span;
             }
         }
 

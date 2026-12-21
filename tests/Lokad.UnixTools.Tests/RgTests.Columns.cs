@@ -9,6 +9,41 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RgTests
 {
+    [Theory]
+    [InlineData("3:éred red\n", "-bb")]
+    [InlineData("2:3:éred red\n", "--column", "--column")]
+    [InlineData("2:3:3:éred red\n", "--column", "--byte-offset")]
+    [InlineData("3:3:éred red\n", "-N", "--column", "-b")]
+    [InlineData("éred red\n", "-b", "--column", "--no-column", "--no-byte-offset")]
+    [InlineData("1-0-é\n2:3:5:red\n2:7:9:red\n3-13-blue\n", "--column", "-boC1")]
+    [InlineData("1-0-é\n2:3:5:red\n2:7:9:red\n3-13-blue\n", "--column", "-UboC1")]
+    [InlineData("1:0:é\n3:13:blue\n", "--column", "-bv")]
+    [InlineData("1:0:é\n3:13:blue\n", "--column", "-Ubv")]
+    public async Task Rg_SplitReadsPreserveByteOffsetsAndColumns(string expected, params string[] options)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput("é\néred red\nblue\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options, "red", "-"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-UFb", "2:2:2:red\n3:2:6:blue\n")]
+    [InlineData("-UFbo", "2:2:3:ed\n3:2:3:bl\n")]
+    public async Task Rg_MultilinePositionsUseTheStartOfEachMatch(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "z\nred\nblue\nz\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", options, "--column", "ed\nbl", "/input")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
     // Expected text was checked against native ripgrep 15.2.0.
     [Theory]
     [InlineData("-M5", "hit\n[Omitted long matching line]\n")]

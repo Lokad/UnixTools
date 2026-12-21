@@ -266,12 +266,12 @@ public sealed class TextRelationToolsTests
             FileDescriptor.StdOut,
             CancellationToken.None);
 
-        await output.WriteInt32Async(int.MinValue);
+        await output.WriteIntegerAsync(long.MinValue);
         await output.WriteByteAsync((byte)',');
-        await output.WriteInt32Async(int.MaxValue);
+        await output.WriteIntegerAsync(long.MaxValue);
         await output.FlushAsync();
 
-        Assert.Equal("-2147483648,2147483647", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("-9223372036854775808,9223372036854775807", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

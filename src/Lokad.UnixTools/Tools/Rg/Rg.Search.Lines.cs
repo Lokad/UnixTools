@@ -19,8 +19,7 @@ public sealed partial class Rg
     {
         private readonly Queue<LineInfo> _before = new();
         private readonly bool _onlyMatching = owner._args.OnlyMatching && !owner._args.InvertMatch;
-        private readonly int _beforeLimit = binary
-            ? 0 : owner._beforeContext;
+        private readonly int _beforeLimit = binary ? 0 : owner._beforeContext;
         private int _after;
         private int _lineNumber;
         private int _matches;
@@ -42,6 +41,7 @@ public sealed partial class Rg
                 throw new ByteMemoryBuilder.LimitExceededException();
             if (binary && _nulOffset == null && line.Span.IndexOf((byte)0) is var nul && nul >= 0)
                 _nulOffset = _bytes + nul;
+            var offset = _bytes;
             _bytes += line.Length;
             _lineNumber++;
 
@@ -49,8 +49,9 @@ public sealed partial class Rg
             budget.Charge(lineMemory);
             try
             {
-                using var occurrences = _onlyMatching && !binary
-                    ? patterns.EnumerateOnlyMatches(line, cancellationToken).GetEnumerator() : null;
+                var needSpans = _onlyMatching || owner._args.Column && !owner._args.InvertMatch;
+                using var occurrences = needSpans && !binary
+                    ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
                 var matched = (owner._maxMatches <= 0 || _matches < owner._maxMatches)
                     && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
                 if (matched)
@@ -66,20 +67,23 @@ public sealed partial class Rg
                         await WriteAsync(before).ConfigureAwait(false);
                         Release(before.Content.Length);
                     }
-                    if (Output.CanAcceptMore && occurrences != null)
+                    if (Output.CanAcceptMore && _onlyMatching && occurrences != null)
                     {
                         do
                         {
-                            await WriteAsync(new LineInfo(_lineNumber, occurrences.Current, LineKind.OnlyMatching)).ConfigureAwait(false);
+                            var span = occurrences.Current;
+                            await WriteAsync(new LineInfo(_lineNumber, line.Slice(span.Start, span.Length),
+                                LineKind.OnlyMatching, offset + span.Start, span.Start + 1)).ConfigureAwait(false);
                         } while (Output.CanAcceptMore && occurrences.MoveNext());
                     }
                     else if (Output.CanAcceptMore)
-                        await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Matching)).ConfigureAwait(false);
+                        await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Matching,
+                            offset, occurrences?.Current.Start + 1)).ConfigureAwait(false);
                     _after = owner._afterContext;
                 }
                 else if (_after > 0)
                 {
-                    await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context)).ConfigureAwait(false);
+                    await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null)).ConfigureAwait(false);
                     _after--;
                 }
                 else if (_beforeLimit > 0)
@@ -97,7 +101,7 @@ public sealed partial class Rg
                     var retained = 2L * line.Length;
                     budget.Charge(retained);
                     _retainedMemory += retained;
-                    _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context));
+                    _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null));
                 }
                 Completed = !Output.CanAcceptMore
                     || owner._maxMatches > 0 && _matches >= owner._maxMatches && _after == 0;

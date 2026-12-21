@@ -583,7 +583,7 @@ public sealed class Diff : IShellTool
                             deletedCount)
                         .ConfigureAwait(false);
                     await output.WriteByteAsync((byte)'d').ConfigureAwait(false);
-                    await output.WriteInt32Async(first.CurrentIndex + currentOffset).ConfigureAwait(false);
+                    await output.WriteIntegerAsync(first.CurrentIndex + currentOffset).ConfigureAwait(false);
                     await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
                     await WriteRecordsAsync(
                             output,
@@ -597,7 +597,7 @@ public sealed class Diff : IShellTool
                 }
                 else
                 {
-                    await output.WriteInt32Async(first.OriginalIndex + originalOffset).ConfigureAwait(false);
+                    await output.WriteIntegerAsync(first.OriginalIndex + originalOffset).ConfigureAwait(false);
                     await output.WriteByteAsync((byte)'a').ConfigureAwait(false);
                     await WriteRangeAsync(
                             operations[firstInsertedIndex].CurrentIndex + currentOffset + 1,
@@ -618,12 +618,12 @@ public sealed class Diff : IShellTool
 
             async ValueTask WriteRangeAsync(int start, int count)
             {
-                await output.WriteInt32Async(start).ConfigureAwait(false);
+                await output.WriteIntegerAsync(start).ConfigureAwait(false);
                 if (count == 1)
                     return;
 
                 await output.WriteByteAsync((byte)',').ConfigureAwait(false);
-                await output.WriteInt32Async(start + count - 1).ConfigureAwait(false);
+                await output.WriteIntegerAsync(start + count - 1).ConfigureAwait(false);
             }
         }
 
@@ -686,12 +686,12 @@ public sealed class Diff : IShellTool
 
             async ValueTask WriteRangeAsync(int start, int count)
             {
-                await output.WriteInt32Async(start).ConfigureAwait(false);
+                await output.WriteIntegerAsync(start).ConfigureAwait(false);
                 if (count == 1)
                     return;
 
                 await output.WriteByteAsync((byte)',').ConfigureAwait(false);
-                await output.WriteInt32Async(count).ConfigureAwait(false);
+                await output.WriteIntegerAsync(count).ConfigureAwait(false);
             }
         }
 

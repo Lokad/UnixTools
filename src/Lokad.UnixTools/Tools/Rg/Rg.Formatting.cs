@@ -67,7 +67,7 @@ public sealed partial class Rg
             await output.WriteAsync(JsonMatchPrefix).ConfigureAwait(false);
             await output.WriteJsonStringContentAsync(path.Display).ConfigureAwait(false);
             await output.WriteAsync(JsonLineNumberPrefix).ConfigureAwait(false);
-            await output.WriteInt32Async(line.LineNumber).ConfigureAwait(false);
+            await output.WriteIntegerAsync(line.LineNumber).ConfigureAwait(false);
             await output.WriteAsync(JsonLinePrefix).ConfigureAwait(false);
             await output.WriteJsonStringContentAsync(line.Content).ConfigureAwait(false);
             if (line.Content.IsEmpty || line.Content.Span[^1] != (byte)'\n')
@@ -103,7 +103,17 @@ public sealed partial class Rg
         }
         if (_args.ShowLineNumbers)
         {
-            await output.WriteInt32Async(line.LineNumber).ConfigureAwait(false);
+            await output.WriteIntegerAsync(line.LineNumber).ConfigureAwait(false);
+            await output.WriteByteAsync(separator).ConfigureAwait(false);
+        }
+        if (_args.Column && line.Column is { } column)
+        {
+            await output.WriteIntegerAsync(column).ConfigureAwait(false);
+            await output.WriteByteAsync(separator).ConfigureAwait(false);
+        }
+        if (_args.ByteOffset)
+        {
+            await output.WriteIntegerAsync(line.ByteOffset).ConfigureAwait(false);
             await output.WriteByteAsync(separator).ConfigureAwait(false);
         }
         await output.WriteAsync(content).ConfigureAwait(false);

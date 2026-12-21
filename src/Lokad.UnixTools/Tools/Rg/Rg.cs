@@ -40,6 +40,10 @@ public partial record RgArgs
 {
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
     [Argument("Disable line numbers.", Short = 'N', Long = "no-line-number", AllowRepeated = true)] public bool NoLineNumber { get; init; }
+    [Argument("Show the one-based byte column of the match.", Long = "column", AllowRepeated = true)] public bool Column { get; init; }
+    [Argument("Hide match columns.", Long = "no-column", AllowRepeated = true)] public bool NoColumn { get; init; }
+    [Argument("Show zero-based byte offsets.", Short = 'b', Long = "byte-offset", AllowRepeated = true)] public bool ByteOffset { get; init; }
+    [Argument("Hide byte offsets.", Long = "no-byte-offset", AllowRepeated = true)] public bool NoByteOffset { get; init; }
     [Argument("Always show filename prefixes in text output.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool WithFilename { get; init; }
     [Argument("Suppress filename prefixes in text output.", Short = 'I', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
     [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null", AllowRepeated = true)] public bool Null { get; init; }
@@ -189,7 +193,9 @@ public sealed partial class Rg : IShellTool
         var unrestrictedCount = 0;
         var includeHidden = false;
         var includeZero = false;
-        var showLineNumbers = false;
+        bool? showLineNumbers = null;
+        var showColumn = false;
+        var byteOffset = false;
         var filenameMode = FilenameMode.Default;
         var outputMode = OutputMode.Lines;
         FileSizeLimit? maxFileSize = null;
@@ -219,7 +225,9 @@ public sealed partial class Rg : IShellTool
             SmartCase = caseMode == RgCaseMode.SmartCase,
             CaseSensitive = caseMode == RgCaseMode.CaseSensitive,
             MaxColumnsPreview = columnsPreview,
-            ShowLineNumbers = showLineNumbers,
+            ShowLineNumbers = showLineNumbers ?? showColumn,
+            Column = showColumn,
+            ByteOffset = byteOffset,
             WithFilename = filenameMode == FilenameMode.Show,
             NoFilename = filenameMode == FilenameMode.Hide,
             ListFiles = outputMode == OutputMode.Files,
@@ -376,6 +384,7 @@ public sealed partial class Rg : IShellTool
                         };
                         if (option == 'x') boundary = LiteralBoundary.Line;
                         if (option == 'w') boundary = LiteralBoundary.Word;
+                        if (option == 'b') byteOffset = true;
                         if (option == 'n') showLineNumbers = true;
                         if (option == 'N') showLineNumbers = false;
                         if (option == '.') includeHidden = true;
@@ -410,6 +419,10 @@ public sealed partial class Rg : IShellTool
                     {
                         case "line-regexp": boundary = LiteralBoundary.Line; break;
                         case "word-regexp": boundary = LiteralBoundary.Word; break;
+                        case "column": showColumn = true; break;
+                        case "no-column": showColumn = false; break;
+                        case "byte-offset": byteOffset = true; break;
+                        case "no-byte-offset": byteOffset = false; break;
                         case "line-number": showLineNumbers = true; break;
                         case "no-line-number": showLineNumbers = false; break;
                         case "hidden": includeHidden = true; break;

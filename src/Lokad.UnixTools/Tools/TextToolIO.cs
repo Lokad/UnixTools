@@ -1072,9 +1072,9 @@ internal sealed class ShellOutputBuffer : IDisposable
         }
     }
 
-    public async ValueTask WriteInt32Async(int value)
+    public async ValueTask WriteIntegerAsync(long value)
     {
-        const int MaximumFormattedLength = 11;
+        const int MaximumFormattedLength = 20;
         if (!_isOpen)
             return;
 
@@ -1084,7 +1084,7 @@ internal sealed class ShellOutputBuffer : IDisposable
             return;
 
         if (!Utf8Formatter.TryFormat(value, _buffer.AsSpan(_bufferLength), out var bytesWritten))
-            throw new InvalidOperationException("The output buffer could not format a 32-bit integer.");
+            throw new InvalidOperationException("The output buffer could not format a 64-bit integer.");
 
         _bufferLength += bytesWritten;
     }

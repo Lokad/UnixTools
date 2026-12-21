@@ -191,6 +191,8 @@
   --max-filesize to discovered files and omit ./ from implicit paths.
 - Honor rg -x and --line-regexp across fixed, regex and multiline searches.
   Resolve -x and -w in argument order and check each --max-columns value.
+- Print rg -b offsets and --column positions in bytes, including -o matches,
+  context and multiline output.
 
 ## 0.2.0
 
