@@ -137,7 +137,7 @@ public sealed partial class LsTests
         var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "/dir", "/b.sample")));
         await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal("/dir:\na.sample\n\n/b.sample:\n/b.sample\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("/b.sample\n\n/dir:\na.sample\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

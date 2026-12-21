@@ -101,11 +101,12 @@ public sealed partial class LsTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task LsStopsMetadataRequestsBeforeUnvisitedDirectoriesAndOperands(bool appendFailed, bool afterEntries)
+    public async Task LsStopsChildMetadataRequestsWhenOutputCloses(bool appendFailed, bool afterEntries)
     {
         var host = new TestOperationVisitor([]);
         var directory = new FilePathInfo(FilePathKind.Directory,
             new FileMetadata(0, DateTimeOffset.UnixEpoch, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute, null, null, specialModeBits: null, ownershipMatch: null, identity: null));
+        host.EnqueuePathInfo(directory);
         host.EnqueuePathInfo(directory);
         if (afterEntries)
         {
@@ -118,12 +119,12 @@ public sealed partial class LsTests
             ? DescriptorWriteResult.Closed : DescriptorWriteResult.Failure(new OperationError("Write failed\n")));
         if (appendFailed)
             host.EnqueueAppendResult(DescriptorWriteResult.Open); // Diagnostic.
-        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "-Rl", "/root", "/later")));
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "-Rl", "/root", "/zzz")));
 
         Assert.Equal(appendFailed ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal(afterEntries ? new[] { 1, 2 } : [1], host.PathInfoBatches.Select(batch => batch.Count));
-        Assert.DoesNotContain(host.PathInfoRequests, path => path.Path == "/later");
+        Assert.Equal(afterEntries ? new[] { 2, 2 } : [2], host.PathInfoBatches.Select(batch => batch.Count));
+        Assert.Equal(new[] { "/root", "/zzz" }, host.PathInfoBatches[0].Select(path => path.Path));
         Assert.Equal(afterEntries ? new[] { new FilePathLookup(new ShellPath("/root"), FileLinkFollowing.Follow) } : [], host.DirectoryListingRequests);
     }
 }

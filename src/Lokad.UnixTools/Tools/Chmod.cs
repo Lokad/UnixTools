@@ -124,6 +124,6 @@ public sealed class Chmod : IShellTool
         return hadError ? 1 : 0;
 
         static ReadOnlyMemory<byte> FormatPathError(ReadOnlyMemory<byte> path, string reason) =>
-            Utf8Text.Encode($"chmod: cannot access '{Utf8Text.Decode(path)}': {reason}\n");
+            Utf8Text.Encode($"chmod: cannot access {UnixPathFormatting.Quote(path)}: {reason}\n");
     }
 }

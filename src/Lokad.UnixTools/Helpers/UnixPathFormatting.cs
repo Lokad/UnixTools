@@ -1,10 +1,22 @@
 using System;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
 
 /// <summary>Formats path bytes for GNU-style diagnostic and listing output.</summary>
 internal static class UnixPathFormatting
 {
+    /// <summary>Always quote a validated shell path for diagnostics and verbose operations.</summary>
+    internal static string Quote(ReadOnlyMemory<byte> path)
+    {
+        var text = Utf8Text.Decode(path);
+        if (!text.Contains('\''))
+            return $"'{text}'";
+        if (!text.AsSpan().ContainsAny("\"\\$\u0060"))
+            return $"\"{text}\"";
+        return "'" + text.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+    }
+
     /// <summary>Gets the GNU-style escaped length of a listing path.</summary>
     public static int GetEscapedListingPathLength(ReadOnlySpan<byte> path)
     {

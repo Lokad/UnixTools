@@ -177,7 +177,7 @@ public sealed class LsTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("cd /; ls *", tree);
 
-        Assert.Equal("b.sample:\nb.sample\n\ndir:\na.sample\n", result.StdOut);
+        Assert.Equal("b.sample\n\ndir:\na.sample\n", result.StdOut);
     }
 
     [Fact]

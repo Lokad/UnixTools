@@ -248,6 +248,9 @@
   prints `.` and `..` with `-a`, and accepts `-I`, `-p`, `-F`, `-v`, `-X`, `-U`, `-N`,
   `--zero`, `--group-directories-first` and long aliases. `ls -lh` and `du -h` now share
   rounding. Missing metadata no longer supplies execute permission.
+- Batch and sort explicit `ls` operands. Print file operands before directory listings,
+  reserve memory for sorting and return status 2 for missing paths. Preserve repeated
+  operand spellings and report failures in input order.
 
 ## 0.2.0
 

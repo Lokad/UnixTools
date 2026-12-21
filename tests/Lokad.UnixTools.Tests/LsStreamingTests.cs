@@ -1,4 +1,5 @@
 using System.Text;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Files;
@@ -13,12 +14,12 @@ namespace Lokad.UnixTools.Tests;
 public sealed class LsStreamingTests
 {
     [Fact]
-    public async Task WritesDirectoriesBeforeLoadingDescendantsAndLaterOperands()
+    public async Task PrintsSortedDirectoryHeadersBeforeLoadingEachListing()
     {
         var host = new MockFileSystem();
         host.AddFile("/root/a/inside-a", "");
         host.AddFile("/root/b/inside-b", "");
-        host.AddFile("/later/end", "");
+        host.AddFile("/zzz/end", "");
         var requests = new List<string>();
         host.BeforeListDirectory = path =>
         {
@@ -28,16 +29,16 @@ public sealed class LsStreamingTests
                 "/root" => "/root:\n",
                 "/root/a" => "/root:\na\nb\n\n/root/a:\n",
                 "/root/b" => "/root:\na\nb\n\n/root/a:\ninside-a\n\n/root/b:\n",
-                "/later" => "/root:\na\nb\n\n/root/a:\ninside-a\n\n/root/b:\ninside-b\n\n/later:\n",
+                "/zzz" => "/root:\na\nb\n\n/root/a:\ninside-a\n\n/root/b:\ninside-b\n\n/zzz:\n",
                 _ => throw new InvalidOperationException($"Unexpected listing: {path}")
             };
             Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         };
 
-        Assert.Equal(0, await Parse("-R", "/root", "/later").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, await Parse("-R", "/zzz", "/root").ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal(["/root", "/root/a", "/root/b", "/later"], requests);
-        Assert.EndsWith("/later:\nend\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(["/root", "/root/a", "/root/b", "/zzz"], requests);
+        Assert.EndsWith("/zzz:\nend\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -70,9 +71,10 @@ public sealed class LsStreamingTests
     [InlineData(true, 0)]
     [InlineData(true, 1)]
     [InlineData(true, 2)]
-    public async Task OutputClosureStopsBeforeFurtherListingsAndOperands(bool appendFailed, int completedDirectories)
+    public async Task OutputClosureStopsBeforeFurtherListings(bool appendFailed, int completedDirectories)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         if (completedDirectories > 0)
         {
@@ -92,7 +94,7 @@ public sealed class LsStreamingTests
             host.EnqueueAppendResult(DescriptorWriteResult.Open); // Diagnostic.
         // Further listings, metadata reads or writes have no queued result and fail the test.
 
-        Assert.Equal(appendFailed ? 1 : 0, await Parse("-R", "/root", "/later").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 1 : 0, await Parse("-R", "/zzz", "/root").ExecuteAsync(host, CancellationToken.None));
 
         var stdout = string.Concat(host.Appends.Where(a => a.Descriptor == FileDescriptor.StdOut)
             .Select(a => Encoding.UTF8.GetString(a.Content)));
@@ -116,10 +118,77 @@ public sealed class LsStreamingTests
         host.AddFile("/file", "");
         host.AddFile("/dir/child", "");
 
-        Assert.Equal(1, await Parse("/file", "/missing", "/dir").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await Parse("/file", "/missing", "/dir").ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("/file:\n/file\n\n/missing:\n\n/dir:\nchild\n", host.GetOutput(FileDescriptor.StdOut));
-        Assert.Equal("ls: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("/file\n\n/dir:\nchild\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("ls: cannot access '/missing': No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-d", "a\nb\nd\n")]
+    [InlineData("-dr", "d\nb\na\n")]
+    [InlineData("-dS", "b\na\nd\n")]
+    [InlineData("-dt", "a\nd\nb\n")]
+    [InlineData("-dU", "b\nd\na\n")]
+    [InlineData("-dF", "a*\nb*\nd/\n")]
+    [InlineData("--directory", "a\nb\nd\n")]
+    [InlineData("-r", "b\na\n\nd:\ninside\n")]
+    [InlineData("-t", "a\nb\n\nd:\ninside\n")]
+    [InlineData("-R", "a\nb\n\nd:\ninside\n")]
+    [InlineData("--zero", "a\0b\0\nd:\ninside\0")]
+    public async Task OrdersExplicitOperandsAndOnlyLabelsListings(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a", DateTimeOffset.UnixEpoch.AddDays(2));
+        host.AddFile("/b", "bb", DateTimeOffset.UnixEpoch);
+        host.AddDirectory("/d", DateTimeOffset.UnixEpoch.AddDays(1));
+        host.AddFile("/d/inside", "");
+
+        Assert.Equal(0, await Parse(options, "b", "d", "a").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task BatchesHundredsOfOperandsAndRetainsDuplicates()
+    {
+        var host = new MockFileSystem();
+        var paths = Enumerable.Range(0, 519).Select(i => $"f{i:000}").ToArray();
+        foreach (var name in paths)
+            host.AddFile("/" + name, "");
+
+        Assert.Equal(0, await Parse([.. paths.Reverse(), paths[0]]).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new[] { 256, 256, 8 }, host.PathInfoBatches.Select(batch => batch.Paths.Count));
+        Assert.All(host.PathInfoBatches, batch => Assert.Equal(FilePathInfoRequest.KindOnly, batch.Request));
+        Assert.Empty(host.DirectoryListingBatches);
+        Assert.Equal("f000\n" + string.Concat(paths.Select(p => p + "\n")), host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task OperandDiagnosticsStayInInputOrderWhileDataIsSorted()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+        host.AddFile("/b", "");
+
+        Assert.Equal(2, await Parse("z", "b", "we'rd", "a", "a'$").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nb\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("ls: cannot access 'z': No such file or directory\n" +
+            "ls: cannot access \"we'rd\": No such file or directory\n" +
+            "ls: cannot access 'a'\\''$': No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task RefusesUnadmittedOperandStorageAndReleasesOutput()
+    {
+        var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize);
+        var host = new MockFileSystem { MemoryBudget = memory };
+
+        Assert.Equal(1, await Parse("b", "a").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.PathInfoBatches);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Fact]
@@ -128,12 +197,11 @@ public sealed class LsStreamingTests
         var host = new TestOperationVisitor([]);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
-        host.EnqueueAppendResult(DescriptorWriteResult.Open); // Missing operand header.
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueueAppendResult(DescriptorWriteResult.Open); // Missing operand diagnostic.
-        host.EnqueueAppendResult(DescriptorWriteResult.Open); // Operand separator.
         host.EnqueueAppendResult(DescriptorWriteResult.Closed);
 
-        Assert.Equal(1, await Parse("-R", "/missing", "/root", "/later").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await Parse("-R", "/missing", "/root", "/zzz").ExecuteAsync(host, CancellationToken.None));
     }
 
     [Fact]
