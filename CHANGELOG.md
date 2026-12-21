@@ -264,6 +264,9 @@
   Recursive reads and copies keep the host's final-link check through the transfer.
 - `cp -v` and `mv -v` report completed transfers, including new recursive directories
   and `cp --parents` prefixes. Skips and failures produce no success messages.
+- Support `cp` and `mv` update modes and force precedence. New destinations use exclusive
+  creation under `-u`. Existing targets use a non-atomic timestamp comparison. Force uses
+  host replacement and never separately unlinks the destination after a failed transfer.
 
 ## 0.2.0
 

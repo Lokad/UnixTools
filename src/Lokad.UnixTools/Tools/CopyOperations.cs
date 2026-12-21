@@ -12,57 +12,19 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-internal enum TransferKind { Copy, Move }
-
-/// <summary>The destination may be inferred, explicitly a directory (-t), or the exact target (-T).</summary>
-internal enum TargetMode { Infer, Directory, Exact }
-
-internal readonly record struct TransferOperands(
-    IReadOnlyList<ResolvedPath> Sources, ResolvedPath Target, TargetMode Mode)
-{
-    internal static bool TryResolve(
-        IReadOnlyList<RawShellPath> paths, IReadOnlyList<RawShellPath> targets, bool exact, bool parents,
-        ShellPath currentDirectory, out TransferOperands operands, out string error)
-    {
-        operands = default;
-        if (targets.Count > 1)
-            error = "multiple target directories specified";
-        else if (targets.Count > 0 && exact)
-            error = "cannot combine --target-directory and --no-target-directory";
-        else if (paths.Count == 0)
-            error = "missing file operand";
-        else if (targets.Count == 0 && paths.Count == 1)
-            error = $"missing destination file operand after {paths[0].Raw}";
-        else if (exact && paths.Count > 2)
-            error = $"extra operand '{paths[2].Raw}'";
-        else if (parents && exact)
-            error = "with --parents, the destination must be a directory";
-        else
-        {
-            var sources = new ResolvedPath[targets.Count == 0 ? paths.Count - 1 : paths.Count];
-            for (var index = 0; index < sources.Length; index++)
-                sources[index] = PathResolution.ResolveReadArgument(paths[index].Raw, currentDirectory);
-            var target = targets.Count == 0 ? paths[^1] : targets[0];
-            var mode = exact ? TargetMode.Exact :
-                targets.Count > 0 || sources.Length > 1 || parents ? TargetMode.Directory : TargetMode.Infer;
-            operands = new TransferOperands(sources, PathResolution.ResolveReadArgument(target.Raw, currentDirectory), mode);
-            error = string.Empty;
-            return true;
-        }
-        return false;
-    }
-}
-
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
 internal sealed class CopyOperations(
     IShellHost host, ShellDiagnosticWriter diagnostics, VerboseOutput verbose, TransferKind operation,
-    bool noClobber, TransferOperands operands)
+    TransferUpdate update, TransferOperands operands)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
     private readonly Dictionary<ShellPath, string>? _written = operands.Sources.Count > 1 ? new() : null;
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
+    private FilePathInfo? _copyTarget;
+    private FilePathInfoRequest InfoRequest => update == TransferUpdate.Older
+        ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
 
     internal static OperationError UnsupportedLink => new("cannot preserve symbolic links\n");
 
@@ -73,22 +35,27 @@ internal sealed class CopyOperations(
     {
         if (operands.Mode == TargetMode.Exact)
             return TargetMode.Exact;
-        var kind = await TryGetPathKindAsync(operands.Target, cancellationToken).ConfigureAwait(false);
-        if (kind == null)
+        var info = await TryGetPathInfoAsync(operands.Target, cancellationToken).ConfigureAwait(false);
+        if (info == null)
             return null;
-        if (kind == FilePathKind.Directory)
+        if (info.Value.Kind == FilePathKind.Directory)
             return TargetMode.Directory;
         if (operands.Mode == TargetMode.Infer)
+        {
+            // A rename targets the link itself. Only cp reuses this followed lookup.
+            if (operation == TransferKind.Copy)
+                _copyTarget = info;
             return TargetMode.Exact;
+        }
         await diagnostics.WriteAsync($"{_commandName}: target is not a directory\n", cancellationToken).ConfigureAwait(false);
         return null;
     }
 
-    public async Task<FilePathKind?> TryGetSourceKindAsync(ResolvedPath source, CancellationToken cancellationToken)
+    public async Task<FilePathInfo?> TryGetSourceInfoAsync(ResolvedPath source, CancellationToken cancellationToken)
     {
-        var kind = await TryGetPathKindAsync(source, cancellationToken).ConfigureAwait(false);
-        if (kind != FilePathKind.Missing)
-            return kind;
+        var info = await TryGetPathInfoAsync(source, cancellationToken).ConfigureAwait(false);
+        if (info?.Kind != FilePathKind.Missing)
+            return info;
 
         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(_commandName, source.Display, null),
             cancellationToken).ConfigureAwait(false);
@@ -96,16 +63,16 @@ internal sealed class CopyOperations(
     }
 
     /// <summary>Returns null after reporting a lookup failure; Missing is a successful lookup.</summary>
-    private async Task<FilePathKind?> TryGetPathKindAsync(ResolvedPath path, CancellationToken cancellationToken)
+    private async Task<FilePathInfo?> TryGetPathInfoAsync(ResolvedPath path, CancellationToken cancellationToken)
     {
-        var infos = await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
+        var infos = await host.ResolvePathsAsync([path.Lookup], InfoRequest, FileSnapshotRequest.None, cancellationToken)
             .ConfigureAwait(false);
         if (infos[0].Error is { } error)
         {
             await ReportPathErrorAsync(path, error, cancellationToken).ConfigureAwait(false);
             return null;
         }
-        return infos[0].Info.Kind;
+        return infos[0].Info;
     }
 
     public ValueTask<DescriptorWriteResult> ReportPathErrorAsync(
@@ -126,44 +93,84 @@ internal sealed class CopyOperations(
     }
 
     /// <summary>Protect explicit targets across operands. Recursive directory copies can merge.</summary>
-    public Task<bool> TransferOperandAsync(ResolvedPath source, ResolvedPath destination, CancellationToken cancellationToken) =>
-        TransferAsync(source, destination, _written, cancellationToken);
+    public Task<bool> TransferOperandAsync(ResolvedPath source, FilePathInfo info,
+        ResolvedPath destination, CancellationToken cancellationToken) =>
+        TransferAsync(source, info, destination, _written, cancellationToken);
 
-    private async Task<bool> TransferAsync(ResolvedPath source, ResolvedPath destination,
+    private async Task<bool> TransferAsync(ResolvedPath source, FilePathInfo sourceInfo, ResolvedPath destination,
         Dictionary<ShellPath, string>? written, CancellationToken cancellationToken)
     {
-        if (written != null && written.TryGetValue(destination.Absolute, out var previous))
+        string? previous = null;
+        var conflict = written != null && written.TryGetValue(destination.Absolute, out previous);
+        if (conflict && operation == TransferKind.Copy && previous == SourceName(source))
         {
-            if (operation == TransferKind.Copy && previous == SourceName(source))
-            {
-                await diagnostics.WriteAsync($"cp: warning: source file '{Utf8Text.Decode(source.Display)}' specified more than once\n",
-                    cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            if (noClobber)
-                return true;
-            await diagnostics.WriteAsync(
-                $"{_commandName}: will not overwrite just-created '{Utf8Text.Decode(destination.Display)}' with '{Utf8Text.Decode(source.Display)}'\n",
+            await diagnostics.WriteAsync($"cp: warning: source file {UnixPathFormatting.Quote(source.Display)} specified more than once\n",
                 cancellationToken).ConfigureAwait(false);
-            return false;
+            return true;
         }
 
-        if (noClobber)
+        var cached = _copyTarget.HasValue && operands.Target.Lookup == destination.Lookup ? _copyTarget : null;
+        var mode = FileOverwriteMode.ReplaceExisting;
+        if (update is TransferUpdate.None or TransferUpdate.NoneFail)
         {
-            var kind = await TryGetPathKindAsync(destination, cancellationToken).ConfigureAwait(false);
-            if (kind == null)
+            if (conflict)
+                return await SkipAsync().ConfigureAwait(false);
+            var target = cached ?? await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (target == null)
                 return false;
-            if (kind == FilePathKind.File || (operation == TransferKind.Move || operands.Mode == TargetMode.Exact)
-                && kind != FilePathKind.Missing)
-                return true;
-            // Preserve the command's known directory conflict; the host also protects late arrivals.
-            if (kind == FilePathKind.Directory)
+            if (target.Value.Kind != FilePathKind.Missing)
             {
-                await ReportPathErrorAsync(destination,
-                    new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory }, cancellationToken)
-                    .ConfigureAwait(false);
-                return false;
+                if (target.Value.Kind == FilePathKind.Directory && operation == TransferKind.Copy &&
+                    operands.Mode != TargetMode.Exact)
+                {
+                    await ReportPathErrorAsync(destination,
+                        new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory }, cancellationToken)
+                        .ConfigureAwait(false);
+                    return false;
+                }
+                return await SkipAsync().ConfigureAwait(false);
             }
+            mode = FileOverwriteMode.RequireNewDestination;
+        }
+        else if (update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
+            (!conflict || operation == TransferKind.Copy))
+        {
+            var target = cached ?? await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (target == null)
+                return false;
+            if (target.Value.Kind == FilePathKind.Missing)
+            {
+                // Refuse to overwrite an arrival for which we never compared times.
+                mode = FileOverwriteMode.RequireNewDestination;
+            }
+            else
+            {
+                if (!sourceInfo.HasMetadata)
+                {
+                    if (await TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } current)
+                        return false;
+                    sourceInfo = current;
+                }
+                var existing = target.Value.Metadata;
+                var incoming = sourceInfo.Metadata;
+                if (source.Lookup.EntryPath == destination.Lookup.EntryPath ||
+                    incoming.Identity != null && incoming.Identity == existing.Identity)
+                {
+                    await diagnostics.WriteAsync($"{_commandName}: {UnixPathFormatting.Quote(source.Display)} and " +
+                        $"{UnixPathFormatting.Quote(destination.Display)} are the same file\n", cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+                if (incoming.ModifiedAt <= existing.ModifiedAt)
+                    return true;
+            }
+        }
+
+        if (conflict)
+        {
+            await diagnostics.WriteAsync(
+                $"{_commandName}: will not overwrite just-created {UnixPathFormatting.Quote(destination.Display)} " +
+                $"with {UnixPathFormatting.Quote(source.Display)}\n", cancellationToken).ConfigureAwait(false);
+            return false;
         }
 
         // Account for the retained target, dictionary slots and resize overlap.
@@ -176,13 +183,13 @@ internal sealed class CopyOperations(
             return false;
         }
 
-        var mode = noClobber ? FileOverwriteMode.RequireNewDestination : FileOverwriteMode.ReplaceExisting;
         var error = operation == TransferKind.Move
             ? await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath, mode, cancellationToken)
                 .ConfigureAwait(false)
             : await host.CopyFileAsync(source.Lookup, destination.Lookup, mode, cancellationToken).ConfigureAwait(false);
-        if (noClobber && error is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
-            return true;
+        if (update is TransferUpdate.None or TransferUpdate.NoneFail &&
+            error is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
+            return await SkipAsync().ConfigureAwait(false);
         if (error is { } failure)
         {
             await diagnostics.WriteAsync(
@@ -198,6 +205,15 @@ internal sealed class CopyOperations(
         if (verbose.Enabled)
             await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
         return true;
+
+        async ValueTask<bool> SkipAsync()
+        {
+            if (update == TransferUpdate.None)
+                return true;
+            await diagnostics.WriteAsync($"{_commandName}: not replacing {UnixPathFormatting.Quote(destination.Display)}\n",
+                cancellationToken).ConfigureAwait(false);
+            return false;
+        }
     }
 
     private ValueTask ReportTransferAsync(ResolvedPath source, ResolvedPath destination, CancellationToken token)
@@ -224,7 +240,9 @@ internal sealed class CopyOperations(
             return false;
         // A partial enumeration cannot establish a recursive copy. Check it before
         // creating this destination or copying any child of the affected directory.
-        var listing = await host.ListDirectoryAsync(source.Lookup, cancellationToken).ConfigureAwait(false);
+        var listing = await host.ListDirectoryAsync(source.Lookup,
+            update == TransferUpdate.Older ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
+            DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
             await ReportPathErrorAsync(source, error, cancellationToken).ConfigureAwait(false);
@@ -259,18 +277,20 @@ internal sealed class CopyOperations(
         if (verbose.Enabled && creation is DirectoryCreationResult.Created)
             await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
         var success = true;
-        foreach (var entry in listing.Entries)
+        for (var index = 0; index < listing.Entries.Count && verbose.CanContinue; index++)
         {
-            if (!verbose.CanContinue)
-                break;
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = listing.Entries[index];
             if (entry.IsDot)
                 continue;
             // The final component can change between listing and opening.
             var childSource = source.Child(entry.Name, FileLinkFollowing.NoFollow);
             var childDestination = destination.Child(entry.Name);
+            var childInfo = listing.Metadata?[index] is { } metadata
+                ? new FilePathInfo(entry.Kind, metadata) : FilePathInfo.FromKind(entry.Kind);
             var copied = entry.IsDirectory
                 ? await CopyDirectoryAsync(childSource, childDestination, cancellationToken).ConfigureAwait(false)
-                : await TransferAsync(childSource, childDestination, written: null, cancellationToken).ConfigureAwait(false);
+                : await TransferAsync(childSource, childInfo, childDestination, written: null, cancellationToken).ConfigureAwait(false);
             success &= copied;
         }
         return success;

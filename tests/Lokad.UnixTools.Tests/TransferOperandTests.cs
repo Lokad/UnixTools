@@ -5,7 +5,7 @@ using Lokad.UnixTools.Tools;
 
 namespace Lokad.UnixTools.Tests;
 
-public sealed class TransferOperandTests
+public sealed partial class TransferOperandTests
 {
     [Theory]
     [InlineData("cp", false)]

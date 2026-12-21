@@ -45,6 +45,12 @@ By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives.
 
+## File operations
+
+`cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
+
+`mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive copies reject symbolic links because the host cannot create them. A closed verbose output stops further mutations, preserving completed operations.
+
 ## Live FIFO inputs
 
 For a FIFO path, return `FilePathKind.Fifo` from inspection and `FileSnapshotResult.NotFile(FilePathKind.Fifo)` when capture is requested. Neither operation should start reading or wait for a writer.

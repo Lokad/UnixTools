@@ -18,6 +18,12 @@ public partial record CpArgs
     [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
     [Argument("Preserve source paths inside an existing destination directory.", Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
+    [Argument("Allow host overwrite without prompting.", Short = 'f', Long = "force", AllowRepeated = true)]
+    public bool Force { get; init; }
+    [Argument("Replace only older files.", Short = 'u', AllowRepeated = true)]
+    public bool Update { get; init; }
+    [Argument("Control replacement (all, older, none or none-fail).", Long = "update")]
+    public IReadOnlyList<OptionalValue<string>> Updates { get; init; } = [];
     [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
     [Argument("Place all sources in this directory.", Short = 't', Long = "target-directory", ConsumeNextValueVerbatim = true)]
@@ -34,6 +40,7 @@ public sealed class Cp : IShellTool
     /// <summary> Error prefix for directory omission when recursion is disabled. </summary>
     private static readonly ReadOnlyMemory<byte> ErrorOmitDirectory = Utf8Text.Encode("cp: omitting directory ");
     private readonly TransferOperands _operands;
+    private readonly TransferUpdate _update;
     /// <summary>Working directory used to resolve source traversal requirements.</summary>
     private readonly ShellPath _currentDirectory;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
@@ -44,10 +51,12 @@ public sealed class Cp : IShellTool
 
     private Cp(
         TransferOperands operands,
+        TransferUpdate update,
         CommandInvocation invocation,
         CpArgs args)
     {
         _operands = operands;
+        _update = update;
         _currentDirectory = invocation.CurrentDirectory;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
@@ -70,6 +79,7 @@ public sealed class Cp : IShellTool
         }
 
         CpArgs args;
+        TransferUpdate update;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -77,7 +87,9 @@ public sealed class Cp : IShellTool
             var tokens = TextToolIO.TokenizeArguments<CpArgs>(textArguments);
             if (Parser.IsHelpRequested<CpArgs>(tokens))
                 return TextToolHelp.FromArguments<CpArgs>("cp", invocation.StdOut, failureExitCode: 1);
-            args = Parser.ParseTokenized<CpArgs>(tokens);
+            if (!TransferOptions.TryRead(tokens, TransferKind.Copy, out update, out var parsed, out var optionError))
+                return new Error(Utf8Text.Encode($"cp: {optionError}\n"), invocation, 1);
+            args = Parser.ParseTokenized<CpArgs>(parsed);
         }
         catch (ParseException ex)
         {
@@ -87,7 +99,7 @@ public sealed class Cp : IShellTool
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, args.Parents,
                 invocation.CurrentDirectory, out var operands, out var error))
             return new Error(Utf8Text.Encode($"cp: {error}\n"), invocation, 1);
-        return new Cp(operands, invocation, args);
+        return new Cp(operands, update, invocation, args);
     }
 
     /// <summary>
@@ -98,7 +110,7 @@ public sealed class Cp : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _args.NoClobber, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _update, _operands);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
@@ -141,9 +153,9 @@ public sealed class Cp : IShellTool
                 }
             }
             // Validate the source's full traversal before --parents can create destination directories.
-            var kind = await transfers.TryGetSourceKindAsync(source, cancellationToken).ConfigureAwait(false);
-            if (kind == null)
+            if (await transfers.TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } info)
                 return false;
+            var kind = info.Kind;
             if (kind == FilePathKind.SymbolicLink)
             {
                 await transfers.ReportPathErrorAsync(source, CopyOperations.UnsupportedLink, cancellationToken)
@@ -244,7 +256,7 @@ public sealed class Cp : IShellTool
             if (kind == FilePathKind.Directory)
                 return await transfers.CopyDirectoryAsync(source, target, cancellationToken).ConfigureAwait(false);
 
-            return await transfers.TransferOperandAsync(source, target, cancellationToken).ConfigureAwait(false);
+            return await transfers.TransferOperandAsync(source, info, target, cancellationToken).ConfigureAwait(false);
 
             async Task<bool> CheckParentTraversalsAsync(ResolvedPath path)
             {
