@@ -1,0 +1,186 @@
+using System;
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting.Files;
+
+namespace Lokad.UnixTools.Tools.Rg;
+
+public sealed partial class Rg
+{
+    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OmittedMatchingLine = "[Omitted long matching line]\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OmittedContextLine = "[Omitted long context line]\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> PreviewSuffix = " [... omitted end of long line]\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OnlyMatchPreviewSuffix = " [... 0 more matches]\n"u8.ToArray();
+    // Control tokens keep malformed sequences separate during segmentation only.
+    // Output still uses original bytes; a literal U+FFFD retains its Unicode behavior.
+    // Use SOH because NUL is the decoder-fallback end marker.
+    private static readonly Encoding PreviewEncoding = Encoding.GetEncoding(
+        Encoding.UTF8.CodePage, EncoderFallback.ExceptionFallback, new DecoderReplacementFallback("\u0001"));
+
+    // Files are printed in discovery order. Delay the separator until the next
+    // output line so inputs with no matches never create empty groups.
+    private sealed class ContextGroups
+    {
+        private bool _hasOutput;
+        private int _previousLine;
+
+        public void BeginInput() => _previousLine = 0;
+
+        public bool BeginLine(int lineNumber)
+        {
+            var separate = _hasOutput && (_previousLine == 0 || lineNumber - _previousLine > 1);
+            _hasOutput = true;
+            _previousLine = lineNumber;
+            return separate;
+        }
+    }
+
+    // Flush each record before further reads: pipelines need prompt output and
+    // must observe closure/failure before executing more input effects.
+    private async ValueTask<DescriptorWriteResult> WriteOutputLineAsync(
+        IShellHost host,
+        ReadOnlyMemory<byte> path,
+        LineInfo line,
+        ContextGroups groups,
+        SearchBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var outputMemory = budget.BeginTemporaryAllocation();
+
+        var output = budget.GetOutput(host, _stdOut, cancellationToken);
+        if (_args.JsonOutput)
+        {
+            await output.WriteAsync(JsonMatchPrefix).ConfigureAwait(false);
+            await output.WriteJsonStringContentAsync(path.IsEmpty ? StandardInputName : path).ConfigureAwait(false);
+            await output.WriteAsync(JsonLineNumberPrefix).ConfigureAwait(false);
+            await output.WriteInt32Async(line.LineNumber).ConfigureAwait(false);
+            await output.WriteAsync(JsonLinePrefix).ConfigureAwait(false);
+            await output.WriteJsonStringContentAsync(line.Content).ConfigureAwait(false);
+            if (line.Content.IsEmpty || line.Content.Span[^1] != (byte)'\n')
+                await output.WriteAsync(JsonLineFeed).ConfigureAwait(false);
+            await output.WriteAsync(JsonStringEnd).ConfigureAwait(false);
+            await output.FlushAsync().ConfigureAwait(false);
+            return output.Result;
+        }
+
+        var content = line.Content;
+        ReadOnlyMemory<byte> suffix = ReadOnlyMemory<byte>.Empty;
+        if (_args.MaxColumns is { Bytes: > 0 } limit && (ulong)content.Length > limit.Bytes)
+        {
+            if (_args.MaxColumnsPreview)
+            {
+                // The threshold counts bytes, but native previews count grapheme clusters.
+                var body = !content.IsEmpty && content.Span[^1] == (byte)'\n' ? content[..^1] : content;
+                content = body[..PreviewLength(body.Span, (int)limit.Bytes)];
+                suffix = line.Kind == LineKind.OnlyMatching
+                    ? OnlyMatchPreviewSuffix : PreviewSuffix;
+            }
+            else
+                content = line.Kind == LineKind.Context
+                    ? OmittedContextLine : OmittedMatchingLine;
+        }
+        if (HasContext && groups.BeginLine(line.LineNumber))
+            await output.WriteAsync(ContextGroupSeparator).ConfigureAwait(false);
+        var separator = line.Kind == LineKind.Context ? (byte)'-' : (byte)':';
+        var includePath = !_args.NoFilename && !path.IsEmpty;
+        if (includePath)
+        {
+            await output.WriteAsync(path).ConfigureAwait(false);
+            await output.WriteByteAsync(_args.Null ? (byte)0 : separator).ConfigureAwait(false);
+        }
+        if (_args.ShowLineNumbers)
+        {
+            await output.WriteInt32Async(line.LineNumber).ConfigureAwait(false);
+            await output.WriteByteAsync(separator).ConfigureAwait(false);
+        }
+        await output.WriteAsync(content).ConfigureAwait(false);
+        await output.WriteAsync(suffix).ConfigureAwait(false);
+        if (suffix.IsEmpty && (content.IsEmpty || content.Span[^1] != (byte)'\n'))
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+        await output.FlushAsync().ConfigureAwait(false);
+        return output.Result;
+
+        int PreviewLength(ReadOnlySpan<byte> bytes, int elements)
+        {
+            var asciiLength = Math.Min(bytes.Length, elements + 1);
+            if (Ascii.IsValid(bytes[..asciiLength]))
+                return Math.Min(bytes.Length, elements);
+
+            // Decode a bounded prefix with one extra grapheme proving the last included
+            // cluster is complete. Grow only for unusually long combining sequences.
+            var window = (int)Math.Min(bytes.Length, Math.Max(64L, 4L * elements + 4));
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var decodeLength = window;
+                if (window < bytes.Length)
+                {
+                    var tail = window - 1;
+                    while (tail > 0 && (bytes[tail] & 0xc0) == 0x80)
+                        tail--;
+                    if (Rune.DecodeFromUtf8(bytes[tail..window], out _, out _) == OperationStatus.NeedMoreData)
+                        decodeLength = tail;
+                }
+                using var scratch = budget.BeginTemporaryAllocation();
+                budget.Charge(24L + 2L * decodeLength);
+                var text = PreviewEncoding.GetString(bytes[..decodeLength]);
+                var end = 0;
+                for (var count = 0; count < elements && end < text.Length; count++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    end += StringInfo.GetNextTextElementLength(text.AsSpan(end));
+                }
+                if (end < text.Length || window == bytes.Length)
+                {
+                    var byteEnd = 0;
+                    var characters = 0;
+                    while (characters < end)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        Rune.DecodeFromUtf8(bytes[byteEnd..decodeLength], out var rune, out var consumed);
+                        byteEnd += consumed;
+                        characters += rune.Utf16SequenceLength;
+                    }
+                    return byteEnd;
+                }
+                window = (int)Math.Min(bytes.Length, 2L * window);
+            }
+        }
+    }
+
+    private static readonly ReadOnlyMemory<byte> JsonMatchPrefix = "{\"type\":\"match\",\"path\":\""u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> JsonFilePrefix = "{\"type\":\"file\",\"path\":\""u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> JsonLineNumberPrefix = "\",\"line_number\":"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> JsonLinePrefix = ",\"line\":\""u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> JsonStringEnd = "\"}\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> JsonLineFeed = "\\n"u8.ToArray();
+
+    private async ValueTask<DescriptorWriteResult> WriteFileNameAsync(
+        IShellHost host, ReadOnlyMemory<byte> path, SearchBudget budget, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var outputMemory = budget.BeginTemporaryAllocation();
+
+        var output = budget.GetOutput(host, _stdOut, cancellationToken);
+        if (_args.JsonOutput)
+        {
+            await output.WriteAsync(JsonFilePrefix).ConfigureAwait(false);
+            await output.WriteJsonStringContentAsync(path).ConfigureAwait(false);
+            await output.WriteAsync(JsonStringEnd).ConfigureAwait(false);
+        }
+        else
+        {
+            await output.WriteAsync(path).ConfigureAwait(false);
+            await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
+        }
+        await output.FlushAsync().ConfigureAwait(false);
+        return output.Result;
+    }
+}

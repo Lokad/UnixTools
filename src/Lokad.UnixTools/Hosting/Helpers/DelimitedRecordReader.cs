@@ -34,6 +34,10 @@ public sealed class DelimitedRecordReader : IDisposable
         return Math.Max(RawReadBufferSize, SplitRecordCapacityFactor * content.Length) + RecordBufferOverheadBytes;
     }
 
+    // A streaming consumer can let the host acquire its first input window
+    // before reserving space for the copy, even when both share one budget.
+    internal bool BorrowBeforeAllocating { get; init; }
+
     private readonly IShellHost _host;
     private readonly FileDescriptor _inputDescriptor;
     private readonly byte _terminator;
@@ -110,19 +114,19 @@ public sealed class DelimitedRecordReader : IDisposable
                             return null;
                         return CompleteRecord(ReadOnlyMemory<byte>.Empty, hasTerminator: false);
                     }
-                    if (_readBuffer == null || _bufferWriteOffset == RawReadBufferSize)
-                    {
-                        _reserveMemory(RawReadBufferMemoryBytes);
-                        _readBuffer = new byte[RawReadBufferSize];
-                        _bufferWriteOffset = 0;
-                    }
-                    var destination = _readBuffer.AsMemory(_bufferWriteOffset, RawReadBufferSize - _bufferWriteOffset);
+                    var needsBuffer = _readBuffer == null || _bufferWriteOffset == RawReadBufferSize;
+                    if (needsBuffer && !BorrowBeforeAllocating)
+                        AllocateReadBuffer();
+                    var available = needsBuffer ? RawReadBufferSize : RawReadBufferSize - _bufferWriteOffset;
                     if (!_hasBorrow)
                     {
-                        _borrow = await _host.ReadAsync(_inputDescriptor, DescriptorReadRequest.UpTo(destination.Length), _cancellationToken)
+                        _borrow = await _host.ReadAsync(_inputDescriptor, DescriptorReadRequest.UpTo(available), _cancellationToken)
                             .ConfigureAwait(false);
                         _hasBorrow = true;
                     }
+                    if (needsBuffer && BorrowBeforeAllocating)
+                        AllocateReadBuffer();
+                    var destination = _readBuffer.AsMemory(_bufferWriteOffset, available);
                     var bytes = _borrow.Content[_borrowOffset..];
                     if (_borrow.Result.IsError && !_readFailure.IsError)
                         _readFailure = _borrow.Result;
@@ -162,6 +166,13 @@ public sealed class DelimitedRecordReader : IDisposable
             {
                 if (!_keepBorrow)
                     ReleaseBorrow();
+            }
+
+            void AllocateReadBuffer()
+            {
+                _reserveMemory(RawReadBufferMemoryBytes);
+                _readBuffer = new byte[RawReadBufferSize];
+                _bufferWriteOffset = 0;
             }
 
             void AppendSplitRecord(ReadOnlyMemory<byte> content)

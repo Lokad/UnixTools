@@ -1,0 +1,210 @@
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Tools.Rg;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class RgTests
+{
+    [Theory]
+    [InlineData(FilePathKind.Other, false, false)]
+    [InlineData(FilePathKind.Other, false, true)]
+    [InlineData(FilePathKind.Other, true, false)]
+    [InlineData(FilePathKind.Other, true, true)]
+    [InlineData(FilePathKind.BlockDevice, false, false)]
+    [InlineData(FilePathKind.CharacterDevice, false, false)]
+    [InlineData(FilePathKind.Fifo, true, false)]
+    [InlineData(FilePathKind.Socket, true, false)]
+    public async Task Rg_RejectsExplicitSpecialFilesWithoutOpeningOrTraversingThem(
+        FilePathKind kind, bool listFiles, bool silent)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(kind));
+        if (!silent)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var arguments = new List<string> { listFiles ? "--files" : "match", "/special" };
+        if (silent)
+            arguments.Insert(0, "--no-messages");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments.ToArray())));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.DirectoryListingRequests);
+        if (silent)
+            Assert.Empty(host.Appends);
+        else
+        {
+            var error = Assert.Single(host.Appends);
+            Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
+            Assert.Equal("rg: /special: Not a regular file\n", Utf8Text.Decode(error.Content));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rg_SkipsSpecialDirectoryEntriesAndPreservesRegularFiles(bool listFiles)
+    {
+        var files = new MockFileSystem();
+        files.AddFile("/dir/regular", "match\n");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([
+            new DirectoryEntry("special", FilePathKind.Other),
+            new DirectoryEntry("block", FilePathKind.BlockDevice),
+            new DirectoryEntry("character", FilePathKind.CharacterDevice),
+            new DirectoryEntry("fifo", FilePathKind.Fifo),
+            new DirectoryEntry("socket", FilePathKind.Socket),
+            new DirectoryEntry("directory-link", FilePathKind.SymbolicLink),
+            new DirectoryEntry("dangling", FilePathKind.SymbolicLink),
+            new DirectoryEntry("regular", FilePathKind.File)]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", listFiles ? "--files" : "match", "/dir")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal([new FilePathLookup(new ShellPath("/dir"), FileLinkFollowing.Follow)], host.DirectoryListingRequests);
+        Assert.Equal(listFiles ? "/dir/regular\n" : "/dir/regular:match\n",
+            Utf8Text.Decode(Assert.Single(host.Appends).Content));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Rg_DirectoryListingFailurePreservesSiblingOutputAndErrorStatus(bool listFiles, bool silent)
+    {
+        var fileSystem = new MockFileSystem();
+        fileSystem.AddDirectory("/dir/failed");
+        fileSystem.AddFile("/dir/good.txt", "match\n");
+        fileSystem.BeforeListDirectory = path =>
+        {
+            if (path.Path == "/dir/failed")
+                fileSystem.AddFile("/dir/failed", "replacement");
+        };
+        var arguments = new List<string> { listFiles ? "--files" : "match", "/dir" };
+        if (silent)
+            arguments.Insert(0, "--no-messages");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments.ToArray())));
+
+        Assert.Equal(2, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+
+        Assert.Equal(listFiles ? "/dir/good.txt\n" : "/dir/good.txt:match\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(silent ? "" : "rg: /dir/failed: Not a directory\n", fileSystem.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task Rg_FileListingUsesHostMetadataForFilesAbsentFromTheTree()
+    {
+        var fileSystem = new RgTestHost();
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "host.txt")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal(["/host.txt"], host.PathInfoRequests.Select(path => path.Path));
+        Assert.Empty(host.DirectoryListingRequests);
+        AssertOutput(host, "host.txt\n");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rg_HostMissingMetadataOverridesFilesInTheTree(bool listFiles)
+    {
+        var fileSystem = new RgTestHost();
+        fileSystem.AddFile("/file.txt", "match\n");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
+        if (!listFiles)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
+            BuildInvocation("rg", listFiles ? "--files" : "match", "file.txt")));
+
+        Assert.Equal(listFiles ? 0 : 2, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal(["/file.txt"], host.PathInfoRequests.Select(path => path.Path));
+        Assert.Empty(host.DirectoryListingRequests);
+        if (listFiles)
+            Assert.Empty(host.Appends);
+        else
+        {
+            var error = Assert.Single(host.Appends);
+            Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
+            Assert.Equal("rg: file.txt: No such file or directory\n", Utf8Text.Decode(error.Content));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Rg_UsesHostDirectoryEntriesWithExistingOrderAndFilters(bool listFiles, bool includeHidden)
+    {
+        var fileSystem = new RgTestHost();
+        foreach (var path in new[] { "z.txt", "nested/b.txt", "a.txt", ".hidden.txt", ".hidden/c.txt", "skip.log", "omitted.txt" })
+            fileSystem.AddFile("/docs/" + path, "match\n");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        host.EnqueueDirectoryEntries([
+            new DirectoryEntry("z.txt", FilePathKind.File),
+            new DirectoryEntry("nested", FilePathKind.Directory),
+            new DirectoryEntry("a.txt", FilePathKind.File),
+            new DirectoryEntry(".hidden.txt", FilePathKind.File),
+            new DirectoryEntry(".hidden", FilePathKind.Directory),
+            new DirectoryEntry("skip.log", FilePathKind.File)]);
+        host.EnqueueDirectoryEntries([new DirectoryEntry("b.txt", FilePathKind.File)]);
+        if (includeHidden)
+            host.EnqueueDirectoryEntries([new DirectoryEntry("c.txt", FilePathKind.File)]);
+        string[] expectedPaths = includeHidden
+            ? ["docs/z.txt", "docs/nested/b.txt", "docs/a.txt", "docs/.hidden.txt", "docs/.hidden/c.txt"]
+            // A positive glob explicitly selects a matching hidden file, but not its hidden parent.
+            : ["docs/z.txt", "docs/nested/b.txt", "docs/a.txt", "docs/.hidden.txt"];
+        foreach (var _ in expectedPaths)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        string[] args = includeHidden
+            ? ["--hidden", "-g", "*.txt", listFiles ? "--files" : "match", "docs"]
+            : ["-g", "*.txt", listFiles ? "--files" : "match", "docs"];
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", args)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal(["/docs"], host.PathInfoRequests.Select(path => path.Path));
+        ShellPath[] expectedDirectories = includeHidden
+            ? [new("/docs"), new("/docs/nested"), new("/docs/.hidden")]
+            : [new("/docs"), new("/docs/nested")];
+        Assert.Equal(expectedDirectories.Select(path => new FilePathLookup(path, FileLinkFollowing.Follow)), host.DirectoryListingRequests);
+        Assert.All(host.Appends, append => Assert.Equal(FileDescriptor.StdOut, append.Descriptor));
+        Assert.Equal(
+            expectedPaths.Select(path => path + (listFiles ? "\n" : ":match\n")),
+            host.Appends.Select(append => Utf8Text.Decode(append.Content)));
+    }
+
+    [Fact]
+    public async Task Rg_HostDiscoveryStopsAtTheSearchFileLimitBeforeLaterDirectories()
+    {
+        var fileSystem = new RgTestHost();
+        for (var index = 0; index < SearchTestTools.FileLimit + 1; index++)
+            fileSystem.AddFile($"/{index}.txt", "");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        host.EnqueueDirectoryEntries([
+            .. Enumerable.Range(0, SearchTestTools.FileLimit + 1).Select(index => new DirectoryEntry($"{index}.txt", FilePathKind.File)),
+            new DirectoryEntry("later", FilePathKind.Directory)]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "match", "/")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal(["/"], host.PathInfoRequests.Select(path => path.Path));
+        Assert.Equal([new FilePathLookup(ShellPath.Root, FileLinkFollowing.Follow)], host.DirectoryListingRequests);
+        var error = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
+        Assert.Equal($"rg: this search would open and read over {SearchTestTools.FileLimit} files\n", Utf8Text.Decode(error.Content));
+    }
+}

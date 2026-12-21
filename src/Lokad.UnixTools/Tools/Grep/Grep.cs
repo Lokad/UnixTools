@@ -1,0 +1,1610 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.Cli;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+using Lokad.UnixTools.Hosting.Tree;
+
+namespace Lokad.UnixTools.Tools;
+
+[Arguments("Searches for patterns in files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues)]
+public partial record GrepArgs
+{
+    [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
+    [Argument("Recursive.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
+    [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
+    [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
+    [Argument("List matching files only.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesOnly { get; init; }
+    [Argument("Count matching lines.", Short = 'c', Long = "count", AllowRepeated = true)] public bool CountOnly { get; init; }
+    [Argument("Quiet.", Short = 'q', Long = "quiet", AllowRepeated = true)] public bool Quiet { get; init; }
+    [Argument("Suppress filename.", Short = 'h', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
+    [Argument("Show filename.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool ShowFilename { get; init; }
+    [Argument("Word match.", Short = 'w', Long = "word-regexp", AllowRepeated = true)] public bool WordMatch { get; init; }
+    [Argument("Match whole lines.", Short = 'x', Long = "line-regexp", AllowRepeated = true)] public bool WholeLine { get; init; }
+    [Argument("Extended regex.", Short = 'E', Long = "extended-regexp", AllowRepeated = true)] public bool UseExtendedRegex { get; init; }
+    [Argument("Perl-compatible regex.", Short = 'P', Long = "perl-regexp", AllowRepeated = true)] public bool UsePerlRegex { get; init; }
+    [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings", AllowRepeated = true)] public bool UseFixedStrings { get; init; }
+    [Argument("Print only matching text.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
+    [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
+    [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
+    [Argument("Context lines before and after matches.", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
+    [Argument("Terminate file names with NUL.", Short = 'Z', Long = "null", AllowRepeated = true)] public bool NullAfterFilename { get; init; }
+    [Argument("Treat all files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
+    [Argument("Ignore binary files.", Short = 'I', AllowRepeated = true)] public bool IgnoreBinary { get; init; }
+    [Argument("Control binary file handling.", Long = "binary-files", ConsumeNextValueVerbatim = true)] public string? BinaryFiles { get; init; }
+    [Argument("Suppress file access error messages.", Short = 's', Long = "no-messages", AllowRepeated = true)] public bool SuppressMessages { get; init; }
+    [Argument("Max match count.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
+    [Argument("Exclude directories matching pattern.", Long = "exclude-dir", ConsumeNextValueVerbatim = true)] public string[] ExcludeDirs { get; init; } = [];
+    [Argument("Exclude files matching pattern.", Long = "exclude", ConsumeNextValueVerbatim = true)] public string[] ExcludeFiles { get; init; } = [];
+    [Argument("Include files matching pattern.", Long = "include", ConsumeNextValueVerbatim = true)] public string[] IncludeFiles { get; init; } = [];
+    [Argument("Pattern via flag.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string? PatternFlag { get; init; }
+    [Argument("Read patterns from file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string[] PatternFiles { get; init; } = [];
+    [Argument("Display help.", Long = "help", AllowRepeated = true)] public bool Help { get; init; }
+    [Argument("Pattern (positional) and files.", Name = "pattern-or-file")] public string[] Args { get; init; } = [];
+}
+
+/// <summary> A small implementation of the most common flags of the grep tool. </summary>
+/// <remarks>
+/// This tool follows the operation-based I/O model required by AGENTS.md.
+/// It supports a subset of grep flags focused on fixed-string matching and recursive scans.
+/// </remarks>
+public sealed partial class Grep : IShellTool
+{
+    [Flags]
+    private enum GrepBooleanOptions : uint
+    {
+        None = 0,
+        ShowLineNumbers = 1 << 0,
+        Recursive = 1 << 1,
+        IgnoreCase = 1 << 2,
+        InvertMatch = 1 << 3,
+        ListFilesOnly = 1 << 4,
+        CountOnly = 1 << 5,
+        Quiet = 1 << 6,
+        ShowFilename = 1 << 7,
+        WordMatch = 1 << 8,
+        WholeLine = 1 << 9,
+        UseExtendedRegex = 1 << 10,
+        UsePerlRegex = 1 << 11,
+        UseFixedStrings = 1 << 12,
+        OnlyMatching = 1 << 13,
+        NullAfterFilename = 1 << 14,
+        Text = 1 << 15,
+        IgnoreBinary = 1 << 16,
+        SuppressMessages = 1 << 17,
+        Help = 1 << 18,
+        NoFilename = 1 << 19
+    }
+
+    // Lokad.Cli owns the public option declarations above. Normalization runs before that parser,
+    // so this is the single local source for value boundaries, aliases, and idempotent booleans.
+    private static readonly GrepOptionMetadata[] OptionMetadata =
+    [
+        new('A', "after-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('B', "before-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('C', "context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('\0', "binary-files", GrepBooleanOptions.None, true, GrepBinaryMode.WithoutMatch),
+        new('c', "count", GrepBooleanOptions.CountOnly, false, GrepBinaryMode.Default),
+        new('\0', "exclude", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('\0', "exclude-dir", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('E', "extended-regexp", GrepBooleanOptions.UseExtendedRegex, false, GrepBinaryMode.Default),
+        new('f', "file", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('l', "files-with-matches", GrepBooleanOptions.ListFilesOnly, false, GrepBinaryMode.Default),
+        new('F', "fixed-strings", GrepBooleanOptions.UseFixedStrings, false, GrepBinaryMode.Default),
+        new('\0', "help", GrepBooleanOptions.Help, false, GrepBinaryMode.Default),
+        new('i', "ignore-case", GrepBooleanOptions.IgnoreCase, false, GrepBinaryMode.Default),
+        new('I', "", GrepBooleanOptions.IgnoreBinary, false, GrepBinaryMode.WithoutMatch),
+        new('\0', "include", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('v', "invert-match", GrepBooleanOptions.InvertMatch, false, GrepBinaryMode.Default),
+        new('n', "line-number", GrepBooleanOptions.ShowLineNumbers, false, GrepBinaryMode.Default),
+        new('x', "line-regexp", GrepBooleanOptions.WholeLine, false, GrepBinaryMode.Default),
+        new('m', "max-count", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('h', "no-filename", GrepBooleanOptions.NoFilename, false, GrepBinaryMode.Default),
+        new('s', "no-messages", GrepBooleanOptions.SuppressMessages, false, GrepBinaryMode.Default),
+        new('Z', "null", GrepBooleanOptions.NullAfterFilename, false, GrepBinaryMode.Default),
+        new('o', "only-matching", GrepBooleanOptions.OnlyMatching, false, GrepBinaryMode.Default),
+        new('P', "perl-regexp", GrepBooleanOptions.UsePerlRegex, false, GrepBinaryMode.Default),
+        new('q', "quiet", GrepBooleanOptions.Quiet, false, GrepBinaryMode.Default),
+        new('r', "recursive", GrepBooleanOptions.Recursive, false, GrepBinaryMode.Default),
+        new('R', "", GrepBooleanOptions.Recursive, false, GrepBinaryMode.Default),
+        new('e', "regexp", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('a', "text", GrepBooleanOptions.Text, false, GrepBinaryMode.Text),
+        new('H', "with-filename", GrepBooleanOptions.ShowFilename, false, GrepBinaryMode.Default),
+        new('w', "word-regexp", GrepBooleanOptions.WordMatch, false, GrepBinaryMode.Default)
+    ];
+
+    private const int InitialContextLineCapacity = 256;
+    private const int ContextQueueSlotBytes = 32;
+    private const int ContextArrayOverhead = 32;
+    private const int ContextQueueOverhead = 64;
+    private const int ContextCapacityGrowthFactor = 2;
+    private const int OnlyMatchOutputBatchBytes = 32 * 1024;
+    private const string ErrorPatternLimit = "grep: patterns exceed the limit of 1MiB or 4096 patterns\n";
+    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> OutputNewline = "\n"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode(
+        "Usage: grep [OPTION]... PATTERN [FILE]...\n"
+        + "Search for PATTERN in each FILE or standard input.\n"
+        + "\n"
+        + "  -E, --extended-regexp         use extended regular expressions\n"
+        + "  -F, --fixed-strings           match fixed strings\n"
+        + "  -P, --perl-regexp             use Perl-compatible regular expressions\n"
+        + "  -i, --ignore-case             ignore case distinctions\n"
+        + "  -w, --word-regexp             match whole words\n"
+        + "  -x, --line-regexp             match whole lines\n"
+        + "  -H, --with-filename           print the filename for each match\n"
+        + "  -h, --no-filename             suppress the filename prefix\n"
+        + "  -o, --only-matching           print only matched text\n"
+        + "  -A, --after-context=NUM       print NUM lines after matches\n"
+        + "  -B, --before-context=NUM      print NUM lines before matches\n"
+        + "  -C, --context=NUM             print NUM lines before and after matches\n"
+        + "  -r, -R, --recursive           search directories recursively\n"
+        + "  -I                            ignore binary files\n"
+        + "      --binary-files=TYPE       TYPE may be without-match\n"
+        + "      --include=GLOB            search only files matching GLOB\n"
+        + "  -l, --files-with-matches      print matching file names only\n"
+        + "  -Z, --null                    terminate printed file names with NUL\n"
+        + "      --help                    display this help and exit\n");
+    /// <summary> Name used for standard input in output formatting. </summary>
+    private static readonly ReadOnlyMemory<byte> StandardInputName = Utf8Text.Encode("stdin");
+
+    /// <summary> Stores inline search patterns collected from the command line. </summary>
+    private readonly IReadOnlyList<ReadOnlyMemory<byte>> _inlinePatterns;
+    /// <summary> Stores pattern-file paths to read before searching. </summary>
+    private readonly IReadOnlyList<ResolvedPath> _patternFiles;
+    /// <summary> Stores the input paths to search. </summary>
+    private readonly IReadOnlyList<ResolvedPath> _paths;
+    /// <summary> Stores file name patterns included in traversal. </summary>
+    private readonly IReadOnlyList<string> _includedFiles;
+    /// <summary> Stores directory name patterns excluded from traversal. </summary>
+    private readonly IReadOnlyList<string> _excludedDirectories;
+    /// <summary> Stores file names excluded from traversal. </summary>
+    private readonly IReadOnlyList<string> _excludedFiles;
+    /// <summary> Gets the stdin descriptor used for input. </summary>
+    private readonly FileDescriptor _stdIn;
+    /// <summary> Gets the stdout descriptor used for output. </summary>
+    private readonly FileDescriptor _stdOut;
+    /// <summary> Gets the stderr descriptor used for errors. </summary>
+    private readonly FileDescriptor _stdErr;
+    /// <summary> Stores the parsed arguments controlling grep behavior. </summary>
+    private readonly GrepArgs _args;
+
+    private readonly UnixToolOptions _options;
+
+    private Grep(
+        UnixToolOptions options,
+        IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
+        IReadOnlyList<ResolvedPath> patternFiles,
+        IReadOnlyList<ResolvedPath> paths,
+        IReadOnlyList<string> includedFiles,
+        IReadOnlyList<string> excludedDirectories,
+        IReadOnlyList<string> excludedFiles,
+        FileDescriptor stdIn,
+        FileDescriptor stdOut,
+        FileDescriptor stdErr,
+        GrepArgs args)
+    {
+        _options = options;
+        _inlinePatterns = inlinePatterns;
+        _patternFiles = patternFiles;
+        _paths = paths;
+        _includedFiles = includedFiles;
+        _excludedDirectories = excludedDirectories;
+        _excludedFiles = excludedFiles;
+        _stdIn = stdIn;
+        _stdOut = stdOut;
+        _stdErr = stdErr;
+        _args = args;
+    }
+
+    /// <summary>
+    ///     If the provided command invocation is a 'grep' call, parse and return it,
+    ///     otherwise return null.
+    /// </summary>
+    /// <remarks>
+    ///     If the invocation is a 'grep' call but the arguments are invalid or the
+    ///     parsing fails, returns a tool that emits its errors on stderr and exits 2.
+    /// </remarks>
+    public static IShellTool? TryParse(CommandInvocation invocation, UnixToolOptions options)
+    {
+        if (!IsGrepName(invocation.CommandName))
+        {
+            return null;
+        }
+
+        NormalizedGrepArguments normalizedArguments;
+        GrepArgs args;
+        try
+        {
+            if (!TryNormalizeArguments(invocation, out normalizedArguments, out var decodeError))
+                return new Error(decodeError, invocation, 2);
+            var tokens = TextToolIO.TokenizeArguments<GrepArgs>(normalizedArguments.Arguments);
+            args = Parser.ParseTokenized<GrepArgs>(tokens);
+        }
+        catch (ParseException ex)
+        {
+            return new Error(Utf8Text.Encode($"grep: {ex.Message}\n"), invocation, 2);
+        }
+
+        var matcherCount = (args.UseExtendedRegex ? 1 : 0)
+            + (args.UsePerlRegex ? 1 : 0)
+            + (args.UseFixedStrings ? 1 : 0);
+        if (matcherCount > 1)
+        {
+            return new Error(Utf8Text.Encode("grep: conflicting matchers specified\n"), invocation, 2);
+        }
+
+        if (args.AfterContext < 0 || args.BeforeContext < 0 || args.Context < 0)
+        {
+            return new Error(Utf8Text.Encode("grep: context length must be non-negative\n"), invocation, 2);
+        }
+
+        if (args.BinaryFiles is { } binaryFiles
+            && !string.Equals(binaryFiles, "without-match", StringComparison.Ordinal))
+        {
+            return new Error(Utf8Text.Encode($"grep: unknown binary-files type '{binaryFiles}'\n"), invocation, 2);
+        }
+
+        if (args.Help)
+        {
+            return new Grep(
+                options,
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                invocation.StdIn,
+                invocation.StdOut,
+                invocation.StdErr,
+                args);
+        }
+
+        var currentDirectory = invocation.CurrentDirectory;
+
+        var inlinePatterns = new List<ReadOnlyMemory<byte>>();
+        var inlinePattern = args.PatternFlag;
+        string[] filePaths;
+        if (args.PatternFiles.Length > 0 || inlinePattern != null)
+        {
+            filePaths = args.Args;
+        }
+        else if (args.Args.Length > 0)
+        {
+            inlinePattern = args.Args[0];
+            filePaths = args.Args[1..];
+        }
+        else
+        {
+            return new Error(Utf8Text.Encode("grep: missing search pattern\n"), invocation, 2);
+        }
+
+        if (inlinePattern != null)
+        {
+            // The early checks bound parser copies; this check enforces the parsed pattern's limit.
+            if (ExceedsPatternLimit(inlinePattern.AsSpan()))
+                return new Error(Utf8Text.Encode(ErrorPatternLimit), invocation, 2);
+            inlinePatterns.Add(Utf8Text.Encode(inlinePattern));
+        }
+
+        var patternFiles = args.PatternFiles
+            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
+            .ToList();
+
+        var resolvedPaths = filePaths
+            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
+            .ToList();
+
+        args = args with
+        {
+            ShowFilename = normalizedArguments.FilenameMode switch
+            {
+                FilenameMode.Show => true,
+                FilenameMode.Hide => false,
+                _ => resolvedPaths.Count > 1 || resolvedPaths.Count > 0 && args.Recursive
+            },
+            IgnoreBinary = normalizedArguments.BinaryMode == GrepBinaryMode.WithoutMatch,
+            BeforeContext = args.BeforeContext ?? args.Context,
+            AfterContext = args.AfterContext ?? args.Context
+        };
+
+        return new Grep(
+            options,
+            inlinePatterns,
+            patternFiles,
+            resolvedPaths,
+            args.IncludeFiles,
+            args.ExcludeDirs,
+            args.ExcludeFiles,
+            invocation.StdIn, invocation.StdOut, invocation.StdErr,
+            args);
+
+        // Keep the pre-copy pattern limit, binary-mode ordering and legacy group spellings
+        // on the same raw boundaries. Removing duplicates can expose a single-dash long name
+        // (for example -nfixed-strings); generated repeat handling alone cannot preserve that.
+        static bool TryNormalizeArguments(
+            CommandInvocation invocation,
+            out NormalizedGrepArguments result,
+            out ReadOnlyMemory<byte> error)
+        {
+            result = new NormalizedGrepArguments([], GrepBinaryMode.Default, FilenameMode.Default);
+            error = ReadOnlyMemory<byte>.Empty;
+            var arguments = invocation.Arguments;
+            List<NormalizedGrepArgument>? normalized = null;
+            ShellValue? positionalPattern = null;
+            var hasExplicitPattern = false;
+            var seenBooleanOptions = GrepBooleanOptions.None;
+            var parseOptions = true;
+            var nextArgumentIsOptionValue = false;
+            var binaryMode = GrepBinaryMode.Default;
+            var filenameMode = FilenameMode.Default;
+
+            for (var argumentIndex = 0; argumentIndex < arguments.Count; argumentIndex++)
+            {
+                var argument = arguments[argumentIndex];
+                if (nextArgumentIsOptionValue)
+                {
+                    nextArgumentIsOptionValue = false;
+                    normalized?.Add(new NormalizedGrepArgument(argument, string.Empty));
+                    continue;
+                }
+
+                if (!parseOptions)
+                {
+                    positionalPattern ??= argument;
+                    normalized?.Add(new NormalizedGrepArgument(argument, string.Empty));
+                    continue;
+                }
+
+                if (argument.Bytes.Span.SequenceEqual("--"u8))
+                {
+                    parseOptions = false;
+                    normalized?.Add(new NormalizedGrepArgument(argument, string.Empty));
+                    continue;
+                }
+
+                if (argument.Bytes.Length < 2 || argument.Bytes.Span[0] != '-')
+                {
+                    positionalPattern ??= argument;
+                    normalized?.Add(new NormalizedGrepArgument(argument, string.Empty));
+                    continue;
+                }
+
+                // Lokad.Cli recognizes known single-dash long names before short option groups.
+                var nameOffset = argument.Bytes.Span[1] == '-' ? 2 : 1;
+                var equalsIndex = argument.Bytes.Span.IndexOf((byte)'=');
+                var nameEnd = equalsIndex < 0 ? argument.Bytes.Length : equalsIndex;
+                var optionName = argument.Bytes.Span.Slice(nameOffset, nameEnd - nameOffset);
+                var longOptionMetadata = optionName.IsEmpty ? null : FindLongOption(optionName, prefix: null);
+                if (nameOffset == 2 || longOptionMetadata != null)
+                {
+                    if (!TryNormalizeLongOption(longOptionMetadata, equalsIndex < 0 ? null : equalsIndex + 1,
+                            rebuild: false, ref argumentIndex))
+                    {
+                        error = Utf8Text.Encode(ErrorPatternLimit);
+                        return false;
+                    }
+                    continue;
+                }
+
+                var rebuilt = default(ByteMemoryBuilder);
+                var attachedSeparateValue = false;
+                var precedingBooleanOptions = seenBooleanOptions;
+                var precedingBinaryMode = binaryMode;
+                var precedingFilenameMode = filenameMode;
+                for (var optionIndex = 1; optionIndex < argument.Bytes.Length; optionIndex++)
+                {
+                    // Duplicates removed anywhere in a group can form a long name. Match the
+                    // retained prefix and remaining input without copying a possible pattern.
+                    if (rebuilt != null && nameEnd > optionIndex
+                        && FindLongOption(argument.Bytes.Span.Slice(optionIndex, nameEnd - optionIndex), rebuilt) is { } rebuiltMetadata)
+                    {
+                        // The prefix belongs to the long name, not to separate boolean flags.
+                        seenBooleanOptions = precedingBooleanOptions;
+                        binaryMode = precedingBinaryMode;
+                        filenameMode = precedingFilenameMode;
+                        if (!TryNormalizeLongOption(rebuiltMetadata, equalsIndex < 0 ? null : equalsIndex + 1,
+                                rebuild: true, ref argumentIndex))
+                        {
+                            error = Utf8Text.Encode(ErrorPatternLimit);
+                            return false;
+                        }
+                        attachedSeparateValue = true;
+                        break;
+                    }
+
+                    var option = argument.Bytes.Span[optionIndex];
+                    var optionMetadata = FindShortOption(option);
+                    int? valueOffset = optionIndex + 1 < argument.Bytes.Length ? optionIndex + 1 : null;
+                    // Account for removed flags: the parser strips '=' from the resulting -e=value.
+                    if ((rebuilt?.Length ?? optionIndex) == 1
+                        && valueOffset is { } offset && argument.Bytes.Span[offset] == '=')
+                        valueOffset = offset + 1;
+                    if (!CheckInlinePatternOption(optionMetadata, argumentIndex, valueOffset))
+                    {
+                        error = Utf8Text.Encode(ErrorPatternLimit);
+                        return false;
+                    }
+                    if (optionMetadata?.BinaryMode is { } shortBinaryMode
+                        && shortBinaryMode != GrepBinaryMode.Default)
+                    {
+                        binaryMode = shortBinaryMode;
+                    }
+
+                    var booleanOption = optionMetadata?.BooleanOption ?? GrepBooleanOptions.None;
+                    if (booleanOption != GrepBooleanOptions.None)
+                    {
+                        var isDuplicate = RecordBooleanOption(booleanOption);
+                        if (isDuplicate)
+                        {
+                            // Only the flag prefix is needed until an attached value is validated.
+                            rebuilt ??= ByteMemoryBuilder.CreateUnaccounted(optionIndex).Append(argument.Bytes[..optionIndex]);
+                            continue;
+                        }
+                    }
+
+                    if (optionMetadata is { TakesValue: true } && optionIndex + 1 < argument.Bytes.Length)
+                    {
+                        var prefix = rebuilt?.ToMemory() ?? argument.Bytes[..optionIndex];
+                        if (prefix.Length > 1)
+                        {
+                            var attachedValueArguments = StartNormalization(argumentIndex);
+                            attachedValueArguments.Add(new NormalizedGrepArgument(ShellValue.FromBytes(prefix), string.Empty));
+                            attachedValueArguments.Add(
+                                new NormalizedGrepArgument(ShellValue.FromBytes(argument.Bytes[(optionIndex + 1)..]),
+                                    $"--{optionMetadata.Value.LongName}="));
+                            attachedSeparateValue = true;
+                            break;
+                        }
+                    }
+
+                    if (optionMetadata is { TakesValue: true }
+                        && optionIndex == argument.Bytes.Length - 1
+                        && argumentIndex + 1 < arguments.Count
+                        && IsOptionLikeValue(arguments[argumentIndex + 1]))
+                    {
+                        var attachedValueArguments = StartNormalization(argumentIndex);
+                        var prefix = rebuilt?.ToMemory() ?? argument.Bytes[..optionIndex];
+                        if (prefix.Length > 1)
+                        {
+                            attachedValueArguments.Add(new NormalizedGrepArgument(ShellValue.FromBytes(prefix), string.Empty));
+                        }
+
+                        attachedValueArguments.Add(
+                            new NormalizedGrepArgument(arguments[++argumentIndex], $"--{optionMetadata.Value.LongName}="));
+                        attachedSeparateValue = true;
+                        break;
+                    }
+
+                    rebuilt?.Append(option);
+                    if (optionMetadata is not { TakesValue: true })
+                    {
+                        continue;
+                    }
+
+                    if (optionIndex == argument.Bytes.Length - 1)
+                    {
+                        nextArgumentIsOptionValue = true;
+                    }
+
+                    if (rebuilt != null && optionIndex + 1 < argument.Bytes.Length)
+                    {
+                        rebuilt.Append(argument.Bytes[(optionIndex + 1)..]);
+                    }
+
+                    break;
+                }
+
+                if (attachedSeparateValue)
+                {
+                    continue;
+                }
+
+                if (rebuilt == null)
+                {
+                    normalized?.Add(new NormalizedGrepArgument(argument, string.Empty));
+                    continue;
+                }
+
+                var rebuiltArguments = StartNormalization(argumentIndex);
+                if (rebuilt.Length > 1)
+                {
+                    rebuiltArguments.Add(new NormalizedGrepArgument(ShellValue.FromBytes(rebuilt.ToMemory()), string.Empty));
+                }
+            }
+
+            if (!hasExplicitPattern && positionalPattern is { } pattern
+                && pattern.Bytes.Length > SearchPatternLoader.MaximumBytes)
+            {
+                error = Utf8Text.Encode(ErrorPatternLimit);
+                return false;
+            }
+
+            if (normalized == null)
+            {
+                if (!invocation.TryGetTextArguments(out var textArguments, out error))
+                    return false;
+                result = new NormalizedGrepArguments(textArguments, binaryMode, filenameMode);
+                return true;
+            }
+
+            var decoded = new List<string>(normalized.Count);
+            foreach (var argument in normalized)
+            {
+                // Only source bytes consume the argv reservation. Synthetic option prefixes are
+                // CLI normalization, not shell expansion, and must not cause a late budget failure.
+                if (!invocation.TryDecodeArgument(argument.Value, out var text, out error))
+                    return false;
+                decoded.Add(argument.Prefix.Length == 0 ? text : argument.Prefix + text);
+            }
+            result = new NormalizedGrepArguments(decoded, binaryMode, filenameMode);
+            error = ReadOnlyMemory<byte>.Empty;
+            return true;
+
+            bool RecordBooleanOption(GrepBooleanOptions option)
+            {
+                // In -HhH the final -H overrides -h even though it is a duplicate.
+                if (option == GrepBooleanOptions.ShowFilename)
+                    filenameMode = FilenameMode.Show;
+                else if (option == GrepBooleanOptions.NoFilename)
+                    filenameMode = FilenameMode.Hide;
+
+                var duplicate = (seenBooleanOptions & option) != 0;
+                seenBooleanOptions |= option;
+                return duplicate;
+            }
+
+            bool TryNormalizeLongOption(
+                GrepOptionMetadata? metadata, int? valueOffset, bool rebuild, ref int argumentIndex)
+            {
+                if (!CheckInlinePatternOption(metadata, argumentIndex, valueOffset))
+                    return false;
+                if (valueOffset == null)
+                {
+                    var booleanOption = metadata?.BooleanOption ?? GrepBooleanOptions.None;
+                    if (booleanOption != GrepBooleanOptions.None)
+                    {
+                        var isDuplicate = RecordBooleanOption(booleanOption);
+                        if (metadata?.BinaryMode is { } booleanBinaryMode
+                            && booleanBinaryMode != GrepBinaryMode.Default)
+                        {
+                            binaryMode = booleanBinaryMode;
+                        }
+
+                        if (isDuplicate)
+                        {
+                            StartNormalization(argumentIndex);
+                            return true;
+                        }
+                    }
+                }
+
+                if (metadata is { TakesValue: true, BinaryMode: not GrepBinaryMode.Default } valueMetadata)
+                {
+                    binaryMode = valueMetadata.BinaryMode;
+                }
+
+                var argument = arguments[argumentIndex];
+                var normalizedArgument = new NormalizedGrepArgument(argument, string.Empty);
+                if (rebuild && metadata is { } knownMetadata)
+                {
+                    normalizedArgument = valueOffset is { } offset
+                        ? new NormalizedGrepArgument(ShellValue.FromBytes(argument.Bytes[offset..]), $"--{knownMetadata.LongName}=")
+                        : new NormalizedGrepArgument(ShellValue.Empty, $"--{knownMetadata.LongName}");
+                }
+
+                var hasSeparateValue = valueOffset == null && metadata is { TakesValue: true };
+                if (hasSeparateValue
+                    && metadata is { } valueMetadataWithName
+                    && argumentIndex + 1 < arguments.Count
+                    && IsOptionLikeValue(arguments[argumentIndex + 1]))
+                {
+                    var longOptionArguments = StartNormalization(argumentIndex);
+                    var dashes = rebuild || argument.Bytes.Span[1] == '-' ? "--" : "-";
+                    longOptionArguments.Add(new NormalizedGrepArgument(arguments[++argumentIndex],
+                        $"{dashes}{valueMetadataWithName.LongName}="));
+                    return true;
+                }
+
+                nextArgumentIsOptionValue = hasSeparateValue;
+                if (rebuild)
+                    StartNormalization(argumentIndex).Add(normalizedArgument);
+                else
+                    normalized?.Add(normalizedArgument);
+                return true;
+            }
+
+            bool CheckInlinePatternOption(GrepOptionMetadata? metadata, int argumentIndex, int? valueOffset)
+            {
+                if (metadata is { ShortName: 'e' or 'f' })
+                    hasExplicitPattern = true;
+                if (metadata is not { ShortName: 'e' })
+                    return true;
+
+                var pattern = valueOffset is { } offset
+                    ? arguments[argumentIndex].Bytes.Span[offset..]
+                    : argumentIndex + 1 < arguments.Count ? arguments[argumentIndex + 1].Bytes.Span : default;
+                return pattern.Length <= SearchPatternLoader.MaximumBytes;
+            }
+
+            List<NormalizedGrepArgument> StartNormalization(int currentArgumentIndex)
+            {
+                if (normalized != null)
+                {
+                    return normalized;
+                }
+
+                normalized = new List<NormalizedGrepArgument>(arguments.Count - 1);
+                for (var previousIndex = 0; previousIndex < currentArgumentIndex; previousIndex++)
+                {
+                    normalized.Add(new NormalizedGrepArgument(arguments[previousIndex], string.Empty));
+                }
+
+                return normalized;
+            }
+
+            static GrepOptionMetadata? FindLongOption(ReadOnlySpan<byte> optionName, ByteMemoryBuilder? prefix)
+            {
+                var prefixLength = prefix == null ? 0 : prefix.Length - 1;
+                for (var index = 0; index < OptionMetadata.Length; index++)
+                {
+                    var longName = OptionMetadata[index].LongName.AsSpan();
+                    if (longName.Length != prefixLength + optionName.Length
+                        || !System.Text.Ascii.Equals(optionName, longName[prefixLength..]))
+                    {
+                        continue;
+                    }
+
+                    var prefixMatches = true;
+                    if (prefix != null)
+                    {
+                        for (var prefixIndex = 0; prefixIndex < prefixLength; prefixIndex++)
+                        {
+                            if (prefix.ToMemory().Span[prefixIndex + 1] == longName[prefixIndex])
+                                continue;
+                            prefixMatches = false;
+                            break;
+                        }
+                    }
+
+                    if (prefixMatches)
+                        return OptionMetadata[index];
+                }
+
+                return null;
+            }
+
+            static GrepOptionMetadata? FindShortOption(byte option)
+            {
+                for (var index = 0; index < OptionMetadata.Length; index++)
+                {
+                    if (OptionMetadata[index].ShortName == option)
+                    {
+                        return OptionMetadata[index];
+                    }
+                }
+
+                return null;
+            }
+
+            static bool IsOptionLikeValue(ShellValue argument) => argument.Bytes.Length > 1 && argument.Bytes.Span[0] == '-';
+        }
+
+        static bool ExceedsPatternLimit(ReadOnlySpan<char> pattern) =>
+            pattern.Length > SearchPatternLoader.MaximumBytes
+            || System.Text.Encoding.UTF8.GetByteCount(pattern) > SearchPatternLoader.MaximumBytes;
+    }
+
+    /// <summary>
+    /// Executes the grep tool using the provided host.
+    /// </summary>
+    /// <remarks>
+    /// Stdout failure or downstream closure stops further reads, writes and traversal.
+    /// Write failures return status 2; normal closure preserves earlier input errors.
+    /// Opened inputs are closed even after failure or cancellation; stdin remains borrowed.
+    /// Full-file searches overlap at most four small snapshot opens; matching and diagnostics
+    /// remain ordered. Missing listing captures are resolved in bounded batches; available captures
+    /// enter the load window directly. Early-match modes, large inputs and unknown sizes stay sequential.
+    /// </remarks>
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        if (_args.Help)
+        {
+            return (await host.WriteAsync(_stdOut, HelpMessage, cancellationToken).ConfigureAwait(false)).IsError ? 2 : 0;
+        }
+
+        using var patternMemory = host.MemoryBudget.CreateScope();
+        (PatternSet PatternSet, int ExitCode) patternSetLoad;
+        try
+        {
+            patternSetLoad = await LoadPatternSetAsync().ConfigureAwait(false);
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            patternMemory.Dispose();
+            return await ReportMemoryRefusalAsync().ConfigureAwait(false);
+        }
+        if (patternSetLoad.ExitCode != 0)
+        {
+            return patternSetLoad.ExitCode;
+        }
+
+        using var patternSet = patternSetLoad.PatternSet;
+        if (_args.MaxMatches == 0)
+        {
+            return 1;
+        }
+
+        var anyMatch = false;
+        var anyError = false;
+        var traversal = new FileTraversal(
+            _includedFiles,
+            _excludedDirectories,
+            _excludedFiles,
+            _args.Recursive);
+
+        var output = DescriptorWriteResult.Open;
+        var includeFilename = _args.ShowFilename;
+        var pendingFiles = new Queue<(int Index, ResolvedPath Path)>();
+        var nextFile = 0;
+        var canReadAhead = !_args.Quiet && !_args.ListFilesOnly && _args.MaxMatches == null;
+        using var captureMemory = new MemoryCapacity(host.MemoryBudget, 0);
+        var pending = new FileReadAhead<FileOpenResult>(
+            OpenAheadAsync, DiscardOpenAsync, static _ => { }, static _ => { }, cancellationToken);
+        var captures = new FileSnapshotBatch(FileSnapshotRequest.Capture, TryResolveAsync, QueueCapturedFilesAsync, captureMemory, cancellationToken);
+        try
+        {
+            await using var pendingLifetime = pending;
+            if (_paths.Count == 0)
+            {
+                var result = await SearchDescriptorAsync(
+                        host,
+                        diagnostics,
+                        StandardInputName,
+                        _stdIn,
+                        includeFilename,
+                        patternSet,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                anyMatch |= result.Matched;
+                anyError |= result.HadError;
+                if (!result.Output.CanAcceptMore)
+                    return result.Output.IsError || anyError ? 2 : 0;
+            }
+            else
+            {
+                foreach (var path in _paths)
+                {
+                    if (!await traversal.TraverseAsync(host, path, DiscoverFileAsync, ReportTraversalErrorAsync,
+                            FlushFilesAsync, cancellationToken).ConfigureAwait(false))
+                        break;
+                    if (!await captures.FlushAsync().ConfigureAwait(false))
+                        break;
+                    if (_args.Quiet && anyMatch)
+                        break;
+                }
+                await FlushFilesAsync().ConfigureAwait(false);
+                if (!output.CanAcceptMore)
+                    return output.IsError || anyError ? 2 : 0;
+            }
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            return await ReportMemoryRefusalAsync().ConfigureAwait(false);
+        }
+        catch (UnixSearchRegexException ex)
+        {
+            var matcher = _args.UsePerlRegex ? "Perl regular expression" : "regular expression";
+            await diagnostics.WriteAsync(Utf8Text.Encode($"grep: {matcher} matching failed: {ex.Message}\n"),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return 2;
+        }
+        if (anyError)
+        {
+            return 2;
+        }
+
+        return anyMatch ? 0 : 1;
+
+        async Task<int> ReportMemoryRefusalAsync()
+        {
+            await diagnostics.WriteAsync("grep: shared memory budget exhausted\n"u8.ToArray(), cancellationToken)
+                .ConfigureAwait(false);
+            return 2;
+        }
+
+        async Task<(PatternSet PatternSet, int ExitCode)> LoadPatternSetAsync()
+        {
+            var loader = new SearchPatternLoader(_inlinePatterns, patternMemory);
+            foreach (var path in _patternFiles)
+            {
+                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken)
+                    .ConfigureAwait(false);
+                if (opened.FileDescriptor is not { } descriptor)
+                {
+                    await ReportFileErrorAsync(
+                            diagnostics,
+                            ShellToolErrors.FormatPathError("grep", path.Display, opened.Error),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    return (PatternSet.Empty, 2);
+                }
+
+                OperationError? closeError = null;
+                var loaded = false;
+                try
+                {
+                    if (await loader.ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
+                    {
+                        await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
+                        return (PatternSet.Empty, 2);
+                    }
+                    loaded = true;
+                }
+                catch (SearchPatternLoader.LimitExceededException)
+                {
+                    await diagnostics.WriteAsync(Utf8Text.Encode(ErrorPatternLimit), cancellationToken)
+                        .ConfigureAwait(false);
+                    return (PatternSet.Empty, 2);
+                }
+                finally
+                {
+                    var close = await ShellDescriptorCleanup.CloseAsync(host, descriptor, earlierException: null)
+                        .ConfigureAwait(false);
+                    if (loaded)
+                    {
+                        close.Exception?.Throw();
+                        closeError = close.Error;
+                    }
+                }
+                if (closeError is { } closeFailure)
+                {
+                    await ReportReadErrorAsync(diagnostics, path.Display, closeFailure, cancellationToken).ConfigureAwait(false);
+                    return (PatternSet.Empty, 2);
+                }
+            }
+
+            loader.ReserveCompilation();
+            var patternSetBuild = PatternSet.Build(loader.Patterns, _args, _options.SearchRegexEngine, patternMemory, cancellationToken);
+            if (!patternSetBuild.Success)
+            {
+                await diagnostics.WriteAsync(patternSetBuild.Error, cancellationToken).ConfigureAwait(false);
+                return (PatternSet.Empty, 2);
+            }
+
+            return (patternSetBuild.PatternSet, 0);
+        }
+
+        // Opens overlap, but grep still streams the selected descriptor. In particular, a late
+        // read error is not observed before output has reached that part of the input.
+        async Task<FileOpenResult> OpenAheadAsync(FileSnapshot snapshot, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                return await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, token).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is PermissionDeniedException or MissingPathException or IOException)
+            {
+                return FileOpenResult.Failed(OperationError.FromException(exception));
+            }
+        }
+
+        async Task DiscardOpenAsync(FileOpenResult opened)
+        {
+            if (opened.FileDescriptor is { } descriptor)
+            {
+                var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
+                if (close.Exception is { SourceException: MemoryBudgetExceededException } refusal)
+                    refusal.Throw();
+            }
+        }
+
+        async Task<bool> DiscoverFileAsync(ResolvedPath path, FileSnapshotResult? captured)
+        {
+            if (captured?.Outcome == FileSnapshotOutcome.NotFile)
+            {
+                // Explicit FIFOs have no repeatable snapshot. Open the live stream in operand order.
+                if (!await FlushFilesAsync().ConfigureAwait(false))
+                    return false;
+                Accept(await SearchFileAsync(path, captured: null, prepared: null).ConfigureAwait(false));
+                return output.CanAcceptMore;
+            }
+            // Early-match modes keep their streaming acquisition behavior. Binary-extension skips
+            // never resolve or open their content merely to fill a speculative slot.
+            if (!canReadAhead || _args.IgnoreBinary && _options.IsSearchBinary(path.Absolute.Path))
+            {
+                if (!await FlushFilesAsync().ConfigureAwait(false))
+                    return false;
+                Accept(await SearchFileAsync(path, captured, prepared: null).ConfigureAwait(false));
+                return output.CanAcceptMore;
+            }
+            if (!captures.HasPendingFiles)
+            {
+                // Available captures can fill the load window immediately. Finish their output
+                // before attempting a later missing capture, whose lookup could fail or block.
+                if (captured is not null)
+                    return await QueueFileAsync(path, captured).ConfigureAwait(false);
+                if (!await DrainAsync().ConfigureAwait(false))
+                    return false;
+            }
+            return await captures.AddAsync(path, captured).ConfigureAwait(false);
+        }
+
+        async Task<IReadOnlyList<FilePathResolutionResult>?> TryResolveAsync(IReadOnlyList<FilePathLookup> paths)
+        {
+            try
+            {
+                return await host.ResolvePathsAsync(paths, FilePathInfoRequest.KindOnly,
+                    FileSnapshotRequest.Capture, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is PermissionDeniedException or MissingPathException or IOException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // A thrown batch failure has no operand attribution. Fall back to the ordinary
+                // per-file open helper so failures retain their diagnostics and siblings are searched.
+                if (paths.Count > 1)
+                    return null;
+                var error = OperationError.FromException(exception);
+                return [FilePathResolutionResult.Failure(error) with { File = FileSnapshotResult.Failure(error) }];
+            }
+        }
+
+        async Task<bool> QueueCapturedFilesAsync(List<DiscoveredFile> files)
+        {
+            foreach (var file in files)
+                if (!await QueueFileAsync(file.Path, file.Resolution).ConfigureAwait(false))
+                    return false;
+            return await DrainAsync().ConfigureAwait(false);
+        }
+
+        async Task<bool> FlushFilesAsync() =>
+            await captures.FlushAsync().ConfigureAwait(false) && await DrainAsync().ConfigureAwait(false);
+
+        async Task<bool> QueueFileAsync(ResolvedPath path, FileSnapshotResult? captured)
+        {
+            if (canReadAhead && captured?.Snapshot is { } snapshot && FileReadAhead<FileOpenResult>.CanLoad(snapshot))
+            {
+                var index = nextFile++;
+                pending.Add(index, snapshot);
+                pendingFiles.Enqueue((index, path));
+                return pending.Count < FileReadAhead<FileOpenResult>.MaximumFiles
+                    || await ConsumeFirstAsync().ConfigureAwait(false);
+            }
+            if (!await DrainAsync().ConfigureAwait(false))
+                return false;
+            Accept(await SearchFileAsync(path, captured, prepared: null).ConfigureAwait(false));
+            return output.CanAcceptMore;
+        }
+
+        async Task<bool> ConsumeFirstAsync()
+        {
+            var (index, path) = pendingFiles.Dequeue();
+            if (!pending.TryGetValue(index, out var load))
+                throw new InvalidOperationException("The pending file has no scheduled open.");
+            var opened = await load.ConfigureAwait(false);
+            // SearchFileAsync assumes cleanup ownership before reading or writing.
+            pending.Release(index);
+            Accept(await SearchFileAsync(path, captured: null, opened).ConfigureAwait(false));
+            return output.CanAcceptMore;
+        }
+
+        async Task<bool> DrainAsync()
+        {
+            while (output.CanAcceptMore && pendingFiles.Count > 0)
+                await ConsumeFirstAsync().ConfigureAwait(false);
+            return output.CanAcceptMore;
+        }
+
+        async Task<bool> ReportTraversalErrorAsync(ResolvedPath path, OperationError error)
+        {
+            if (!await FlushFilesAsync().ConfigureAwait(false))
+                return false;
+            anyError = true;
+            await ReportFileErrorAsync(diagnostics,
+                Utf8Text.Encode($"grep: {Utf8Text.Decode(path.Display)}: {error.Message}"), cancellationToken).ConfigureAwait(false);
+            if (!diagnostics.CanWriteTo(_stdOut))
+                output = diagnostics.Result;
+            return output.CanAcceptMore;
+        }
+
+        void Accept(SearchResult result)
+        {
+            anyMatch |= result.Matched;
+            anyError |= result.HadError;
+            output = result.Output;
+        }
+
+        async Task<SearchResult> SearchFileAsync(ResolvedPath filePath, FileSnapshotResult? captured, FileOpenResult? prepared)
+        {
+            var displayPath = filePath.Display;
+            if (_args.IgnoreBinary && _options.IsSearchBinary(filePath.Absolute.Path))
+            {
+                if (_args.CountOnly && !_args.ListFilesOnly && !_args.Quiet)
+                {
+                    var output = await host.WriteAsync(
+                            _stdOut,
+                            FormatCountLine(displayPath, 0, includeFilename),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    return new SearchResult(false, false, output);
+                }
+
+                return SearchResult.None;
+            }
+
+            var opened = prepared ?? await host.OpenFileAsync(filePath.Lookup, captured, cancellationToken)
+                .ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } openedDescriptor)
+            {
+                await ReportFileErrorAsync(
+                        diagnostics,
+                        ShellToolErrors.FormatPathError("grep", displayPath, opened.Error),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return new SearchResult(false, true, diagnostics.CanWriteTo(_stdOut)
+                    ? DescriptorWriteResult.Open : diagnostics.Result);
+            }
+
+            var failed = false;
+            SearchResult result;
+            try
+            {
+                result = await SearchDescriptorAsync(
+                        host,
+                        diagnostics,
+                        displayPath,
+                        openedDescriptor,
+                        includeFilename,
+                        patternSet,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                failed = result.HadError || result.Output.IsError;
+            }
+            catch
+            {
+                failed = true;
+                throw;
+            }
+            finally
+            {
+                var close = await ShellDescriptorCleanup.CloseAsync(host, openedDescriptor, earlierException: null)
+                    .ConfigureAwait(false);
+                if (!failed && !anyError)
+                {
+                    close.Exception?.Throw();
+                    if (close.Error is { } error)
+                    {
+                        anyError = true;
+                        await ReportReadErrorAsync(diagnostics, displayPath, error, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+            return new SearchResult(result.Matched, result.HadError || anyError, diagnostics.CanWriteTo(_stdOut) ? result.Output : diagnostics.Result);
+        }
+    }
+
+    private async Task<SearchResult> SearchDescriptorAsync(
+        IShellHost host,
+        ShellDiagnosticWriter diagnostics,
+        ReadOnlyMemory<byte> name,
+        FileDescriptor descriptor,
+        bool includeFilename,
+        PatternSet patternSet,
+        CancellationToken cancellationToken)
+    {
+        var beforeContext = _args.BeforeContext ?? 0;
+        var afterContext = _args.AfterContext ?? 0;
+        var useContext = beforeContext > 0 || afterContext > 0;
+        var emitContextLines = useContext
+            && !_args.OnlyMatching
+            && !_args.CountOnly
+            && !_args.ListFilesOnly
+            && !_args.Quiet;
+        Queue<LineInfo>? beforeLines = beforeContext > 0 && emitContextLines
+            ? new Queue<LineInfo>()
+            : null;
+        var contextQueueCapacity = 0;
+        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var contextPayloadBytes = 0L;
+        var contextReadBytes = 0L;
+        var emitOnlyMatches = _args.OnlyMatching
+            && !_args.InvertMatch
+            && !_args.CountOnly
+            && !_args.ListFilesOnly
+            && !_args.Quiet;
+        var afterRemaining = 0;
+        var lastOutputLine = 0;
+        var hasOutputGroup = false;
+        var onlyMatchContextEnd = 0L;
+        var hasOnlyMatchContextGroup = false;
+        var lineNumber = 1;
+        var matched = false;
+        var matchCount = 0;
+        var listedFile = false;
+        using var onlyMatchOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
+        using var formattedOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
+        var outputResult = DescriptorWriteResult.Open;
+        using var reader = new DelimitedRecordReader(
+            host, descriptor, (byte)'\n', DelimitedRecordStorage.Reusable,
+            ReserveContextReadMemory, keepBorrow: true, cancellationToken)
+        {
+            BorrowBeforeAllocating = true
+        };
+
+        async ValueTask<bool> TryWriteAsync(ReadOnlyMemory<byte> output)
+        {
+            // Output may alias the input. Commit the processed prefix before awaiting a write.
+            reader.ReleaseBorrow();
+            outputResult = await host.WriteAsync(_stdOut, output, cancellationToken).ConfigureAwait(false);
+            return outputResult.CanAcceptMore;
+        }
+
+        void CheckContextMemory(long additionalBytes)
+        {
+            var retainedBytes = contextPayloadBytes
+                + (long)contextQueueCapacity * ContextQueueSlotBytes + ContextQueueOverhead;
+            memory.Resize(checked(retainedBytes + contextReadBytes + additionalBytes));
+        }
+
+        void ReserveContextReadMemory(long bytes)
+        {
+            CheckContextMemory(bytes);
+            contextReadBytes += bytes;
+        }
+
+        void RetainContextLine(Queue<LineInfo> lines, ReadOnlyMemory<byte> content)
+        {
+            // The current match has already consumed its full before-context window.
+            if (lines.Count == beforeContext)
+            {
+                var evicted = lines.Dequeue();
+                contextPayloadBytes -= evicted.Content.Length + ContextArrayOverhead;
+            }
+
+            if (lines.Count == contextQueueCapacity)
+            {
+                var capacity = contextQueueCapacity == 0
+                    ? InitialContextLineCapacity
+                    : contextQueueCapacity * ContextCapacityGrowthFactor;
+                // Both queue arrays coexist during growth. Keep charging capacity after eviction.
+                CheckContextMemory((long)capacity * ContextQueueSlotBytes + ContextArrayOverhead);
+                contextQueueCapacity = lines.EnsureCapacity(capacity);
+            }
+
+            var payloadBytes = (long)content.Length + ContextArrayOverhead;
+            CheckContextMemory(payloadBytes);
+            // Exact copies cannot pin a host batch or be overwritten by the reusable reader.
+            lines.Enqueue(new LineInfo(lineNumber, content.ToArray()));
+            contextPayloadBytes += payloadBytes;
+        }
+
+        ReadOnlyMemory<byte> FormatFileName()
+        {
+            return ByteLines.AppendTerminator(name, _args.NullAfterFilename ? (byte)0 : (byte)'\n');
+        }
+
+        async Task<bool> WriteContextLineAsync(LineInfo line, bool isMatch)
+        {
+            if (hasOutputGroup && line.LineNumber > lastOutputLine + 1)
+            {
+                if (!await TryWriteAsync(ContextGroupSeparator).ConfigureAwait(false))
+                    return false;
+            }
+
+            if (!await TryWriteAsync(FormatOutputLine(
+                    name,
+                    line.LineNumber,
+                    line.Content,
+                    includeFilename,
+                    isMatch ? (byte)':' : (byte)'-', formattedOutput))
+                .ConfigureAwait(false))
+                return false;
+            lastOutputLine = line.LineNumber;
+            hasOutputGroup = true;
+            return true;
+        }
+
+        async Task<bool> WriteOnlyMatchesAsync(
+            PatternSet.OnlyMatchCursor cursor,
+            bool separateContextGroup)
+        {
+            var lineNumberBytes = _args.ShowLineNumbers
+                ? FormatNumber(lineNumber)
+                : ReadOnlyMemory<byte>.Empty;
+            var prefixLength = (includeFilename ? name.Length + 1 : 0)
+                + (_args.ShowLineNumbers ? lineNumberBytes.Length + 1 : 0);
+            var wroteMatch = false;
+
+            void AppendOnlyMatchPrefix(ByteMemoryBuilder output)
+            {
+                if (includeFilename)
+                {
+                    output.Append(name);
+                    output.Append(_args.NullAfterFilename ? (byte)0 : (byte)':');
+                }
+
+                if (_args.ShowLineNumbers)
+                {
+                    output.Append(lineNumberBytes);
+                    output.Append((byte)':');
+                }
+            }
+
+            void AppendOnlyMatchLine(ByteMemoryBuilder output, ReadOnlyMemory<byte> match)
+            {
+                AppendOnlyMatchPrefix(output);
+                output.Append(match);
+                output.Append((byte)'\n');
+            }
+
+            while (cursor.TryGetNext(out var onlyMatch))
+            {
+                if (!wroteMatch && separateContextGroup)
+                {
+                    if (onlyMatchOutput is { Length: > 0 } pendingOutput)
+                    {
+                        if (!await TryWriteAsync(pendingOutput.ToMemory()).ConfigureAwait(false))
+                            return false;
+                        pendingOutput.Truncate(0);
+                    }
+
+                    if (!await TryWriteAsync(ContextGroupSeparator).ConfigureAwait(false))
+                        return false;
+                }
+
+                wroteMatch = true;
+                var outputLength = prefixLength + onlyMatch.Length + 1;
+                if (outputLength >= OnlyMatchOutputBatchBytes)
+                {
+                    if (onlyMatchOutput is { Length: > 0 } pendingOutput)
+                    {
+                        if (!await TryWriteAsync(pendingOutput.ToMemory()).ConfigureAwait(false))
+                            return false;
+                        pendingOutput.Truncate(0);
+                    }
+
+                    if (prefixLength > 0)
+                    {
+                        AppendOnlyMatchPrefix(onlyMatchOutput);
+                        if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
+                            return false;
+                        onlyMatchOutput.Truncate(0);
+                    }
+
+                    if (!await TryWriteAsync(onlyMatch).ConfigureAwait(false)
+                        || !await TryWriteAsync(OutputNewline).ConfigureAwait(false))
+                        return false;
+                    continue;
+                }
+
+                if (onlyMatchOutput.Length + outputLength > OnlyMatchOutputBatchBytes)
+                {
+                    if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
+                        return false;
+                    onlyMatchOutput.Truncate(0);
+                }
+
+                AppendOnlyMatchLine(onlyMatchOutput, onlyMatch);
+                if (onlyMatchOutput.Length >= OnlyMatchOutputBatchBytes)
+                {
+                    if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
+                        return false;
+                    onlyMatchOutput.Truncate(0);
+                }
+            }
+
+            if (onlyMatchOutput is { Length: > 0 } completedOutput)
+            {
+                if (!await TryWriteAsync(completedOutput.ToMemory()).ConfigureAwait(false))
+                    return false;
+                completedOutput.Truncate(0);
+            }
+
+            return wroteMatch;
+        }
+
+        async Task<bool> ProcessLineAsync(ReadOnlyMemory<byte> line)
+        {
+            using PatternSet.OnlyMatchCursor? onlyMatchCursor = emitOnlyMatches
+                ? new PatternSet.OnlyMatchCursor(patternSet, line, cancellationToken)
+                : null;
+            bool isMatch;
+            if (emitOnlyMatches)
+            {
+                isMatch = onlyMatchCursor?.IsMatch == true;
+            }
+            else
+            {
+                var matchedLine = patternSet.IsMatch(line, cancellationToken);
+                isMatch = _args.InvertMatch ? !matchedLine : matchedLine;
+            }
+
+            var acceptsAnotherMatch = _args.MaxMatches is not > 0 || matchCount < _args.MaxMatches;
+            if (isMatch && acceptsAnotherMatch)
+            {
+                matched = true;
+                matchCount++;
+                if (_args.Quiet)
+                {
+                    return true;
+                }
+                else if (_args.ListFilesOnly)
+                {
+                    if (!listedFile)
+                    {
+                        await TryWriteAsync(FormatFileName()).ConfigureAwait(false);
+                        listedFile = true;
+                    }
+
+                    return true;
+                }
+                else if (emitContextLines)
+                {
+                    if (beforeLines is { } bufferedLines)
+                    {
+                        foreach (var beforeLine in bufferedLines)
+                        {
+                            if (beforeLine.LineNumber > lastOutputLine)
+                            {
+                                if (!await WriteContextLineAsync(beforeLine, isMatch: false).ConfigureAwait(false))
+                                    return true;
+                            }
+                        }
+
+                        bufferedLines.Clear();
+                        contextPayloadBytes = 0;
+                    }
+
+                    if (!await WriteContextLineAsync(new LineInfo(lineNumber, line), isMatch: true).ConfigureAwait(false))
+                        return true;
+                    afterRemaining = afterContext;
+                }
+                else if (!_args.CountOnly && onlyMatchCursor is { } populatedOnlyMatchCursor)
+                {
+                    var contextStart = Math.Max(1L, lineNumber - (long)beforeContext);
+                    var separatesContextGroup = useContext
+                        && hasOnlyMatchContextGroup
+                        && contextStart > onlyMatchContextEnd + 1;
+                    if (await WriteOnlyMatchesAsync(populatedOnlyMatchCursor, separatesContextGroup)
+                        .ConfigureAwait(false))
+                    {
+                        hasOnlyMatchContextGroup = true;
+                        onlyMatchContextEnd = Math.Max(
+                            onlyMatchContextEnd,
+                            lineNumber + (long)afterContext);
+                    }
+                }
+                else if (!_args.CountOnly && !_args.OnlyMatching)
+                {
+                    await TryWriteAsync(FormatOutputLine(name, lineNumber, line, includeFilename, (byte)':', formattedOutput))
+                        .ConfigureAwait(false);
+                }
+            }
+            else if (afterRemaining > 0 && !_args.CountOnly && !_args.ListFilesOnly && !_args.OnlyMatching)
+            {
+                if (!await WriteContextLineAsync(new LineInfo(lineNumber, line), isMatch: false).ConfigureAwait(false))
+                    return true;
+                afterRemaining--;
+            }
+
+            if (!outputResult.CanAcceptMore)
+                return true;
+
+            if (lineNumber > lastOutputLine && beforeLines is { } bufferedLinesForNextMatch)
+            {
+                RetainContextLine(bufferedLinesForNextMatch, line);
+            }
+
+            lineNumber++;
+            if (_args.MaxMatches is > 0
+                && matchCount >= _args.MaxMatches
+                && afterRemaining == 0)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
+        {
+            if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
+                break;
+
+            // Refund completed reads, allowing overlap with the previous record's backing
+            // array while assembling the next one. Split records grow geometrically.
+            contextReadBytes = DelimitedRecordReader.RawReadBufferSize + ContextArrayOverhead
+                + (long)record.Content.Length * ContextCapacityGrowthFactor + ContextArrayOverhead;
+        }
+
+        if (outputResult.CanAcceptMore && _args.CountOnly && !_args.ListFilesOnly && !_args.Quiet)
+        {
+            await TryWriteAsync(FormatCountLine(name, matchCount, includeFilename)).ConfigureAwait(false);
+        }
+
+        var readFailure = reader.ReadFailure;
+        if (readFailure.Error is { } readError && !outputResult.IsError
+            && (_stdErr != _stdOut || outputResult.CanAcceptMore))
+        {
+            reader.ReleaseBorrow();
+            var diagnostic = await ReportReadErrorAsync(diagnostics, name, readError, cancellationToken).ConfigureAwait(false);
+            if (_stdErr == _stdOut)
+                outputResult = diagnostic;
+        }
+        return new SearchResult(matched, readFailure.IsError, outputResult);
+    }
+
+    private ReadOnlyMemory<byte> FormatOutputLine(
+        ReadOnlyMemory<byte> fileName,
+        int lineNumber,
+        ReadOnlyMemory<byte> content,
+        bool includeFilename,
+        byte fieldSeparator,
+        ByteMemoryBuilder output)
+    {
+        var lineNumberBytes = _args.ShowLineNumbers ? FormatNumber(lineNumber) : ReadOnlyMemory<byte>.Empty;
+        var prefixLength = 0;
+
+        if (includeFilename)
+        {
+            prefixLength += fileName.Length + 1;
+        }
+
+        if (_args.ShowLineNumbers)
+        {
+            prefixLength += lineNumberBytes.Length + 1;
+        }
+
+        output.Truncate(0);
+        var buffer = output.AppendSpan(checked(prefixLength + content.Length + 1));
+        var offset = 0;
+        if (includeFilename)
+        {
+            fileName.Span.CopyTo(buffer[offset..]);
+            offset += fileName.Length;
+            buffer[offset++] = _args.NullAfterFilename ? (byte)0 : fieldSeparator;
+        }
+
+        if (_args.ShowLineNumbers)
+        {
+            lineNumberBytes.Span.CopyTo(buffer[offset..]);
+            offset += lineNumberBytes.Length;
+            buffer[offset++] = fieldSeparator;
+        }
+
+        content.Span.CopyTo(buffer[offset..]);
+        buffer[^1] = (byte)'\n';
+
+        return output.ToMemory();
+    }
+
+    private ReadOnlyMemory<byte> FormatCountLine(
+        ReadOnlyMemory<byte> fileName,
+        int count,
+        bool includeFilename)
+    {
+        var countBytes = FormatNumber(count);
+        var prefixLength = includeFilename ? fileName.Length + 1 : 0;
+        var buffer = new byte[prefixLength + countBytes.Length + 1];
+        var offset = 0;
+        if (includeFilename)
+        {
+            fileName.CopyTo(buffer.AsMemory(offset));
+            offset += fileName.Length;
+            buffer[offset++] = _args.NullAfterFilename ? (byte)0 : (byte)':';
+        }
+
+        countBytes.CopyTo(buffer.AsMemory(offset));
+        buffer[^1] = (byte)'\n';
+        return buffer;
+    }
+
+    /// <summary>
+    /// Formats an integer as ASCII bytes.
+    /// </summary>
+    private static ReadOnlyMemory<byte> FormatNumber(int value)
+    {
+        if (value == 0)
+        {
+            return Utf8Text.Encode("0");
+        }
+
+        Span<byte> buffer = stackalloc byte[12];
+        var length = 0;
+        var remaining = value;
+        while (remaining > 0)
+        {
+            buffer[length++] = (byte)('0' + (remaining % 10));
+            remaining /= 10;
+        }
+
+        var result = new byte[length];
+        for (var index = 0; index < length; index++)
+        {
+            result[index] = buffer[length - index - 1];
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Returns true when the invocation name refers to grep.
+    /// </summary>
+    private static bool IsGrepName(string name) => name is "grep" || name.EndsWith("/grep");
+
+    private ValueTask<DescriptorWriteResult> ReportFileErrorAsync(
+        ShellDiagnosticWriter diagnostics,
+        ReadOnlyMemory<byte> error,
+        CancellationToken cancellationToken) =>
+        _args.SuppressMessages ? ValueTask.FromResult(DescriptorWriteResult.Open)
+            : diagnostics.WriteAsync(error, cancellationToken);
+
+    private ValueTask<DescriptorWriteResult> ReportReadErrorAsync(
+        ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> name, OperationError error, CancellationToken cancellationToken) =>
+        ReportFileErrorAsync(diagnostics,
+            ShellToolErrors.FormatPathError("grep", name, error),
+            cancellationToken);
+
+    /// <summary> Retains matches, input errors and the downstream output outcome of a search. </summary>
+    private readonly struct SearchResult
+    {
+        public static SearchResult None => new(false, false, DescriptorWriteResult.Open);
+        public static SearchResult Error => new(false, true, DescriptorWriteResult.Open);
+
+        public SearchResult(bool matched, bool hadError, DescriptorWriteResult output)
+        {
+            Matched = matched;
+            HadError = hadError;
+            Output = output;
+        }
+
+        public bool Matched { get; }
+
+        public bool HadError { get; }
+
+        public DescriptorWriteResult Output { get; }
+    }
+
+
+    private readonly struct LineInfo(int lineNumber, ReadOnlyMemory<byte> content)
+    {
+        public int LineNumber { get; } = lineNumber;
+
+        public ReadOnlyMemory<byte> Content { get; } = content;
+    }
+
+    private readonly record struct NormalizedGrepArguments(
+        IReadOnlyList<string> Arguments,
+        GrepBinaryMode BinaryMode,
+        FilenameMode FilenameMode);
+
+    private readonly record struct NormalizedGrepArgument(ShellValue Value, string Prefix);
+
+    private readonly record struct GrepOptionMetadata(
+        char ShortName,
+        string LongName,
+        GrepBooleanOptions BooleanOption,
+        bool TakesValue,
+        GrepBinaryMode BinaryMode);
+
+    private enum GrepBinaryMode
+    {
+        Default,
+        Text,
+        WithoutMatch
+    }
+}

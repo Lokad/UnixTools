@@ -23,6 +23,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../LICENSE.txt" Pack="true" PackagePath="/" />
+    <None Include="../../examples/*Regex*.cs" Pack="true" PackagePath="regex/" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../icon.png" Pack="true" PackagePath="/" />
   </ItemGroup>

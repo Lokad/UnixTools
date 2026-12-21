@@ -1,0 +1,509 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.Cli;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
+
+namespace Lokad.UnixTools.Tools.Rg;
+
+/// <summary>A nonnegative byte threshold; zero leaves printed lines unlimited.</summary>
+public readonly record struct RgColumnLimit(ulong Bytes) : IParsable<RgColumnLimit>
+{
+    public static bool TryParse(string? text, IFormatProvider? provider, out RgColumnLimit limit)
+    {
+        limit = default;
+        if (text is null || text.StartsWith('-')
+            || !ulong.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var bytes))
+            return false;
+        limit = new RgColumnLimit(bytes);
+        return true;
+    }
+
+    public static RgColumnLimit Parse(string text, IFormatProvider? provider) =>
+        TryParse(text, provider, out var limit) ? limit
+            : throw new ParseException($"invalid value for --max-columns: '{text}'");
+}
+
+[Arguments("Searches files for a pattern using ripgrep-compatible syntax.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues)]
+public partial record RgArgs
+{
+    [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
+    [Argument("Disable line numbers.", Short = 'N', Long = "no-line-number")] public bool NoLineNumber { get; init; }
+    [Argument("Always show filename prefixes in text output.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool WithFilename { get; init; }
+    [Argument("Suppress filename prefixes in text output.", Short = 'I', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
+    [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null")] public bool Null { get; init; }
+    [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
+    [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
+    [Argument("Case sensitive.", Short = 's', Long = "case-sensitive", AllowRepeated = true)] public bool CaseSensitive { get; init; }
+    [Argument("Glob patterns.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
+    [Argument("Search for a pattern; repeat to match any pattern.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string[] Patterns { get; init; } = [];
+    [Argument("Read patterns from file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string[] PatternFiles { get; init; } = [];
+    [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings")] public bool FixedString { get; init; }
+    [Argument("Search gzip-compressed (.gz) files; other compression formats are unsupported.", Short = 'z', Long = "search-zip")] public bool SearchZip { get; init; }
+    [Argument("Word match.", Short = 'w', Long = "word-regexp")] public bool WordMatch { get; init; }
+    [Argument("Invert match.", Short = 'v', Long = "invert-match")] public bool InvertMatch { get; init; }
+    [Argument("Quiet.", Short = 'q', Long = "quiet")] public bool Quiet { get; init; }
+    [Argument("Only matching.", Short = 'o', Long = "only-matching")] public bool OnlyMatching { get; init; }
+    [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count")] public bool Count { get; init; }
+    [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline")] public bool Multiline { get; init; }
+    [Argument("Source encoding; auto detects UTF-8/UTF-16 BOMs, none searches raw bytes. Names match iconv.", Short = 'E', Long = "encoding", ConsumeNextValueVerbatim = true)] public string[] Encodings { get; init; } = [];
+    [Argument("Restore automatic BOM detection.", Long = "no-encoding")] public bool NoEncoding { get; init; }
+    [Argument("Omit printed lines exceeding this byte length; zero disables the limit.", Short = 'M', Long = "max-columns", ConsumeNextValueVerbatim = true)] public RgColumnLimit? MaxColumns { get; init; }
+    [Argument("Preview long lines instead of omitting them.", Long = "max-columns-preview")] public bool MaxColumnsPreview { get; init; }
+    [Argument("Restore omission of long lines.", Long = "no-max-columns-preview")] public bool NoMaxColumnsPreview { get; init; }
+    [Argument("Search binary files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
+    [Argument("Search known binary files without printing their contents.", Long = "binary", AllowRepeated = true)] public bool Binary { get; init; }
+    [Argument("Context lines (both).", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
+    [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
+    [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
+    [Argument("Max matches per file.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
+    [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
+    [Argument("Use PCRE2.", Short = 'P', Long = "pcre2")] public bool UsePcre2 { get; init; }
+    [Argument("Include hidden files.", Short = '.', Long = "hidden")] public bool IncludeHidden { get; init; }
+    [Argument("List files.", Long = "files")] public bool ListFiles { get; init; }
+    [Argument("List files with matches.", Short = 'l', Long = "files-with-matches")] public bool ListFilesWithMatches { get; init; }
+    [Argument("JSON output.", Long = "json")] public bool JsonOutput { get; init; }
+    [Argument("No ignore (accepted, ignored).", Long = "no-ignore")] public bool NoIgnore { get; init; }
+    [Argument("No heading (accepted, ignored).", Long = "no-heading")] public bool NoHeading { get; init; }
+    [Argument("Suppress file access error messages.", Long = "no-messages")] public bool NoMessages { get; init; }
+    [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', AllowRepeated = true)] public bool Unrestricted { get; init; }
+    [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
+    [Argument("Pattern (positional) and files.", Name = "pattern-or-file")] public string[] Args { get; init; } = [];
+}
+
+public sealed partial class Rg : IShellTool
+{
+    /// <summary> Display name for stdin in JSON or filename output. </summary>
+    private static readonly ReadOnlyMemory<byte> StandardInputName = "<stdin>"u8.ToArray();
+    /// <summary> Stores inline search patterns collected from the command line. </summary>
+    private readonly IReadOnlyList<ReadOnlyMemory<byte>> _inlinePatterns;
+    /// <summary> Stores pattern files and their positions among inline patterns. </summary>
+    private readonly IReadOnlyList<PatternFile> _patternFiles;
+    /// <summary> Stores the input paths to search. </summary>
+    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly ResolvedPath _defaultPath;
+    private readonly IReadOnlyList<RgGlob> _globs;
+    private readonly bool _hasIncludeGlobs;
+    private readonly bool _hasPathGlobs;
+    private readonly long _globMemory;
+    private readonly RgBinaryMode _binaryMode;
+    /// <summary> Borrows the invocation's input; the command caller owns its lifetime. </summary>
+    private readonly FileDescriptor _stdIn;
+    /// <summary> Gets the stdout descriptor used for output. </summary>
+    private readonly FileDescriptor _stdOut;
+    /// <summary> Gets the stderr descriptor used for errors. </summary>
+    private readonly FileDescriptor _stdErr;
+    /// <summary> Gets the parsed arguments. </summary>
+    private readonly RgArgs _args;
+    private readonly int _beforeContext;
+    private readonly int _afterContext;
+    private bool HasContext => _beforeContext > 0 || _afterContext > 0;
+    /// <summary> Stores the maximum number of matches to emit per file. </summary>
+    private readonly int _maxMatches;
+    private readonly FileSizeLimit? _maxFileSize;
+    private readonly InputEncoding _inputEncoding;
+    private readonly UnixToolOptions _options;
+
+    private Rg(
+        UnixToolOptions options,
+        IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
+        IReadOnlyList<PatternFile> patternFiles,
+        IReadOnlyList<ResolvedPath> paths,
+        ResolvedPath defaultPath,
+        IReadOnlyList<RgGlob> globs,
+        int globBytes,
+        RgBinaryMode binaryMode,
+        FileDescriptor stdIn,
+        FileDescriptor stdOut,
+        FileDescriptor stdErr,
+        RgArgs args,
+        int maxMatches,
+        FileSizeLimit? maxFileSize,
+        InputEncoding inputEncoding)
+    {
+        _options = options;
+        _inlinePatterns = inlinePatterns;
+        _patternFiles = patternFiles;
+        _paths = paths;
+        _defaultPath = defaultPath;
+        _globs = globs;
+        _hasIncludeGlobs = globs.Any(glob => glob.Action == RgGlobAction.Include);
+        _hasPathGlobs = globs.Any(glob => glob.Target == RgGlobTarget.Path);
+        // Compiled tokens, ranges and segments, including compiler scratch arrays.
+        _globMemory = 128L * globs.Count + 64L * globBytes;
+        _binaryMode = binaryMode;
+        _stdIn = stdIn;
+        _stdOut = stdOut;
+        _stdErr = stdErr;
+        _args = args;
+        // An explicit direction overrides -C regardless of argument order.
+        _beforeContext = args.BeforeContext ?? args.Context ?? 0;
+        _afterContext = args.AfterContext ?? args.Context ?? 0;
+        _maxMatches = maxMatches;
+        _maxFileSize = maxFileSize;
+        _inputEncoding = inputEncoding;
+    }
+
+    /// <summary>
+    ///     If the provided command invocation is a 'rg' call, parse and return it,
+    ///     otherwise return null.
+    /// </summary>
+    /// <remarks>
+    ///     If the invocation is a 'rg' call but the arguments are invalid or the
+    ///     parsing fails, returns a tool that emits its errors on stderr and exits 2.
+    /// </remarks>
+    public static IShellTool? TryParse(CommandInvocation invocation, UnixToolOptions options)
+    {
+        if (!IsRgName(invocation.CommandName))
+        {
+            return null;
+        }
+
+        if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
+            return new Error(decodeError, invocation, 2);
+
+        RgCaseMode caseMode;
+        InputEncoding inputEncoding;
+        bool columnsPreview;
+        RgBinaryMode binaryMode;
+        int unrestrictedCount;
+        bool showLineNumbers;
+        FilenameMode filenameMode;
+        RgArgs args;
+        IReadOnlyList<ITokenizedArguments> parserArguments;
+        try
+        {
+            var tokens = TextToolIO.TokenizeArguments<RgArgs>(arguments);
+            if (Parser.IsHelpRequested<RgArgs>(tokens))
+                return TextToolHelp.FromArgumentsWithNotes<RgArgs>("rg",
+                    "With -e/--regexp or -f/--file, all positional arguments are search paths; patterns are combined.",
+                    invocation.StdOut, failureExitCode: 2);
+            if (!TryResolveOverrides(tokens, out caseMode, out inputEncoding, out columnsPreview,
+                    out binaryMode, out unrestrictedCount, out showLineNumbers, out filenameMode,
+                    out var overrideError, out parserArguments))
+                return new Error(Utf8Text.Encode(overrideError), invocation, 2);
+            args = Parser.ParseTokenized<RgArgs>(new TokenizedArguments(parserArguments));
+        }
+        catch (ParseException ex)
+        {
+            return new Error(Utf8Text.Encode($"rg: {ex.Message}\n"), invocation, 2);
+        }
+
+        if (args.AfterContext < 0 || args.BeforeContext < 0 || args.Context < 0)
+            return new Error(Utf8Text.Encode("rg: context length must be non-negative\n"), invocation, 2);
+
+        FileSizeLimit? maxFileSize = null;
+        if (args.MaxFileSize != null)
+        {
+            if (!TryParseFileSize(args.MaxFileSize, out var parsedFileSize))
+                return new Error(Utf8Text.Encode($"rg: invalid value for --max-filesize: '{args.MaxFileSize}'\n"), invocation, 2);
+
+            maxFileSize = parsedFileSize;
+        }
+
+        args = args with
+        {
+            IgnoreCase = caseMode == RgCaseMode.IgnoreCase,
+            SmartCase = caseMode == RgCaseMode.SmartCase,
+            CaseSensitive = caseMode == RgCaseMode.CaseSensitive,
+            MaxColumnsPreview = columnsPreview,
+            ShowLineNumbers = showLineNumbers,
+            WithFilename = filenameMode == FilenameMode.Show,
+            NoFilename = filenameMode == FilenameMode.Hide,
+            IncludeHidden = args.IncludeHidden || unrestrictedCount >= 2,
+            Text = binaryMode == RgBinaryMode.Text,
+            Binary = binaryMode == RgBinaryMode.Binary,
+            Unrestricted = unrestrictedCount > 0
+        };
+
+        // Apply --no-line-number override
+        if (args.NoLineNumber) args = args with { ShowLineNumbers = false };
+        if (args.JsonOutput) args = args with { Count = false };
+
+        // Pattern and file resolution
+        var patterns = args.ListFiles ? [] : args.Patterns;
+        string[] filePaths;
+        if (args.ListFiles || patterns.Length > 0 || args.PatternFiles.Length > 0)
+        {
+            filePaths = args.Args;
+        }
+        else if (args.Args.Length > 0)
+        {
+            patterns = args.Args[..1];
+            filePaths = args.Args[1..];
+        }
+        else
+        {
+            return new Error(Utf8Text.Encode("rg: missing search pattern\n"), invocation, 2);
+        }
+
+        // Bound encoded copies before the loader adds pattern-file contents to the same allowance.
+        if (patterns.Length > SearchPatternLoader.MaximumCount)
+            return new Error(Utf8Text.Encode(ErrorPatternLimit), invocation, 2);
+        var inlinePatterns = new List<ReadOnlyMemory<byte>>(patterns.Length);
+        var patternBytes = 0;
+        foreach (var pattern in patterns)
+        {
+            var length = System.Text.Encoding.UTF8.GetByteCount(pattern);
+            if (length > SearchPatternLoader.MaximumBytes - patternBytes)
+                return new Error(Utf8Text.Encode(ErrorPatternLimit), invocation, 2);
+            patternBytes += length;
+            inlinePatterns.Add(Utf8Text.Encode(pattern));
+        }
+
+        // Reuse the search-pattern allowance before allocating compiled glob tables.
+        const string globLimitError = "rg: glob patterns exceed the limit of 1MiB or 4096 patterns\n";
+        if (args.Globs.Length > SearchPatternLoader.MaximumCount)
+            return new Error(Utf8Text.Encode(globLimitError), invocation, 2);
+        var globBytes = 0;
+        foreach (var glob in args.Globs)
+        {
+            var length = System.Text.Encoding.UTF8.GetByteCount(glob);
+            if (length > SearchPatternLoader.MaximumBytes - globBytes)
+                return new Error(Utf8Text.Encode(globLimitError), invocation, 2);
+            globBytes += length;
+        }
+        var globs = args.Globs.Select(ParseGlob).ToArray();
+
+        var currentDirectory = invocation.CurrentDirectory;
+        var defaultPath = PathResolution.ResolveReadArgument(".", currentDirectory);
+        // Binding keeps values per option; the same tokens retain their interleaving.
+        var patternFiles = new List<PatternFile>(args.PatternFiles.Length);
+        var precedingInlineCount = 0;
+        foreach (var token in parserArguments)
+        {
+            if (token is ShortArgWithValue { Name: 'e' } or LongArgWithValue { Name: "regexp" })
+                precedingInlineCount++;
+            else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
+                patternFiles.Add(new PatternFile(
+                    PathResolution.ResolveReadArgument(args.PatternFiles[patternFiles.Count], currentDirectory),
+                    precedingInlineCount));
+        }
+        var paths = filePaths
+            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
+            .ToList();
+
+        // Filename-only output needs one match, even when -m requests more.
+        var maxMatches = args.ListFilesWithMatches ? 1 : args.MaxMatches ?? 0;
+
+        return new Rg(
+            options,
+            inlinePatterns,
+            patternFiles,
+            paths,
+            defaultPath,
+            globs,
+            globBytes,
+            binaryMode,
+            invocation.StdIn,
+            invocation.StdOut,
+            invocation.StdErr,
+            args,
+            maxMatches,
+            maxFileSize,
+            inputEncoding);
+
+        static RgGlob ParseGlob(string value)
+        {
+            var action = value.StartsWith('!') ? RgGlobAction.Exclude : RgGlobAction.Include;
+            var pattern = action == RgGlobAction.Exclude ? value[1..] : value;
+            var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
+            if (scope == RgGlobScope.DirectoriesOnly)
+                pattern = pattern[..^1];
+            var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
+            // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
+            if (pattern.EndsWith("/**", StringComparison.Ordinal))
+                pattern += "/*";
+            if (pattern.StartsWith('/'))
+                pattern = pattern[1..];
+            var segments = pattern.Split('/').Select(segment => Utf8Text.Encode(segment)).ToArray();
+            return new RgGlob(segments, target, action, scope);
+        }
+
+        static bool TryParseFileSize(string value, out FileSizeLimit fileSize)
+        {
+            fileSize = default;
+            var bytes = Utf8Text.Encode(value).Span;
+            // The shared human-number parser also accepts signs and surrounding whitespace.
+            // File sizes require an unsigned decimal with an optional binary suffix.
+            if (bytes.IsEmpty || !Integers.IsDigit(bytes[0]) || AsciiByte.IsWhitespace(bytes[^1])
+                || !Integers.TryParseHumanNumber(bytes, out var parsed))
+                return false;
+
+            fileSize = new FileSizeLimit(parsed);
+            return true;
+        }
+
+        static bool TryResolveOverrides(TokenizedArguments tokens,
+            out RgCaseMode caseMode, out InputEncoding encoding, out bool columnsPreview,
+            out RgBinaryMode binaryMode, out int unrestrictedCount, out bool showLineNumbers,
+            out FilenameMode filenameMode, out string error, out IReadOnlyList<ITokenizedArguments> parserArguments)
+        {
+            var classified = new List<ITokenizedArguments>();
+            parserArguments = classified;
+            caseMode = RgCaseMode.CaseSensitive;
+            encoding = InputEncoding.Auto;
+            columnsPreview = false;
+            binaryMode = RgBinaryMode.Automatic;
+            unrestrictedCount = 0;
+            showLineNumbers = false;
+            filenameMode = FilenameMode.Default;
+            error = string.Empty;
+            while (tokens.Shift() is { } token)
+            {
+                classified.Add(token);
+                if (token is ShortArgSet flags)
+                {
+                    foreach (var option in flags.Options)
+                    {
+                        caseMode = option switch
+                        {
+                            'i' => RgCaseMode.IgnoreCase,
+                            'S' => RgCaseMode.SmartCase,
+                            's' => RgCaseMode.CaseSensitive,
+                            _ => caseMode
+                        };
+                        if (option == 'n') showLineNumbers = true;
+                        if (option == 'H') filenameMode = FilenameMode.Show;
+                        if (option == 'I') filenameMode = FilenameMode.Hide;
+                        if (option == 'a') binaryMode = RgBinaryMode.Text;
+                        if (option == 'u')
+                        {
+                            unrestrictedCount++;
+                            if (unrestrictedCount > 3)
+                            {
+                                error = "rg: -u can only be repeated up to 3 times\n";
+                                return false;
+                            }
+                            if (unrestrictedCount == 3) binaryMode = RgBinaryMode.Binary;
+                        }
+                    }
+                }
+                else if (token is LongArg flag)
+                {
+                    caseMode = flag.Name switch
+                    {
+                        "ignore-case" => RgCaseMode.IgnoreCase,
+                        "smart-case" => RgCaseMode.SmartCase,
+                        "case-sensitive" => RgCaseMode.CaseSensitive,
+                        _ => caseMode
+                    };
+                    switch (flag.Name)
+                    {
+                        case "line-number": showLineNumbers = true; break;
+                        case "with-filename": filenameMode = FilenameMode.Show; break;
+                        case "no-filename": filenameMode = FilenameMode.Hide; break;
+                        case "text": binaryMode = RgBinaryMode.Text; break;
+                        case "binary": binaryMode = RgBinaryMode.Binary; break;
+                        case "no-encoding": encoding = InputEncoding.Auto; break;
+                        case "max-columns-preview": columnsPreview = true; break;
+                        case "no-max-columns-preview": columnsPreview = false; break;
+                    }
+                }
+                var encodingValue = token switch
+                {
+                    ShortArgWithValue { Name: 'E' } value => value.Value,
+                    LongArgWithValue { Name: "encoding" } value => value.Value,
+                    _ => null
+                };
+                if (encodingValue != null && !InputEncoding.TryParse(encodingValue, out encoding))
+                {
+                    error = $"rg: unknown encoding '{encodingValue}'\n";
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Executes the rg tool using the provided host.
+    /// </summary>
+    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    {
+        using var budget = new SearchBudget(host.MemoryBudget);
+        return await ExecuteAsync(host, budget, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Executes with the supplied accounting budget, including any prior reservations.</summary>
+    internal async Task<int> ExecuteAsync(IShellHost host, SearchBudget budget, CancellationToken cancellationToken)
+    {
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+
+        try
+        {
+            budget.Charge(_globMemory);
+            return await ExecuteCoreAsync(host, diagnostics, budget, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SearchPatternLoader.LimitExceededException)
+        {
+            await diagnostics.WriteAsync(Utf8Text.Encode(ErrorPatternLimit), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+        catch (MemoryBudgetExceededException ex)
+        {
+            await host.WriteAsync(_stdErr, Utf8Text.Encode("rg: " + ex.Message + "\n"), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+        catch (UnixSearchRegexException ex)
+        {
+            await diagnostics.WriteAsync(Utf8Text.Encode($"rg: {ex.Message}\n"), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+        catch (SearchLimitException ex)
+        {
+            await diagnostics.WriteAsync(Utf8Text.Encode(ex.Message), cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+        catch (ByteMemoryBuilder.LimitExceededException)
+        {
+            await diagnostics.WriteAsync(Utf8Text.Encode("rg: a line or output buffer exceeds the CLR array length limit\n"),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return 2;
+        }
+    }
+
+    private async Task<DescriptorWriteResult> ReportFileErrorAsync(
+        ShellDiagnosticWriter diagnostics,
+        ReadOnlyMemory<byte> error,
+        CancellationToken cancellationToken)
+    {
+        return _args.NoMessages ? DescriptorWriteResult.Open
+            : await diagnostics.WriteAsync(error, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<DescriptorWriteResult> ReportReadErrorAsync(
+        ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> path, OperationError error, CancellationToken cancellationToken)
+    {
+        var result = await ReportFileErrorAsync(diagnostics,
+                ShellToolErrors.FormatPathError("rg", path.IsEmpty ? StandardInputName : path, error), cancellationToken)
+            .ConfigureAwait(false);
+        // A diagnostic sharing stdout participates in its stop/failure contract.
+        return _stdErr == _stdOut ? result : DescriptorWriteResult.Open;
+    }
+
+    private readonly record struct FileSizeLimit(long Bytes);
+
+    private readonly record struct PatternFile(ResolvedPath Path, int PrecedingInlineCount);
+
+    private enum RgBinaryMode { Automatic, Text, Binary }
+
+    private enum RgCaseMode
+    {
+        CaseSensitive,
+        IgnoreCase,
+        SmartCase
+    }
+}

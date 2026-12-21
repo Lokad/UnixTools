@@ -6,7 +6,9 @@
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Lokad.UnixTools" />
+    <PackageReference Include="Lokad.UnixTools" GeneratePathProperty="true" />
+    <PackageReference Include="PCRE.NET" />
+    <Compile Include="$(PkgLokad_UnixTools)/regex/*.cs" LinkBase="Examples" />
     <PackageReference Include="Lokad.Bash" />
     <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
   </ItemGroup>

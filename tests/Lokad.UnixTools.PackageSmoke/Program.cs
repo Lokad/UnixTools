@@ -7,25 +7,29 @@ using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Memory;
 using B = Lokad.Bash;
 
-var host = DispatchProxy.Create<IShellHost, PipelineHost>();
-using var pipeline = (PipelineHost)host;
-using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-var adapter = new BashHostAdapter(host, pipeline, pipeline);
-var result = await B.BashScript.RunAsync(adapter, "set -o pipefail; printf '%s\\n' alpha beta | head -n 1",
-    B.Evaluation.EvaluationOptions.Default, parentInvocation: null, timeout.Token);
+foreach (var command in new[] { "head -n 1", "grep -E '^a'", "rg '^a' -" })
+{
+    var host = DispatchProxy.Create<IShellHost, PipelineHost>();
+    using var pipeline = (PipelineHost)host;
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var adapter = new BashHostAdapter(host, pipeline, pipeline);
+    var result = await B.BashScript.RunAsync(adapter, "set -o pipefail; printf '%s\\n' alpha beta | " + command,
+        B.Evaluation.EvaluationOptions.Default, parentInvocation: null, timeout.Token);
 
-if (result.ExitCode != 0 || !pipeline.Output.AsSpan().SequenceEqual("alpha\n"u8) || pipeline.Error.Length != 0)
-    throw new InvalidOperationException($"Unexpected pipeline output (status {result.ExitCode}): "
-        + System.Text.Encoding.UTF8.GetString(pipeline.Error));
+    if (result.ExitCode != 0 || !pipeline.Output.AsSpan().SequenceEqual("alpha\n"u8) || pipeline.Error.Length != 0)
+        throw new InvalidOperationException($"Unexpected pipeline output (status {result.ExitCode}): "
+            + System.Text.Encoding.UTF8.GetString(pipeline.Error));
+}
 
 Console.WriteLine("Packed UnixTools Bash pipeline passed.");
 
-// Provides the effects of this one small pipeline. Unexpected calls fail the smoke test.
+// Provides the effects of a single two-command pipeline. Unexpected calls fail the smoke test.
 public class PipelineHost : DispatchProxy, IBashHostStreams, B.IShellTiming, IDisposable
 {
     private static readonly FileDescriptor PipeRead = new(3);
     private static readonly FileDescriptor PipeWrite = new(4);
-    private readonly UnixToolRegistry _tools = UnixToolRegistry.All.Select("head");
+    private readonly UnixToolRegistry _tools = UnixToolRegistry.CreateAll(
+        UnixToolOptions.Default.WithSearchRegexEngine(PcreNetSearchRegexEngine.Instance)).Select("head", "grep", "rg");
     private readonly MemoryGovernor _memoryBudget = new(4 * 1024 * 1024);
     private readonly TaskCompletionSource<byte[]> _pipeReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly MemoryStream _pipe = new();

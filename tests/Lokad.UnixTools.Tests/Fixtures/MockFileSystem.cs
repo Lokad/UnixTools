@@ -27,7 +27,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     /// <summary> Stores the root directory node for the in-memory filesystem. </summary>
     private readonly DirectoryNode _root = new(DateTimeOffset.UtcNow, FileTreePermission.ReadWrite);
     /// <summary> Tracks open file descriptors and their associated read state. </summary>
-    private readonly Dictionary<FileDescriptor, OpenFileState> _openFiles = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<FileDescriptor, OpenFileState> _openFiles = new();
     /// <summary> Stores output buffers for descriptors written via WriteAsync. </summary>
     private readonly Dictionary<FileDescriptor, ByteMemoryBuilder> _outputs = new();
     /// <summary> Stores read-open failures keyed by absolute path. </summary>
@@ -94,7 +94,13 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     public int MaximumReadWindowBytes { get; init; } = int.MaxValue;
     public int ReadCallCount { get; private set; }
     public long ReadBytesConsumed { get; private set; }
-    private void RecordConsumption(int count) => ReadBytesConsumed += count;
+    // A read-ahead window may complete several opens and reads concurrently.
+    private readonly Lock _readStatistics = new();
+    private void RecordConsumption(int count)
+    {
+        lock (_readStatistics)
+            ReadBytesConsumed += count;
+    }
 
     public void AddDirectory(string path, DateTimeOffset? modifiedAt = null, FileTreePermission permission = FileTreePermission.ReadWrite)
     {
@@ -283,7 +289,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
             if (target == null && creationMode == FileCreationMode.OpenExisting)
                 return FileOpenResult.Failed(new OperationError("No such file or directory\n") { Kind = OperationErrorKind.NotFound });
 
-            var descriptor = new FileDescriptor(_nextDescriptor++);
+            var descriptor = new FileDescriptor(Interlocked.Increment(ref _nextDescriptor) - 1);
             var modifiedAt = DateTimeOffset.UtcNow;
             var file = target as FileNode ?? new FileNode([], modifiedAt, FileTreePermission.ReadWrite);
             file.Content = [];
@@ -331,7 +337,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
             return FileOpenResult.Opened(FileDescriptor.ForDevNull(FileOpenMode.Read), readSize: 0);
         if (_readOpenErrors.TryGetValue(read.Path.Path, out var error))
             return FileOpenResult.Failed(error);
-        var descriptor = new FileDescriptor(_nextDescriptor++);
+        var descriptor = new FileDescriptor(Interlocked.Increment(ref _nextDescriptor) - 1);
         _openFiles[descriptor] = OpenFileState.ForRead(read.Content, RecordConsumption);
         if (AfterReadOpen is { } afterReadOpen)
             await afterReadOpen(read.Path);
@@ -366,7 +372,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
             return Task.FromResult<OperationError?>(null);
         }
 
-        if (_openFiles.Remove(descriptor, out var state))
+        if (_openFiles.TryRemove(descriptor, out var state))
         {
             state.Close();
             return Task.FromResult<OperationError?>(null);
@@ -427,8 +433,11 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     public ValueTask<DescriptorReadBuffer> ReadAsync(
         FileDescriptor descriptor, DescriptorReadRequest request, CancellationToken cancellationToken)
     {
-        ReadCallCount++;
-        ReadDescriptors.Add(descriptor);
+        lock (_readStatistics)
+        {
+            ReadCallCount++;
+            ReadDescriptors.Add(descriptor);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         BeforeRead?.Invoke();
         BeforeDescriptorRead?.Invoke(descriptor);

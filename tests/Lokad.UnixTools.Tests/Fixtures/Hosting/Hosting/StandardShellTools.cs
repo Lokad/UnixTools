@@ -14,8 +14,7 @@ public static class StandardShellTools
     static StandardShellTools()
     {
         Registry = ShellToolRegistry.Empty.WithCustomTools(
-            UnixToolRegistry.CreateAll(UnixToolOptions.Default.WithRegexEngine(
-                Examples.PcreNetUnixRegexEngine.Instance)).Factories.ToDictionary(
+            UnixToolRegistry.CreateAll(Tests.SearchTestTools.Options).Factories.ToDictionary(
                 static pair => pair.Key,
                 static pair => new Func<BasicShellHost, CommandInvocation, IShellTool>((_, invocation) => pair.Value(invocation))))
             .WithCustomTools(

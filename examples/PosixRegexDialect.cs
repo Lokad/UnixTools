@@ -6,9 +6,9 @@ namespace Lokad.UnixTools.Examples;
 internal static class PosixRegexDialect
 {
     /// <summary>
-    /// Translates a GNU BRE pattern to a .NET regex pattern.
+    /// Translates a GNU BRE pattern to a PCRE pattern.
     /// </summary>
-    internal static string TranslateBreToNet(string brePattern)
+    internal static string TranslateBreToNet(string brePattern, bool gnuEscapes)
     {
         var sb = new StringBuilder(brePattern.Length + brePattern.Length / 2);
         var openGroupCount = 0;
@@ -86,7 +86,13 @@ internal static class PosixRegexDialect
                     continue;
                 }
 
-                if (IsBreEscapedMetaChar(next))
+                // In BRE, a star after a zero-width assertion is a literal star.
+                canQuantify = !gnuEscapes || !IsGnuAssertion(next);
+                if (gnuEscapes && TranslateGnuEscape(next) is { } translated)
+                {
+                    sb.Append(translated);
+                }
+                else if (IsBreEscapedMetaChar(next))
                 {
                     sb.Append('\\');
                     sb.Append(next);
@@ -96,7 +102,6 @@ internal static class PosixRegexDialect
                     sb.Append(next);
                 }
 
-                canQuantify = true;
                 afterGroupOpen = false;
                 i += 2;
                 continue;
@@ -167,7 +172,7 @@ internal static class PosixRegexDialect
 
             if (c == '[')
             {
-                i = ScanBracketExpression(brePattern, i, sb);
+                i = ScanBracketExpression(brePattern, i, sb, gnuEscapes);
                 canQuantify = true;
                 continue;
             }
@@ -198,9 +203,9 @@ internal static class PosixRegexDialect
     }
 
     /// <summary>
-    /// Translates a GNU ERE pattern to a .NET regex pattern.
+    /// Translates a GNU ERE pattern to a PCRE pattern.
     /// </summary>
-    internal static string TranslateEreToNet(string erePattern)
+    internal static string TranslateEreToNet(string erePattern, bool gnuEscapes)
     {
         var sb = new StringBuilder(erePattern.Length + erePattern.Length / 2);
         var openParenCount = 0;
@@ -213,7 +218,17 @@ internal static class PosixRegexDialect
             if (c == '\\' && i + 1 < erePattern.Length)
             {
                 var next = erePattern[i + 1];
-                if (IsEreMetaChar(next))
+                if (gnuEscapes && TranslateGnuEscape(next) is { } translated)
+                {
+                    sb.Append(translated);
+                    // GNU ERE ignores stray repetition operators after an assertion.
+                    if (IsGnuAssertion(next))
+                    {
+                        while (i + 2 < erePattern.Length && erePattern[i + 2] is '*' or '+' or '?')
+                            i++;
+                    }
+                }
+                else if (IsEreMetaChar(next))
                 {
                     sb.Append('\\');
                     sb.Append(next);
@@ -236,7 +251,7 @@ internal static class PosixRegexDialect
 
             if (c == '[')
             {
-                i = ScanBracketExpression(erePattern, i, sb);
+                i = ScanBracketExpression(erePattern, i, sb, gnuEscapes);
                 continue;
             }
 
@@ -286,6 +301,35 @@ internal static class PosixRegexDialect
 
         return sb.ToString();
     }
+
+    // GNU grep in C.UTF-8 uses alphabetic characters, decimal digits and underscore
+    // for words. Its whitespace excludes non-breaking spaces and U+0085. Spell out
+    // these classes locally so other POSIX expressions keep their existing semantics.
+    private const string WordCharacters = @"\p{Alphabetic}\p{Nd}_";
+    private const string SpaceCharacters =
+        @"\x09-\x0D\x20\x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2028}\x{2029}\x{205F}\x{3000}";
+    private const string Word = "[" + WordCharacters + "]";
+    private const string WordStart = "(?<!" + Word + ")(?=" + Word + ")";
+    private const string WordEnd = "(?<=" + Word + ")(?!" + Word + ")";
+
+    // Only the GNU extensions have special meaning here. Other PCRE escapes
+    // such as \d must still match the literal letter.
+    private static string? TranslateGnuEscape(char escape) => escape switch
+    {
+        'b' => "(?:" + WordStart + "|" + WordEnd + ")",
+        'B' => "(?!" + WordStart + "|" + WordEnd + ")",
+        'w' => Word,
+        'W' => "[^" + WordCharacters + "]",
+        's' => "[" + SpaceCharacters + "]",
+        'S' => "[^" + SpaceCharacters + "]",
+        '<' => WordStart,
+        '>' => WordEnd,
+        '`' => @"\A",
+        '\'' => @"\z",
+        _ => null
+    };
+
+    private static bool IsGnuAssertion(char escape) => escape is 'b' or 'B' or '<' or '>' or '`' or '\'';
 
     private static bool IsBreEscapedMetaChar(char c)
     {
@@ -450,22 +494,24 @@ internal static class PosixRegexDialect
     }
 
     /// <summary>
-    /// Translates supported POSIX character classes and leaves other syntax to the engine.
+    /// With no output, scans the full bracket expression without allocating.
+    /// Translation preserves the existing fallback for classes not expanded here,
+    /// which can return before the outer bracket closes. Unterminated scans reach the end.
     /// </summary>
-    private static int ScanBracketExpression(string pattern, int start, StringBuilder output)
+    internal static int ScanBracketExpression(string pattern, int start, StringBuilder? output, bool gnuEscapes)
     {
-        output.Append('[');
+        output?.Append('[');
         var i = start + 1;
 
         if (i < pattern.Length && pattern[i] == '^')
         {
-            output.Append('^');
+            output?.Append('^');
             i++;
         }
 
         if (i < pattern.Length && pattern[i] == ']')
         {
-            output.Append(']');
+            output?.Append(']');
             i++;
         }
 
@@ -473,7 +519,7 @@ internal static class PosixRegexDialect
         {
             if (pattern[i] == ']')
             {
-                output.Append(']');
+                output?.Append(']');
                 return i + 1;
             }
 
@@ -482,6 +528,13 @@ internal static class PosixRegexDialect
                 var classEnd = pattern.IndexOf(":]", i + 2, StringComparison.Ordinal);
                 if (classEnd >= 0)
                 {
+                    // Delimiter scanning must skip even classes left to the regex backend.
+                    if (output == null)
+                    {
+                        i = classEnd + 2;
+                        continue;
+                    }
+
                     var className = pattern.Substring(i + 2, classEnd - (i + 2));
                     var replacement = GetPosixClassExpansion(className);
                     if (replacement != null)
@@ -493,7 +546,10 @@ internal static class PosixRegexDialect
                 }
             }
 
-            output.Append(pattern[i]);
+            // GNU grep treats a backslash inside brackets as a literal character.
+            if (gnuEscapes && pattern[i] == '\\')
+                output?.Append('\\');
+            output?.Append(pattern[i]);
             i++;
         }
 

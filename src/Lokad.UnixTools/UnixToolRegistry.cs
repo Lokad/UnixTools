@@ -40,6 +40,7 @@ public sealed class UnixToolRegistry
         Add("file", invocation => FileInspection.TryParse(invocation, options));
         Add("find", static invocation => Find.TryParse(invocation));
         Add("fold", static invocation => Fold.TryParse(invocation));
+        Add("grep", invocation => Grep.TryParse(invocation, options));
         Add("gunzip", static invocation => Gzip.TryParse(invocation));
         Add("gzip", static invocation => Gzip.TryParse(invocation));
         Add("head", static invocation => Head.TryParse(invocation));
@@ -52,6 +53,7 @@ public sealed class UnixToolRegistry
         Add("paste", static invocation => Paste.TryParse(invocation));
         Add("printf", static invocation => Printf.TryParse(invocation));
         Add("readlink", static invocation => Readlink.TryParse(invocation));
+        Add("rg", invocation => Tools.Rg.Rg.TryParse(invocation, options));
         Add("rm", static invocation => Rm.TryParse(invocation));
         Add("rmdir", static invocation => Rmdir.TryParse(invocation));
         Add("sdiff", static invocation => Sdiff.TryParse(invocation));

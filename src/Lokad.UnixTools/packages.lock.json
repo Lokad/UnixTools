@@ -4,17 +4,17 @@
     "net10.0": {
       "Lokad.Cli": {
         "type": "Direct",
-        "requested": "[1.1.0, )",
-        "resolved": "1.1.0",
-        "contentHash": "XwiRbVfj8ISle0vOwnK8LAYHnKoSaOGuuttyq1l2CNIVZ67FlcTIuU2fBtn3cJpuf5M1/otCF/Xaiqtzec3+zQ=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "mMXzgVLmTTGAhtnQoEJNrsWhGL7dN2fBzn1MJ+RVQJGYeRFRibjlNEsWWmmfDdsfbZbrZw6xijOVIMfDZqE6vQ=="
       }
     },
     "net11.0": {
       "Lokad.Cli": {
         "type": "Direct",
-        "requested": "[1.1.0, )",
-        "resolved": "1.1.0",
-        "contentHash": "XwiRbVfj8ISle0vOwnK8LAYHnKoSaOGuuttyq1l2CNIVZ67FlcTIuU2fBtn3cJpuf5M1/otCF/Xaiqtzec3+zQ=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "mMXzgVLmTTGAhtnQoEJNrsWhGL7dN2fBzn1MJ+RVQJGYeRFRibjlNEsWWmmfDdsfbZbrZw6xijOVIMfDZqE6vQ=="
       }
     }
   }

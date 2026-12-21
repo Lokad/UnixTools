@@ -11,7 +11,7 @@ public sealed class UnixToolRegistryTests
     {
         var selected = UnixToolRegistry.All.Select("gzip", "file", "sed");
 
-        Assert.Equal(49, UnixToolRegistry.All.Factories.Count);
+        Assert.Equal(51, UnixToolRegistry.All.Factories.Count);
         Assert.Equal(new[] { "file", "gzip", "sed" }, selected.Factories.Keys.Order(StringComparer.Ordinal));
         Assert.Contains("gunzip", UnixToolRegistry.All.Factories.Keys);
         Assert.Throws<ArgumentException>(() => UnixToolRegistry.All.Select("gzip", "gzip"));
@@ -176,6 +176,53 @@ public sealed class UnixToolRegistryTests
 
         Assert.Equal(0, await factory(Invoke("nl", "-bp^.$")).ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(Convert.FromHexString(expected), host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("grep", "-IF")]
+    [InlineData("rg", "-F")]
+    public async Task SearchBinaryExtensionsAreOptionalAndCopied(string command, string flags)
+    {
+        var extensions = new List<string> { ".bin" };
+        var options = UnixToolOptions.Default.WithSearchBinaryExtensions(extensions)
+            .WithRgMaxSearchFiles(1).WithRegexEngine(Examples.PcreNetUnixRegexEngine.Instance);
+        extensions.Clear();
+        var invocation = Invoke(command, flags, "match", command == "grep" ? "/sample.BIN" : "/");
+        var host = new MockFileSystem();
+        host.AddFile("/sample.BIN", "match\n");
+
+        Assert.Equal(1, await UnixToolRegistry.CreateAll(options).Factories[command](invocation)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(0, await UnixToolRegistry.All.Factories[command](invocation)
+            .ExecuteAsync(host, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("grep")]
+    [InlineData("rg")]
+    public async Task SearchReportsMissingRegexProvider(string command)
+    {
+        var host = new MockFileSystem();
+        var tool = UnixToolRegistry.All.Factories[command](Invoke(command, "a.*", "-"));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("regular expression engine", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task RgFileLimitIsInclusiveAndDoesNotRestrictListings()
+    {
+        var options = UnixToolOptions.Default.WithRgMaxSearchFiles(1);
+        var factory = UnixToolRegistry.CreateAll(options).Factories["rg"];
+        var host = new MockFileSystem();
+        host.AddFile("/a", "match\n");
+        var search = Invoke("rg", "-F", "match", "/");
+        Assert.Equal(0, await factory(search).ExecuteAsync(host, CancellationToken.None));
+        host.AddFile("/b", "match\n");
+        Assert.Equal(2, await factory(search).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, await factory(Invoke("rg", "--files", "/")).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, await UnixToolRegistry.All.Factories["rg"](search).ExecuteAsync(host, CancellationToken.None));
+        Assert.Throws<ArgumentOutOfRangeException>(() => UnixToolOptions.Default.WithRgMaxSearchFiles(0));
     }
 
     private static UnixToolOptions RegexOptions(UnixRegexTextMode mode) =>

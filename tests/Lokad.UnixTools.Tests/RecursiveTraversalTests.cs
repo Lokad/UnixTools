@@ -14,6 +14,82 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class RecursiveTraversalTests
 {
+    [Theory]
+    [InlineData("printf 'needle\\n' | rg needle", 0)]
+    [InlineData("printf 'needle\\n' | rg needle -", 0)]
+    [InlineData("printf '' | rg needle", 1)]
+    public async Task Rg_StandardInputDoesNotLoadTheFileTree(string command, int exitCode)
+    {
+        var source = new RecordingRecursiveSource();
+        var host = new BasicShellHost(source, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+
+        var result = await host.RunAsync(command, CancellationToken.None);
+
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Empty(source.ShallowRequests);
+        Assert.Empty(source.RecursiveRequests);
+    }
+
+    [Theory]
+    [InlineData("rg --files /")]
+    public async Task UnboundedTraversal_PreloadsTheCompleteTree(string command)
+    {
+        var source = new RecordingRecursiveSource();
+        var host = new BasicShellHost(source, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+
+        var result = await host.RunAsync(command, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(source.ShallowRequests);
+        Assert.Equal(new[] { "/" }, Assert.Single(source.RecursiveRequests));
+        Assert.Contains("/one/two/three/four/needle.txt", host.StandardOutput.TextContent, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("rg --files /one/two/three/four/needle.txt")]
+    public async Task FileTraversal_DoesNotPreloadTheCompleteTree(string command)
+    {
+        var source = new RecordingRecursiveSource();
+        var host = new BasicShellHost(source, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+
+        var result = await host.RunAsync(command, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(new[] { "/" }, Assert.Single(source.ShallowRequests));
+        Assert.Empty(source.RecursiveRequests);
+        Assert.Contains("/one/two/three/four/needle.txt", host.StandardOutput.TextContent, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("rg -q needle /one")]
+    public async Task BoundedTraversal_DoesNotPreloadTheCompleteTree(string command)
+    {
+        var source = new RecordingRecursiveSource();
+        var host = new BasicShellHost(source, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+
+        var result = await host.RunAsync(command, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(source.RecursiveRequests);
+        Assert.Equal(new[] { "/one" },
+            Assert.Single(source.ShallowRequests));
+    }
+
+    [Theory]
+    [InlineData("rg --files /")]
+    public async Task TraversalStillSucceedsWhenReadAheadCannotComplete(string command)
+    {
+        var source = new RecordingRecursiveSource { ReadAheadFailure = new PermissionDeniedException("unrelated subtree") };
+        var host = new BasicShellHost(source, StandardShellTools.Registry, new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+
+        var result = await host.RunAsync(command, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Single(source.RecursiveRequests);
+        Assert.Contains("/one/two/three/four/needle.txt", host.StandardOutput.TextContent, StringComparison.Ordinal);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
 
     [Theory]
     [InlineData(false)]

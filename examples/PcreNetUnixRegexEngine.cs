@@ -1,5 +1,7 @@
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Threading;
 using Lokad.UnixTools.Hosting.Memory;
 using PCRE;
 
@@ -9,8 +11,8 @@ namespace Lokad.UnixTools.Examples;
 public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
 {
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
-    private const uint HeapLimitKiB = 512;
-    private const long WorkspaceBytes = 2L * HeapLimitKiB * 1024;
+    internal const uint HeapLimitKiB = 512;
+    internal const long WorkspaceBytes = 2L * HeapLimitKiB * 1024;
     private static readonly PcreMatchSettings MatchSettings = new() { MatchLimit = 100_000, HeapLimit = HeapLimitKiB };
 
     /// <summary>The shared stateless provider.</summary>
@@ -29,8 +31,8 @@ public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
             var encoding = textMode == UnixRegexTextMode.Utf8 ? StrictUtf8 : Encoding.Latin1;
             var decoded = encoding.GetString(pattern);
             var translated = syntax == UnixRegexSyntax.Extended
-                ? PosixRegexDialect.TranslateEreToNet(decoded)
-                : PosixRegexDialect.TranslateBreToNet(decoded);
+                ? PosixRegexDialect.TranslateEreToNet(decoded, gnuEscapes: false)
+                : PosixRegexDialect.TranslateBreToNet(decoded, gnuEscapes: false);
             var options = dotMatchesNewline ? PcreOptions.Singleline | PcreOptions.DollarEndOnly : PcreOptions.None;
             if (textMode == UnixRegexTextMode.Utf8)
                 options |= PcreOptions.MatchInvalidUtf;

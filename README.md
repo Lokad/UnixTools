@@ -8,6 +8,7 @@ Unix-style commands for .NET 10 and .NET 11 applications with host-controlled I/
 | --- | --- |
 | Files, paths, and directories | `basename`, `chmod`, `cp`, `dirname`, `du`, `file`, `find`, `ls`, `mkdir`, `mv`, `readlink`, `rm`, `rmdir`, `stat`, `tree` |
 | Text and streams | `cat`, `column`, `cut`, `echo`, `fold`, `head`, `iconv`, `join`, `nl`, `paste`, `printf`, `sed`, `sort`, `split`, `tail`, `tee`, `tr`, `uniq`, `wc` |
+| Search | `grep`, `rg` |
 | Comparison | `cmp`, `comm`, `diff`, `sdiff` |
 | Archives and compression | `gunzip`, `gzip`, `tar`, `unzip`, `zip`, `zipinfo` |
 | General utilities | `date`, `expr`, `seq`, `which`, `xargs` |
@@ -32,6 +33,25 @@ Register the selected `Factories` with the host under their bare command names. 
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
+## Search
+
+`grep -F`, `rg -F` and `rg --files` work with the default registry. For regex searches supply an [IUnixSearchRegexEngine](src/Lokad.UnixTools/IUnixSearchRegexEngine.cs). The example below uses the optional PCRE.NET provider.
+
+```csharp
+using Lokad.UnixTools;
+using Lokad.UnixTools.Examples;
+
+var options = UnixToolOptions.Default
+    .WithSearchRegexEngine(PcreNetSearchRegexEngine.Instance)
+    .WithSearchBinaryExtensions([".png", ".zip"])
+    .WithRgMaxSearchFiles(250);
+var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
+```
+
+By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
+
+The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.
+
 ## Bash integration
 
 The optional [Bash host adapter](examples/BashHostAdapter.cs) lets a Bash interpreter use the same host as UnixTools. Add `Lokad.Bash` 0.1.0 to the application that runs scripts and include the adapter source there. Supply an `IShellHost` with the desired command registry, `IBashHostStreams` for pipes and terminal checks, and the interpreter's timing provider.
@@ -42,7 +62,17 @@ The adapter preserves imported Bash state for nested executions and shares the h
 
 Pattern addresses and substitutions in `sed` and pattern numbering in `nl` require an application-supplied `IUnixRegexEngine`. Other operations in both commands work with `UnixToolRegistry.All`.
 
-To try a substitution, add `PCRE.NET` to your application and include [PcreNetUnixRegexEngine.cs](examples/PcreNetUnixRegexEngine.cs) and [PosixRegexDialect.cs](examples/PosixRegexDialect.cs). Supply your `IShellHost` with text on its standard input.
+The package includes the [PCRE.NET providers](examples/) as optional source under `regex/`. Only applications using these providers need PCRE.NET. To enable them, update the UnixTools reference in your application and add the other two items. Set package versions in the project or through central package management.
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Lokad.UnixTools" GeneratePathProperty="true" />
+  <PackageReference Include="PCRE.NET" />
+  <Compile Include="$(PkgLokad_UnixTools)/regex/*.cs" LinkBase="Regex" />
+</ItemGroup>
+```
+
+The [package smoke test](tests/Lokad.UnixTools.PackageSmoke) uses PCRE.NET 1.4.0. To try a substitution, supply your `IShellHost` with text on its standard input.
 
 ```csharp
 using Lokad.UnixTools;
@@ -59,7 +89,7 @@ await registry.Factories["sed"](invocation).ExecuteAsync(host, cancellationToken
 
 The provider receives pattern and subject bytes. Capture coordinates are byte offsets and lengths in the original record. UnixTools owns command parsing, replacement assembly, and the lifetime of each compiled handle. The provider owns compiled storage and match limits.
 
-`WithRegexEngine(engine)` selects UTF-8 scalar matching. Use `WithRegexEngine(engine, UnixRegexTextMode.Bytes)` for byte-wise matching in the style of the C locale. The sample provider preserves malformed subject bytes as nonmatching input in UTF-8 mode. Adapters for engines with a valid-UTF-8 precondition must handle malformed input before calling the engine.
+For `sed` and `nl`, `WithRegexEngine(engine)` selects UTF-8 scalar matching. Use `WithRegexEngine(engine, UnixRegexTextMode.Bytes)` for byte-wise matching in the style of the C locale. The sample provider preserves malformed subject bytes as nonmatching input in UTF-8 mode. Adapters for engines with a valid-UTF-8 precondition must handle malformed input before calling the engine.
 
 ## Build
 
@@ -71,4 +101,4 @@ dotnet test Lokad.UnixTools.slnx -c Release --no-restore
 dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-restore
 ```
 
-CI runs a Bash pipeline on each target framework using the packed library and an isolated NuGet cache.
+CI runs Bash pipelines for `head`, `grep` and `rg` on each target framework using the packed library and an isolated NuGet cache.

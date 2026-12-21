@@ -1,0 +1,132 @@
+using System.Text.Json;
+using Lokad.ContentAddr;
+using Lokad.ContentAddr.Memory;
+using Lokad.UnixTools.Tools.Rg;
+using Lokad.UnixTools.Tools;
+using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class RgTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rg_RejectsUnboundedCompiledGlobInput(bool tooMany)
+    {
+        var pattern = tooMany ? "*" : new string('λ', SearchPatternLoader.MaximumBytes / 4 + 1);
+        var count = tooMany ? SearchPatternLoader.MaximumCount + 1 : 2;
+        var arguments = Enumerable.Repeat(new[] { "-g", pattern }, count).SelectMany(pair => pair)
+            .Concat(["--files", "/"]).ToArray();
+        var host = new MockFileSystem();
+        host.BeforeListDirectory = _ => Assert.Fail("Oversized globs must fail before host traversal.");
+        var tool = Assert.IsType<Error>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments)));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("rg: glob patterns exceed the limit of 1MiB or 4096 patterns\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rg_PrunesExcludedDirectoriesBeforeListing(bool listFiles)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/vendor/ignored.txt", "hello\n");
+        host.AddFile("/source.txt", "hello\n");
+        var listed = new List<string>();
+        host.BeforeListDirectory = path => listed.Add(path.Path);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "-g", "!vendor/", "-g", "/source.txt", listFiles ? "--files" : "hello", "/")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(listFiles ? "/source.txt\n" : "/source.txt:hello\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.DoesNotContain("/vendor", listed);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Rg_BinarySummariesUseEveryReadPath(bool buffered, bool knownSize)
+    {
+        var host = new MockFileSystem { PreparedReadsAreBuffered = buffered, PreparedReadSizeKnown = knownSize };
+        host.AddFile("/asset.png", "head\0needle\nprivate payload\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "needle", "/asset.png")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rg_BinarySummaryPreservesOutputFailure(bool buffered)
+    {
+        var host = new MockFileSystem { PreparedReadsAreBuffered = buffered, PreparedReadSizeKnown = false,
+            AppendError = new OperationError("Write failed\n") };
+        host.AddFile("/asset.png", "needle\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "needle", "/asset.png")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("-U")]
+    public async Task Rg_BinaryJsonEscapesPaths(string option)
+    {
+        var host = new MockFileSystem();
+        const string Path = "/asset \"é\".png";
+        host.AddFile(Path, "head\0needle\n");
+        string[] options = option.Length == 0 ? [] : [option];
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["--json", ..options, "needle", Path])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        using var json = JsonDocument.Parse(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("binary_match", json.RootElement.GetProperty("type").GetString());
+        Assert.Equal(Path, json.RootElement.GetProperty("path").GetString());
+        Assert.Equal(4, json.RootElement.GetProperty("nul_offset").GetInt64());
+    }
+
+    [Fact]
+    public async Task Rg_SkipsDiscoveredBinaryBeforeResolvingOrApplyingSizeLimits()
+    {
+        var store = new MemoryStore();
+        var blob = new ObservedBlob(store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash],
+            delayOpen: false);
+        var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("huge.PNG", 200L * 1024 * 1024, blob)));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host.Host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, blob.OpenCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rg_BinaryPartialReadKeepsFailureAndClosesInput(bool multiline)
+    {
+        var prefix = "head\0needle\n"u8.ToArray();
+        var stream = new SearchReadFailureStream(prefix, new IOException("read failed"));
+        var store = new MemoryStore();
+        var blob = new ObservedBlob(store[(await store.WriteAsync(prefix, CancellationToken.None)).Hash], false)
+            { ContentStream = stream };
+        var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("asset.png", 100, blob)));
+        string[] options = multiline ? ["-U"] : [];
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [..options, "needle", "/asset.png"])));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host.Host, CancellationToken.None));
+        Assert.Equal(multiline ? "" : "/asset.png: binary file matches (found \"\\0\" byte around offset 4)\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("rg: /asset.png: read failed\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(1, stream.CloseCalls);
+    }
+}

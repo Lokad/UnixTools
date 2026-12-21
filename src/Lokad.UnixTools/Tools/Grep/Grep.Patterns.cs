@@ -1,0 +1,191 @@
+using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.UnixTools.Helpers;
+
+namespace Lokad.UnixTools.Tools;
+
+public sealed partial class Grep
+{
+    private sealed class PatternSet : IDisposable
+    {
+        public static PatternSet Empty { get; } = new(FixedStringSearchPlan.Empty, false, false);
+
+        private readonly IGrepRegex? _regex;
+        private readonly FixedStringSearchPlan _fixedSearchPlan;
+        private readonly bool _wordMatch;
+        private readonly bool _wholeLine;
+
+        private PatternSet(FixedStringSearchPlan plan, bool wordMatch, bool wholeLine)
+        {
+            _fixedSearchPlan = plan;
+            _wordMatch = wordMatch;
+            _wholeLine = wholeLine;
+        }
+
+        private PatternSet(IGrepRegex regex)
+        {
+            _regex = regex;
+            _fixedSearchPlan = FixedStringSearchPlan.Empty;
+        }
+
+        public static PatternSetBuildResult Build(
+            List<ReadOnlyMemory<byte>> patterns,
+            GrepArgs args,
+            IUnixSearchRegexEngine? engine,
+            IMemoryBudget memoryBudget,
+            CancellationToken cancellationToken)
+        {
+            DeduplicatePatterns(patterns);
+
+            static void DeduplicatePatterns(List<ReadOnlyMemory<byte>> source)
+            {
+                if (source.Count < 2)
+                {
+                    return;
+                }
+
+                var seen = new HashSet<ReadOnlyMemory<byte>>(ByteMemoryComparer.Instance);
+                var writeIndex = 0;
+                for (var readIndex = 0; readIndex < source.Count; readIndex++)
+                {
+                    var pattern = source[readIndex];
+                    if (!seen.Add(pattern))
+                    {
+                        continue;
+                    }
+
+                    source[writeIndex] = pattern;
+                    writeIndex++;
+                }
+
+                source.RemoveRange(writeIndex, source.Count - writeIndex);
+            }
+
+            var needsOnlyMatchExtraction = args.OnlyMatching
+                && !args.InvertMatch
+                && !args.CountOnly
+                && !args.ListFilesOnly
+                && !args.Quiet;
+            if (patterns.Count == 0)
+                return PatternSetBuildResult.FromPatternSet(Empty);
+            if (args.UseFixedStrings)
+            {
+                var plan = new FixedStringSearchPlan(patterns, args.IgnoreCase, needsOnlyMatchExtraction);
+                return PatternSetBuildResult.FromPatternSet(new PatternSet(plan, args.WordMatch, args.WholeLine));
+            }
+
+            if (engine is null)
+                return PatternSetBuildResult.FromError("grep: a regular expression engine is required\n"u8.ToArray());
+
+            var syntax = args.UsePerlRegex ? GrepRegexSyntax.Perl :
+                args.UseExtendedRegex ? GrepRegexSyntax.Extended : GrepRegexSyntax.Basic;
+            var options = new GrepRegexOptions(syntax, args.IgnoreCase, args.WordMatch, args.WholeLine, needsOnlyMatchExtraction);
+            return engine.TryCompileGrep(patterns, options, memoryBudget, cancellationToken, out var regex, out var error)
+                ? PatternSetBuildResult.FromPatternSet(new PatternSet(regex))
+                : PatternSetBuildResult.FromError(Utf8Text.Encode($"grep: {error}\n"));
+        }
+
+        public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+        {
+            if (_regex is not null)
+                return _regex.IsMatch(content, cancellationToken);
+
+            return this != Empty && (_wholeLine
+                ? _fixedSearchPlan.MatchesWholeLine(content.Span)
+                : _fixedSearchPlan.Contains(content.Span, _wordMatch));
+        }
+
+        public void Dispose() => _regex?.Dispose();
+
+        public struct OnlyMatchCursor : IDisposable
+        {
+            private readonly IGrepMatches? _regexMatches;
+            private FixedStringOnlyMatchCursor _fixedCursor;
+            private readonly bool _usesFixedCursor;
+            private ReadOnlyMemory<byte> _wholeLineMatch;
+            private bool _wholeLinePending;
+
+            internal OnlyMatchCursor(PatternSet patternSet, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+            {
+                if (patternSet == Empty)
+                    return;
+                if (patternSet._regex is { } regex)
+                {
+                    _regexMatches = regex.FindMatches(content, cancellationToken);
+                    IsMatch = _regexMatches.IsMatch;
+                    return;
+                }
+
+                var line = content.Span;
+                if (patternSet._wholeLine)
+                {
+                    if (patternSet._fixedSearchPlan.MatchesWholeLine(line))
+                    {
+                        IsMatch = true;
+                        if (!line.IsEmpty)
+                        {
+                            _wholeLineMatch = content;
+                            _wholeLinePending = true;
+                        }
+                    }
+
+                    return;
+                }
+
+                _fixedCursor = new FixedStringOnlyMatchCursor(
+                    content,
+                    patternSet._fixedSearchPlan,
+                    patternSet._wordMatch);
+                _usesFixedCursor = true;
+                IsMatch = _fixedCursor.IsMatch;
+            }
+
+            public bool IsMatch { get; }
+
+            public bool TryGetNext(out ReadOnlyMemory<byte> match)
+            {
+                if (_regexMatches != null)
+                    return _regexMatches.TryGetNext(out match);
+                if (_wholeLinePending)
+                {
+                    _wholeLinePending = false;
+                    match = _wholeLineMatch;
+                    return true;
+                }
+                if (_usesFixedCursor)
+                    return _fixedCursor.TryGetNext(out match);
+                match = default;
+                return false;
+            }
+
+            public void Dispose()
+            {
+                _regexMatches?.Dispose();
+                if (_usesFixedCursor)
+                    _fixedCursor.Dispose();
+            }
+        }
+
+        public readonly struct PatternSetBuildResult
+        {
+            private PatternSetBuildResult(PatternSet patternSet, ReadOnlyMemory<byte> error, bool success)
+            {
+                PatternSet = patternSet;
+                Error = error;
+                Success = success;
+            }
+
+            public PatternSet PatternSet { get; }
+
+            public ReadOnlyMemory<byte> Error { get; }
+
+            public bool Success { get; }
+
+            public static PatternSetBuildResult FromPatternSet(PatternSet patternSet) =>
+                new(patternSet, ReadOnlyMemory<byte>.Empty, success: true);
+
+            public static PatternSetBuildResult FromError(ReadOnlyMemory<byte> error) =>
+                new(Empty, error, success: false);
+        }
+    }
+}

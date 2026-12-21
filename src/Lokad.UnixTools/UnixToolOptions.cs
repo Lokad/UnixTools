@@ -2,15 +2,15 @@ using System.Collections.Frozen;
 
 namespace Lokad.UnixTools;
 
-/// <summary>Application policy for archive creation, file descriptions, and utility regex matching.</summary>
+/// <summary>Application policy for archive creation, file descriptions, search, and regex matching.</summary>
 public sealed class UnixToolOptions
 {
     private readonly FrozenSet<string> _rejectedArchiveExtensions;
     private readonly FrozenDictionary<string, string> _binaryFileHints;
-    private readonly string? _archiveRejectionMessage;
-    private readonly string? _archiveRejectionHelp;
+    private string? ArchiveMessage { get; init; }
+    private string? ArchiveHelp { get; init; }
 
-    /// <summary>No extension-specific archive rejection or binary description hints.</summary>
+    /// <summary>No extension policies, search file limit or regex providers.</summary>
     public static UnixToolOptions Default { get; } = new([], new Dictionary<string, string>());
 
     /// <param name="rejectedArchiveExtensions">Extensions rejected by tar and zip during creation.</param>
@@ -30,36 +30,62 @@ public sealed class UnixToolOptions
             hints.Add(ValidateExtension(extension), hint);
         }
         _binaryFileHints = hints.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-
-        static string ValidateExtension(string extension)
-        {
-            if (extension.Length < 2 || extension[0] != '.' ||
-                extension.AsSpan(1).ContainsAny('.', '/', '\\') || extension.Any(char.IsWhiteSpace) ||
-                extension.Any(char.IsControl))
-                throw new ArgumentException($"Invalid file extension '{extension}'.", nameof(extension));
-            return extension;
-        }
     }
 
-    private UnixToolOptions(
-        FrozenSet<string> rejectedArchiveExtensions,
-        FrozenDictionary<string, string> binaryFileHints,
-        IUnixRegexEngine? regexEngine,
-        UnixRegexTextMode regexTextMode,
-        string? archiveRejectionMessage,
-        string? archiveRejectionHelp)
+    private static string ValidateExtension(string extension)
     {
-        _rejectedArchiveExtensions = rejectedArchiveExtensions;
-        _binaryFileHints = binaryFileHints;
-        RegexEngine = regexEngine;
-        RegexTextMode = regexTextMode;
-        _archiveRejectionMessage = archiveRejectionMessage;
-        _archiveRejectionHelp = archiveRejectionHelp;
+        if (extension.Length < 2 || extension[0] != '.' ||
+            extension.AsSpan(1).ContainsAny('.', '/', '\\') || extension.Any(char.IsWhiteSpace) ||
+            extension.Any(char.IsControl))
+            throw new ArgumentException($"Invalid file extension '{extension}'.", nameof(extension));
+        return extension;
     }
 
-    internal IUnixRegexEngine? RegexEngine { get; }
+    private UnixToolOptions(UnixToolOptions source)
+    {
+        _rejectedArchiveExtensions = source._rejectedArchiveExtensions;
+        _binaryFileHints = source._binaryFileHints;
+        ArchiveMessage = source.ArchiveMessage;
+        ArchiveHelp = source.ArchiveHelp;
+        RegexEngine = source.RegexEngine;
+        RegexTextMode = source.RegexTextMode;
+        SearchRegexEngine = source.SearchRegexEngine;
+        SearchBinaryExtensions = source.SearchBinaryExtensions;
+        RgMaxSearchFiles = source.RgMaxSearchFiles;
+    }
 
-    internal UnixRegexTextMode RegexTextMode { get; }
+    internal IUnixRegexEngine? RegexEngine { get; private init; }
+    internal UnixRegexTextMode RegexTextMode { get; private init; }
+    internal IUnixSearchRegexEngine? SearchRegexEngine { get; private init; }
+    internal int? RgMaxSearchFiles { get; private init; }
+    private FrozenSet<string> SearchBinaryExtensions { get; init; } = FrozenSet<string>.Empty;
+
+    /// <summary>Supplies regex matching for grep and rg. Fixed strings and file listings need no engine.</summary>
+    public UnixToolOptions WithSearchRegexEngine(IUnixSearchRegexEngine engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        return new UnixToolOptions(this) { SearchRegexEngine = engine };
+    }
+
+    /// <summary>Classifies binary files by suffix for grep -I and rg. The default set is empty.</summary>
+    /// <remarks>Extensions include a leading dot. The set is copied and compared case-insensitively.</remarks>
+    public UnixToolOptions WithSearchBinaryExtensions(IEnumerable<string> extensions) =>
+        new(this)
+        {
+            SearchBinaryExtensions = extensions.Select(ValidateExtension).ToFrozenSet(StringComparer.OrdinalIgnoreCase)
+        };
+
+    /// <summary>Limits files searched by one rg invocation, inclusive. Listings and stdin are exempt.</summary>
+    /// <remarks>By default there is no file count limit.</remarks>
+    public UnixToolOptions WithRgMaxSearchFiles(int maximum)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximum);
+        return new UnixToolOptions(this) { RgMaxSearchFiles = maximum };
+    }
+
+    internal bool IsSearchBinary(ReadOnlySpan<char> path) =>
+        SearchBinaryExtensions.Count != 0 &&
+        SearchBinaryExtensions.GetAlternateLookup<ReadOnlySpan<char>>().Contains(ExtensionOf(path));
 
     /// <summary>Returns options that use the supplied engine in UTF-8 mode.</summary>
     public UnixToolOptions WithRegexEngine(IUnixRegexEngine regexEngine) =>
@@ -71,8 +97,7 @@ public sealed class UnixToolOptions
         ArgumentNullException.ThrowIfNull(regexEngine);
         if (textMode is not (UnixRegexTextMode.Utf8 or UnixRegexTextMode.Bytes))
             throw new ArgumentOutOfRangeException(nameof(textMode));
-        return new UnixToolOptions(_rejectedArchiveExtensions, _binaryFileHints, regexEngine, textMode,
-            _archiveRejectionMessage, _archiveRejectionHelp);
+        return new UnixToolOptions(this) { RegexEngine = regexEngine, RegexTextMode = textMode };
     }
 
     /// <summary>Explains the configured archive policy in diagnostics and command help.</summary>
@@ -82,7 +107,7 @@ public sealed class UnixToolOptions
     {
         ValidateLine(message, nameof(message));
         ValidateLine(help, nameof(help));
-        return new UnixToolOptions(_rejectedArchiveExtensions, _binaryFileHints, RegexEngine, RegexTextMode, message, help);
+        return new UnixToolOptions(this) { ArchiveMessage = message, ArchiveHelp = help };
 
         static void ValidateLine(string text, string parameter)
         {
@@ -91,13 +116,13 @@ public sealed class UnixToolOptions
         }
     }
 
-    internal string ArchiveRejectionMessage => _archiveRejectionMessage ?? "file excluded from archive";
+    internal string ArchiveRejectionMessage => ArchiveMessage ?? "file excluded from archive";
 
     internal ReadOnlyMemory<byte> DescribeArchiveHelp(ReadOnlyMemory<byte> help) =>
-        _rejectedArchiveExtensions.Count == 0 || _archiveRejectionHelp is null
+        _rejectedArchiveExtensions.Count == 0 || ArchiveHelp is null
             ? help
             : Hosting.Helpers.ByteMemoryBuilder.CreateUnaccounted(0).Append(help)
-                .Append(Hosting.Helpers.Utf8Text.Encode(_archiveRejectionHelp)).Append((byte)'\n').ToMemory();
+                .Append(Hosting.Helpers.Utf8Text.Encode(ArchiveHelp)).Append((byte)'\n').ToMemory();
 
     internal bool RejectsArchiveMember(string path) =>
         _rejectedArchiveExtensions.Count != 0 &&
@@ -107,9 +132,9 @@ public sealed class UnixToolOptions
         _binaryFileHints.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(ExtensionOf(path), out var hint)
             ? $"data, {hint}" : "data";
 
-    private static ReadOnlySpan<char> ExtensionOf(string path)
+    private static ReadOnlySpan<char> ExtensionOf(ReadOnlySpan<char> path)
     {
         var dot = path.LastIndexOf('.');
-        return dot > path.LastIndexOf('/') ? path.AsSpan(dot) : ReadOnlySpan<char>.Empty;
+        return dot > path.LastIndexOf('/') ? path[dot..] : ReadOnlySpan<char>.Empty;
     }
 }
