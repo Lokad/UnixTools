@@ -93,6 +93,9 @@
 - `uniq` can skip fields or characters, limit comparison width and stream every record in
   selected groups with `-D`, `--all-repeated` and `--group`. An output alias receives the
   filtered input snapshot.
+- `paste -s` opens and closes one input at a time, retaining successful rows around
+  failed operands and stopping on output closure. Added `-z` in both modes and further
+  delimiter escapes.
 
 ## 0.2.0
 

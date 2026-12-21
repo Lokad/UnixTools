@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using Lokad.UnixTools.Hosting.Files;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,14 +13,18 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Merges corresponding or consecutive lines of files.", AllowSingleDashLongOptions = false)]
+[Arguments("Merges corresponding or consecutive lines of files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record PasteArgs
 {
-    [Argument("Reuse characters from the delimiter list.", Short = 'd', Long = "delimiters")]
+    [Argument("Reuse characters from the delimiter list.", Short = 'd', Long = "delimiters", ConsumeNextValueVerbatim = true)]
     public string? Delimiters { get; init; }
 
     [Argument("Paste one file at a time.", Short = 's', Long = "serial", AllowRepeated = true)]
     public bool Serial { get; init; }
+
+    [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
+    public bool ZeroTerminated { get; init; }
 
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
@@ -40,6 +44,7 @@ public sealed class Paste : IShellTool
 
           -d, --delimiters=LIST  reuse characters from LIST instead of tabs
           -s, --serial           paste one file at a time
+          -z, --zero-terminated  end records with NUL instead of newline
               --help             display this help and exit
         """);
 
@@ -49,6 +54,7 @@ public sealed class Paste : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly ReadOnlyMemory<byte> _delimiters;
     private readonly bool _serial;
+    private readonly byte _terminator;
 
     private Paste(
         IReadOnlyList<TextInputOperand> operands,
@@ -56,7 +62,8 @@ public sealed class Paste : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         ReadOnlyMemory<byte> delimiters,
-        bool serial)
+        bool serial,
+        byte terminator)
     {
         _operands = operands;
         _stdIn = stdIn;
@@ -64,11 +71,12 @@ public sealed class Paste : IShellTool
         _stdErr = stdErr;
         _delimiters = delimiters;
         _serial = serial;
+        _terminator = terminator;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
-        if (invocation.CommandName is not "paste" && !invocation.CommandName.EndsWith("/paste"))
+        if (invocation.CommandName is not "paste" && !invocation.CommandName.EndsWith("/paste", StringComparison.Ordinal))
         {
             return null;
         }
@@ -82,18 +90,18 @@ public sealed class Paste : IShellTool
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
-                return new Error(decodeError, invocation, 2);
+                return new Error(decodeError, invocation, 1);
             args = Parser.Parse<PasteArgs>(textArguments);
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"paste: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"paste: {ex.Message}\n"), invocation, 1);
         }
 
         if (!TextToolIO.TryDecodeDelimiterList(args.Delimiters ?? "\t", out var delimiters))
         {
             return new Error(Utf8Text.Encode(
-                "paste: delimiter list ends with an unescaped backslash\n"), invocation, 2);
+                "paste: delimiter list ends with an unescaped backslash\n"), invocation, 1);
         }
 
         var operands = args.Files.Length == 0
@@ -105,7 +113,8 @@ public sealed class Paste : IShellTool
             invocation.StdOut,
             invocation.StdErr,
             delimiters,
-            args.Serial);
+            args.Serial,
+            args.ZeroTerminated ? (byte)0 : (byte)'\n');
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -120,12 +129,11 @@ public sealed class Paste : IShellTool
                 fileCount++;
         }
 
-        // Serial mode releases completed file readers. Repeated '-' operands share
-        // one reader, which stays alive so later occurrences observe its EOF/error.
-        var retainedReaderCount = (_serial ? Math.Min(fileCount, 1) : fileCount)
-            + (usesStandardInput ? 1 : 0);
-        var fixedMemoryBytes = FixedWorkspaceBytes + PerInputMemoryBytes * _operands.Count
+        var retainedReaderCount = _serial ? 1 : fileCount + (usesStandardInput ? 1 : 0);
+        var fixedMemoryBytes = FixedWorkspaceBytes + PerInputMemoryBytes * (_serial ? 1 : _operands.Count)
             + (long)retainedReaderCount * DelimitedRecordReader.RawReadBufferMemoryBytes;
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var consumedStdin = false;
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         IReadOnlyList<TextInput> inputs = [];
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
@@ -140,7 +148,7 @@ public sealed class Paste : IShellTool
         {
             failed = true;
             await output.FlushAsync().ConfigureAwait(false);
-            await new ShellDiagnosticWriter(host, _stdErr).WriteAsync(
+            await diagnostics.WriteAsync(
                 Utf8Text.Encode(exception.Message), output, cancellationToken)
                 .ConfigureAwait(false);
             return 1;
@@ -157,7 +165,7 @@ public sealed class Paste : IShellTool
         }
         if (closeFailure is { } closed)
         {
-            await new ShellDiagnosticWriter(host, _stdErr).WriteAsync(
+            await diagnostics.WriteAsync(
                 ShellToolErrors.FormatPathError("paste", closed.Input.DisplayName, closed.Error), output, cancellationToken).ConfigureAwait(false);
             return 1;
         }
@@ -166,6 +174,12 @@ public sealed class Paste : IShellTool
         async Task<int> ProcessInputsAsync()
         {
             ResetMemoryBudget();
+            if (_serial)
+            {
+                var result = await SequentialTextInputs.ProcessAsync(host, _operands, null,
+                    _stdIn, _stdOut, diagnostics, "paste", WriteSerialInputAsync, cancellationToken).ConfigureAwait(false);
+                return result.ExitCode;
+            }
             var openedInputs = await TextToolIO.OpenInputsAsync(
                     host,
                     _operands,
@@ -175,56 +189,53 @@ public sealed class Paste : IShellTool
                     "paste",
                     TextInputErrorMode.Report,
                     ReserveMemory,
+                    _terminator,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (openedInputs == null)
                 return 1;
             inputs = openedInputs;
 
-            if (_serial)
-            {
-                for (var inputIndex = 0; output.IsOpen && inputIndex < inputs.Count; inputIndex++)
-                {
-                    var input = inputs[inputIndex];
-                    await WriteSerialInputAsync(input).ConfigureAwait(false);
-                    if (input.OwnsDescriptor)
-                        input.Dispose();
-                }
-            }
-            else
-            {
-                await WriteParallelInputsAsync(inputs).ConfigureAwait(false);
-            }
-
+            await WriteParallelInputsAsync(inputs).ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
             var readFailed = await TextToolIO.ReportRecordReadFailuresAsync(
                 host, inputs, _stdOut, output.Result, _stdErr, "paste", cancellationToken).ConfigureAwait(false);
             return output.Result.IsError || readFailed ? 1 : 0;
         }
 
-        async Task WriteSerialInputAsync(TextInput input)
+        async Task<TextInputProcessingResult> WriteSerialInputAsync(SequentialTextInput input)
         {
-            var delimiterIndex = 0;
+            var stdin = input.DisplayName.Span.SequenceEqual("-"u8);
             var first = true;
-            while (output.IsOpen)
+            var delimiterIndex = 0;
+            var read = ByteReadResult.EndOfFile;
+            if (!stdin || !consumedStdin)
             {
-                ResetMemoryBudget();
-                var record = await input.ReadRecordAsync().ConfigureAwait(false);
-                if (!record.HasValue)
-                    break;
-
-                if (!first)
+                consumedStdin |= stdin;
+                using var reader = new DelimitedRecordReader(host, input.Descriptor, _terminator,
+                    DelimitedRecordStorage.Reusable, ReserveMemory,
+                    keepBorrow: input.Descriptor != _stdOut && input.Descriptor != _stdErr, cancellationToken);
+                while (output.IsOpen)
                 {
-                    await WriteDelimiterAsync(delimiterIndex).ConfigureAwait(false);
-                    delimiterIndex++;
+                    ResetMemoryBudget();
+                    if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } record)
+                        break;
+                    if (!first)
+                    {
+                        await WriteDelimiterAsync(delimiterIndex).ConfigureAwait(false);
+                        if (++delimiterIndex >= _delimiters.Length)
+                            delimiterIndex = 0;
+                    }
+                    await output.WriteAsync(record.Content).ConfigureAwait(false);
+                    first = false;
                 }
-
-                await output.WriteAsync(record.Value.Content).ConfigureAwait(false);
-                record = null;
-                first = false;
+                read = reader.ReadFailure;
             }
 
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            // Publish the completed row before any diagnostic or potentially blocking FIFO open.
+            await output.WriteByteAsync(_terminator).ConfigureAwait(false);
+            await output.FlushAsync().ConfigureAwait(false);
+            return new TextInputProcessingResult(read, output.Result);
         }
 
         async Task WriteParallelInputsAsync(IReadOnlyList<TextInput> openedInputs)
@@ -256,7 +267,7 @@ public sealed class Paste : IShellTool
                     records[inputIndex] = null;
                 }
 
-                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                await output.WriteByteAsync(_terminator).ConfigureAwait(false);
             }
         }
 

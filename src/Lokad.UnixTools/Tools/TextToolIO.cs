@@ -356,6 +356,19 @@ internal static class TextToolIO
     public static bool ReferToSameStandardInput(IReadOnlyList<TextInputOperand> operands) =>
         operands.Count == 2 && operands[0].IsStandardInput && operands[1].IsStandardInput;
 
+    public static Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
+        IShellHost host,
+        IReadOnlyList<TextInputOperand> operands,
+        FileDescriptor standardInput,
+        FileDescriptor standardOutput,
+        FileDescriptor standardError,
+        string toolName,
+        TextInputErrorMode errorMode,
+        Action<long> reserveRecordMemory,
+        CancellationToken cancellationToken) =>
+        OpenInputsAsync(host, operands, standardInput, standardOutput, standardError, toolName,
+            errorMode, reserveRecordMemory, (byte)'\n', cancellationToken);
+
     public static async Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
         IShellHost host,
         IReadOnlyList<TextInputOperand> operands,
@@ -365,6 +378,7 @@ internal static class TextToolIO
         string toolName,
         TextInputErrorMode errorMode,
         Action<long> reserveRecordMemory,
+        byte terminator,
         CancellationToken cancellationToken)
     {
         var inputs = new List<TextInput>(operands.Count);
@@ -382,6 +396,7 @@ internal static class TextToolIO
                         ownsDescriptor: false,
                         host,
                         reserveRecordMemory,
+                        terminator,
                         keepBorrow: standardInput != standardOutput && standardInput != standardError,
                         cancellationToken);
                     inputs.Add(openedStandardInput);
@@ -411,6 +426,7 @@ internal static class TextToolIO
                     ownsDescriptor: true,
                     host,
                     reserveRecordMemory,
+                    terminator,
                     keepBorrow: openedDescriptor != standardOutput && openedDescriptor != standardError,
                     cancellationToken));
             }
@@ -730,6 +746,18 @@ internal static class TextToolIO
                     encoded.Append((byte)'\b');
                     index += 2;
                     break;
+                case 'v':
+                    encoded.Append((byte)'\v');
+                    index += 2;
+                    break;
+                case 'r':
+                    encoded.Append((byte)'\r');
+                    index += 2;
+                    break;
+                case 'f':
+                    encoded.Append((byte)'\f');
+                    index += 2;
+                    break;
                 case 'n':
                     encoded.Append((byte)'\n');
                     index += 2;
@@ -1021,6 +1049,7 @@ internal sealed class TextInput : IDisposable
 {
     private readonly IShellHost _host;
     private readonly Action<long> _reserveRecordMemory;
+    private readonly byte _terminator;
     private readonly bool _keepBorrow;
     private readonly CancellationToken _cancellationToken;
     private DelimitedRecordReader? _recordReader;
@@ -1031,6 +1060,7 @@ internal sealed class TextInput : IDisposable
         bool ownsDescriptor,
         IShellHost host,
         Action<long> reserveRecordMemory,
+        byte terminator,
         bool keepBorrow,
         CancellationToken cancellationToken)
     {
@@ -1039,6 +1069,7 @@ internal sealed class TextInput : IDisposable
         OwnsDescriptor = ownsDescriptor;
         _host = host;
         _reserveRecordMemory = reserveRecordMemory;
+        _terminator = terminator;
         _keepBorrow = keepBorrow;
         _cancellationToken = cancellationToken;
     }
@@ -1057,7 +1088,7 @@ internal sealed class TextInput : IDisposable
         _recordReader ??= new DelimitedRecordReader(
             _host,
             Descriptor,
-            (byte)'\n',
+            _terminator,
             DelimitedRecordStorage.Retained,
             _reserveRecordMemory,
             _keepBorrow,

@@ -14,8 +14,65 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TextRelationToolsTests
 {
+    [Theory]
+    [InlineData(true, "aa\tbbb\nc\td\n")]
+    [InlineData(false, "")]
+    public async Task Paste_MissingMiddleInputOnlyAllowsPartialOutputInSerialMode(bool serial, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "aa\nbbb");
+        host.AddFile("/b", "c\nd\n");
+        if (serial)
+        {
+            host.BeforeGetPathInfo = _ => Assert.Equal(0, host.OpenFileCount);
+            host.BeforeRead = () => Assert.Equal(1, host.OpenFileCount);
+        }
+        var arguments = serial ? new[] { "-s", "a", "missing", "b" } : ["a", "missing", "b"];
+        var tool = Assert.IsType<Paste>(Paste.TryParse(new CommandInvocation("paste",
+            arguments.Select(ShellValue.FromText).ToArray(), ShellPath.Root, [], null, null, null)));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("paste: missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Paste_SerialStopsBeforeOpeningNextInputWhenOutputStops(bool error)
+    {
+        var host = new MockFileSystem { AppendRemainsOpen = false };
+        if (error)
+            host.AppendError = OperationError.BadFileDescriptor;
+        host.AddFile("/a", "a\nb\n");
+        host.BeforeGetPathInfo = path => Assert.NotEqual("/later", path.Path);
+        var tool = Assert.IsType<Paste>(Paste.TryParse(new CommandInvocation("paste",
+            new[] { "--serial", "a", "later" }.Select(ShellValue.FromText).ToArray(), ShellPath.Root, [], null, null, null)));
+
+        Assert.Equal(error ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true, "a\nb,c\0d\0")]
+    [InlineData(false, "a\nb,d\0c,\0")]
+    public async Task Paste_NulRecordsSupportLfDataAndAnUnterminatedLastRecord(bool serial, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.AddFile("/a", "a\nb\0c");
+        host.AddFile("/b", "d\0");
+        var arguments = new[] { serial ? "-sz" : "-z", "--zero-terminated", "-d:", "--delimiters=,", "a", "b" };
+        var tool = Assert.IsType<Paste>(Paste.TryParse(new CommandInvocation("paste",
+            arguments.Select(ShellValue.FromText).ToArray(), ShellPath.Root, [], null, null, null)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
-    public async Task Paste_EncodesNonBmpDelimitersAsOneUtf8Scalar()
+    public async Task Paste_CyclesTheUtf8BytesOfNonBmpDelimiters()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/input", "a\nb\nc\nd\ne\n");
@@ -54,7 +111,7 @@ public sealed class TextRelationToolsTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal(
             "paste: delimiter list ends with an unescaped backslash\n",
             fileSystem.GetOutput(FileDescriptor.StdErr));
@@ -254,14 +311,14 @@ public sealed class TextRelationToolsTests
             ownsDescriptor: false,
             host,
             static _ => { },
-            keepBorrow: true, CancellationToken.None);
+            (byte)'\n', keepBorrow: true, CancellationToken.None);
         using var right = new TextInput(
             new FileDescriptor(5),
             "right"u8.ToArray(),
             ownsDescriptor: false,
             host,
             static _ => { },
-            keepBorrow: true, CancellationToken.None);
+            (byte)'\n', keepBorrow: true, CancellationToken.None);
 
         var result = await TextToolIO.CompareByteEqualityAsync(left, right, host.MemoryBudget);
 
@@ -282,9 +339,9 @@ public sealed class TextRelationToolsTests
         host.EnqueueByteReadResult("a"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
         host.EnqueueByteReadResult("b"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: false));
         using var left = new TextInput(new FileDescriptor(4), "left"u8.ToArray(),
-            ownsDescriptor: false, host, static _ => { }, keepBorrow: true, CancellationToken.None);
+            ownsDescriptor: false, host, static _ => { }, (byte)'\n', keepBorrow: true, CancellationToken.None);
         using var right = new TextInput(new FileDescriptor(5), "right"u8.ToArray(),
-            ownsDescriptor: false, host, static _ => { }, keepBorrow: true, CancellationToken.None);
+            ownsDescriptor: false, host, static _ => { }, (byte)'\n', keepBorrow: true, CancellationToken.None);
         var output = outputFails
             ? DescriptorWriteResult.Failure(new OperationError("output error\n"))
             : DescriptorWriteResult.Closed;

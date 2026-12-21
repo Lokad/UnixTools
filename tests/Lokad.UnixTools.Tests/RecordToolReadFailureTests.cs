@@ -221,21 +221,16 @@ public sealed class RecordToolReadFailureTests
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
+        if (command == "paste -s")
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
         Assert.Equal(1, await Parse(command, ["./left", "./right"], StandardError)
             .ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Collection(host.Appends,
-            output =>
-            {
-                Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
-                Assert.Equal(expectedOutput, Utf8Text.Decode(output.Content));
-            },
-            diagnostic =>
-            {
-                Assert.Equal(StandardError, diagnostic.Descriptor);
-                Assert.Equal($"{command.Split(' ')[0]}: ./{(failRight ? "right" : "left")}: provider detail\r \n",
-                    Utf8Text.Decode(diagnostic.Content));
-            });
+        Assert.Equal(expectedOutput, string.Concat(host.Appends.Where(a => a.Descriptor == FileDescriptor.StdOut)
+            .Select(a => Utf8Text.Decode(a.Content))));
+        var diagnostic = Assert.Single(host.Appends, a => a.Descriptor == StandardError);
+        Assert.Equal($"{command.Split(' ')[0]}: ./{(failRight ? "right" : "left")}: provider detail\r \n",
+            Utf8Text.Decode(diagnostic.Content));
         Assert.Equal([new FileDescriptor(4), new FileDescriptor(5)], host.ClosedDescriptors);
     }
 
@@ -250,20 +245,15 @@ public sealed class RecordToolReadFailureTests
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
+        if (serial)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
         Assert.Equal(1, await Parse(serial ? "paste -s" : "paste", ["-", "-"], StandardError)
             .ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Collection(host.Appends,
-            output =>
-            {
-                Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
-                Assert.Equal(serial ? "a\tb\n\n" : "a\tb\n", Utf8Text.Decode(output.Content));
-            },
-            diagnostic =>
-            {
-                Assert.Equal(StandardError, diagnostic.Descriptor);
-                Assert.Equal("paste: -: stdin failed\n", Utf8Text.Decode(diagnostic.Content));
-            });
+        Assert.Equal(serial ? "a\tb\n\n" : "a\tb\n", string.Concat(host.Appends
+            .Where(a => a.Descriptor == FileDescriptor.StdOut).Select(a => Utf8Text.Decode(a.Content))));
+        var diagnostic = Assert.Single(host.Appends, a => a.Descriptor == StandardError);
+        Assert.Equal("paste: -: stdin failed\n", Utf8Text.Decode(diagnostic.Content));
         Assert.Empty(host.ClosedDescriptors);
     }
 
