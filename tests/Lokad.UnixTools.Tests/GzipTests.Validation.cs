@@ -250,6 +250,55 @@ public sealed partial class GzipTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("gzip", "-t", false)]
+    [InlineData("gzip", "--test", true)]
+    [InlineData("gunzip", "-ctt", false)]
+    [InlineData("gunzip", "--test", true)]
+    public async Task TestModeValidatesEveryMemberWithoutFileEffects(string name, string option, bool truncated)
+    {
+        var host = new MockFileSystem
+        {
+            BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation"),
+            BeforeDeleteFile = _ => throw new InvalidOperationException("Unexpected file deletion")
+        };
+        byte[] archive = [..CompressBytes("one"u8.ToArray()), ..CompressBytes("two"u8.ToArray())];
+        if (truncated)
+            archive = archive[..^1];
+        host.AddFile("/data.bin", archive);
+        host.AddFile("/next.gz", CompressBytes("next"u8.ToArray()));
+
+        Assert.Equal(truncated ? 1 : 0, await RunAsync(host, name, option, "data.bin", "next.gz"));
+        Assert.Equal(2, host.ResolutionBatches.Count);
+        Assert.Equal(archive, host.ReadFileBytes("/data.bin"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(truncated, host.GetOutput(FileDescriptor.StdErr).Length > 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TestModeBorrowsStdinAndIgnoresStdout(bool corrupt)
+    {
+        var member = CompressBytes("abc"u8.ToArray());
+        if (corrupt)
+            member[^8] ^= 0x80;
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult(member, ByteReadResult.Success(member.Length, true));
+        if (corrupt)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(corrupt ? 1 : 0, await RunAsync(host, "gzip", "-tc", "--test", "-"));
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.DeleteFileRequests);
+        if (corrupt)
+            Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+        else
+            Assert.Empty(host.Appends);
+    }
+
     private static void AssertMember(byte[] data, ReadOnlySpan<byte> expected)
     {
         // Use an independent decoder that explicitly verifies the entire member on both runtimes.

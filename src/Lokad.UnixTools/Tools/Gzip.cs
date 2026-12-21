@@ -23,13 +23,19 @@ public readonly record struct GzipArguments(
     bool KeepOriginal,
     bool Stdout,
     CompressionLevel CompressionLevel,
-    IReadOnlyList<string> Paths);
+    IReadOnlyList<string> Paths)
+{
+    /// <summary>Validate all gzip members and discard decoded bytes.</summary>
+    public bool Test { get; init; }
+}
 
 [Arguments("Compresses or decompresses files.", AllowSingleDashLongOptions = false)]
 public partial record GzipArgs
 {
     [Argument("Decompress.", Short = 'd', LongNames = new[] { "decompress", "uncompress" }, AllowRepeated = true)]
     public bool Decompress { get; init; }
+    [Argument("Check compressed data without writing output.", Short = 't', Long = "test", AllowRepeated = true)]
+    public bool Test { get; init; }
     [Argument("Keep original files.", Short = 'k', Long = "keep", AllowRepeated = true)]
     public bool KeepOriginal { get; init; }
     [Argument("Write to stdout.", Short = 'c', LongNames = new[] { "stdout", "to-stdout" }, AllowRepeated = true)]
@@ -44,7 +50,7 @@ public partial record GzipArgs
 
 /// <summary> A minimal implementation of the gzip/gunzip tools. </summary>
 /// <remarks>
-/// Supports compression (-1 to -9, --fast, --best), decompression (-d), keep (-k),
+/// Supports compression (-1 to -9, --fast, --best), decompression (-d), testing (-t), keep (-k),
 /// and stdout (-c) modes. 'gunzip' is an alias for 'gzip -d'.
 /// </remarks>
 public sealed class Gzip : IShellTool
@@ -65,27 +71,20 @@ public sealed class Gzip : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly bool _decompress;
     private readonly bool _keepOriginal;
-    private readonly bool _stdout;
+    private enum OutputMode { Files, StandardOutput, Test }
+    private readonly OutputMode _outputMode;
     private readonly CompressionLevel _level;
 
-    private Gzip(
-        IReadOnlyList<TextInputOperand> paths,
-        FileDescriptor stdIn,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr,
-        bool decompress,
-        bool keepOriginal,
-        bool stdout,
-        CompressionLevel level)
+    private Gzip(IReadOnlyList<TextInputOperand> paths, CommandInvocation invocation, GzipArguments args)
     {
         _paths = paths;
-        _stdIn = stdIn;
-        _stdOut = stdOut;
-        _stdErr = stdErr;
-        _decompress = decompress;
-        _keepOriginal = keepOriginal;
-        _stdout = stdout;
-        _level = level;
+        _stdIn = invocation.StdIn;
+        _stdOut = invocation.StdOut;
+        _stdErr = invocation.StdErr;
+        _decompress = args.Decompress;
+        _keepOriginal = args.KeepOriginal;
+        _outputMode = args.Test ? OutputMode.Test : args.Stdout ? OutputMode.StandardOutput : OutputMode.Files;
+        _level = args.CompressionLevel;
     }
 
     /// <summary>
@@ -118,15 +117,7 @@ public sealed class Gzip : IShellTool
         }
         if (paths.Count == 0)
             paths.Add(TextInputOperand.StandardInput);
-        return new Gzip(
-            paths,
-            invocation.StdIn,
-            invocation.StdOut,
-            invocation.StdErr,
-            parsed.Decompress,
-            parsed.KeepOriginal,
-            parsed.Stdout,
-            parsed.CompressionLevel);
+        return new Gzip(paths, invocation, parsed);
     }
 
     /// <summary>Parses gzip or gunzip arguments without resolving their path operands.</summary>
@@ -162,7 +153,8 @@ public sealed class Gzip : IShellTool
                     level = CompressionLevel.Optimal;
             }
             var args = Parser.ParseTokenized<GzipArgs>(new TokenizedArguments(tokens));
-            parsed = new GzipArguments(decompressByDefault || args.Decompress, args.KeepOriginal, args.Stdout, level, args.Paths);
+            parsed = new GzipArguments(decompressByDefault || args.Decompress || args.Test,
+                args.KeepOriginal, args.Stdout, level, args.Paths) { Test = args.Test };
             return true;
         }
         catch (ParseException ex)
@@ -183,7 +175,9 @@ public sealed class Gzip : IShellTool
         foreach (var operand in _paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!outputOpen || ((_stdout || operand.IsStandardInput) && !diagnostics.CanWriteTo(_stdOut)))
+            var toStdout = _outputMode == OutputMode.StandardOutput
+                || (_outputMode == OutputMode.Files && operand.IsStandardInput);
+            if (!outputOpen || (toStdout && !diagnostics.CanWriteTo(_stdOut)))
                 break;
             if (operand.Path is not { } path)
             {
@@ -191,7 +185,7 @@ public sealed class Gzip : IShellTool
                 continue;
             }
 
-            var namedOutput = !_stdout;
+            var namedOutput = _outputMode == OutputMode.Files;
             if (namedOutput && await PathResolution.CheckMutationParentAsync(host, path.Lookup, path.Absolute,
                     cancellationToken).ConfigureAwait(false) is { } parentError)
             {
@@ -304,6 +298,7 @@ public sealed class Gzip : IShellTool
 
                 using var output = ownedOutput is { } file
                     ? host.CreateDescriptorWriteStream(file, cancellationToken)
+                    : _outputMode == OutputMode.Test ? Stream.Null
                     : diagnostics.CreateOutputStream(_stdOut, cancellationToken);
                 if (_decompress)
                     await DecompressAsync(input, output, cancellationToken).ConfigureAwait(false);

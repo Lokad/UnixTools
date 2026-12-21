@@ -20,12 +20,17 @@
   This also rejects ambiguous `-d` arguments after the ZIP archive name.
 - `split` stops before overwriting its input, preserving all earlier chunks.
   It detects aliases when the host supplies file identities.
-- Multi-source `cp` and `mv` protect earlier file targets when later sources\n  have the same basename. `mv -n` now diagnoses missing sources even if the\n  destination already exists. Both commands accept repeated `--no-clobber`.
+- Multi-source `cp` and `mv` protect earlier file targets when later sources
+  have the same basename. `mv -n` now diagnoses missing sources even if the
+  destination already exists. Both commands accept repeated `--no-clobber`.
 - `gzip` and `gunzip` refuse to replace an existing destination (status 2),
   remove failed outputs they created and check all members before deleting
   the input. Decompression requires a complete stream with no trailing data,
   including padding. With no operands or an explicit `-`, both tools filter
   standard input to standard output.
+- `gzip -t` and `gunzip --test` validate compressed data without creating
+  files, removing inputs or printing decoded bytes. `GzipArguments.Test`
+  exposes this mode to callers.
 
 ## 0.2.0
 
