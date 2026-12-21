@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -223,14 +222,7 @@ public sealed class Cat : IShellTool
 
     internal static int WriteNumber(long number, Span<byte> destination)
     {
-        if (!Utf8Formatter.TryFormat(number, destination, out var length))
-            throw new ArgumentException("Expected space for a line number.", nameof(destination));
-        if (length < 6)
-        {
-            destination[..length].CopyTo(destination[(6 - length)..]);
-            destination[..(6 - length)].Fill((byte)' ');
-            length = 6;
-        }
+        var length = NumberFormatting.WritePaddedNumber(number, 6, destination);
         destination[length] = (byte)'\t';
         return length + 1;
     }

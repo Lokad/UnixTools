@@ -41,7 +41,7 @@ public sealed class TextInputFailureTests
 
         var expected = command switch
         {
-            "wc" => file ? "2 5 12 ./input\n" : "2 5 12\n",
+            "wc" => file ? "      2       5      12 ./input\n" : "      2       5      12\n",
             "nl" => "     1\ta\r\0\n     2\ta\r\0\n     3\tlast\n",
             "uniq" => "a\r\0\nlast\n",
             _ => "a\r\0\na\r\0\nlast"
@@ -70,7 +70,7 @@ public sealed class TextInputFailureTests
 
         var expected = command switch
         {
-            "wc" => "2 2 4 ./bad\n1 1 2 ./good\n3 3 6 total\n",
+            "wc" => "      2       2       4 ./bad\n      1       1       2 ./good\n      3       3       6 total\n",
             "nl" => "     1\ta\n     2\ta\n     3\tb\n",
             "uniq" => "a\nb\n",
             _ => "a\na\nb\n"
@@ -92,7 +92,7 @@ public sealed class TextInputFailureTests
 
         var expected = command switch
         {
-            "wc" => "1 1 5 ./-\n1 1 6 -\n0 0 0 -\n2 2 11 total\n",
+            "wc" => "      1       1       5 ./-\n      1       1       6 -\n      0       0       0 -\n      2       2      11 total\n",
             "nl" => "     1\tfile\n     2\tstdin\n",
             _ => "file\nstdin\n"
         };
@@ -280,7 +280,7 @@ public sealed class TextInputFailureTests
         Assert.Equal(1, await Parse(command, ["bad", "good"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(command switch
         {
-            "wc" => "0 0 0 bad\n1 1 2 good\n1 1 2 total\n",
+            "wc" => "      0       0       0 bad\n      1       1       2 good\n      1       1       2 total\n",
             "nl" => "     1\ta\n",
             _ => "a\n"
         }, Output(host, FileDescriptor.StdOut));

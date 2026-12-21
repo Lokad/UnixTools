@@ -22,7 +22,7 @@ public sealed class WcTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal($"{size} /large\n{size} /large\n0 /empty\n0 /dev/null\n{2 * size} total\n", result.StdOut);
+        Assert.Equal($"{size} /large\n{size} /large\n         0 /empty\n         0 /dev/null\n{2 * size} total\n", result.StdOut);
     }
 
     [Fact]
@@ -32,7 +32,7 @@ public sealed class WcTestsEndToEnd
 
         var result = await EndToEndHarness.RunScriptAsync("wc /file.txt", tree);
 
-        Assert.Equal("2 3 14 /file.txt\n", result.StdOut);
+        Assert.Equal(" 2  3 14 /file.txt\n", result.StdOut);
     }
 
     [Fact]
@@ -77,6 +77,6 @@ public sealed class WcTestsEndToEnd
         var words = withLineBreaks ? lines : 1;
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal($"{lines} {words} {input.Length} /input\n{input.Length}\n{lines}\n", result.StdOut);
+        Assert.Equal($"{lines,8} {words,8} {input.Length} /input\n{input.Length}\n{lines}\n", result.StdOut);
     }
 }

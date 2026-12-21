@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -117,7 +116,7 @@ public sealed class WcTests
     [Theory]
     [InlineData("-l", "1 5 /input\n")]
     [InlineData("-w", "2 5 /input\n")]
-    [InlineData("-m", "5 4 /input\n")]
+    [InlineData("-m", "4 5 /input\n")]
     public async Task Wc_MixedByteCountsStillReadContent(string option, string expected)
     {
         var host = new MockFileSystem();
@@ -141,7 +140,7 @@ public sealed class WcTests
         var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "/file.txt")));
         await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal("2 3 14 /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(" 2  3 14 /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -199,14 +198,14 @@ public sealed class WcTests
         if (!finalDataHasEof)
             host.EnqueueByteReadResult(ReadOnlyMemory<byte>.Empty, ByteReadResult.EndOfFile);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-l", "-w", "-c", "-m")));
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-l", "-w", "-c", "-m", "-L")));
 
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
         var output = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
-        Assert.Equal("1 4 21 15\n"u8.ToArray(), output.Content);
+        Assert.Equal("      1       4      12      21      18\n"u8.ToArray(), output.Content);
         Assert.Empty(host.ClosedDescriptors);
     }
 
@@ -223,7 +222,7 @@ public sealed class WcTests
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("0 1 1 1 /first\n0 0 0 0 /empty\n0 1 3 3 /last\n0 2 4 4 total\n",
+        Assert.Equal("0 1 0 1 /first\n0 0 0 0 /empty\n0 1 1 3 /last\n0 2 1 4 total\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -239,7 +238,7 @@ public sealed class WcTests
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("0 1 200000 /input\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("     0      1 200000 /input\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.True(host.ReadCallCount > 1);
     }
 
@@ -262,7 +261,7 @@ public sealed class WcTests
         var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", fromFile ? ["/input"] : [])));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(Utf8Text.Encode(fromFile ? "0 1 2 /input\n" : "0 1 2\n"), host.Appends[0].Content);
+        Assert.Equal(Utf8Text.Encode(fromFile ? "      0       1       2 /input\n" : "      0       1       2\n"), host.Appends[0].Content);
         Assert.Equal(Utf8Text.Encode(fromFile ? "wc: /input: Bad file descriptor\n" : "wc: Bad file descriptor\n"), host.Appends[1].Content);
         Assert.Equal(fromFile ? [new FileDescriptor(3)] : [], host.ClosedDescriptors);
     }
@@ -282,22 +281,64 @@ public sealed class WcTests
         Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
     }
 
-    /// <summary>
-    /// Builds a command invocation with UTF-8 encoded arguments for tool tests.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
+    [Theory]
+    [InlineData("a\u2007b\u202fc\u2060d\u0085e\u00a0f", "0 5 11 19 9\n")]
+    [InlineData("\t界e\u0301\fhello\vv\rABCDEFGHIJ", "0 4 23 26 11\n")]
+    [InlineData("a\vb\f\t\rc", "0 3 7 7 8\n")]
+    [InlineData("😀", "0 1 1 4 2\n")]
+    public async Task Wc_DistinguishesWordBoundariesScalarsAndDisplayColumns(string input, string expected)
     {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "--total=only", "-lwmcLL", "--max-line-length")));
 
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
     }
 
-    /// <summary>
-    /// Passes through a string value for test inputs.
-    /// </summary>
-    private static string Utf8(string value) => value;
+    [Theory]
+    [InlineData("--total=always", " 5  4 /first\n 6  1 /last\n11  4 total\n")]
+    [InlineData("--total=only", "11 4\n")]
+    [InlineData("--total=never", " 5  4 /first\n 6  1 /last\n")]
+    [InlineData("--total=auto", " 5  4 /first\n 6  1 /last\n11  4 total\n")]
+    public async Task Wc_UsesCombinedSizeAndLastTotalMode(string mode, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/first", "word\n");
+        host.AddFile("/last", "x\ny\nz\n");
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-cL", "--total=never", mode, "/first", "/last")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Wc_RejectsAnInvalidEarlierTotalMode()
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Wc.TryParse(BuildInvocation("wc", "--total=bad", "--total=only")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("bad", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Fact]
+    public async Task Wc_TotalOnlyPreservesOpenErrorsAndSuccessfulSizes()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "abc");
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-c", "--total=only", "/missing", "/input")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("wc: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
+        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
+            [], stdIn: null, stdOut: null, stdErr: null);
 }

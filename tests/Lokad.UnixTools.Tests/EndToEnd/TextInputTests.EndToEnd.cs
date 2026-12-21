@@ -8,7 +8,7 @@ public sealed class TextInputTestsEndToEnd
     [InlineData("printf 'a\\nb\\n' | nl -ba -", "     1\ta\n     2\tb\n", "")]
     [InlineData("printf 'a\\na\\nb\\n' | uniq -", "a\nb\n", "")]
     [InlineData("printf input | cat - -", "input", "")]
-    [InlineData("printf 'a\\n' | wc -l - -", "1 -\n0 -\n1 total\n", "")]
+    [InlineData("printf 'a\\n' | wc -l - -", "      1 -\n      0 -\n      1 total\n", "")]
     [InlineData("printf input | cat /dev/null - /dev/null", "input", "")]
     [InlineData("printf file > ./-; printf input | cat ./- -", "fileinput", "")]
     [InlineData("printf input | cat absent-input -; printf '<%s>' \"$?\"", "input<1>", "cat: absent-input: No such file or directory\n")]
@@ -28,7 +28,7 @@ public sealed class TextInputTestsEndToEnd
 
     [Theory]
     [InlineData("cat", "a\nb\n")]
-    [InlineData("wc -l", "2 -\n2 total\n")]
+    [InlineData("wc -l", "      2 -\n      2 total\n")]
     [InlineData("nl", "     1\ta\n     2\tb\n")]
     public async Task OpenFailureWithUnwritableStderrStillProcessesStdin(string command, string output)
     {

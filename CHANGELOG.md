@@ -84,6 +84,8 @@
   on invalid syntax. An empty delimiter denotes NUL. Normal EOF now terminates
   the last emitted record. `cut --help`, `cut --version` and `sort --help`
   propagate failed writes.
+- `wc` counts valid UTF-8 scalars, recognizes additional word separators, prints character
+  counts before bytes and sizes fields from input lengths. Added `-L` and `--total` modes.
 
 ## 0.2.0
 

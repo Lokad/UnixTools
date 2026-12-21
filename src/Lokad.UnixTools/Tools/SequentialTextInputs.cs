@@ -24,9 +24,22 @@ internal static class SequentialTextInputs
 {
     private static readonly ReadOnlyMemory<byte> StandardInputName = "-"u8.ToArray();
 
+    public static Task<TextInputsResult> ProcessAsync(
+        IShellHost host,
+        IReadOnlyList<TextInputOperand> operands,
+        FileDescriptor standardInput,
+        FileDescriptor standardOutput,
+        FileDescriptor standardError,
+        string commandName,
+        Func<SequentialTextInput, Task<TextInputProcessingResult>> process,
+        CancellationToken cancellationToken) =>
+        ProcessAsync(host, operands, null, standardInput, standardOutput, standardError, commandName, process, cancellationToken);
+
+    /// <summary>Reuses prepared snapshots indexed by operand. Live FIFOs open only when reached.</summary>
     public static async Task<TextInputsResult> ProcessAsync(
         IShellHost host,
         IReadOnlyList<TextInputOperand> operands,
+        IReadOnlyList<FileSnapshotResult?>? captures,
         FileDescriptor standardInput,
         FileDescriptor standardOutput,
         FileDescriptor standardError,
@@ -48,7 +61,8 @@ internal static class SequentialTextInputs
             if (operand.Path is { } path)
             {
                 name = path.Display;
-                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+                var opened = await host.OpenInputAsync(path.Lookup, captures?[index], allowFifo: true, cancellationToken)
+                    .ConfigureAwait(false);
                 if (opened.FileDescriptor is not { } openedDescriptor)
                 {
                     hadError = true;

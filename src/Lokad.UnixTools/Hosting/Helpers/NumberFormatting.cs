@@ -30,29 +30,22 @@ public static class NumberFormatting
     {
         if (value == 0) return Zero;
 
-        var negative = value < 0;
-        // The positive magnitude of long.MinValue is not representable as a long.
-        var remaining = negative ? (ulong)(-(value + 1)) + 1 : (ulong)value;
-        Span<byte> buffer = stackalloc byte[24];
-        var length = 0;
-        while (remaining > 0)
-        {
-            buffer[length++] = (byte)('0' + (remaining % 10));
-            remaining /= 10;
-        }
+        Span<byte> buffer = stackalloc byte[20];
+        var length = WritePaddedNumber(value, 0, buffer);
+        return buffer[..length].ToArray();
+    }
 
-        if (negative)
-        {
-            buffer[length++] = (byte)'-';
-        }
-
-        var result = new byte[length];
-        for (var index = 0; index < length; index++)
-        {
-            result[index] = buffer[length - index - 1];
-        }
-
-        return result;
+    /// <summary>Writes an invariant, right-aligned decimal field without truncating wide counts.</summary>
+    internal static int WritePaddedNumber(Int128 value, int width, Span<byte> destination)
+    {
+        if (!value.TryFormat(destination, out var length, provider: System.Globalization.CultureInfo.InvariantCulture)
+            || width > destination.Length)
+            throw new ArgumentException("Expected space for a padded number.", nameof(destination));
+        if (length >= width)
+            return length;
+        destination[..length].CopyTo(destination[(width - length)..]);
+        destination[..(width - length)].Fill((byte)' ');
+        return width;
     }
 
     /// <summary>
