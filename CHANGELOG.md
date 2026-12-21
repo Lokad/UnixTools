@@ -146,6 +146,9 @@
   `-a`, and shares binary input handling with `diff`.
 - `sort` now rejects incompatible modes per effective key. Version ordering handles `~`,
   file extensions, hidden names and equivalent digit runs such as `1` and `01`.
+- `sort -s` preserves equal keys. Key endpoints accept byte positions and independent `b`
+  modifiers. Sort scans fields in one pass, caches decimal keys under the memory budget and
+  checks cancellation during comparisons.
 
 ## 0.2.0
 

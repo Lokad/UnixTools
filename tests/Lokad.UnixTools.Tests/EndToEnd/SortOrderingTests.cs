@@ -42,4 +42,43 @@ public sealed class SortOrderingTests
         Assert.Empty(result.StdOut);
         Assert.Contains("incompatible", result.StdErr);
     }
+
+    [Theory]
+    [InlineData("-s -k1,1", "x z\nx a\nb 2\n", "b 2\nx z\nx a\n")]
+    [InlineData("--stable -sr -k1,1", "x z\nx a\nb 2\n", "x z\nx a\nb 2\n")]
+    [InlineData("-sk1.2,1.3", "b02x\nz01w\na02a\n", "z01w\nb02x\na02a\n")]
+    [InlineData("-sk1.3,1.3", "éa\nøz\näy\n", "éa\näy\nøz\n")]
+    [InlineData("-st: -k1.3,1.3", "a:zy\nb:ax\nc:ay\n", "b:ax\nc:ay\na:zy\n")]
+    [InlineData("-st: -k2.2b,2.2b", "a: 1Z\nb:1A\nc:1B\n", "b:1A\nc:1B\na: 1Z\n")]
+    [InlineData("-st: -k2.2,2.2b", "a: 1Z\nb:1A\nc:1B\n", "a: 1Z\nb:1A\nc:1B\n")]
+    [InlineData("-sb -k2.2,2.2", "a 1Z\nb  1A\nc 1B\n", "b  1A\nc 1B\na 1Z\n")]
+    [InlineData("-sk1.2,1.0", "ba x3\nbb y2\naa x1\ncc y0\n", "ba x3\naa x1\nbb y2\ncc y0\n")]
+    [InlineData("-sk2,1", "b z\na x\n", "b z\na x\n")]
+    [InlineData("-sk2147483648,2147483649", "b z\na x\n", "b z\na x\n")]
+    [InlineData("-st: -k3,3n -k1,1 -k2,2", "c:x:2\nb:y:2\na:x:3\nb:a:2\n", "b:a:2\nb:y:2\nc:x:2\na:x:3\n")]
+    [InlineData("-sh", "-.01K\n0K\n.01M\n-10K\n.10k\n-0M\n-.0005\n",
+        "-10K\n-.01K\n-.0005\n0K\n-0M\n.10k\n.01M\n")]
+    public async Task StableFieldsUseBytePositionsAndIndependentBlankModifiers(
+        string options, string input, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($"sort {options}", EndToEndHarness.BuildTree([]),
+            System.Text.Encoding.UTF8.GetBytes(input));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-k1.0")]
+    [InlineData("-k1,")]
+    [InlineData("-k1.1,1.")]
+    [InlineData("-k1,0")]
+    public async Task RejectsMalformedKeyPositions(string options)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($"sort {options} /missing", EndToEndHarness.BuildTree([]));
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Contains("invalid key", result.StdErr);
+    }
 }

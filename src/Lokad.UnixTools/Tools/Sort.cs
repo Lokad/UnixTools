@@ -18,7 +18,7 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>Sorts records with deterministic comparisons, key selection and bounded input memory.</summary>
-public sealed class Sort : IShellTool
+public sealed partial class Sort : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: sort [OPTION]... [FILE]...
@@ -33,11 +33,12 @@ public sealed class Sort : IShellTool
           -M, --month-sort                compare month names
           -n, --numeric-sort              compare according to leading numeric value
           -r, --reverse                   reverse the result of comparisons
+          -s, --stable                    preserve input order for equal keys
           -u, --unique                    output only the first record with equal keys
           -V, --version-sort              natural sort of version numbers within text
           -z, --zero-terminated           end records with NUL, not newline
           -t, --field-separator=SEP       use SEP as the field separator
-          -k, --key=KEY                   sort by KEY, FIELD[,FIELD]; repeat in priority order
+          -k, --key=KEY                   sort by FIELD[.BYTE][,FIELD[.BYTE]] in priority order
               --help                      display this help and exit
 
         Key suffixes bdfghiMnrV override global ordering options for that key.
@@ -52,7 +53,7 @@ public sealed class Sort : IShellTool
     private readonly bool _unique;
     /// <summary>Gets whether records end with NUL instead of LF.</summary>
     private readonly bool _zeroTerminated;
-    /// <summary> Gets whether the invocation prints help and exits. </summary>
+    private readonly bool _stable;
     /// <summary> Gets the selected fields and comparison options in priority order. </summary>
     private readonly IReadOnlyList<SortKey> _keys;
     /// <summary> Gets whether whole-line tie-breakers are reversed. </summary>
@@ -66,6 +67,7 @@ public sealed class Sort : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         bool unique,
+        bool stable,
         bool zeroTerminated,
         IReadOnlyList<SortKey> keys,
         bool reverse,
@@ -76,6 +78,7 @@ public sealed class Sort : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _unique = unique;
+        _stable = stable;
         _zeroTerminated = zeroTerminated;
         _keys = keys;
         _reverse = reverse;
@@ -104,6 +107,7 @@ public sealed class Sort : IShellTool
             return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
 
         var unique = false;
+        var stable = false;
         var zeroTerminated = false;
         var keyValues = new List<ShellValue>();
         var files = new List<RawShellPath>();
@@ -177,6 +181,7 @@ public sealed class Sort : IShellTool
 
             switch (option)
             {
+                case (byte)'s': stable = true; break;
                 case (byte)'u': unique = true; break;
                 case (byte)'z': zeroTerminated = true; break;
                 case (byte)'R':
@@ -199,13 +204,13 @@ public sealed class Sort : IShellTool
         {
             if (!ComparisonOptions.TryCreate(globalComparison, out var comparison))
                 return new Error("sort: incompatible ordering options\n"u8.ToArray(), invocation, 2);
-            keys.Add(new SortKey(0, 0, comparison));
+            keys.Add(new SortKey(default, null, comparison));
         }
 
         var paths = files.Select(f => PathResolution.ResolveReadArgument(f.Raw, invocation.CurrentDirectory)).ToList();
         return new Sort(
             paths, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            unique, zeroTerminated,
+            unique, stable, zeroTerminated,
             keys, (globalComparison & OrderFlags.Reverse) != 0, separator);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
@@ -220,6 +225,7 @@ public sealed class Sort : IShellTool
 
         static byte GetLongOption(ReadOnlySpan<byte> name)
         {
+            if (name.SequenceEqual("stable"u8)) return (byte)'s';
             if (name.SequenceEqual("unique"u8)) return (byte)'u';
             if (name.SequenceEqual("zero-terminated"u8)) return (byte)'z';
             if (name.SequenceEqual("ignore-leading-blanks"u8)) return (byte)'b';
@@ -263,61 +269,67 @@ public sealed class Sort : IShellTool
             error = string.Empty;
 
             var commaIndex = key.IndexOf(',');
-            var startText = commaIndex < 0 ? key : key[..commaIndex];
-            if (!TryParseKeyField(startText, out var keyStart, out var startModifiers))
+            var startText = commaIndex < 0 ? key.AsSpan() : key.AsSpan(0, commaIndex);
+            KeyPosition end = default;
+            ReadOnlySpan<char> endModifiers = default;
+            if (!TryParseKeyField(startText, true, out var start, out var startModifiers)
+                || commaIndex >= 0 && !TryParseKeyField(key.AsSpan(commaIndex + 1), false, out end, out endModifiers))
             {
                 error = "sort: invalid key\n";
                 return false;
             }
 
-            var keyEnd = 0;
-            ReadOnlySpan<char> endModifiers = default;
-            if (commaIndex >= 0)
-            {
-                var endText = key[(commaIndex + 1)..];
-                if (endText.Length > 0)
-                {
-                    if (!TryParseKeyField(endText, out keyEnd, out endModifiers) || keyEnd < keyStart)
-                    {
-                        error = "sort: invalid key\n";
-                        return false;
-                    }
-                }
-            }
-
             // GNU sort inherits global options only when neither position has modifiers.
-            var comparison = startModifiers.IsEmpty && endModifiers.IsEmpty
-                ? globalComparison
-                : OrderFlags.None;
-            if (!TryApplyKeyModifiers(key, keyStart, startModifiers, ref comparison, out error)
-                || !TryApplyKeyModifiers(key, keyStart, endModifiers, ref comparison, out error))
-            {
+            var inherit = startModifiers.IsEmpty && endModifiers.IsEmpty;
+            var comparison = inherit ? globalComparison : OrderFlags.None;
+            if (!TryApplyKeyModifiers(key, start.Field, startModifiers, ref comparison, out error)
+                || !TryApplyKeyModifiers(key, start.Field, endModifiers, ref comparison, out error))
                 return false;
-            }
-
-            // Without character offsets, an end-position 'b' does not move either boundary.
-            if (!startModifiers.Contains('b') && (!startModifiers.IsEmpty || !endModifiers.IsEmpty))
-                comparison &= ~OrderFlags.IgnoreLeadingBlanks;
-            if (!ComparisonOptions.TryCreate(comparison, out var options))
+            if (!ComparisonOptions.TryCreate(comparison & ~OrderFlags.IgnoreLeadingBlanks, out var options))
             {
                 error = "sort: incompatible ordering options\n";
                 return false;
             }
-            sortKey = new SortKey(keyStart, keyEnd, options);
+            if (inherit && (globalComparison & OrderFlags.IgnoreLeadingBlanks) != 0)
+            {
+                start = start with { SkipBlanks = true };
+                end = end with { SkipBlanks = true };
+            }
+            sortKey = new SortKey(start, commaIndex >= 0 ? end : null, options);
             return true;
         }
 
-        static bool TryParseKeyField(string text, out int field, out ReadOnlySpan<char> modifiers)
+        static bool TryParseKeyField(ReadOnlySpan<char> text, bool isStart,
+            out KeyPosition position, out ReadOnlySpan<char> modifiers)
         {
-            field = 0;
-            var index = 0;
-            while (index < text.Length && text[index] is >= '0' and <= '9')
+            position = default;
+            modifiers = default;
+            if (!TryNumber(ref text, out var field) || field == 0)
+                return false;
+            var offset = isStart ? 1 : 0;
+            if (text.StartsWith("."))
             {
-                index++;
+                text = text[1..];
+                if (!TryNumber(ref text, out offset) || isStart && offset == 0)
+                    return false;
             }
 
-            modifiers = text.AsSpan(index);
-            return index > 0 && int.TryParse(text.AsSpan(0, index), out field) && field > 0;
+            modifiers = text;
+            position = new KeyPosition(field, offset, text.Contains('b'));
+            return true;
+
+            // Anything past the largest possible record simply selects the end.
+            static bool TryNumber(ref ReadOnlySpan<char> text, out int number)
+            {
+                number = 0;
+                var length = 0;
+                while (length < text.Length && char.IsAsciiDigit(text[length]))
+                {
+                    number = (int)Math.Min(int.MaxValue, 10L * number + (text[length++] - '0'));
+                }
+                text = text[length..];
+                return length > 0;
+            }
         }
 
         static bool TryApplyKeyModifiers(
@@ -417,8 +429,7 @@ public sealed class Sort : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
-        var conversionWorkspace = 0L;
-        var hasGeneralNumeric = _keys.Any(key => key.Comparison.Mode == ComparisonMode.GeneralNumeric);
+        var keyReader = new KeyReader(_keys, _separator, memory, cancellationToken);
         var terminator = _zeroTerminated ? (byte)'\0' : (byte)'\n';
 
         if (_paths.Count == 0)
@@ -480,7 +491,20 @@ public sealed class Sort : IShellTool
         if (!diagnostics.CanWriteTo(_stdOut))
             return 1;
 
-        lines.Sort(CompareEntries);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            lines.Sort((left, right) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return CompareEntries(left, right);
+            });
+        }
+        catch (InvalidOperationException exception) when (exception.InnerException is OperationCanceledException cancelled)
+        {
+            // List.Sort wraps an exception thrown by the comparer.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cancelled);
+        }
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         for (var index = 0; index < lines.Count && output.IsOpen; index++)
         {
@@ -507,78 +531,9 @@ public sealed class Sort : IShellTool
                 ReserveMemory,
                 keepBorrow: true,
                 cancellationToken);
-            Action<long> reserveWorkspace = ReserveWorkspace;
             while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
-            {
-                // Include list growth, array headers, key slices and cached general-numeric values.
-                ReserveMemory(256L + (hasGeneralNumeric ? 48L : 16L) * _keys.Count);
-                var keys = new ReadOnlyMemory<byte>[_keys.Count];
-                var generalKeys = hasGeneralNumeric ? new ExtendedFloatingPoint[_keys.Count] : Array.Empty<ExtendedFloatingPoint>();
-                for (var index = 0; index < _keys.Count; index++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    keys[index] = ExtractKey(record.Content, _keys[index]);
-                    var options = _keys[index].Comparison;
-                    if (options.Mode == ComparisonMode.Version && (options.DictionaryOrder || options.IgnoreNonprinting))
-                    {
-                        var content = keys[index].Span;
-                        ReserveMemory(24L + content.Length);
-                        var filtered = new byte[content.Length];
-                        var position = 0;
-                        var count = 0;
-                        while (TryReadComparableByte(content, ref position, options, out var value))
-                            filtered[count++] = value;
-                        keys[index] = filtered.AsMemory(0, count);
-                    }
-                    if (options.Mode == ComparisonMode.GeneralNumeric)
-                        generalKeys[index] = ExtendedFloatingPoint.ParseGeneral(keys[index].Span, reserveWorkspace, cancellationToken);
-                }
-                lines.Add(new LineEntry(record.Content, keys, generalKeys, lines.Count));
-            }
-
+                lines.Add(keyReader.Create(record.Content, lines.Count, memory));
             return reader.ReadFailure;
-
-            void ReserveWorkspace(long bytes)
-            {
-                if (bytes > conversionWorkspace)
-                {
-                    ReserveMemory(bytes - conversionWorkspace);
-                    conversionWorkspace = bytes;
-                }
-            }
-
-            ReadOnlyMemory<byte> ExtractKey(ReadOnlyMemory<byte> line, SortKey key)
-            {
-                if (key.StartField <= 0)
-                    return line;
-
-                var span = line.Span;
-                byte? separator = _separator.IsCustom ? _separator.Value : null;
-                if (!ByteFields.TryGetField(
-                        span,
-                        key.StartField,
-                        separator,
-                        ByteFieldWhitespace.BlanksWithLeading,
-                        out var start,
-                        out _))
-                {
-                    return ReadOnlyMemory<byte>.Empty;
-                }
-
-                var end = line.Length;
-                if (key.EndField > 0 && ByteFields.TryGetField(
-                        span,
-                        key.EndField,
-                        separator,
-                        ByteFieldWhitespace.BlanksWithLeading,
-                        out _,
-                        out var endField))
-                {
-                    end = endField;
-                }
-
-                return line.Slice(start, end - start);
-            }
         }
 
         void ReserveMemory(long bytes)
@@ -600,8 +555,8 @@ public sealed class Sort : IShellTool
             return comparison;
         }
 
-        // Unique mode disables whole-line comparison and keeps the first input record.
-        if (_unique)
+        // Neither stable nor unique ordering reverses the input-order tie break.
+        if (_unique || _stable)
             return left.InputIndex.CompareTo(right.InputIndex);
 
         comparison = left.Line.Span.SequenceCompareTo(right.Line.Span);
@@ -614,9 +569,13 @@ public sealed class Sort : IShellTool
         for (var index = 0; index < _keys.Count; index++)
         {
             var options = _keys[index].Comparison;
-            var comparison = options.Mode == ComparisonMode.GeneralNumeric
-                ? left.GeneralKeys[index].CompareTo(right.GeneralKeys[index])
-                : CompareKeys(left.Keys[index].Span, right.Keys[index].Span, options);
+            var comparison = options.Mode switch
+            {
+                ComparisonMode.GeneralNumeric => left.GeneralKeys[index].CompareTo(right.GeneralKeys[index]),
+                ComparisonMode.Numeric or ComparisonMode.HumanNumeric =>
+                    left.Numbers[index].CompareTo(right.Numbers[index], left.Key(index), right.Key(index)),
+                _ => CompareKeys(left.Key(index), right.Key(index), options)
+            };
             if (comparison != 0)
                 return options.Reverse ? -comparison : comparison;
         }
@@ -645,43 +604,7 @@ public sealed class Sort : IShellTool
             return ParseMonth(left).CompareTo(ParseMonth(right));
         }
 
-        if (options.Mode == ComparisonMode.HumanNumeric)
-        {
-            return CompareNumericKeys(left, right, humanNumeric: true);
-        }
-
-        if (options.Mode == ComparisonMode.Numeric)
-        {
-            return CompareNumericKeys(left, right, humanNumeric: false);
-        }
-
         return CompareBytes(left, right, options);
-
-        static int CompareNumericKeys(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, bool humanNumeric)
-        {
-            var leftNumber = DecimalPrefix.Parse(left, DecimalPrefixSyntax.Numeric);
-            var rightNumber = DecimalPrefix.Parse(right, DecimalPrefixSyntax.Numeric);
-            var comparison = leftNumber.Sign.CompareTo(rightNumber.Sign);
-            if (comparison != 0 || leftNumber.Sign == 0)
-                return comparison;
-
-            // Human sort compares suffix ranks, rather than converting sizes into byte quantities.
-            if (humanNumeric)
-            {
-                comparison = SuffixRank(leftNumber.Suffix).CompareTo(SuffixRank(rightNumber.Suffix));
-                if (comparison != 0)
-                    return comparison * leftNumber.Sign;
-            }
-
-            comparison = CompareDigitValues(leftNumber.Whole, rightNumber.Whole);
-            if (comparison == 0)
-                comparison = leftNumber.Fraction.SequenceCompareTo(rightNumber.Fraction);
-            return comparison * leftNumber.Sign;
-
-            static int SuffixRank(byte suffix) => suffix == (byte)'k'
-                ? 1
-                : "KMGTPEZYRQ"u8.IndexOf(suffix) + 1;
-        }
 
         static int ParseMonth(ReadOnlySpan<byte> value)
         {
@@ -711,15 +634,6 @@ public sealed class Sort : IShellTool
                 _ => 0
             };
         }
-    }
-
-    /// <summary>Compares unsigned digit sequences exactly, without an integer-size limit.</summary>
-    private static int CompareDigitValues(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
-    {
-        left = left.TrimStart((byte)'0');
-        right = right.TrimStart((byte)'0');
-        var comparison = left.Length.CompareTo(right.Length);
-        return comparison != 0 ? comparison : left.SequenceCompareTo(right);
     }
 
     /// <summary>
@@ -790,7 +704,10 @@ public sealed class Sort : IShellTool
     private readonly record struct FieldSeparator(bool IsCustom, byte Value);
 
     /// <summary>Holds a validated field range and its effective comparison options.</summary>
-    private readonly record struct SortKey(int StartField, int EndField, ComparisonOptions Comparison);
+    private readonly record struct SortKey(KeyPosition Start, KeyPosition? End, ComparisonOptions Comparison);
+
+    /// <summary>One-based field and byte. An end byte of zero selects through the current field.</summary>
+    private readonly record struct KeyPosition(int Field, int Byte, bool SkipBlanks);
 
     // Retain every requested mode until we know whether this key inherits global options.
     [Flags]
@@ -842,27 +759,4 @@ public sealed class Sort : IShellTool
         }
     }
 
-    /// <summary> Holds a delimiter-free line, its selected keys and its original input order. </summary>
-    private readonly struct LineEntry
-    {
-        public LineEntry(
-            ReadOnlyMemory<byte> line,
-            IReadOnlyList<ReadOnlyMemory<byte>> keys,
-            IReadOnlyList<ExtendedFloatingPoint> generalKeys,
-            int inputIndex)
-        {
-            Line = line;
-            Keys = keys;
-            GeneralKeys = generalKeys;
-            InputIndex = inputIndex;
-        }
-
-        public ReadOnlyMemory<byte> Line { get; }
-
-        public IReadOnlyList<ReadOnlyMemory<byte>> Keys { get; }
-
-        public IReadOnlyList<ExtendedFloatingPoint> GeneralKeys { get; }
-
-        public int InputIndex { get; }
-    }
 }

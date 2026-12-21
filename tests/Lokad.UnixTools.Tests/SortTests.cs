@@ -449,6 +449,26 @@ public sealed class SortTests
     }
 
     [Fact]
+    public async Task CancellationAfterCollectionReleasesKeysBeforeOutput()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var budget = new MemoryGovernor(TestMemoryBudget.TextToolBytes);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", "a 2\nb 1\n");
+        host.AfterDescriptorClose = _ =>
+        {
+            cancellation.Cancel();
+            return null;
+        };
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-k2,2n", "/input")));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancellation.Token));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, host.AppendCallCount);
+    }
+
+    [Fact]
     public async Task Sort_ClosesInputOnCancellation()
     {
         using var cancellation = new CancellationTokenSource();
