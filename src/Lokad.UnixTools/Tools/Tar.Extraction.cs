@@ -20,10 +20,10 @@ public sealed partial class Tar
     private enum ExtractionResult { Processed, Omitted, Kept, Closed, Failed }
 
     private async Task<ExtractionResult> ExtractEntryAsync(
-        IShellHost host, TarEntry entry, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, TarEntry entry, ResolvedPath baseDirectory, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         // Check the original name even when stripping would discard an unsafe prefix.
-        var root = _extraction.ToStdout ? ShellPath.Root : _destination;
+        var root = _extraction.ToStdout ? ShellPath.Root : baseDirectory.Absolute;
         if (!PathResolution.FitsPathLimits(root.Path, entry.Name))
             return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
         var destination = ArchiveMemberPath.TryResolveMember(entry.Name, root);
@@ -51,8 +51,7 @@ public sealed partial class Tar
         {
             if ((directory ? destination : destination.Parent) is not { } parent)
                 return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
-            if (await host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct)
-                .ConfigureAwait(false) is { } parentError)
+            if (await EnsureParentAsync(parent).ConfigureAwait(false) is { } parentError)
                 return await FileErrorAsync(parentError).ConfigureAwait(false);
         }
         if (directory)
@@ -72,7 +71,7 @@ public sealed partial class Tar
             }
 
             var exclusive = _extraction.Existing != ExistingFile.Overwrite;
-            var lookup = new FilePathLookup(destination, exclusive ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+            var lookup = Lookup(destination, exclusive ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
             var failure = await host.WriteFileContentAsync(lookup, target => data.CopyToAsync(target, ct),
                 exclusive ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
             if (failure == null)
@@ -98,6 +97,32 @@ public sealed partial class Tar
             ct.ThrowIfCancellationRequested();
             return _extraction.ToStdout ? ExtractionResult.Closed
                 : await FileErrorAsync(new OperationError("Output closed before the file was written\n")).ConfigureAwait(false);
+        }
+
+        FilePathLookup Lookup(ShellPath path, FileLinkFollowing follow)
+        {
+            if (baseDirectory.Lookup.Path == root.Path)
+                return new FilePathLookup(path, follow);
+            var suffix = path.Path[(root.IsRoot ? 1 : root.Path.Length + 1)..];
+            return baseDirectory.Descendant(suffix).WithLinkFollowing(follow).Lookup;
+        }
+
+        async Task<OperationError?> EnsureParentAsync(ShellPath path)
+        {
+            if (baseDirectory.Lookup.Path == _currentDirectory.Path)
+                return await host.EnsureDirectoryAsync(new FilePathLookup(path, FileLinkFollowing.Follow), ct)
+                    .ConfigureAwait(false);
+            if (path.Equals(root))
+                return null;
+            // A validated -C directory already exists. Never create its traversal prefixes.
+            foreach (var step in Lookup(path, FileLinkFollowing.Follow).CreationSteps())
+            {
+                if (step.Path.Length <= baseDirectory.Lookup.Path.AsSpan().TrimEnd('/').Length)
+                    continue;
+                if (await host.CreateDirectoryAsync(step, ct).ConfigureAwait(false) is DirectoryCreationResult.Failed error)
+                    return error.Error;
+            }
+            return null;
         }
 
         async Task<ExtractionResult> FileErrorAsync(OperationError error)

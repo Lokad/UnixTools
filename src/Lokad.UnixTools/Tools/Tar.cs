@@ -36,6 +36,8 @@ public partial record TarArgs
     public bool KeepOld { get; init; }
     [Argument("Skip existing files without failing.", Long = "skip-old-files", AllowRepeated = true)]
     public bool SkipOld { get; init; }
+    [Argument("Resolve following operands relative to DIR.", Short = 'C', Long = "directory", ConsumeNextValueVerbatim = true)]
+    public RawShellPath[] Directories { get; init; } = [];
     [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
     [Argument("Read NUL-delimited names from subsequent file lists.", Long = "null", AllowRepeated = true)]
     public bool Null { get; init; }
@@ -66,6 +68,8 @@ public sealed partial class Tar : IShellTool
                             preserve existing files without failing
               --strip-components=N
                             remove N leading components from extracted paths
+          -C, --directory=DIR
+                            resolve following operands relative to DIR
           -f, --file=FILE    use FILE as the archive
           -T, --files-from=FILE
                             insert literal paths or member names from FILE (or - for stdin)
@@ -77,7 +81,8 @@ public sealed partial class Tar : IShellTool
         Gzip is detected for named archive inputs. Use -z for compressed stdin.
         Use - as FILE to read from standard input or write to standard output.
         File lists and explicit names are processed in argument order.
-        Empty records are ignored. Relative paths use the current directory.
+        Empty records are ignored. Directory changes accumulate. Archive and
+        list files are opened relative to the original working directory.
         """);
 
     private readonly Mode _mode;
@@ -85,7 +90,6 @@ public sealed partial class Tar : IShellTool
     private readonly Extraction _extraction;
     private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
-    private readonly ShellPath _destination;
     private readonly bool _gzip;
     private readonly ShellPath _currentDirectory;
     private readonly FileDescriptor _stdIn;
@@ -110,7 +114,6 @@ public sealed partial class Tar : IShellTool
         _extraction = extraction;
         _sources = sources;
         _archive = archive;
-        _destination = invocation.CurrentDirectory;
         _gzip = gzip;
         _currentDirectory = invocation.CurrentDirectory;
         _stdIn = invocation.StdIn;
@@ -149,10 +152,10 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'O' or 'k'))
+                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'O' or 'k' or 'C'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
-                    if (option is 'f' or 'T')
+                    if (option is 'f' or 'T' or 'C')
                     {
                         if (index == textArguments.Count)
                             return Invalid(invocation, $"tar: option requires an argument -- '{option}'\n");
@@ -180,6 +183,12 @@ public sealed partial class Tar : IShellTool
                     verbosity++;
                 switch (token)
                 {
+                    case ShortArgWithValue { Name: 'C' } dir:
+                        sources.Add(new ChangeDirectory(dir.Value));
+                        break;
+                    case LongArgWithValue { Name: "directory" } directory:
+                        sources.Add(new ChangeDirectory(directory.Value));
+                        break;
                     case ValueArg value:
                         sources.Add(new Literal(value.Value));
                         break;
@@ -224,7 +233,7 @@ public sealed partial class Tar : IShellTool
             : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
         if (mode != Mode.Create && archive == null && stdinList)
             return Invalid(invocation, "tar: Options '-f' and '-T' both want standard input\n");
-        if (mode == Mode.Create && sources.Count == 0)
+        if (mode == Mode.Create && !sources.Any(source => source is Literal or FileList))
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
         if (args.StripComponents.Any(count => count < 0))
@@ -238,7 +247,7 @@ public sealed partial class Tar : IShellTool
     }
 
     private async Task<int> CreateAsync(
-        IShellHost host, IReadOnlyList<ResolvedPath> paths, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, IReadOnlyList<InputGroup> groups, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         if (_archive is { } outputArchive)
         {
@@ -248,8 +257,8 @@ public sealed partial class Tar : IShellTool
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", outputArchive.Display, error), ct).ConfigureAwait(false);
                 return 1;
             }
-            if (paths.Any(path => path.Absolute.Path != "/"
-                                  && path.Absolute.IsEqualToOrParentOf(outputArchive.Absolute)))
+            if (groups.Any(group => group.Paths.Any(path => !path.Absolute.IsRoot
+                && path.Absolute.IsEqualToOrParentOf(outputArchive.Absolute))))
                 return await ReportAsync("tar: archive file is inside an input path\n", ct).ConfigureAwait(false);
         }
 
@@ -291,13 +300,27 @@ public sealed partial class Tar : IShellTool
 
                     var writer = new TarWriter(target, leaveOpen: true);
                     var wroteEntry = false;
-                    var members = new ArchiveMemberSelector(paths, _currentDirectory, recursive: true, _archive?.Absolute,
-                        ArchiveMemberNaming.PreserveOccurrences);
                     var entriesCompleted = false;
                     try
                     {
-                        var walked = await FileTreeWalker.WalkAsync(host, paths, VisitAsync, SkipAsync,
-                            FileSizeRequest.Exact, ct).ConfigureAwait(false);
+                        foreach (var group in groups)
+                        {
+                            var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, recursive: true,
+                                _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
+                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, FileSizeRequest.Exact, ct)
+                                .ConfigureAwait(false))
+                            {
+                                hadError = true;
+                                return 1;
+                            }
+
+                            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry)
+                            {
+                                var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
+                                return await AddEntryAsync(root, entry, members, name).ConfigureAwait(false)
+                                    ? FileTreeVisit.Continue : FileTreeVisit.Stop;
+                            }
+                        }
 
                         async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
                         {
@@ -307,12 +330,6 @@ public sealed partial class Tar : IShellTool
                             return true;
                         }
 
-                        async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry) =>
-                            await AddEntryAsync(root, entry).ConfigureAwait(false) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
-
-                        hadError = !walked;
-                        if (!walked)
-                            return 1;
                         // TarWriter emits nothing without entries, including when '.' is empty.
                         // An empty TAR needs two 512-byte zero records.
                         if (!wroteEntry)
@@ -326,9 +343,9 @@ public sealed partial class Tar : IShellTool
                     completed = true;
                     return discoveryFailed ? 2 : 0;
 
-                    async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry)
+                    async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
+                        ArchiveMemberSelector members, ReadOnlyMemory<char> name)
                     {
-                        var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, _currentDirectory);
                         var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
                         if (selection == ArchiveMemberSelection.Skip)
                             return true;
@@ -499,7 +516,7 @@ public sealed partial class Tar : IShellTool
     }
 
     private async Task<int> ReadArchiveAsync(
-        IShellHost host, IReadOnlyList<string> filters, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, ReadSelection selection, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         var opened = _archive is { } archive
             ? await host.OpenFileAsync(archive.Lookup, ct).ConfigureAwait(false)
@@ -553,7 +570,7 @@ public sealed partial class Tar : IShellTool
                 var archiveInput = replay ?? input;
                 using var decompressed = _gzip || gzip ? new GzipReadStream(archiveInput) : null;
                 using var reader = new TarMetadataReader((Stream?)decompressed ?? archiveInput, host.MemoryBudget);
-                var result = await ReadMembersAsync(host, reader, filters, diagnostics, decompressed, ct).ConfigureAwait(false);
+                var result = await ReadMembersAsync(host, reader, selection, diagnostics, decompressed, ct).ConfigureAwait(false);
                 input.ReadFailure.ThrowIfError();
                 completed = result == 0;
                 return result;
@@ -601,19 +618,20 @@ public sealed partial class Tar : IShellTool
         }, CancellationToken.None);
 
     private async Task<int> ReadMembersAsync(
-        IShellHost host, TarMetadataReader reader, IReadOnlyList<string> filters,
+        IShellHost host, TarMetadataReader reader, ReadSelection selection,
         ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
+        var filters = selection.Requests;
         using var reservation = host.MemoryBudget.Reserve(filters.Count);
         var matched = new bool[filters.Count];
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
-            if (!Selected(entry.Name))
+            if (!Selected(entry.Name, out var directory))
                 continue;
             if (_mode == Mode.Extract)
             {
-                switch (await ExtractEntryAsync(host, entry, diagnostics, ct).ConfigureAwait(false))
+                switch (await ExtractEntryAsync(host, entry, directory, diagnostics, ct).ConfigureAwait(false))
                 {
                     case ExtractionResult.Omitted: continue;
                     case ExtractionResult.Kept: failed = true; break;
@@ -643,15 +661,16 @@ public sealed partial class Tar : IShellTool
             if (matched[i])
                 continue;
             failed = true;
-            await diagnostics.WriteAsync($"tar: {filters[i]}: Not found in archive\n", ct).ConfigureAwait(false);
+            await diagnostics.WriteAsync($"tar: {filters[i].Name}: Not found in archive\n", ct).ConfigureAwait(false);
         }
         if (!failed)
             return 0;
         await diagnostics.WriteAsync("tar: Exiting with failure status due to previous errors\n", ct).ConfigureAwait(false);
         return 2;
 
-        bool Selected(string name)
+        bool Selected(string name, out ResolvedPath directory)
         {
+            directory = selection.DefaultDirectory;
             if (matched.Length == 0)
                 return true;
             var member = name.AsSpan().TrimEnd('/');
@@ -660,10 +679,11 @@ public sealed partial class Tar : IShellTool
             {
                 if ((i & 255) == 0)
                     ct.ThrowIfCancellationRequested();
-                var filter = filters[i].AsSpan().TrimEnd('/');
+                var filter = filters[i].Name.AsSpan().TrimEnd('/');
                 if (member.SequenceEqual(filter) || member.Length > filter.Length && member[filter.Length] == '/'
                     && member.StartsWith(filter, StringComparison.Ordinal))
                 {
+                    directory = filters[i].Directory;
                     matched[i] = true;
                     return true;
                 }

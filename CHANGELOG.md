@@ -293,6 +293,9 @@
 - `tar -xO` streams regular files in archive order. Extraction supports
   `--strip-components`, `--keep-old-files` and `--skip-old-files`, validates
   original paths before stripping and atomically claims protected destinations.
+- `tar -C` applies cumulative directory changes to subsequent operands without
+  changing the caller’s working directory. File lists and archive names retain
+  their original base.
 
 ## 0.2.0
 
