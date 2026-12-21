@@ -14,30 +14,37 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Estimates disk usage.")]
+[Arguments("Estimates usage from file lengths. Allocated disk blocks are unavailable.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record DuArgs
 {
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
-    [Argument("Count all files.", Short = 'a')] public bool All { get; init; }
-    [Argument("Display sizes in bytes.", Short = 'b', Long = "bytes")] public bool Bytes { get; init; }
-    [Argument("Show grand total.", Short = 'c', Long = "total")] public bool Total { get; init; }
-    [Argument("Max depth.", Short = 'd', Long = "max-depth")] public int? MaxDepth { get; init; }
-    [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable")] public bool HumanSize { get; init; }
-    [Argument("Follow symlinks on command line.", Short = 'H')] public bool FollowCommandLineSymlinks { get; init; }
-    [Argument("Use kibibytes.", Short = 'k')] public bool Kibibytes { get; init; }
-    [Argument("Follow all symlinks.", Short = 'L')] public bool FollowAllSymlinks { get; init; }
-    [Argument("Summary only.", Short = 's')] public bool Summary { get; init; }
-    [Argument("One filesystem only.", Short = 'x')] public bool OneFileSystem { get; init; }
-    [Argument("Use SI units.", Long = "si")] public bool Si { get; init; }
+    [Argument("Count all files.", Short = 'a', Long = "all", AllowRepeated = true)] public bool All { get; init; }
+    [Argument("Display sizes in bytes.", Short = 'b', Long = "bytes", AllowRepeated = true)] public bool Bytes { get; init; }
+    [Argument("Show grand total.", Short = 'c', Long = "total", AllowRepeated = true)] public bool Total { get; init; }
+    [Argument("Max depth.", Short = 'd', Long = "max-depth", ConsumeNextValueVerbatim = true)] public int? MaxDepth { get; init; }
+    [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
+    [Argument("Follow symlinks on command line.", Short = 'H', AllowRepeated = true)] public bool FollowCommandLineSymlinks { get; init; }
+    [Argument("Use kibibytes.", Short = 'k', AllowRepeated = true)] public bool Kibibytes { get; init; }
+    [Argument("Follow all symlinks.", Short = 'L', AllowRepeated = true)] public bool FollowAllSymlinks { get; init; }
+    [Argument("Summary only.", Short = 's', Long = "summarize", AllowRepeated = true)] public bool Summary { get; init; }
+    [Argument("One filesystem only.", Short = 'x', AllowRepeated = true)] public bool OneFileSystem { get; init; }
+    [Argument("Use SI units.", Long = "si", AllowRepeated = true)] public bool Si { get; init; }
+    [Argument("Use apparent sizes, in KiB unless another unit is selected.", Long = "apparent-size", AllowRepeated = true)]
+    public bool ApparentSize { get; init; }
+    [Argument("Terminate records with NUL.", Short = '0', Long = "null", AllowRepeated = true)]
+    public bool Null { get; init; }
     [Argument("Paths to measure.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
 
 /// <summary> A minimal implementation of the du tool. </summary>
 public sealed class Du : IShellTool
 {
-    private static readonly ShellPath DefaultShellPath = ShellPath.Root;
+    private enum Units { Bytes, Kibibytes, Human, Si }
+
+    private readonly Units _units;
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
@@ -50,13 +57,15 @@ public sealed class Du : IShellTool
         ResolvedPath defaultPath,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        DuArgs args)
+        DuArgs args,
+        Units units)
     {
         _paths = paths;
         _defaultPath = defaultPath;
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        _units = units;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -65,6 +74,7 @@ public sealed class Du : IShellTool
             return null;
 
         DuArgs args;
+        Units? units = null;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -72,12 +82,48 @@ public sealed class Du : IShellTool
             var tokens = TextToolIO.TokenizeArguments<DuArgs>(textArguments);
             if (Parser.IsHelpRequested<DuArgs>(tokens))
                 return TextToolHelp.FromArguments<DuArgs>("du", invocation.StdOut, failureExitCode: 1);
-            args = Parser.ParseTokenized<DuArgs>(tokens);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ShortArgSet flags)
+                {
+                    foreach (var flag in flags.Options)
+                        units = flag switch
+                        {
+                            'b' => Units.Bytes, 'k' => Units.Kibibytes, 'h' => Units.Human,
+                            _ => units
+                        };
+                }
+                else if (token is LongArg option)
+                {
+                    units = option.Name switch
+                    {
+                        "bytes" => Units.Bytes, "si" => Units.Si, "human-readable" => Units.Human,
+                        _ => units
+                    };
+                }
+                var depth = token switch
+                {
+                    ShortArgWithValue { Name: 'd' } value => value.Value,
+                    LongArgWithValue { Name: "max-depth" } value => value.Value,
+                    _ => null
+                };
+                if (depth != null && (!int.TryParse(depth, System.Globalization.NumberStyles.AllowLeadingSign,
+                        System.Globalization.CultureInfo.InvariantCulture, out var number) || number < 0))
+                    return new Error(Utf8Text.Encode($"du: invalid maximum depth '{depth}'\n"), invocation, 1);
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<DuArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
             return new Error(Utf8Text.Encode($"du: {ex.Message}\n"), invocation, 2);
         }
+
+        if (args.Summary && args.All)
+            return new Error("du: cannot both summarize and show all entries\n"u8.ToArray(), invocation, 1);
+        if (args.Summary && args.MaxDepth > 0)
+            return new Error(Utf8Text.Encode($"du: summarizing conflicts with --max-depth={args.MaxDepth}\n"), invocation, 1);
 
         var currentDirectory = invocation.CurrentDirectory;
         var defaultPath = PathResolution.ResolveReadArgument(".", currentDirectory);
@@ -85,7 +131,10 @@ public sealed class Du : IShellTool
             .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
 
-        return new Du(paths, defaultPath, invocation.StdOut, invocation.StdErr, args);
+        // Preserve the established byte default. Explicit --apparent-size, like GNU du,
+        // uses 1 KiB blocks in the absence of a unit option.
+        units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
+        return new Du(paths, defaultPath, invocation.StdOut, invocation.StdErr, args, units.Value);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -93,6 +142,9 @@ public sealed class Du : IShellTool
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        if (_args.Summary && _args.MaxDepth == 0)
+            await diagnostics.WriteAsync("du: warning: summarizing is the same as using --max-depth=0\n", cancellationToken)
+                .ConfigureAwait(false);
         var hadError = false;
         long grandTotal = 0;
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
@@ -109,7 +161,7 @@ public sealed class Du : IShellTool
             grandTotal += totalSize;
         }
 
-        if (_args.Total && !hadError)
+        if (_args.Total && output.IsOpen)
         {
             await WriteLineAsync(output, grandTotal, Utf8Text.Encode("total")).ConfigureAwait(false);
         }
@@ -141,12 +193,9 @@ public sealed class Du : IShellTool
 
         if (pathInfo.Kind != FilePathKind.Directory)
         {
-            if (ShouldEmitFile())
-            {
-                await WriteLineAsync(output, pathInfo.Metadata.GetRequiredSize(), path.Display).ConfigureAwait(false);
-            }
-
-            return (true, pathInfo.Metadata.GetRequiredSize());
+            var size = pathInfo.Metadata.GetRequiredSize();
+            await WriteLineAsync(output, size, path.Display).ConfigureAwait(false);
+            return (true, size);
         }
 
         var (success, totalSize) = await WalkDirectoryAsync(
@@ -247,8 +296,6 @@ public sealed class Du : IShellTool
         return (success, totalSize);
     }
 
-    private static bool ShouldEmitFile() => true;
-
     private bool ShouldEmitDirectory(int depth)
     {
         if (_args.Summary)
@@ -274,55 +321,38 @@ public sealed class Du : IShellTool
         sizeBytes.CopyTo(buffer.AsMemory());
         buffer[sizeBytes.Length] = (byte)'\t';
         path.CopyTo(buffer.AsMemory(sizeBytes.Length + 1));
-        buffer[^1] = (byte)'\n';
+        buffer[^1] = _args.Null ? (byte)0 : (byte)'\n';
         await output.WriteAsync(buffer).ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
     }
 
-    private ReadOnlyMemory<byte> FormatSize(long size)
+    private ReadOnlyMemory<byte> FormatSize(long size) => _units switch
     {
-        if (_args.Si)
-            return FormatSiSize(size);
+        Units.Human => FormatScaledSize(size, 1024, "KMGTPE"),
+        Units.Si => FormatScaledSize(size, 1000, "kMGTPE"),
+        Units.Kibibytes => NumberFormatting.FormatNumber(NumberFormatting.GetBlockCount(size, 1024)),
+        _ => NumberFormatting.FormatNumber(size)
+    };
 
-        if (_args.HumanSize)
-            return NumberFormatting.FormatHumanSize(size);
-
-        if (_args.Kibibytes && !_args.Bytes)
-            return NumberFormatting.FormatNumber(NumberFormatting.GetBlockCount(size, 1024));
-
-        return NumberFormatting.FormatNumber(size);
-    }
-
-    private static ReadOnlyMemory<byte> FormatSiSize(long size)
+    private static ReadOnlyMemory<byte> FormatScaledSize(long size, int unit, string suffixes)
     {
-        if (size < 1000)
+        if (size < unit)
             return NumberFormatting.FormatNumber(size);
 
-        const long unit = 1000;
-        var suffixes = new[] { "K", "M", "G", "T", "P", "E" };
+        // Round up at the displayed precision. Carry over to the next unit when
+        // rounding would print 1000k or 1024K. Decimal keeps integer inputs exact.
         decimal scaled = size;
-        var suffixIndex = -1;
-
-        while (scaled >= unit && suffixIndex < suffixes.Length - 1)
+        var suffix = -1;
+        do
         {
             scaled /= unit;
-            suffixIndex++;
-        }
+            suffix++;
+        } while (decimal.Ceiling(scaled) >= unit && suffix + 1 < suffixes.Length);
 
-        var rounded = Math.Round(scaled, 1, MidpointRounding.AwayFromZero);
-        if (rounded >= unit && suffixIndex < suffixes.Length - 1)
-        {
-            rounded /= unit;
-            suffixIndex++;
-        }
-
-        string text;
-        if (rounded >= 10 || decimal.Truncate(rounded) == rounded)
-            text = $"{decimal.Truncate(rounded):0}{suffixes[suffixIndex]}";
-        else
-            text = $"{rounded:0.0}{suffixes[suffixIndex]}";
-
-        return Utf8Text.Encode(text);
+        var rounded = decimal.Ceiling(scaled * 10) / 10;
+        return Utf8Text.Encode(rounded < 10
+            ? FormattableString.Invariant($"{rounded:0.0}{suffixes[suffix]}")
+            : FormattableString.Invariant($"{decimal.Ceiling(rounded):0}{suffixes[suffix]}"));
     }
 
     private static ReadOnlyMemory<byte> FormatPathError(ReadOnlyMemory<byte> path)

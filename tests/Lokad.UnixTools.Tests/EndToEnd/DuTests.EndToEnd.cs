@@ -14,7 +14,7 @@ public sealed class DuTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal("4K\t/data/a.csv\n5\t/data/b.csv\n", result.StdOut);
+        Assert.Equal("4.0K\t/data/a.csv\n5\t/data/b.csv\n", result.StdOut);
     }
 
     [Theory]
@@ -30,7 +30,7 @@ public sealed class DuTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal($"6K\t{path}\n", result.StdOut);
+        Assert.Equal($"6.0K\t{path}\n", result.StdOut);
     }
 
     [Fact]
@@ -43,7 +43,7 @@ public sealed class DuTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal("512\t/data/a.csv\n512\t/data/b.csv\n1K\ttotal\n", result.StdOut);
+        Assert.Equal("512\t/data/a.csv\n512\t/data/b.csv\n1.0K\ttotal\n", result.StdOut);
     }
 
     [Fact]
@@ -56,6 +56,6 @@ public sealed class DuTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal("4K\t/data/a.csv\n2K\t/data/sub\n6K\t/data\n", result.StdOut);
+        Assert.Equal("4.0K\t/data/a.csv\n2.0K\t/data/sub\n6.0K\t/data\n", result.StdOut);
     }
 }

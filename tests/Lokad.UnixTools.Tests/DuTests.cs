@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -139,16 +140,82 @@ public sealed class DuTests
         Assert.Equal("2\t/docs/archive\n10\t/docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
-    [Fact]
-    public async Task Du_UsesSiUnits()
+    [Theory]
+    [InlineData("fr-FR")]
+    [InlineData("en-US")]
+    public async Task Du_UsesSiUnits(string culture)
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/payload.bin", new string('a', 1_500));
 
-        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "--si", "/payload.bin")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "--si", "/payload.bin")));
+            Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+            Assert.Equal("1.5k\t/payload.bin\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
 
-        Assert.Equal("1.5K\t/payload.bin\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+    [Theory]
+    [InlineData("-bk", 1999, "2")]
+    [InlineData("-k --bytes", 1999, "1999")]
+    [InlineData("-b --apparent-size", 1999, "1999")]
+    [InlineData("--apparent-size", 1999, "2")]
+    [InlineData("-h --si", 1001, "1.1k")]
+    [InlineData("--si -bh", 1024, "1.0K")]
+    [InlineData("-h --human-readable", 1999, "2.0K")]
+    [InlineData("--si", 10001, "11k")]
+    [InlineData("--si", 999999, "1.0M")]
+    [InlineData("-h", 1048575, "1.0M")]
+    public async Task LastUnitControlsPresentation(string options, int size, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", new string('x', size));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [..options.Split(' '), "a"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\ta\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-as")]
+    [InlineData("--summarize --all")]
+    [InlineData("-sd1")]
+    [InlineData("--max-depth=2 -s")]
+    [InlineData("-d-1 -d1")]
+    public async Task InvalidDepthOrSummaryFailsBeforeLookups(string options)
+    {
+        var host = BuildDocsTree();
+        var tool = Assert.IsType<Error>(Du.TryParse(BuildInvocation("du", [..options.Split(' '), "/docs"])));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.PathInfoBatches);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task ZeroDepthSummaryWarnsButStillWritesOneTotal()
+    {
+        var host = BuildDocsTree();
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-ssccd0", "--null", "-0", "/docs")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("8\t/docs\08\ttotal\0", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("warning", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task MissingOperandDoesNotDiscardSuccessfulSubtotal()
+    {
+        var host = BuildDocsTree();
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bcc", "/docs", "/missing")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("8\t/docs\n8\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("/missing", host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Fact]
