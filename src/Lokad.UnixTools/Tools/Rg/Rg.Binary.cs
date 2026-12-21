@@ -15,6 +15,9 @@ public sealed partial class Rg
     private bool SearchAsBinary(ShellPath path) =>
         _binaryMode != RgBinaryMode.Text && HasBinaryExtension(path.Path);
 
+    private bool SkipBinary(InputName input, long? nulOffset) =>
+        input.FromDirectory && _binaryMode == RgBinaryMode.Automatic && nulOffset.HasValue;
+
     private bool ShouldDecompress(string path) =>
         _args.SearchZip && path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase);
 

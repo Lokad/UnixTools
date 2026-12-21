@@ -72,6 +72,7 @@ public sealed partial class Rg
             IMemoryBudget memory, CancellationToken token)
         {
             _input = input;
+            input.DetectBinary = !args.Text && !args.NullData;
             _token = token;
             if (!args.NullData || args.Multiline)
                 _lines = batchSize == 1
@@ -79,7 +80,8 @@ public sealed partial class Rg
                     : AsyncLineReader.CreateStreaming(input.ReadLinesAsync, token, batchSize, memory);
         }
 
-        public ValueTask<bool> ReachedEof() => _lines?.ReachedEof() ?? PeekNullRecordAsync();
+        public ValueTask<bool> ReachedEof() => _pending.HasValue
+            ? ValueTask.FromResult(false) : _lines?.ReachedEof() ?? PeekNullRecordAsync();
 
         private async ValueTask<bool> PeekNullRecordAsync()
         {
@@ -89,10 +91,16 @@ public sealed partial class Rg
 
         public ReadOnlyMemory<byte> ReadRecord()
         {
-            if (_lines != null)
-                return _lines.ReadLine().Raw;
-            var raw = _pending ?? throw new InvalidOperationException("No buffered record.");
+            var raw = _pending ?? _lines?.ReadLine().Raw ?? throw new InvalidOperationException("No buffered record.");
             _pending = null;
+            // In binary mode ripgrep also treats NULs as line boundaries. Return
+            // the part before the delimiter and keep the remaining slice borrowed.
+            if (_input.NulOffset.HasValue && raw.Span.IndexOf((byte)0) is var nul && nul >= 0)
+            {
+                if (nul + 1 < raw.Length)
+                    _pending = raw[(nul + 1)..];
+                return raw[..nul];
+            }
             return raw;
         }
 
@@ -124,6 +132,20 @@ public sealed partial class Rg
         private ByteMemoryBuilder? _singleLine;
         private bool _initialized;
         private bool _nullEnd;
+        private long _position;
+        private int _probedAhead;
+        internal bool DetectBinary { private get; set; }
+        internal long? NulOffset { get; private set; }
+
+        private void Probe(ReadOnlySpan<byte> bytes)
+        {
+            if (!DetectBinary || NulOffset.HasValue || bytes.Length <= _probedAhead)
+                return;
+            var nul = bytes[_probedAhead..].IndexOf((byte)0);
+            if (nul >= 0)
+                NulOffset = _position + _probedAhead + nul;
+            _probedAhead = bytes.Length;
+        }
 
         // A failed refill ends the searchable prefix, not the command. Callers must
         // report this separately from EOF, including after emitting retained matches.
@@ -227,6 +249,9 @@ public sealed partial class Rg
             {
                 var result = await ReadCoreAsync(limit, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                Probe(result.Content.Span);
+                _position += result.Content.Length;
+                _probedAhead = Math.Max(0, _probedAhead - result.Content.Length);
                 // The inflater can finish without requesting another refill after
                 // receiving bytes together with an error.
                 ReadError = result.Error ?? _compressedSource?.ReadFailure.Error;
@@ -246,7 +271,7 @@ public sealed partial class Rg
                 {
                     _singleLine ??= new ByteMemoryBuilder(0, _memoryBudget);
                     return await DescriptorReader.ReadReusableLineAsync(this,
-                        static (source, request, token) => source.ReadDecodedAsync(request, token),
+                        static (source, request, token) => source.ReadAndProbeAsync(request, token),
                         _singleLine, cancellationToken).ConfigureAwait(false);
                 }
                 if (_decoded is { } decoded)
@@ -266,6 +291,15 @@ public sealed partial class Rg
             cancellationToken.ThrowIfCancellationRequested();
             ReadError = _compressedSource?.ReadFailure.Error ?? (error is InvalidDataException
                 ? new OperationError("invalid gzip data\n") : OperationError.FromException(error));
+        }
+
+        // The stdin reader consumes only one line, but binary detection can
+        // inspect the entire borrowed window without advancing the descriptor.
+        private async ValueTask<DescriptorReadBuffer> ReadAndProbeAsync(DescriptorReadRequest request, CancellationToken token)
+        {
+            var borrow = await ReadDecodedAsync(request, token).ConfigureAwait(false);
+            Probe(borrow.Content.Span);
+            return borrow;
         }
 
         private ValueTask<DescriptorReadBuffer> ReadDecodedAsync(DescriptorReadRequest request, CancellationToken token) =>

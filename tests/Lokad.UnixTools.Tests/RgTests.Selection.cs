@@ -11,6 +11,51 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("binary file matches (found \"\\0\" byte around offset 7)\n", "-F")]
+    [InlineData("<stdin>: binary file matches (found \"\\0\" byte around offset 7)\n", "-H0")]
+    [InlineData("binary file matches (found \"\\0\" byte around offset 7)\n", "-U")]
+    [InlineData("3\n", "-c")]
+    [InlineData("3\n", "-cU")]
+    [InlineData("2\n", "-ca")]
+    [InlineData("hit\nhit\0hit\n", "-a")]
+    [InlineData("hit\nhit\0hit\n", "-Ua")]
+    [InlineData("<stdin>\n", "-l")]
+    public async Task Rg_StdinBinaryProbeUsesTheBorrowedWindow(string expected, string option)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("hit\nhit\0hit\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "hit", "-")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(0, "binary file matches (found \"\\0\" byte around offset 4)\n", "d/file")]
+    [InlineData(1, "", "d")]
+    [InlineData(1, "", "d", "-U")]
+    [InlineData(1, "", "d", "--include-zero", "-c")]
+    [InlineData(0, "", "d", "--files-without-match")]
+    [InlineData(0, "d/file: binary file matches (found \"\\0\" byte around offset 4)\n", "d", "--binary")]
+    [InlineData(0, "d/file: binary file matches (found \"\\0\" byte around offset 4)\n", "d", "-uuu")]
+    [InlineData(0, "d/file:head\0hit\n", "d", "-a")]
+    [InlineData(0, "d/file:hit\n\0", "d", "--null-data")]
+    [InlineData(1, "", "d", "-a", "--no-binary")]
+    public async Task Rg_NulInUnclassifiedFileRespectsOriginAndMode(int status, string output,
+        string path, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/file", "head\0hit\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options, "-F", "hit", path])));
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("M.TXT\nx.txt\n", "--iglob", "*.txt", "-g", "!*.TXT")]
     [InlineData("M.TXT\nx.txt\n", "--iglob=*.txt", "--iglob", "!z*")]
     [InlineData("x.txt\n", "--iglob=*.txt", "--iglob", "!m.*")]

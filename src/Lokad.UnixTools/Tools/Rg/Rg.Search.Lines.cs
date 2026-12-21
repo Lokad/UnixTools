@@ -15,16 +15,16 @@ public sealed partial class Rg
     // copying it prevents a short context line from pinning an entire read batch.
     private sealed class LineSearch(
         Rg owner, IShellHost host, InputName path,
-        PatternSet patterns, SearchBudget budget, ContextGroups groups, bool binary) : IDisposable
+        PatternSet patterns, SearchBudget budget, ContextGroups groups, bool knownBinary, EncodingLineReader input) : IDisposable
     {
         private readonly Queue<LineInfo> _before = new();
         private readonly bool _onlyMatching = owner._args.OnlyMatching && !owner._args.InvertMatch;
-        private readonly int _beforeLimit = binary ? 0 : owner._beforeContext;
+        private readonly int _beforeLimit = knownBinary ? 0 : owner._beforeContext;
         private int _after;
         private int _lineNumber;
         private int _matches;
         private long _bytes;
-        private long? _nulOffset;
+        private bool Binary => knownBinary || input.NulOffset.HasValue;
         private long _retainedMemory;
         private long _queueMemory;
 
@@ -39,8 +39,6 @@ public sealed partial class Rg
                 return;
             if (line.Length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
                 throw new ByteMemoryBuilder.LimitExceededException();
-            if (binary && _nulOffset == null && line.Span.IndexOf((byte)0) is var nul && nul >= 0)
-                _nulOffset = _bytes + nul;
             var offset = _bytes;
             _bytes += line.Length;
             _lineNumber++;
@@ -50,14 +48,14 @@ public sealed partial class Rg
             try
             {
                 var needSpans = _onlyMatching || owner._args.Column && !owner._args.InvertMatch;
-                using var occurrences = needSpans && !binary
+                using var occurrences = needSpans && !Binary
                     ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
                 var matched = (owner._maxMatches <= 0 || _matches < owner._maxMatches)
                     && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
                 if (matched)
                 {
                     _matches++;
-                    if (binary)
+                    if (Binary)
                     {
                         Completed = true;
                         return;
@@ -81,6 +79,8 @@ public sealed partial class Rg
                             offset, occurrences?.Current.Start + 1)).ConfigureAwait(false);
                     _after = owner._afterContext;
                 }
+                else if (Binary)
+                    return;
                 else if (_after > 0)
                 {
                     await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null)).ConfigureAwait(false);
@@ -120,8 +120,8 @@ public sealed partial class Rg
 
         public async ValueTask FinishAsync(CancellationToken cancellationToken)
         {
-            if (binary && HasMatch && Output.CanAcceptMore)
-                Output = await owner.WriteBinaryMatchAsync(host, path, _nulOffset, budget, cancellationToken).ConfigureAwait(false);
+            if (Binary && HasMatch && Output.CanAcceptMore)
+                Output = await owner.WriteBinaryMatchAsync(host, path, input.NulOffset, budget, cancellationToken).ConfigureAwait(false);
         }
 
         private void Release(int length)

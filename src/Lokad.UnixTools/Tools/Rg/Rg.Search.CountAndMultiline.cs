@@ -24,7 +24,6 @@ public sealed partial class Rg
     {
         // These modes own one input at a time; nothing survives its search.
         using var inputMemory = budget.BeginTemporaryAllocation();
-        long? nulOffset = null;
         if (_args.Multiline)
         {
             var content = await reader.ReadToEndAsync().ConfigureAwait(false);
@@ -34,8 +33,16 @@ public sealed partial class Rg
                 var output = await ReportReadErrorAsync(diagnostics, path.Display, multilineError, cancellationToken).ConfigureAwait(false);
                 return new SearchOutcome(false, true, output);
             }
-            if (searchAsBinary && content.Span.IndexOf((byte)0) is var nul && nul >= 0)
-                nulOffset = nul;
+            if (SkipBinary(path, input.NulOffset))
+                return new SearchOutcome(_args.ListFilesWithoutMatch, false, DescriptorWriteResult.Open);
+            if (input.NulOffset.HasValue)
+            {
+                searchAsBinary = true;
+                budget.Charge(content.Length);
+                var framed = content.ToArray();
+                framed.AsSpan().Replace((byte)0, (byte)'\n');
+                content = framed;
+            }
             return await SearchMultilineAsync(content).ConfigureAwait(false);
         }
 
@@ -44,6 +51,8 @@ public sealed partial class Rg
         while (!await reader.ReachedEof().ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (SkipBinary(path, input.NulOffset))
+                break;
             using var lineMemory = budget.BeginTemporaryAllocation();
             var line = reader.ReadRecord();
             budget.AddLine(line.Length);
@@ -69,6 +78,8 @@ public sealed partial class Rg
             if (!output.CanAcceptMore || matchingLines == 0)
                 return new SearchOutcome(matchingLines > 0, true, output);
         }
+        if (SkipBinary(path, input.NulOffset))
+            return new SearchOutcome(_args.ListFilesWithoutMatch, input.HadReadError, DescriptorWriteResult.Open);
         var result = await FinishSummaryAsync(matchingLines > 0, count).ConfigureAwait(false);
         return result with { HadError = input.HadReadError };
 
@@ -82,7 +93,7 @@ public sealed partial class Rg
             if (ListsFilesByMatch)
                 output = await WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
             else if (searchAsBinary && !_args.Count)
-                output = await WriteBinaryMatchAsync(host, path, nulOffset, budget, cancellationToken).ConfigureAwait(false);
+                output = await WriteBinaryMatchAsync(host, path, input.NulOffset, budget, cancellationToken).ConfigureAwait(false);
             else
             {
                 using var outputMemory = budget.BeginTemporaryAllocation();

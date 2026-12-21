@@ -75,6 +75,7 @@ public partial record RgArgs
     [Argument("Exclude hidden files.", Long = "no-hidden", AllowRepeated = true)] public bool NoHidden { get; init; }
     [Argument("Count individual occurrences.", Long = "count-matches", AllowRepeated = true)] public bool CountMatches { get; init; }
     [Argument("Search binary files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
+    [Argument("Restore automatic binary handling.", Long = "no-binary", AllowRepeated = true)] public bool NoBinary { get; init; }
     [Argument("Search known binary files without printing their contents.", Long = "binary", AllowRepeated = true)] public bool Binary { get; init; }
     [Argument("Context lines (both).", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
     [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
@@ -422,6 +423,7 @@ public sealed partial class Rg : IShellTool
                         case "no-hidden": includeHidden = false; break;
                         case "sort-files": order = PathOrder.Ascending; break;
                         case "no-sort-files": order = PathOrder.Discovery; break;
+                        case "no-binary":
                         case "no-text": binaryMode = RgBinaryMode.Automatic; break;
                         case "count": outputMode = OutputMode.Count; break;
                         case "count-matches": outputMode = OutputMode.CountMatches; break;

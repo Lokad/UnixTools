@@ -262,10 +262,15 @@ public sealed partial class Rg
         if (_args.Multiline || _args.Count || ListsFilesByMatch || _args.Quiet)
             return await SearchCountOrMultilineAsync(host, diagnostics, reader, input, path, patternSet, budget,
                 groups, searchAsBinary, cancellationToken).ConfigureAwait(false);
-        using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary);
+        using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary, input);
         while (!search.Completed && !await reader.ReachedEof().ConfigureAwait(false))
+        {
+            if (SkipBinary(path, input.NulOffset))
+                break;
             await search.ProcessAsync(reader.ReadRecord(), cancellationToken).ConfigureAwait(false);
-        await search.FinishAsync(cancellationToken).ConfigureAwait(false);
+        }
+        if (!SkipBinary(path, input.NulOffset))
+            await search.FinishAsync(cancellationToken).ConfigureAwait(false);
         diagnostics.Observe(_stdOut, search.Output);
         if (input.ReadError is { } error)
         {

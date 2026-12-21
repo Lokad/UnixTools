@@ -205,6 +205,9 @@
 - Add rg --null-data with decoded NUL records, including counts, context,
   multiline searches and borrowed stdin. Keep --null filename termination
   independent.
+- Detect NUL bytes in decoded rg input windows. Skip binary content discovered in
+  directories, summarize explicit or --binary matches, and retain raw records
+  with -a.
 
 ## 0.2.0
 
