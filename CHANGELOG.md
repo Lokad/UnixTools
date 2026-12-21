@@ -296,6 +296,8 @@
 - `tar -C` applies cumulative directory changes to subsequent operands without
   changing the caller’s working directory. File lists and archive names retain
   their original base.
+- `tar --exclude` filters member paths and prunes excluded directories.
+  `--no-recursion` and `--recursion` apply to following operands.
 
 ## 0.2.0
 

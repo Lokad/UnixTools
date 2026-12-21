@@ -38,6 +38,12 @@ public partial record TarArgs
     public bool SkipOld { get; init; }
     [Argument("Resolve following operands relative to DIR.", Short = 'C', Long = "directory", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] Directories { get; init; } = [];
+    [Argument("Exclude matching member paths.", Long = "exclude", ConsumeNextValueVerbatim = true)]
+    public string[] Excludes { get; init; } = [];
+    [Argument("Do not descend into following directories.", Long = "no-recursion", AllowRepeated = true)]
+    public bool NoRecursion { get; init; }
+    [Argument("Restore recursive selection.", Long = "recursion", AllowRepeated = true)]
+    public bool Recursion { get; init; }
     [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
     [Argument("Read NUL-delimited names from subsequent file lists.", Long = "null", AllowRepeated = true)]
     public bool Null { get; init; }
@@ -70,6 +76,9 @@ public sealed partial class Tar : IShellTool
                             remove N leading components from extracted paths
           -C, --directory=DIR
                             resolve following operands relative to DIR
+              --exclude=GLOB omit matching names and their descendants
+              --no-recursion select following directories without their children
+              --recursion    restore recursive directory selection
           -f, --file=FILE    use FILE as the archive
           -T, --files-from=FILE
                             insert literal paths or member names from FILE (or - for stdin)
@@ -189,6 +198,14 @@ public sealed partial class Tar : IShellTool
                     case LongArgWithValue { Name: "directory" } directory:
                         sources.Add(new ChangeDirectory(directory.Value));
                         break;
+                    case LongArgWithValue { Name: "exclude" } exclude:
+                        if (!invocation.TryChargeArgumentCopies(6L * exclude.Value.Length, out var error))
+                            return new Error(error, invocation, 2);
+                        sources.Add(new Exclusion(new FileNamePattern(exclude.Value, ignoreCase: false)));
+                        break;
+                    case LongArg { Name: "recursion" or "no-recursion" } recursion:
+                        sources.Add(new Recursion(recursion.Name == "recursion"));
+                        break;
                     case ValueArg value:
                         sources.Add(new Literal(value.Value));
                         break;
@@ -305,7 +322,7 @@ public sealed partial class Tar : IShellTool
                     {
                         foreach (var group in groups)
                         {
-                            var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, recursive: true,
+                            var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
                                 _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
                             if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, FileSizeRequest.Exact, ct)
                                 .ConfigureAwait(false))
@@ -317,8 +334,19 @@ public sealed partial class Tar : IShellTool
                             async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry)
                             {
                                 var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
-                                return await AddEntryAsync(root, entry, members, name).ConfigureAwait(false)
-                                    ? FileTreeVisit.Continue : FileTreeVisit.Stop;
+                                if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
+                                {
+                                    await ReportAsync($"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+                                    return FileTreeVisit.Stop;
+                                }
+                                // Explicit roots were filtered before lookup. Excluded child
+                                // directories must not be listed, even for nested glob matches.
+                                if (group.Excludes.Count != 0 && entry.Lookup != root.Lookup
+                                    && group.Excludes.Matches(name.Span, includeAncestors: false, ct))
+                                    return FileTreeVisit.SkipChildren;
+                                if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
+                                    return FileTreeVisit.Stop;
+                                return group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
                             }
                         }
 
@@ -629,6 +657,10 @@ public sealed partial class Tar : IShellTool
         {
             if (!Selected(entry.Name, out var directory))
                 continue;
+            if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
+                return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+            if (selection.Excludes.Count > 0 && selection.Excludes.Matches(entry.Name.AsSpan(), includeAncestors: true, ct))
+                continue;
             if (_mode == Mode.Extract)
             {
                 switch (await ExtractEntryAsync(host, entry, directory, diagnostics, ct).ConfigureAwait(false))
@@ -639,8 +671,6 @@ public sealed partial class Tar : IShellTool
                     case ExtractionResult.Failed: return 1;
                 }
             }
-            else if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
-                return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
             var report = await ReportEntryAsync(host, diagnostics, entry, ct).ConfigureAwait(false);
             if (!report.CanAcceptMore)
@@ -680,7 +710,7 @@ public sealed partial class Tar : IShellTool
                 if ((i & 255) == 0)
                     ct.ThrowIfCancellationRequested();
                 var filter = filters[i].Name.AsSpan().TrimEnd('/');
-                if (member.SequenceEqual(filter) || member.Length > filter.Length && member[filter.Length] == '/'
+                if (member.SequenceEqual(filter) || filters[i].Recursive && member.Length > filter.Length && member[filter.Length] == '/'
                     && member.StartsWith(filter, StringComparison.Ordinal))
                 {
                     directory = filters[i].Directory;

@@ -8,6 +8,54 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--exclude=d", "a\n")]
+    [InlineData("--exclude=d/", "a\nd/\nd/b\n")]
+    [InlineData("--exclude=d/*", "a\nd/\n")]
+    [InlineData("--exclude=a --exclude=[b]", "d/\n")]
+    [InlineData("d/b --exclude=d", "")]
+    [InlineData("--no-recursion d", "d/\n")]
+    [InlineData("d --no-recursion", "d/\nd/b\n")]
+    [InlineData("--no-recursion --recursion d", "d/\nd/b\n")]
+    [InlineData("--no-recursion", "a\nd/\nd/b\n")]
+    public async Task Selection_AppliesGlobExclusionsAndPositionalDirectoryRecursion(string args, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await SelectionArchiveAsync());
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-tf", "t", .. args.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--exclude=ignored --exclude=*.log d", "d/\nd/a\n", 0)]
+    [InlineData("--no-recursion d --recursion d/ignored", "d/\nd/ignored/\nd/ignored/b\n", 0)]
+    [InlineData("d/a --exclude=a d/a", "d/a\n", 0)]
+    [InlineData("--exclude=missing missing d/a", "d/a\n", 0)]
+    [InlineData("--exclude=d d/a", "", 0)]
+    [InlineData("d/a --exclude=a", "d/a\n", 2)]
+    public async Task Creation_PrunesBeforeListingAndPreservesEarlierSelections(string args, string expected, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/ignored/b", "B");
+        host.AddFile("/d/file.log", "log");
+        host.AddFile("/d/a", "A");
+        host.BeforeListDirectory = path =>
+        {
+            if (args.Contains("--exclude=ignored"))
+                Assert.NotEqual("/d/ignored", path.Path);
+            if (args.Contains("--no-recursion"))
+                Assert.NotEqual("/d", path.Path);
+        };
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-cf", "t", .. args.Split(' ')])));
+        Assert.Equal(status, await create.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-ttf t")]
     [InlineData("-t --list --file=t")]
     [InlineData("-tvf t")]
