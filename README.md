@@ -33,6 +33,12 @@ Register the selected `Factories` with the host under their bare command names. 
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
+## Directory listings
+
+Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identify children but cannot enumerate the whole directory. An overload accepts aligned metadata. `HasListing` indicates whether entries are available. `IsComplete` indicates whether the caller can rely on absent names. Both incomplete listings and failures carry a diagnostic in `Error`.
+
+`find`, `ls`, `tree`, `grep` and `rg` can visit known children while reporting the enumeration error. A known child disproves `find -empty`, but zero known children cannot establish emptiness in an incomplete listing. Recursive copying, deletion, archive creation and directory totals require complete listings. Earlier work in other directories can remain visible.
+
 ## Live FIFO inputs
 
 For a FIFO path, return `FilePathKind.Fifo` from inspection and `FileSnapshotResult.NotFile(FilePathKind.Fifo)` when capture is requested. Neither operation should start reading or wait for a writer.

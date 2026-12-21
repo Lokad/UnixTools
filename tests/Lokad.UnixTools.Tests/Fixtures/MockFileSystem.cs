@@ -70,6 +70,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     public Func<ShellPath, FilePathInfoRequest, Task>? AfterGetPathInfo { get; set; }
 
     public Action<ShellPath>? BeforeListDirectory { get; set; }
+    public Func<ShellPath, OperationError?>? IncompleteListing { get; init; }
     public Func<ShellPath, Task>? AfterListDirectory { get; set; }
 
     public Action<ShellPath>? BeforeDeleteDirectory { get; set; }
@@ -385,6 +386,16 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
     public List<DirectoryMetadataRequest> DirectoryMetadataRequests { get; } = [];
     public List<DirectorySnapshotRequest> DirectorySnapshotRequests { get; } = [];
 
+    internal static DirectoryListingResult CreateListing(
+        IReadOnlyList<DirectoryEntry> entries, IReadOnlyList<FileMetadata?>? metadata, OperationError? error) =>
+        (metadata, error) switch
+        {
+            (null, null) => DirectoryListingResult.Success(entries),
+            (null, { } reason) => DirectoryListingResult.Incomplete(entries, reason),
+            ({ } info, null) => DirectoryListingResult.Success(entries, info),
+            ({ } info, { } reason) => DirectoryListingResult.Incomplete(entries, info, reason)
+        };
+
     public async Task<IReadOnlyList<DirectoryListingResult>> ListDirectoriesAsync(
         IReadOnlyList<FilePathLookup> paths, DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots,
         DirectoryAccessPattern accessPattern, CancellationToken cancellationToken)
@@ -423,7 +434,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
                 });
                 available?.Add(GetMetadata(entry.Value));
             }
-            var result = available == null ? DirectoryListingResult.Success(entries) : DirectoryListingResult.Success(entries, available);
+            var result = CreateListing(entries, available, IncompleteListing?.Invoke(path));
             if (AfterListDirectory is { } afterListDirectory)
                 await afterListDirectory(path);
             return result;

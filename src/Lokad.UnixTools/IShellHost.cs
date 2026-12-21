@@ -173,7 +173,7 @@ public interface IShellHost
     Task<OperationError?> CloseDescriptorAsync(FileDescriptor descriptor);
 
     /// <summary>
-    /// Lists directories, returning one complete listing or expected failure per requested path in order.
+    /// Lists directories, returning a complete listing, known subset or failure for each requested path in order.
     /// </summary>
     /// <param name="paths">Directory lookup paths and final-link policies; duplicates retain their positions.</param>
     /// <param name="metadata">Whether to include already available child metadata, independently of read-ahead.</param>
@@ -199,7 +199,10 @@ public interface IShellHost
     /// and describes the same selected entries as their kinds.
     /// When a file has both metadata and a snapshot, they describe the same selected version.
     /// Callers own diagnostic and exit-status policy.
-    /// Expected failures affect only their corresponding directories and publish no partial entries.
+    /// If additional children may exist, return Incomplete with the known entries and an explanation,
+    /// even when the known subset is empty. Use Failure when no listing is available. Both carry an
+    /// Error so consumers that require completeness can reject either outcome. Only complete listings
+    /// establish absence. Affected directories do not invalidate other results in the batch.
     /// Hosts may batch metadata retrieval; the results need not represent one atomic filesystem view.
     /// Both access patterns return immediate children only and must not retrieve file bytes.
     /// RecursiveTraversal permits metadata read-ahead; callers still control traversal, pruning and stopping.

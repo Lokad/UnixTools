@@ -133,6 +133,7 @@ public sealed class BashHostAdapter(IShellHost host, IBashHostStreams streams, B
 
         B.DirectoryListingResult Convert(U.DirectoryListingResult result)
         {
+            // Bash's listing contract requires completeness, including for glob expansion.
             if (result.Error is { } error)
                 return B.DirectoryListingResult.Failure(ToBash(error));
             var entries = Map(result.Entries, entry => new BF.DirectoryEntry(entry.Name, (BF.FilePathKind)entry.Kind)

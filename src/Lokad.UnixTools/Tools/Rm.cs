@@ -161,7 +161,7 @@ public sealed class Rm : IShellTool
         var listing = await host.ListDirectoryAsync(lookup, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
-            if (IgnoreMissing(error))
+            if (!listing.HasListing && IgnoreMissing(error))
                 return true;
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, error), cancellationToken)
                 .ConfigureAwait(false);

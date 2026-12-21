@@ -314,7 +314,8 @@ public sealed class Ls : IShellTool
                     await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("ls", directory.Display, error), output, cancellationToken)
                         .ConfigureAwait(false);
                     hadError = true;
-                    return;
+                    if (!listing.HasListing || !output.IsOpen)
+                        return;
                 }
                 var metadataEntries = new List<DirectoryEntry>();
                 for (var index = 0; output.IsOpen && index < listing.Entries.Count; index++)

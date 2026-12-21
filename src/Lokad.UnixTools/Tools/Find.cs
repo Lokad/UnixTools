@@ -241,8 +241,13 @@ public sealed class Find : IShellTool
                 cancellationToken).ConfigureAwait(false);
             if (listing.Error is { } error)
             {
-                return await ReportPathErrorAsync(diagnostics, output, Utf8Text.Encode(path.Lookup.Path), error, cancellationToken)
+                var control = await ReportPathErrorAsync(diagnostics, output, Utf8Text.Encode(path.Lookup.Path), error, cancellationToken)
                     .ConfigureAwait(false);
+                // A search can still visit known children. A deletion must leave a partially
+                // enumerated subtree alone and protect its ancestors from deletion.
+                if (!listing.HasListing || control == TraversalControl.Quit || _traversalOrder == TraversalOrder.PostOrder)
+                    return control;
+                descendantListingFailed = true;
             }
             foreach (var entry in listing.Entries)
             {
@@ -1082,13 +1087,17 @@ public sealed class Find : IShellTool
                 {
                     var path = context.MetadataCache.Path.Lookup;
                     var listing = await context.Host.ListDirectoryAsync(path, context.CancellationToken).ConfigureAwait(false);
+                    // One known child disproves emptiness. Zero known children only prove it
+                    // when enumeration is complete. An indeterminate test stops even a negation.
+                    if (listing.HasListing && listing.Entries.Count != 0)
+                        return false;
                     if (listing.Error is { } error)
                     {
                         context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
                             Utf8Text.Encode(path.Path), error, context.CancellationToken).ConfigureAwait(false);
                         return false;
                     }
-                    return listing.Entries.Count == 0;
+                    return true;
                 }
 
                 if (context.Kind != FilePathKind.File)

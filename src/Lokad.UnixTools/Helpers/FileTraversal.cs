@@ -136,7 +136,9 @@ internal sealed class FileTraversal
             DirectorySnapshotRequest.CaptureAvailable, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
-            return await ReportErrorAsync(path, error, onError).ConfigureAwait(false);
+            var keepGoing = await ReportErrorAsync(path, error, onError).ConfigureAwait(false);
+            if (!keepGoing || !listing.HasListing)
+                return keepGoing;
         }
 
         foreach (var entry in listing.Entries)

@@ -392,14 +392,13 @@ public sealed class TestOperationVisitor : IShellHost, Examples.IBashHostStreams
             if (_directoryEntries.Count == 0)
                 throw new InvalidOperationException("No directory entries are available for this operation.");
             results[i] = _directoryEntries.Dequeue();
-            if (results[i].Error == null)
+            if (results[i].HasListing)
             {
                 var entries = snapshots == DirectorySnapshotRequest.None
                     ? results[i].Entries.Select(entry => entry with { Snapshot = null }).ToArray()
                     : results[i].Entries;
-                results[i] = metadata == DirectoryMetadataRequest.Available && results[i].Metadata is { } available
-                    ? DirectoryListingResult.Success(entries, available)
-                    : DirectoryListingResult.Success(entries);
+                var available = metadata == DirectoryMetadataRequest.Available ? results[i].Metadata : null;
+                results[i] = MockFileSystem.CreateListing(entries, available, results[i].Error);
             }
         }
         return Task.FromResult<IReadOnlyList<DirectoryListingResult>>(results);

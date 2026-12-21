@@ -88,17 +88,19 @@ internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diag
             : await CheckMutationPathAsync(destination, cancellationToken).ConfigureAwait(false);
         if (!valid)
             return false;
-        var creation = await host.CreateDirectoryAsync(destination.Lookup, cancellationToken).ConfigureAwait(false);
-        if (creation is DirectoryCreationResult.Failed failure)
-        {
-            await ReportPathErrorAsync(destination, failure.Error, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-
+        // A partial enumeration cannot establish a recursive copy. Check it before
+        // creating this destination or copying any child of the affected directory.
         var listing = await host.ListDirectoryAsync(source.Lookup, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
             await ReportPathErrorAsync(source, error, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        var creation = await host.CreateDirectoryAsync(destination.Lookup, cancellationToken).ConfigureAwait(false);
+        if (creation is DirectoryCreationResult.Failed failure)
+        {
+            await ReportPathErrorAsync(destination, failure.Error, cancellationToken).ConfigureAwait(false);
             return false;
         }
 

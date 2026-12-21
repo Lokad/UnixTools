@@ -361,8 +361,12 @@ public sealed partial class Rg
         CancellationToken cancellationToken)
     {
         if (listing.Error is { } error)
-            return await flushFiles().ConfigureAwait(false)
-                && await onError(path, error).ConfigureAwait(false);
+        {
+            if (!await flushFiles().ConfigureAwait(false) || !await onError(path, error).ConfigureAwait(false))
+                return false;
+            if (!listing.HasListing)
+                return true;
+        }
         var keepGoing = true;
         using var directoryMemory = new MemoryCapacity(budget.MemoryBudget, 0);
         var globDirectory = GetGlobDirectoryPath(path.Absolute);

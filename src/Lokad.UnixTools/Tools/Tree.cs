@@ -223,7 +223,8 @@ public sealed class Tree : IShellTool
         if (listing.Error is { } error)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tree", path.Display, error), outputBuffer, cancellationToken).ConfigureAwait(false);
-            return false;
+            if (!listing.HasListing || !outputBuffer.IsOpen)
+                return false;
         }
         var entries = listing.Entries;
         var listed = new List<TreeEntry>();
@@ -254,7 +255,7 @@ public sealed class Tree : IShellTool
         var order = _args.HumanSize ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
         IReadOnlyDictionary<int, FilePathResolutionResult> sizes = new Dictionary<int, FilePathResolutionResult>();
 
-        var success = true;
+        var success = listing.IsComplete;
         for (var index = 0; index < listed.Count && outputBuffer.IsOpen; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
