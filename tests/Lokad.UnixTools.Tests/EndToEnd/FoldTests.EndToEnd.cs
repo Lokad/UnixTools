@@ -6,6 +6,33 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class FoldTestsEndToEnd
 {
     [Theory]
+    [InlineData("-w2147483648", "abc", "abc")]
+    [InlineData("-ss -w4", "aa bb ccc", "aa \nbb \nccc")]
+    [InlineData("--spaces -w4", "aa   b", "aa  \n b")]
+    [InlineData("-sw4", "ab cdefgh", "ab \ncdef\ngh")]
+    [InlineData("-sw4", "a\u2003bcd", "a\u2003\nbcd")]
+    [InlineData("-sw4", "a\u00a0bcd", "a\u00a0bc\nd")]
+    [InlineData("-sw4", "ab d\tX", "ab \nd\n\t\nX")]
+    [InlineData("-w2", "a\rb\n", "a\rb\n")]
+    [InlineData("-bb -w2", "aé界b", "a\né\n界\nb")]
+    [InlineData("-bcw2", "a界b", "a界\nb")]
+    [InlineData("-cbw2", "a界b", "a\n界\nb")]
+    [InlineData("--bytes --characters -w2", "e\u0301a", "e\u0301\na")]
+    [InlineData("--characters --bytes -w2", "a\tb\rc", "a\t\nb\r\nc")]
+    public async Task Fold_SeparatesByteCharacterAndColumnWidths(string options, string input, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            "fold " + options, EndToEndHarness.BuildTree([]), Utf8Text.Encode(input));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("fold -4")]
+    [InlineData("fold --width=1 -4")]
+    [InlineData("fold -3 -w4")]
     [InlineData("fold -w 4")]
     [InlineData("fold -w4 -")]
     [InlineData("/usr/bin/fold --width=4")]
@@ -23,7 +50,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("", 4, "")]
     [InlineData("\n\n", 4, "\n\n")]
     [InlineData("abcd\nefgh", 4, "abcd\nefgh")]
-    [InlineData("ab\rcde", 4, "ab\rc\nde")]
+    [InlineData("ab\rcde", 4, "ab\rcde")]
     [InlineData("a\tb", 4, "a\n\t\nb")]
     [InlineData("\tb", 4, "\t\nb")]
     [InlineData("abcd\bef", 4, "abcd\be\nf")]
@@ -85,10 +112,8 @@ public sealed class FoldTestsEndToEnd
     [InlineData("-w 0")]
     [InlineData("--width=-1")]
     [InlineData("-w text")]
-    [InlineData("-w 2147483648")]
+    [InlineData("-w 0 -w 2")]
     [InlineData("-w")]
-    [InlineData("-b")]
-    [InlineData("-s")]
     public async Task Fold_RejectsInvalidOrUnsupportedOptions(string arguments)
     {
         var result = await EndToEndHarness.RunScriptAsync(

@@ -112,6 +112,8 @@
   leading zeroes, malformed bytes and the distinction between empty and nonempty strings.
 - `seq` accepts `-s` / `--separator` and `-f` / `--format` on signed integer ranges.
   The format must contain one floating-point conversion, and `%%` prints a percent sign.
+- `fold` supports `-b`, `-c`, `-s` and numeric widths. Column mode resets at carriage
+  returns. Word wrapping retains only the undecided suffix across input reads.
 
 ## 0.2.0
 

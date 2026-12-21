@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Text;
@@ -12,17 +11,31 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Wraps long lines to a specified width.")]
+[Arguments("Wraps long lines to a specified width.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record FoldArgs
 {
-    [Argument("Maximum line width; defaults to 80.", Short = 'w', Long = "width")]
+    [Argument("Maximum line width; defaults to 80.", Short = 'w', Long = "width", ConsumeNextValueVerbatim = true)]
     public int? Width { get; init; }
 
-    [Argument("Display help.", Long = "help")]
+    [Argument("Width in the form -NUMBER.", ShortNumeric = true)]
+    public string? NumericWidth { get; init; }
+
+    [Argument("Count bytes.", Short = 'b', Long = "bytes", AllowRepeated = true)]
+    public bool Bytes { get; init; }
+
+    [Argument("Count characters.", Short = 'c', Long = "characters", AllowRepeated = true)]
+    public bool Characters { get; init; }
+
+    [Argument("Break after blanks when possible.", Short = 's', Long = "spaces", AllowRepeated = true)]
+    public bool Spaces { get; init; }
+
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
     public bool Help { get; init; }
 
     [Argument("Input files; '-' reads standard input.", Name = "file")]
@@ -33,32 +46,40 @@ public partial record FoldArgs
 public sealed class Fold : IShellTool
 {
     private const int DefaultWidth = 80;
-    // Independent of the requested width and line length. Up to three trailing UTF-8
-    // bytes remain in this buffer between reads; output uses the shared 64 KiB buffer.
+    // Keep at most three unfinished UTF-8 bytes between reads. Word wrapping separately
+    // charges any undecided suffix that crosses the read boundary.
     private const int ReadBufferSize = 64 * 1024;
     private static readonly ReadOnlyMemory<byte> StandardInputDisplay = "-"u8.ToArray();
     private static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode("""
         Usage: fold [OPTION]... [FILE]...
         Wrap long lines; with no FILE, or FILE '-', read standard input.
+          -b, --bytes        count bytes
+          -c, --characters   count characters
+          -s, --spaces       break after blanks when possible
           -w, --width WIDTH  maximum line width (default 80)
               --help         display this help and exit
         Combining marks have zero width; wide Unicode characters have width two.
         Tabs advance to eight-column stops; backspaces move back one column.
         A single wide character or tab is kept whole even if it exceeds the width.
-        Only LF ends a line; CR is preserved and counts as one column.
-        Byte-count and word-boundary wrapping are not supported.
+        Only LF ends a line. CR resets the column except in byte mode.
 
         """);
 
     private readonly CommandInvocation _invocation;
     private readonly IReadOnlyList<TextInputOperand> _inputs;
-    private readonly int _width;
+    private enum Units { Columns, Characters, Bytes }
+    private readonly long _width;
+    private readonly Units _units;
+    private readonly bool _spaces;
 
-    private Fold(CommandInvocation invocation, IReadOnlyList<TextInputOperand> inputs, int width)
+    private Fold(CommandInvocation invocation, IReadOnlyList<TextInputOperand> inputs,
+        long width, Units units, bool spaces)
     {
         _invocation = invocation;
         _inputs = inputs;
         _width = width;
+        _units = units;
+        _spaces = spaces;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -70,17 +91,45 @@ public sealed class Fold : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            var args = Parser.Parse<FoldArgs>(textArguments);
+            var tokens = TextToolIO.TokenizeArguments<FoldArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            var units = Units.Columns;
+            long width = DefaultWidth;
+            while (tokens.Shift() is { } token)
+            {
+                var value = token switch
+                {
+                    ShortArgWithValue { Name: 'w' } option => option.Value,
+                    LongArgWithValue { Name: "width" } option => option.Value,
+                    NumericShortArg option => option.Value,
+                    _ => null
+                };
+                if (value != null)
+                {
+                    // A width need not fit a buffer. Preserve the existing public Int32 argument
+                    // property while accepting large widths at the command boundary.
+                    if (!Integers.TryParseNumber(value.AsSpan(), out width) || width <= 0)
+                        return new Error("fold: width must be a positive integer\n"u8.ToArray(), invocation, 1);
+                    continue;
+                }
+
+                if (token is ShortArgSet flags)
+                {
+                    foreach (var flag in flags.Options)
+                        units = flag switch { 'b' => Units.Bytes, 'c' => Units.Characters, _ => units };
+                }
+                else if (token is LongArg option)
+                    units = option.Name switch { "bytes" => Units.Bytes, "characters" => Units.Characters, _ => units };
+                arguments.Add(token);
+            }
+            var args = Parser.ParseTokenized<FoldArgs>(new TokenizedArguments(arguments));
             if (args.Help)
                 return new TextToolHelp(HelpText, invocation.StdOut, failureExitCode: 1);
-            var width = args.Width ?? DefaultWidth;
-            if (width <= 0)
-                return new Error(Utf8Text.Encode("fold: width must be greater than zero\n"), invocation, 1);
 
             var inputs = args.Files.Length == 0
                 ? [TextInputOperand.StandardInput]
                 : TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
-            return new Fold(invocation, inputs, width);
+            return new Fold(invocation, inputs, width, units, args.Spaces);
         }
         catch (Exception ex) when (ex is ParseException or ShellPathException)
         {
@@ -91,6 +140,7 @@ public sealed class Fold : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         using var output = new ShellOutputBuffer(host, _invocation.StdOut, cancellationToken);
+        using var scratch = host.MemoryBudget.Reserve(ReadBufferSize);
         var buffer = new byte[ReadBufferSize];
         var hadError = false;
         var diagnostics = new ShellDiagnosticWriter(host, _invocation.StdErr);
@@ -160,8 +210,11 @@ public sealed class Fold : IShellTool
 
         async ValueTask<ByteReadResult> ProcessInputAsync(FileDescriptor descriptor)
         {
-            var column = 0;
-            // Backspaces can return to column zero without emptying the line.
+            long column = 0, suffixColumn = 0;
+            // A blank is safe to publish immediately. Only bytes after the most recent
+            // candidate break can move to the next line, including across reads.
+            using var suffix = _spaces ? new ByteMemoryBuilder(0, host.MemoryBudget) : null;
+            var breakAfterBlank = false;
             var hasLineContent = false;
             var pending = 0;
             while (output.IsOpen)
@@ -178,47 +231,67 @@ public sealed class Fold : IShellTool
                     var value = buffer[index];
                     var consumed = 1;
                     var width = 1;
+                    var blank = value is (byte)' ' or (byte)'\t';
                     if (value >= 0x80)
                     {
                         var status = Rune.DecodeFromUtf8(buffer.AsSpan(index, length - index), out var rune, out consumed);
                         if (status == OperationStatus.NeedMoreData && !terminal)
                             break;
-                        // Preserve malformed bytes, counting each as one column like sdiff.
                         if (status != OperationStatus.Done)
                             consumed = 1;
                         else
-                            width = TextDisplayWidth.GetWidth(rune);
+                        {
+                            width = _units switch
+                            {
+                                Units.Bytes => consumed,
+                                Units.Characters => 1,
+                                _ => TextDisplayWidth.GetWidth(rune)
+                            };
+                            blank = TextDisplayWidth.IsBlank(rune);
+                        }
                     }
 
-                    long nextColumn = value switch
+                    var next = Advance(column, value, width);
+                    if (next > _width && width > 0 && breakAfterBlank)
                     {
-                        (byte)'\n' => 0,
-                        (byte)'\b' => Math.Max(0, column - 1),
-                        (byte)'\t' => (long)column + 8 - column % 8,
-                        _ => (long)column + width
-                    };
-                    // Keep zero-width marks with the preceding character, even when
-                    // that character is wider than the requested line width.
-                    if (nextColumn > _width && hasLineContent && width > 0)
+                        await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                        hasLineContent = index != start || suffix is { Length: > 0 };
+                        await PublishSuffixAsync().ConfigureAwait(false);
+                        column = suffixColumn;
+                        next = Advance(column, value, width);
+                        breakAfterBlank = false;
+                    }
+                    // Blanks may leave a word that still does not fit, for instance before a tab.
+                    if (next > _width && width > 0 && hasLineContent)
                     {
                         await output.WriteAsync(buffer.AsMemory(start, index - start)).ConfigureAwait(false);
                         await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
                         start = index;
-                        nextColumn = value switch
-                        {
-                            (byte)'\t' => 8,
-                            (byte)'\b' => 0,
-                            _ => width
-                        };
+                        next = Advance(0, value, width);
                     }
-                    column = (int)nextColumn;
+
+                    column = next;
                     hasLineContent = value != (byte)'\n';
                     index += consumed;
+                    if (_spaces && (blank || !hasLineContent))
+                    {
+                        await PublishSuffixAsync().ConfigureAwait(false);
+                        await output.WriteAsync(buffer.AsMemory(start, index - start)).ConfigureAwait(false);
+                        start = index;
+                        breakAfterBlank = blank;
+                        suffixColumn = 0;
+                    }
+                    else if (breakAfterBlank)
+                        suffixColumn = Advance(suffixColumn, value, width);
                 }
 
-                await output.WriteAsync(buffer.AsMemory(start, index - start)).ConfigureAwait(false);
-                // Publish each bounded input batch before further reads or file opens, so a
-                // closed downstream consumer stops input work even on newline-free streams.
+                if (breakAfterBlank && !terminal && suffix != null)
+                    suffix.Append(buffer.AsSpan(start, index - start));
+                else
+                {
+                    await PublishSuffixAsync().ConfigureAwait(false);
+                    await output.WriteAsync(buffer.AsMemory(start, index - start)).ConfigureAwait(false);
+                }
                 await output.FlushAsync().ConfigureAwait(false);
                 if (terminal)
                     return read;
@@ -226,6 +299,23 @@ public sealed class Fold : IShellTool
                 buffer.AsSpan(index, pending).CopyTo(buffer);
             }
             return default;
+
+            long Advance(long current, byte value, int width) => value switch
+            {
+                (byte)'\n' => 0,
+                (byte)'\r' when _units != Units.Bytes => 0,
+                (byte)'\b' when _units != Units.Bytes => Math.Max(0, current - 1),
+                (byte)'\t' when _units != Units.Bytes => current + 8 - current % 8,
+                _ => current + width
+            };
+
+            async ValueTask PublishSuffixAsync()
+            {
+                if (suffix is not { Length: > 0 })
+                    return;
+                await output.WriteAsync(suffix.ToMemory()).ConfigureAwait(false);
+                suffix.Truncate(0);
+            }
         }
     }
 }

@@ -303,7 +303,7 @@ public sealed class Uniq : IShellTool
                 length = 1;
                 return false;
             }
-            return rune.Value is 0x1680 or (>= 0x2000 and <= 0x200a and not 0x2007) or 0x205f or 0x3000;
+            return TextDisplayWidth.IsBlank(rune);
         }
 
         static int PrefixLength(ReadOnlySpan<byte> content, int characters)

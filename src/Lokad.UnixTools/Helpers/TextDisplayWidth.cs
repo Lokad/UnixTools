@@ -6,6 +6,10 @@ namespace Lokad.UnixTools.Helpers;
 /// <summary>Shared deterministic display widths for UTF-8 text tools, independent of host locale.</summary>
 internal static class TextDisplayWidth
 {
+    /// <summary>Horizontal blanks in the UTF-8 profile exclude nonbreaking spaces.</summary>
+    public static bool IsBlank(Rune rune) => rune.Value == '\t' || (rune.Value is not (0xa0 or 0x2007 or 0x202f)
+        && Rune.GetUnicodeCategory(rune) == UnicodeCategory.SpaceSeparator);
+
     public static int GetWidth(Rune rune)
     {
         var category = Rune.GetUnicodeCategory(rune);

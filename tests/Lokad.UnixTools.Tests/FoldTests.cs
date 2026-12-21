@@ -12,6 +12,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FoldTests
 {
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(13)]
+    public async Task Fold_BlankAndWordMayFallInDifferentReads(int window)
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(256 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget, MaximumReadWindowBytes = window };
+        host.SetStandardInput("ab cdefgh\na\u2003bcd\nab c\bd\nab c");
+        var tool = Assert.IsType<Fold>(Fold.TryParse(new CommandInvocation("fold",
+            [ShellValue.FromText("-sw4")], ShellPath.Root, [], null, null, null)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ab \ncdef\ngh\na\u2003\nbcd\nab c\bd\nab c", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("a\b\t", "a\b\n\t")]
     [InlineData("\b\t", "\b\n\t")]
     [InlineData("a\b\n\t", "a\b\n\t")]
