@@ -58,4 +58,21 @@ public sealed class DuTestsEndToEnd
         Assert.Empty(result.StdErr);
         Assert.Equal("4.0K\t/data/a.csv\n2.0K\t/data/sub\n6.0K\t/data\n", result.StdOut);
     }
+
+    [Theory]
+    [InlineData("-bSSc", "3\td/sub/deep\n2\td/sub\n1\td\n6\ttotal\n")]
+    [InlineData("-bc --separate-dirs -s", "1\td\n6\ttotal\n")]
+    [InlineData("-bcS -d1", "2\td/sub\n1\td\n6\ttotal\n")]
+    [InlineData("-bcS --exclude='d/*/deep'", "2\td/sub\n1\td\n3\ttotal\n")]
+    [InlineData("-bcS --exclude='d*'", "0\ttotal\n")]
+    public async Task GrandTotalIncludesUnprintedDirectories(string options, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/d/a", "1"), ("/d/sub/b", "22"), ("/d/sub/deep/c", "333")]);
+
+        await using var result = await EndToEndHarness.RunScriptAsync($"du {options} d", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
 }

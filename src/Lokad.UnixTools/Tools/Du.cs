@@ -29,9 +29,15 @@ public partial record DuArgs
     [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
     [Argument("Follow symlinks on command line.", Short = 'H', Long = "dereference-args", AllowRepeated = true)] public bool FollowCommandLineSymlinks { get; init; }
     [Argument("Use kibibytes.", Short = 'k', AllowRepeated = true)] public bool Kibibytes { get; init; }
+    [Argument("Count each hard link separately.", Short = 'l', Long = "count-links", AllowRepeated = true)]
+    public bool CountLinks { get; init; }
+    [Argument("Exclude matching paths from traversal.", Long = "exclude", ConsumeNextValueVerbatim = true)]
+    public string[] Exclude { get; init; } = [];
     [Argument("Follow all symlinks.", Short = 'L', Long = "dereference", AllowRepeated = true)] public bool FollowAllSymlinks { get; init; }
     [Argument("Inspect links themselves (default).", Short = 'P', Long = "no-dereference", AllowRepeated = true)]
     public bool Physical { get; init; }
+    [Argument("Omit subdirectories from each directory's own usage.", Short = 'S', Long = "separate-dirs", AllowRepeated = true)]
+    public bool SeparateDirectories { get; init; }
     [Argument("Summary only.", Short = 's', Long = "summarize", AllowRepeated = true)] public bool Summary { get; init; }
     [Argument("One filesystem only.", Short = 'x', AllowRepeated = true)] public bool OneFileSystem { get; init; }
     [Argument("Use SI units.", Long = "si", AllowRepeated = true)] public bool Si { get; init; }
@@ -48,6 +54,8 @@ public sealed class Du : IShellTool
     private enum Units { Bytes, Kibibytes, Human, Si }
 
     private readonly Units _units;
+    private readonly FileNamePattern[] _exclude;
+    private readonly record struct Usage(long Bytes, bool IsDirectory);
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly LinkMode _links;
@@ -69,6 +77,7 @@ public sealed class Du : IShellTool
         _stdErr = stdErr;
         _args = args;
         _units = units;
+        _exclude = args.Exclude.Select(pattern => new FileNamePattern(pattern, false)).ToArray();
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -172,18 +181,24 @@ public sealed class Du : IShellTool
             {
                 if (!output.IsOpen)
                     break;
+                if (Excluded(operand.Display.Span))
+                    continue;
                 var path = operand.WithLinkFollowing(_links == LinkMode.Physical
                     ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
-                var (success, size) = await ResolveAndVisitAsync(path, 0, 0).ConfigureAwait(false);
-                hadError |= !success;
-                if (success && _args.Total)
+                var usage = await ResolveAndVisitAsync(path, 0, 0, null).ConfigureAwait(false);
+                if (usage == null)
                 {
-                    if (size > long.MaxValue - grandTotal)
+                    hadError = true;
+                    continue;
+                }
+                if (_args.Total)
+                {
+                    if (usage.Value.Bytes > long.MaxValue - grandTotal)
                     {
                         await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
                         return 1;
                     }
-                    grandTotal += size;
+                    grandTotal += usage.Value.Bytes;
                 }
             }
         }
@@ -196,7 +211,32 @@ public sealed class Du : IShellTool
             await WriteLineAsync(output, grandTotal, "total"u8.ToArray()).ConfigureAwait(false);
         return hadError || output.Result.IsError ? 1 : 0;
 
-        async Task<(bool Success, long Size)> ResolveAndVisitAsync(ResolvedPath path, int depth, int followedLinks)
+        bool Excluded(ReadOnlySpan<byte> path)
+        {
+            foreach (var pattern in _exclude)
+                if (pattern.MatchesPathSuffix(path, cancellationToken))
+                    return true;
+            return false;
+        }
+
+        // Keep the listing indexes for size batches. An ignored entry must never
+        // cause a lookup, even inside another entry's metadata batch.
+        IReadOnlyList<int> SelectEntries(ResolvedPath directory, IReadOnlyList<DirectoryEntry> entries)
+        {
+            var indices = new int[entries.Count];
+            var count = 0;
+            for (var index = 0; index < entries.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var entry = entries[index];
+                if (!entry.IsDot && (!entry.HasValidName ||
+                    !Excluded(directory.Child(entry.Name, FileLinkFollowing.NoFollow).Display.Span)))
+                    indices[count++] = index;
+            }
+            return new ArraySegment<int>(indices, 0, count);
+        }
+
+        async Task<Usage?> ResolveAndVisitAsync(ResolvedPath path, int depth, int followedLinks, DirectoryAncestor? ancestors)
         {
             // Following a chain of directory links through hosts without identity
             // information still needs a finite bound.
@@ -206,41 +246,55 @@ public sealed class Du : IShellTool
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
             if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
                 return await FailAsync(path, result.Error).ConfigureAwait(false);
-            return await VisitAsync(path, result.Info.Kind, result.Info.Metadata, depth, followedLinks).ConfigureAwait(false);
+            return await VisitAsync(path, result.Info.Kind, result.Info.Metadata, depth, followedLinks, ancestors).ConfigureAwait(false);
         }
 
-        async Task<(bool Success, long Size)> FailAsync(ResolvedPath path, OperationError? error)
+        async Task<Usage?> FailAsync(ResolvedPath path, OperationError? error)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", path.Display, error), output, cancellationToken)
                 .ConfigureAwait(false);
-            return (false, 0);
+            return null;
         }
 
-        async Task<(bool Success, long Size)> VisitAsync(
-            ResolvedPath path, FilePathKind kind, FileMetadata? metadata, int depth, int followedLinks)
+        async Task<Usage?> VisitAsync(ResolvedPath path, FilePathKind kind, FileMetadata? metadata,
+            int depth, int followedLinks, DirectoryAncestor? ancestors)
         {
-            if (metadata?.Identity is { } identity)
+            var directory = kind == FilePathKind.Directory;
+            if (!_args.CountLinks && metadata?.Identity is { } identity)
             {
                 if (counted.Contains(identity))
-                    return (true, 0);
+                    return new Usage(0, directory);
                 // Retain the host's immutable identity and allow for hash table growth.
                 memory.Grow(160);
                 counted.Add(identity);
             }
 
-            var directory = kind == FilePathKind.Directory;
             long total = 0;
+            long subdirectories = 0;
             if (directory)
             {
+                // -l counts sibling aliases but must not disable cycle protection.
+                var trackBranch = _args.CountLinks && _links == LinkMode.FollowAll;
+                using var branchMemory = trackBranch ? host.MemoryBudget.Reserve(80) : null;
+                if (trackBranch)
+                {
+                    if (metadata?.Identity is { } key && ancestors?.Contains(key) == true)
+                        return new Usage(0, true);
+                    ancestors = new DirectoryAncestor(ancestors, metadata?.Identity, followedLinks);
+                }
                 var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available,
                     DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
                 if (listing.Error is { } error)
                     return await FailAsync(path, error).ConfigureAwait(false);
                 var success = true;
+                using var selectionMemory = _exclude.Length > 0 && listing.Entries.Count > 0
+                    ? host.MemoryBudget.Reserve((long)listing.Entries.Count * sizeof(int)) : null;
+                IReadOnlyList<int>? order = selectionMemory == null ? null : SelectEntries(path, listing.Entries);
                 IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;
-                for (var index = 0; index < listing.Entries.Count && output.IsOpen; index++)
+                for (var offset = 0; offset < (order?.Count ?? listing.Entries.Count) && output.IsOpen; offset++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var index = order?[offset] ?? offset;
                     var entry = listing.Entries[index];
                     if (entry.IsDot)
                         continue;
@@ -252,10 +306,10 @@ public sealed class Du : IShellTool
                         continue;
                     }
 
-                    (bool Success, long Size) result;
+                    Usage? result;
                     if (follow)
                     {
-                        result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + 1).ConfigureAwait(false);
+                        result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + 1, ancestors).ConfigureAwait(false);
                     }
                     else
                     {
@@ -264,7 +318,7 @@ public sealed class Du : IShellTool
                         {
                             if (sizes == null || !sizes.TryGetValue(index, out var resolved))
                             {
-                                sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, null, index,
+                                sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, offset,
                                     _links == LinkMode.FollowAll, cancellationToken).ConfigureAwait(false);
                                 resolved = sizes[index];
                             }
@@ -276,15 +330,21 @@ public sealed class Du : IShellTool
                             }
                             info = resolved.Info.Kind == FilePathKind.Missing ? null : resolved.Info.Metadata;
                         }
-                        result = await VisitAsync(child, entry.Kind, info, depth + 1, followedLinks).ConfigureAwait(false);
+                        result = await VisitAsync(child, entry.Kind, info, depth + 1, followedLinks, ancestors).ConfigureAwait(false);
                     }
-                    success &= result.Success;
-                    if (result.Size > long.MaxValue - total)
+                    if (result is not { } childUsage)
+                    {
+                        success = false;
+                        continue;
+                    }
+                    if (childUsage.Bytes > long.MaxValue - total)
                         return await FailAsync(path, new OperationError("total size exceeds the supported range\n")).ConfigureAwait(false);
-                    total += result.Size;
+                    total += childUsage.Bytes;
+                    if (childUsage.IsDirectory)
+                        subdirectories += childUsage.Bytes;
                 }
                 if (!success)
-                    return (false, 0);
+                    return null;
             }
             else
             {
@@ -294,8 +354,10 @@ public sealed class Du : IShellTool
 
             if (output.IsOpen && (depth == 0 ||
                     (!_args.Summary && (directory || _args.All) && ShouldEmitAtDepth(depth))))
-                await WriteLineAsync(output, total, path.Display).ConfigureAwait(false);
-            return (true, total);
+                await WriteLineAsync(output, _args.SeparateDirectories ? total - subdirectories : total,
+                    path.Display).ConfigureAwait(false);
+            // The grand total includes every file even with -S and hidden directory rows.
+            return new Usage(total, directory);
         }
     }
 

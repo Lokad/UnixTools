@@ -254,6 +254,9 @@
 - `ls -H` follows operand links and `-L` also follows entries when needed for display or
   traversal. Check identities along the current branch, retaining repeated sibling visits.
   The default opens directory links at operands except with `-d`, `-l` or `-F`.
+- `du --exclude` filters before lookup and size batching. `-S` shows each directory's own
+  files while retaining the complete grand total. `-l` counts repeated aliases without
+  disabling cycle checks under `-L`.
 
 ## 0.2.0
 

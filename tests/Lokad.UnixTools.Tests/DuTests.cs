@@ -268,6 +268,91 @@ public sealed class DuTests
         Assert.Equal(FileLinkFollowing.Follow, host.PathInfoRequests[^1].LinkFollowing);
     }
 
+    [Theory]
+    [InlineData("-l")]
+    [InlineData("-ll")]
+    [InlineData("--count-links")]
+    public async Task CountsAliasesAndRepeatedOperandsWithoutIdentityStorage(string option)
+    {
+        var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize);
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files, MemoryBudget = memory };
+        var file = new FilePathInfo(FilePathKind.File, Metadata(3, new FileIdentity(host, 1)));
+        host.EnqueuePathInfo(file);
+        host.EnqueuePathInfo(file);
+        host.EnqueuePathInfo(file);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", option, "a", "b", "a")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\ta\n3\tb\n3\ta\n9\ttotal\n", files.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task SeparateDirectoriesCountsLinkedFilesAndStopsAncestorCyclesWithCountLinks()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var root = new FilePathInfo(FilePathKind.Directory, Metadata(0, new FileIdentity(host, 1)));
+        var sub = new FilePathInfo(FilePathKind.Directory, Metadata(0, new FileIdentity(host, 2)));
+        var file = new FilePathInfo(FilePathKind.File, Metadata(5, new FileIdentity(host, 3)));
+        host.EnqueuePathInfo(root);
+        host.EnqueueDirectoryEntries([new("sub", FilePathKind.SymbolicLink), new("link", FilePathKind.SymbolicLink)]);
+        host.EnqueuePathInfo(sub);
+        host.EnqueueDirectoryResult(DirectoryListingResult.Success(
+            [new("file", FilePathKind.File), new("up", FilePathKind.SymbolicLink)], [file.Metadata, null]));
+        host.EnqueuePathInfo(root);
+        host.EnqueuePathInfo(file);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-blLSc", "dir")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("5\tdir/sub\n5\tdir\n10\ttotal\n", files.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(2, host.DirectoryListingRequests.Count);
+    }
+
+    [Fact]
+    public async Task PrunesBeforeResolvingExcludedOperandsSubtreesAndBatchedSizes()
+    {
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { IncludeListingMetadata = false, MemoryBudget = memory };
+        host.AddFile("/dir/a", "a");
+        host.AddFile("/dir/skip", "skipped");
+        host.AddFile("/dir/z", "last");
+        host.AddFile("/dir/sub/inside", "skipped");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--exclude=skip",
+            "--exclude", "sub", "--exclude=missing", "missing", "/dir")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("5\t/dir\n5\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(new[] { "/dir", "/dir/a", "/dir/z" },
+            host.PathInfoBatches.SelectMany(batch => batch.Paths).Select(path => path.Path));
+        Assert.Single(host.DirectoryListingBatches);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("*.x", 6)]
+    [InlineData("sub/a", 5)]
+    [InlineData("dir/*/a", 5)]
+    [InlineData("dir*a", 1)]
+    [InlineData("sub/", 7)]
+    [InlineData("a", 1)]
+    [InlineData("[[:alpha:]]", 1)]
+    [InlineData("dir/sub", 5)]
+    [InlineData("no", 7)]
+    public async Task ExclusionsMatchComponentSuffixesIncludingDots(string pattern, int expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/dir/.x", "1");
+        host.AddFile("/dir/sub/a", "22");
+        host.AddFile("/dir/a", "3333");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bs", "--exclude", pattern, "./dir")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal($"{expected}\t./dir\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task FileIdentityAccountingFailsCleanlyWhenOnlyOutputFits()
     {

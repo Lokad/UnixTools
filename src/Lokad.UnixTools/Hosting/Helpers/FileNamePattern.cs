@@ -42,6 +42,21 @@ internal sealed class FileNamePattern
 
     internal bool StartsWithDot => !_pattern.IsEmpty && _pattern.Span[0] == '.';
 
+    /// <summary>GNU exclusion rules may start at any component and may span separators.</summary>
+    internal bool MatchesPathSuffix(ReadOnlySpan<byte> path, CancellationToken token)
+    {
+        while (!path.IsEmpty)
+        {
+            if (IsMatch(path, token))
+                return true;
+            var separator = path.IndexOf((byte)'/');
+            if (separator < 0)
+                break;
+            path = path[(separator + 1)..];
+        }
+        return false;
+    }
+
     internal bool IsMatch(ReadOnlySpan<byte> name, CancellationToken token) =>
         !_danglingEscape && TextGlobMatcher.MatchFileName(_pattern.Span, new GlobMaskSpan(_mask.Span),
             name, _ignoreCase, token);
