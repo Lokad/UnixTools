@@ -39,7 +39,7 @@ public sealed partial class TarTests
     }
 
     [Fact]
-    public async Task Tar_FileLists_CombineWithOperandsAndPruneOverlappingRoots()
+    public async Task Tar_FileLists_CombineWithOperandsAndKeepOverlappingRoots()
     {
         var host = new MockFileSystem();
         host.AddFile("/first.txt", "/input/nested/a\n/input-neighbor/b\n");
@@ -53,7 +53,7 @@ public sealed partial class TarTests
         Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
         var list = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar")));
         Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("extra\ninput-neighbor/b\ninput/\ninput/nested/\ninput/nested/a\n",
+        Assert.Equal("extra\ninput/nested/a\ninput-neighbor/b\ninput/\ninput/nested/\ninput/nested/a\ninput/nested/a\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);

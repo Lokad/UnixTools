@@ -288,7 +288,7 @@ public sealed partial class TarTests
     }
 
     [Fact]
-    public async Task Tar_Create_PrunesOverlappingInputRoots()
+    public async Task Tar_Create_PreservesOverlappingInputRoots()
     {
         var fs = new MockFileSystem();
         fs.AddFile("/input/nested/a.txt", "alpha\n");
@@ -305,21 +305,26 @@ public sealed partial class TarTests
         var list = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar")));
         Assert.Equal(0, await list.ExecuteAsync(fs, CancellationToken.None));
 
-        var output = fs.GetOutput(FileDescriptor.StdOut);
-        Assert.Equal(1, Count(output, "input/nested/a.txt\n"));
+        Assert.Equal("input/nested/\ninput/nested/a.txt\ninput/\ninput/nested/\ninput/nested/a.txt\n" +
+            "input/nested/\ninput/nested/a.txt\n", fs.GetOutput(FileDescriptor.StdOut));
+    }
 
-        static int Count(string text, string value)
-        {
-            var count = 0;
-            var offset = 0;
-            while ((offset = text.IndexOf(value, offset, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                offset += value.Length;
-            }
-
-            return count;
-        }
+    [Theory]
+    [InlineData("-cf")]
+    [InlineData("-czf")]
+    public async Task Tar_Create_ContinuesAfterMissingInputAndKeepsRepeatedMembers(string option)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", option, "t", "a", "missing", "b", "a")));
+        Assert.Equal(2, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("tar: missing: Cannot stat", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nb\na\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

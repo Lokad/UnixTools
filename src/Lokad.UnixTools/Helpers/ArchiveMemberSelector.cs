@@ -13,12 +13,13 @@ namespace Lokad.UnixTools.Helpers;
 
 internal enum ArchiveMemberSelection { Include, Skip, Conflict }
 
-internal enum ArchiveMemberNaming { PreservePaths, FileNamesOnly }
+internal enum ArchiveMemberNaming { PreservePaths, PreserveOccurrences, FileNamesOnly }
 
 /// <summary>Excludes the output archive and resolves collisions in preserved paths or flattened file names.</summary>
 internal sealed class ArchiveMemberSelector
 {
     private readonly bool _recursive;
+    private readonly bool _preserveOccurrences;
     private readonly ShellPath? _output;
     private FileIdentity? _outputIdentity;
     private bool _outputInspected;
@@ -32,6 +33,7 @@ internal sealed class ArchiveMemberSelector
         ArchiveMemberNaming naming)
     {
         _recursive = recursive;
+        _preserveOccurrences = naming == ArchiveMemberNaming.PreserveOccurrences;
         _output = output;
         if (naming == ArchiveMemberNaming.FileNamesOnly)
         {
@@ -42,7 +44,8 @@ internal sealed class ArchiveMemberSelector
         }
         if (roots.Count < 2)
             return;
-        // Pruning already made canonical roots under a single archive base disjoint.
+        // Under one canonical base, ZIP has already pruned duplicates and TAR
+        // deliberately preserves every occurrence of the same input.
         var firstBaseIsRoot = ArchiveMemberPath.GetArchiveBase(roots[0], currentDirectory).IsRoot;
         if (roots.All(root => root.Lookup.Path == root.Absolute.Path
             && ArchiveMemberPath.GetArchiveBase(root, currentDirectory).IsRoot == firstBaseIsRoot))
@@ -50,11 +53,13 @@ internal sealed class ArchiveMemberSelector
 
         foreach (var root in roots)
         {
+            // The index compares distinct sources. The caller still visits every occurrence.
+            if (!_rootOrder.TryAdd(root.Lookup, _rootOrder.Count))
+                continue;
             var name = ArchiveMemberPath.GetArchiveName(root, root.Absolute, currentDirectory).ToString();
             if (!_roots.TryGetValue(name, out var inputs))
                 _roots.Add(name, inputs = []);
             inputs.Add(root);
-            _rootOrder.Add(root.Lookup, _rootOrder.Count);
         }
         _sortedRoots = _roots.Keys.Order(StringComparer.Ordinal).ToArray();
         for (var i = 0; i < _sortedRoots.Length; i++)
@@ -134,18 +139,21 @@ internal sealed class ArchiveMemberSelector
                     {
                         // A synthesized descendant cannot match below a file. Explicit roots
                         // are still validated when they are visited by the walker.
-                        if (length != name.Length && error.Kind == OperationErrorKind.NotDirectory)
+                        if (_preserveOccurrences || length != name.Length && error.Kind == OperationErrorKind.NotDirectory)
                             continue;
                         throw new ShellPathInfoException(path.Lookup, error);
                     }
                     var info = resolution.Info;
                     if (info.Kind == FilePathKind.Missing)
                         continue;
-                    if (path.Lookup == entry.Lookup || entry.Metadata.Identity is { } identity && identity == info.Metadata.Identity)
+                    if (path.Lookup == entry.Lookup
+                        || entry.Metadata.Identity is { } identity && identity == info.Metadata.Identity
+                        || _preserveOccurrences && PathResolution.GetTraversalKey(path.Lookup, path.Absolute)
+                            == PathResolution.GetTraversalKey(entry.Lookup, entry.Path))
                     {
-                        // Keep the first root's member without retaining every visited name.
-                        // Still inspect other roots so a duplicate cannot hide a conflict.
-                        if (_rootOrder[other.Lookup] < order)
+                        // ZIP keeps the first root's member. Still inspect other
+                        // roots so a duplicate cannot hide a conflict.
+                        if (!_preserveOccurrences && _rootOrder[other.Lookup] < order)
                             selection = ArchiveMemberSelection.Skip;
                         continue;
                     }

@@ -216,15 +216,6 @@ public sealed partial class Tar : IShellTool
             paths = listedPaths;
         }
 
-        try
-        {
-            paths = await PathResolution.PruneCreatePathsAsync(host, paths, pruneDescendants: true, ct).ConfigureAwait(false);
-        }
-        catch (IOException ex)
-        {
-            return await ReportAsync($"tar: {ex.Message}\n", ct).ConfigureAwait(false);
-        }
-
         if (_archive is { } outputArchive)
         {
             if (await PathResolution.CheckMutationParentAsync(host, outputArchive.Lookup, outputArchive.Absolute, ct)
@@ -252,6 +243,7 @@ public sealed partial class Tar : IShellTool
 
         var completed = false;
         var hadError = false;
+        var discoveryFailed = false;
         OperationError? inputReadError = null;
         ReadOnlyMemory<byte> failedInputDisplay = default;
         OperationError? closeError = null;
@@ -276,17 +268,19 @@ public sealed partial class Tar : IShellTool
                     var writer = new TarWriter(target, leaveOpen: true);
                     var wroteEntry = false;
                     var members = new ArchiveMemberSelector(paths, _currentDirectory, recursive: true, _archive?.Absolute,
-                        ArchiveMemberNaming.PreservePaths);
+                        ArchiveMemberNaming.PreserveOccurrences);
                     var entriesCompleted = false;
                     try
                     {
-                        var walked = await FileTreeWalker.WalkAsync(host, paths, VisitAsync, StopAsync,
+                        var walked = await FileTreeWalker.WalkAsync(host, paths, VisitAsync, SkipAsync,
                             FileSizeRequest.Exact, ct).ConfigureAwait(false);
 
-                        async Task<bool> StopAsync(ResolvedPath path, OperationError error)
+                        async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
                         {
-                            await ReportAsync($"tar: {path.Absolute.Path}: {error.Message}", ct).ConfigureAwait(false);
-                            return false;
+                            discoveryFailed = true;
+                            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", path.Display, error), ct)
+                                .ConfigureAwait(false);
+                            return true;
                         }
 
                         async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry) =>
@@ -306,7 +300,7 @@ public sealed partial class Tar : IShellTool
                         ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
                     }
                     completed = true;
-                    return 0;
+                    return discoveryFailed ? 2 : 0;
 
                     async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry)
                     {
@@ -341,10 +335,11 @@ public sealed partial class Tar : IShellTool
                             var opened = await host.OpenFileAsync(entry.Lookup, entry.Captured, ct).ConfigureAwait(false);
                             if (opened.FileDescriptor is not { } inputDescriptor)
                             {
-                                hadError = true;
+                                // The writer has not seen this member yet. Later inputs remain writable.
+                                discoveryFailed = true;
                                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
                                     entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), opened.Error), ct).ConfigureAwait(false);
-                                return false;
+                                return true;
                             }
 
                             var inputFailed = true;
@@ -428,7 +423,7 @@ public sealed partial class Tar : IShellTool
                 {
                     if (inputReadError is { } error)
                         await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", failedInputDisplay, error), ct).ConfigureAwait(false);
-                    return hadError || inputReadError != null ? 1 : 0;
+                    return hadError || inputReadError != null ? 1 : discoveryFailed ? 2 : 0;
                 }
                 if (!hadError)
                     await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", closedArchive.Display,

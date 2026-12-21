@@ -283,6 +283,9 @@
   and `czf`.
 - `tar -tt` and `-tv` show stored permissions, owner and group, size and UTC
   modification time. Verbose creation keeps reports separate from archive bytes.
+- `tar` keeps repeated operands and overlapping trees in archive order. Repetitions
+  carry complete payloads because the host cannot recreate hard links. Input discovery
+  failures return 2 after storing reachable members.
 
 ## 0.2.0
 

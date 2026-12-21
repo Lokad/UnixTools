@@ -44,7 +44,7 @@ public sealed class ArchiveCreationTestsEndToEnd
     [InlineData("zip -r", "unzip -l", "/dir/input /dir/../dir", "dir/input")]
     [InlineData("zip -j", "unzip -l", "/dir/input /dir/../dir/input", "input")]
     [InlineData("zip -rj", "unzip -l", "/dir /dir/../dir", "input")]
-    public async Task Creation_StoresEquivalentInputsOnce(string create, string list, string operands, string expectedName)
+    public async Task Creation_StoresEquivalentInputsWithFormatSpecificMultiplicity(string create, string list, string operands, string expectedName)
     {
         var tree = EndToEndHarness.BuildTree([("/dir/input", "payload")]);
 
@@ -53,8 +53,9 @@ public sealed class ArchiveCreationTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
         var names = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(1, names.Count(name => name == expectedName));
-        Assert.Equal(names.Length, names.Distinct().Count());
+        Assert.Equal(create == "tar -cf" ? 2 : 1, names.Count(name => name == expectedName));
+        if (create != "tar -cf")
+            Assert.Equal(names.Length, names.Distinct().Count());
     }
 
     [Theory]
@@ -78,7 +79,7 @@ public sealed class ArchiveCreationTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
-        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(script.StartsWith("tar ", StringComparison.Ordinal) ? 2 : 1, result.ExitCode);
         Assert.NotEmpty(result.StdErr);
     }
 

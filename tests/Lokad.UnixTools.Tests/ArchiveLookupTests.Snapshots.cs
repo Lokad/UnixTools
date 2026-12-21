@@ -67,7 +67,7 @@ public sealed partial class ArchiveLookupTests
         for (var i = 0; i < 16; i++)
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
-        Assert.Equal(1, await SnapshotTool(command, recursive, "/input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(command == "tar" ? 2 : 1, await SnapshotTool(command, recursive, "/input").ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal($"{command}: /input: {detail}", string.Concat(host.Appends
             .Where(append => append.Descriptor == FileDescriptor.StdErr).Select(append => Utf8Text.Decode(append.Content))));
