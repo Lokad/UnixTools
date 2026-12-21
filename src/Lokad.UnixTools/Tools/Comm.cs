@@ -25,6 +25,21 @@ public partial record CommArgs
     [Argument("Suppress column 3.", Short = '3', AllowRepeated = true)]
     public bool SuppressCommon { get; init; }
 
+    [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
+    public bool ZeroTerminated { get; init; }
+
+    [Argument("Print counts for all three columns.", Long = "total", AllowRepeated = true)]
+    public bool Total { get; init; }
+
+    [Argument("Separate columns with this string.", Long = "output-delimiter", ConsumeNextValueVerbatim = true)]
+    public string[] OutputDelimiters { get; init; } = [];
+
+    [Argument("Stop on the first out-of-order record.", Long = "check-order", AllowRepeated = true)]
+    public bool CheckOrder { get; init; }
+
+    [Argument("Skip input order checks.", Long = "nocheck-order", AllowRepeated = true)]
+    public bool NoCheckOrder { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -39,6 +54,11 @@ public sealed class Comm : IShellTool
           -1  suppress lines unique to FILE1
           -2  suppress lines unique to FILE2
           -3  suppress lines common to both files
+          -z, --zero-terminated  end records with NUL instead of newline
+              --total  print a final row of counts for all columns
+              --output-delimiter=STR  use STR between columns
+              --check-order  stop at the first unsorted record
+              --nocheck-order  skip input order checks
               --help  display this help and exit
         """);
 
@@ -47,24 +67,32 @@ public sealed class Comm : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly CommArgs _args;
+    private readonly OrderCheck _order;
+    private readonly ReadOnlyMemory<byte> _delimiter;
+    private readonly byte _terminator;
 
     private Comm(
         IReadOnlyList<TextInputOperand> operands,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        CommArgs args)
+        CommArgs args,
+        OrderCheck order,
+        ReadOnlyMemory<byte> delimiter)
     {
         _operands = operands;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        _order = order;
+        _delimiter = delimiter;
+        _terminator = args.ZeroTerminated ? (byte)0 : (byte)'\n';
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
-        if (invocation.CommandName is not "comm" && !invocation.CommandName.EndsWith("/comm"))
+        if (invocation.CommandName is not "comm" && !invocation.CommandName.EndsWith("/comm", StringComparison.Ordinal))
         {
             return null;
         }
@@ -75,35 +103,39 @@ public sealed class Comm : IShellTool
         }
 
         CommArgs args;
+        OrderCheck order;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
-                return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<CommArgs>(textArguments);
+                return new Error(decodeError, invocation, 1);
+            args = Parser.ParseTokenized<CommArgs>(MergeOrder.Tokenize<CommArgs>(textArguments, out order));
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"comm: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"comm: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.Files.Length != 2)
         {
-            return new Error(Utf8Text.Encode("comm: expected exactly two file operands\n"), invocation, 2);
+            return new Error(Utf8Text.Encode("comm: expected exactly two file operands\n"), invocation, 1);
         }
+
+        var delimiter = args.OutputDelimiters.FirstOrDefault() ?? "\t";
+        if (args.OutputDelimiters.Any(value => value != delimiter))
+            return new Error("comm: multiple output delimiters specified\n"u8.ToArray(), invocation, 1);
 
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
-        if (TextToolIO.ReferToSameStandardInput(operands))
-        {
-            return new Error(Utf8Text.Encode("comm: both files cannot be standard input\n"), invocation, 2);
-        }
-
-        return new Comm(operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args);
+        return new Comm(operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, order,
+            Utf8Text.Encode(delimiter.Length == 0 ? "\0" : delimiter));
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var retainedRecordBytes = new long[2];
+        var counts = new long[3];
+        var order = new MergeOrder(_order);
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
@@ -114,6 +146,7 @@ public sealed class Comm : IShellTool
                 "comm",
                 TextInputErrorMode.Report,
                 memory.Grow,
+                _terminator,
                 cancellationToken)
             .ConfigureAwait(false);
         if (inputs == null)
@@ -140,7 +173,7 @@ public sealed class Comm : IShellTool
         }
         if (closeFailure is { } closed)
         {
-            await new ShellDiagnosticWriter(host, _stdErr).WriteAsync(
+            await diagnostics.WriteAsync(
                 ShellToolErrors.FormatPathError("comm", closed.Input.DisplayName, closed.Error), output, cancellationToken).ConfigureAwait(false);
             return 1;
         }
@@ -150,49 +183,49 @@ public sealed class Comm : IShellTool
         {
             var left = await ReadRecordAsync(0).ConfigureAwait(false);
             var right = await ReadRecordAsync(1).ConfigureAwait(false);
-            while (output.IsOpen && (left.HasValue || right.HasValue))
+            while (output.IsOpen && !order.ShouldStop && (left.HasValue || right.HasValue))
             {
-                if (!left.HasValue)
-                {
-                    if (right is not { } rightRecord)
-                    {
-                        break;
-                    }
-
-                    await WriteColumnAsync(rightRecord, CommColumn.Second).ConfigureAwait(false);
-                    right = await ReadRecordAsync(1).ConfigureAwait(false);
-                }
-                else if (!right.HasValue)
-                {
-                    await WriteColumnAsync(left.Value, CommColumn.First).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var comparison = !left.HasValue ? 1 : !right.HasValue ? -1
+                    : ByteMemoryComparer.Compare(left.Value.Content.Span, right.Value.Content.Span);
+                var column = comparison < 0 ? CommColumn.First : comparison > 0 ? CommColumn.Second : CommColumn.Common;
+                order.SawUnpaired |= column != CommColumn.Common;
+                counts[(int)column]++;
+                var record = comparison > 0 ? right.GetValueOrDefault() : left.GetValueOrDefault();
+                await WriteColumnAsync(record, column).ConfigureAwait(false);
+                if (comparison <= 0 && output.IsOpen)
                     left = await ReadRecordAsync(0).ConfigureAwait(false);
-                }
-                else
-                {
-                    var comparison = CompareRecords(left.Value, right.Value);
-                    if (comparison < 0)
-                    {
-                        await WriteColumnAsync(left.Value, CommColumn.First).ConfigureAwait(false);
-                        left = await ReadRecordAsync(0).ConfigureAwait(false);
-                    }
-                    else if (comparison > 0)
-                    {
-                        await WriteColumnAsync(right.Value, CommColumn.Second).ConfigureAwait(false);
-                        right = await ReadRecordAsync(1).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await WriteColumnAsync(left.Value, CommColumn.Common).ConfigureAwait(false);
-                        left = await ReadRecordAsync(0).ConfigureAwait(false);
-                        right = await ReadRecordAsync(1).ConfigureAwait(false);
-                    }
-                }
+                if (comparison >= 0 && output.IsOpen && !order.ShouldStop)
+                    right = await ReadRecordAsync(1).ConfigureAwait(false);
             }
 
+            var sharedInput = TextToolIO.ReferToSameStandardInput(_operands);
+            var readFailed = TextToolIO.HasReadFailure(inputs);
+            if (_args.Total && !order.ShouldStop && !sharedInput && !readFailed && output.IsOpen)
+            {
+                foreach (var count in counts)
+                {
+                    await output.WriteAsync(NumberFormatting.FormatNumber(count)).ConfigureAwait(false);
+                    await output.WriteAsync(_delimiter).ConfigureAwait(false);
+                }
+                await output.WriteAsync("total"u8.ToArray()).ConfigureAwait(false);
+                await output.WriteByteAsync(_terminator).ConfigureAwait(false);
+            }
             await output.FlushAsync().ConfigureAwait(false);
-            var readFailed = await TextToolIO.ReportRecordReadFailuresAsync(
-                host, inputs, _stdOut, output.Result, _stdErr, "comm", cancellationToken).ConfigureAwait(false);
-            return output.Result.IsError || readFailed ? 1 : 0;
+            diagnostics.Observe(_stdOut, output.Result);
+            if (readFailed && diagnostics.Result.CanAcceptMore)
+                await TextToolIO.ReportRecordReadFailuresAsync(host, inputs, _stdErr, "comm", cancellationToken)
+                    .ConfigureAwait(false);
+            if (!readFailed && !order.ShouldStop)
+            {
+                // GNU consumes the shared stream in pairs and diagnoses the second use at EOF.
+                // Keep the host's stdin borrowed even in this failure case.
+                if (sharedInput)
+                    await diagnostics.WriteAsync("comm: -\n", cancellationToken).ConfigureAwait(false);
+                else if (order.HasError)
+                    await diagnostics.WriteAsync("comm: input is not in sorted order\n", cancellationToken).ConfigureAwait(false);
+            }
+            return output.Result.IsError || readFailed || order.HasError || sharedInput ? 1 : 0;
         }
 
         async ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
@@ -204,6 +237,11 @@ public sealed class Comm : IShellTool
             var record = await inputs[index].ReadRecordAsync().ConfigureAwait(false);
             retainedRecordBytes[index] = record is { } value
                 ? DelimitedRecordReader.GetRetainedMemoryBytes(value.Content) : 0;
+            if (record is not { } current)
+                order.Release(index);
+            else if (order.IsFirstDisorder(index, current.Content))
+                await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
+                    output, cancellationToken).ConfigureAwait(false);
             return record;
         }
 
@@ -216,20 +254,18 @@ public sealed class Comm : IShellTool
                 return;
             }
 
-            var leadingTabs = column switch
+            var separators = column switch
             {
                 CommColumn.First => 0,
                 CommColumn.Second => _args.SuppressFirst ? 0 : 1,
                 CommColumn.Common => (_args.SuppressFirst ? 0 : 1) + (_args.SuppressSecond ? 0 : 1),
                 _ => throw new ArgumentOutOfRangeException(nameof(column))
             };
-            await output.WriteRepeatedByteAsync((byte)'\t', leadingTabs).ConfigureAwait(false);
+            for (var index = 0; index < separators; index++)
+                await output.WriteAsync(_delimiter).ConfigureAwait(false);
             await output.WriteAsync(record.Content).ConfigureAwait(false);
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            await output.WriteByteAsync(_terminator).ConfigureAwait(false);
         }
-
-        static int CompareRecords(DelimitedRecord left, DelimitedRecord right) =>
-            ByteMemoryComparer.Compare(left.Content.Span, right.Content.Span);
     }
 
     private enum CommColumn

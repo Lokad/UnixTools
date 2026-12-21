@@ -96,6 +96,9 @@
 - `paste -s` opens and closes one input at a time, retaining successful rows around
   failed operands and stopping on output closure. Added `-z` in both modes and further
   delimiter escapes.
+- `comm` supports `--total`, `--output-delimiter`, `-z` and explicit input order checking.
+  Automatic checks begin after the first unpaired record. A repeated stdin operand uses
+  one borrowed stream and reports failure after consuming its records.
 
 ## 0.2.0
 
