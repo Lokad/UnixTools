@@ -9,22 +9,32 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FindExecMemoryTests
 {
-    [Fact]
-    public async Task ArgumentCount_IncludesLiteralsAndEveryPlaceholder()
+    // Two path slots remain in a legal batch after the literal prefix.
+    private static IEnumerable<ShellValue> TwoPathBatch()
     {
-        const int placeholders = 32767;
+        yield return ShellValue.FromText("-exec");
+        yield return ShellValue.FromText("capture");
+        for (var index = 0; index < 65534; index++)
+            yield return ShellValue.Empty;
+        yield return ShellValue.FromText("{}");
+        yield return ShellValue.FromText("+");
+    }
+
+    [Fact]
+    public async Task ArgumentCount_IncludesLiteralsAndEveryPath()
+    {
         var host = new MockFileSystem();
-        foreach (var path in new[] { "/a", "/b", "/c" })
+        string[] paths = ["/a", "/b", "/c"];
+        foreach (var path in paths)
             host.AddFile(path, "");
         var tool = Assert.IsType<Find>(Find.TryParse(new CommandInvocation("find",
-            [ShellValue.FromText("/a"), ShellValue.FromText("/b"), ShellValue.FromText("/c"), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), ShellValue.FromText("before"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText("after"), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            [.. paths.Select(ShellValue.FromText), .. TwoPathBatch()], ShellPath.Root, [], null, null, null)));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(2, host.CommandInvocations.Count);
-        Assert.Equal<string>(["before", .. Enumerable.Range(0, placeholders).SelectMany(_ => new[] { "/a", "/b" }), "after"],
-            host.CommandInvocations[0].Arguments.Select(argument => argument.ToUtf8String()));
-        Assert.Equal<string>(["before", .. Enumerable.Repeat("/c", placeholders), "after"],
-            host.CommandInvocations[1].Arguments.Select(argument => argument.ToUtf8String()));
+        Assert.Equal(65536, host.CommandInvocations[0].Arguments.Count);
+        Assert.Equal(65535, host.CommandInvocations[1].Arguments.Count);
+        Assert.Equal(paths, host.CommandInvocations.SelectMany(c => c.Arguments.Skip(65534)).Select(a => a.ToUtf8String()));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -33,26 +43,20 @@ public sealed class FindExecMemoryTests
     [InlineData('界')]
     public async Task ArgumentBytes_BoundExpandedUtf16AndPreserveEveryPath(char value)
     {
-        const int placeholders = 128;
-        var paths = Enumerable.Range(0, 34).Select(index => "/" + new string(value, 2048) + index).ToArray();
+        string[] paths = ["/" + value + "1", "/" + value + "2", "/" + value + "3"];
         var host = new MockFileSystem();
         foreach (var path in paths)
             host.AddFile(path, "");
+        var literal = ShellValue.FromText(new string('x', 8 * 1024 * 1024 - "capture".Length - 6));
         var tool = Assert.IsType<Find>(Find.TryParse(new CommandInvocation("find",
-            [.. paths.Select(ShellValue.FromText), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), ShellValue.FromText("before"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText("after"), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            [.. paths.Select(ShellValue.FromText), ShellValue.FromText("-exec"), ShellValue.FromText("capture"),
+                literal, ShellValue.FromText("{}"), ShellValue.FromText("+")], ShellPath.Root, [], null, null, null)));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(2, host.CommandInvocations.Count);
-        var observed = new List<string>();
-        foreach (var command in host.CommandInvocations)
-        {
-            Assert.InRange(command.Arguments.Sum(argument => (long)argument.ToUtf8String().Length), 1, 8 * 1024 * 1024);
-            var batch = command.Arguments.Skip(1).Take((command.Arguments.Count - 2) / placeholders)
-                .Select(argument => argument.ToUtf8String()).ToArray();
-            Assert.Equal<string>(["before", .. Enumerable.Range(0, placeholders).SelectMany(_ => batch), "after"], command.Arguments.Select(argument => argument.ToUtf8String()));
-            observed.AddRange(batch);
-        }
-        Assert.Equal(paths, observed);
+        Assert.Equal(3, host.CommandInvocations[0].Arguments.Count);
+        Assert.All(host.CommandInvocations, command => Assert.Equal(literal, command.Arguments[0]));
+        Assert.Equal(paths, host.CommandInvocations.SelectMany(c => c.Arguments.Skip(1)).Select(a => a.ToUtf8String()));
     }
 
     [Fact]
@@ -88,7 +92,7 @@ public sealed class FindExecMemoryTests
         host.AddFile(path, "");
         var errorDescriptor = new FileDescriptor(42);
         var tool = Assert.IsType<Find>(Find.TryParse(new CommandInvocation("find",
-            [ShellValue.FromText(path), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdErr: errorDescriptor, stdIn: null, stdOut: null)));
+            [ShellValue.FromText(path), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText(";")], currentDirectory: ShellPath.Root, [], stdErr: errorDescriptor, stdIn: null, stdOut: null)));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.CommandInvocations);
@@ -100,12 +104,11 @@ public sealed class FindExecMemoryTests
     [Fact]
     public async Task Cancellation_DiscardsUnfinishedBatches()
     {
-        const int placeholders = 32768;
         var host = new MockFileSystem();
         foreach (var path in new[] { "/a", "/b", "/c", "/d" })
             host.AddFile(path, "");
         var tool = Assert.IsType<Find>(Find.TryParse(new CommandInvocation("find",
-            [ShellValue.FromText("/a"), ShellValue.FromText("/b"), ShellValue.FromText("/c"), ShellValue.FromText("/d"), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            [ShellValue.FromText("/a"), ShellValue.FromText("/b"), ShellValue.FromText("/c"), ShellValue.FromText("/d"), .. TwoPathBatch()], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
         using var cancellation = new CancellationTokenSource();
         host.BeforeGetPathInfo = path =>
         {
@@ -120,18 +123,17 @@ public sealed class FindExecMemoryTests
         host.CommandInvocations.Clear();
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(2, host.CommandInvocations.Count);
-        Assert.Equal<string>(["/a", "/b", "/c", "/d"], host.CommandInvocations.SelectMany(command => command.Arguments.Take(2)).Select(argument => argument.ToUtf8String()));
+        Assert.Equal<string>(["/a", "/b", "/c", "/d"], host.CommandInvocations.SelectMany(command => command.Arguments.Skip(65534)).Select(argument => argument.ToUtf8String()));
     }
 
     [Fact]
     public async Task FailedBatches_DoNotShortCircuitLaterActionsOrLoseTheFailureStatus()
     {
-        const int placeholders = 32768;
         var host = new MockFileSystem { CommandExitCode = 7 };
         foreach (var path in new[] { "/a", "/b", "/c", "/d" })
             host.AddFile(path, "");
         var tool = Assert.IsType<Find>(Find.TryParse(new CommandInvocation("find",
-            [ShellValue.FromText("/a"), ShellValue.FromText("/b"), ShellValue.FromText("/c"), ShellValue.FromText("/d"), ShellValue.FromText("-exec"), ShellValue.FromText("capture"), .. Enumerable.Repeat("{}", placeholders).Select(ShellValue.FromText), ShellValue.FromText("+"), ShellValue.FromText("-exec"), ShellValue.FromText("after"), ShellValue.FromText("{}"), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            [ShellValue.FromText("/a"), ShellValue.FromText("/b"), ShellValue.FromText("/c"), ShellValue.FromText("/d"), .. TwoPathBatch(), ShellValue.FromText("-exec"), ShellValue.FromText("after"), ShellValue.FromText("{}"), ShellValue.FromText("+")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
         host.BeforeGetPathInfo = path =>
         {
             // The first batch has failed while visiting /c; its final batch succeeds.

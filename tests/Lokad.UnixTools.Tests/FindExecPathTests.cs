@@ -10,6 +10,76 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FindExecPathTests
 {
+    [Fact]
+    public async Task SemicolonDoesNotInventAPathOperand()
+    {
+        var result = await EndToEndHarness.RunScriptAsync(@"find a -exec rm b \;",
+            EndToEndHarness.BuildTree([("/a", "xx"), ("/b", "B")]));
+        await using var host = result.Host;
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal("xx", await EndToEndHarness.ReadFileAsync(host, "/a"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/b"));
+    }
+
+    [Fact]
+    public async Task SemicolonExpandsEveryOccurrenceAndPreservesRawArguments()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a{}", "xx");
+        var raw = ShellValue.FromBytes(new byte[] { 0xff, (byte)'{', (byte)'}' });
+        var invocation = new CommandInvocation("find",
+            [.. new[] { "a{}", "-exec", "pre{}", "", "+", "{}:{}", "{}", @"\;" }.Select(ShellValue.FromText),
+                raw, ShellValue.FromText(";")], ShellPath.Root, [], null, null, null);
+
+        Assert.Equal(0, await Assert.IsType<Find>(Find.TryParse(invocation)).ExecuteAsync(host, CancellationToken.None));
+
+        var child = Assert.Single(host.CommandInvocations);
+        Assert.Equal("prea{}", child.CommandName);
+        Assert.Equal<string>(["", "+", "a{}:a{}", "a{}", @"\;"],
+            child.Arguments.SkipLast(1).Select(a => a.ToUtf8String()));
+        Assert.Equal(new byte[] { 0xff, (byte)'a', (byte)'{', (byte)'}' }, child.Arguments[^1].Bytes.ToArray());
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task BatchedPlaceholderCanSupplyTheCommandWord()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+        host.AddFile("/b", "");
+        var invocation = new CommandInvocation("find",
+            new[] { "a", "b", "-exec", "{}", "+" }.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], null, null, null);
+        var tool = Assert.IsType<Find>(Find.TryParse(invocation));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var child = Assert.Single(host.CommandInvocations);
+        Assert.Equal("a", child.CommandName);
+        Assert.Equal("b", Assert.Single(child.Arguments).ToUtf8String());
+    }
+
+    [Theory]
+    [InlineData("echo", "x", "+")]
+    [InlineData("echo", "{}", "{}", "+")]
+    [InlineData("echo", "pre{}", "{}", "+")]
+    [InlineData("echo", "{}post", "+")]
+    [InlineData("echo", "{}", "x", "+")]
+    [InlineData(";")]
+    public async Task InvalidExecDoesNotVisitOrDispatch(params string[] args)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+        host.BeforeGetPathInfo = _ => Assert.Fail("find visited a path before validating -exec");
+        var invocation = new CommandInvocation("find",
+            new[] { "a", "-exec" }.Concat(args).Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], null, null, null);
+        var error = Assert.IsType<Error>(Find.TryParse(invocation));
+        Assert.Equal(1, await error.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.CommandInvocations);
+        Assert.Contains("-exec", host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Theory]
     [InlineData(".", "./input", false)]
     [InlineData(".", "./input", true)]

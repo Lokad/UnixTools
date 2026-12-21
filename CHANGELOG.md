@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `find -exec ... \;` only passes the specified arguments, replacing every
+  occurrence of `{}` with the matched path. Scripts that relied on an implicit
+  path must now specify `{}`. The batched form requires exactly one final `{}`.
+
 ## 0.2.0
 
 - **Search.** `UnixToolRegistry.All` now includes `grep` and `rg`. Fixed-string
