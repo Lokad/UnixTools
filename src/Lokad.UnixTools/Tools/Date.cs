@@ -58,7 +58,8 @@ public sealed partial class Date : IShellTool
           -R, --rfc-email         RFC email output (also --rfc-822, --rfc-2822)
               --rfc-3339=FMT      RFC 3339 output: date, seconds or ns
               --help display this help and exit
-        Select at most one input source and one output format.
+        Select one source kind. Its last value wins. The last output option
+        selects the format. A +FORMAT operand cannot accompany an output option.
         Inputs: YYYY-MM-DD, YYYYMMDD, ISO timestamps with optional Z, UTC or
         numeric offsets (+HH:MM or +HHMM), signed @seconds with fractions,
         and the default, ISO and RFC output forms. Missing zones mean UTC.
@@ -79,6 +80,8 @@ public sealed partial class Date : IShellTool
     private readonly TimeProvider _clock;
     private readonly string _format;
     private readonly DateSource _source;
+
+    private enum Preset { None, Iso, RfcEmail, Rfc3339 }
 
     private abstract record DateSource;
     private sealed record CurrentTime : DateSource;
@@ -103,7 +106,7 @@ public sealed partial class Date : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            var hasShortIsoAssignment = HasShortIsoAssignment();
+            var (preset, hasShortIsoAssignment) = ReadFormatOptions();
             var args = Parser.Parse<DateArgs>(arguments);
             if (args.Help)
                 return new TextToolHelp(HelpText, invocation.StdOut, failureExitCode: 1);
@@ -111,39 +114,51 @@ public sealed partial class Date : IShellTool
                 return Failure("invalid ISO precision; attach it directly, for example -Iseconds");
             if (args.Format is { } format && !format.StartsWith('+'))
                 return Failure("expected +FORMAT; clock modification is unsupported");
-            if (args.IsoFormats.Count + args.RfcFormats.Length + (args.RfcEmail ? 1 : 0) + (args.Format != null ? 1 : 0) > 1)
+            if (preset != Preset.None && args.Format != null)
                 return Failure("multiple output formats specified");
-            if (args.Dates.Length + args.Files.Length + args.References.Length > 1)
+            if ((args.Dates.Length != 0 && (args.Files.Length != 0 || args.References.Length != 0))
+                || (args.Files.Length != 0 && args.References.Length != 0))
                 return Failure("multiple input sources specified");
 
             DateSource source = new CurrentTime();
-            if (args.Dates.Length == 1)
-                source = new Expression(args.Dates[0]);
-            if (args.Files.Length == 1)
+            if (args.Dates.Length != 0)
+                source = new Expression(args.Dates[^1]);
+            if (args.Files.Length != 0)
             {
-                if (args.Files[0] == "-")
+                if (args.Files[^1] == "-")
                     source = new BatchInput(null);
-                else if (PathResolution.TryResolveReadArgument(args.Files[0], invocation.CurrentDirectory, out var file))
+                else if (PathResolution.TryResolveReadArgument(args.Files[^1], invocation.CurrentDirectory, out var file))
                     source = new BatchInput(file);
                 else
                     return Failure("invalid input path");
             }
-            if (args.References.Length == 1)
+            if (args.References.Length != 0)
             {
-                if (!PathResolution.TryResolveReadArgument(args.References[0], invocation.CurrentDirectory, out var file))
+                if (!PathResolution.TryResolveReadArgument(args.References[^1], invocation.CurrentDirectory, out var file))
                     return Failure("invalid reference path");
                 source = new Reference(file);
             }
 
-            var outputFormat = args.RfcEmail ? "%a, %d %b %Y %H:%M:%S %z"
-                : args.Format is null ? "%a %b %e %H:%M:%S %Z %Y" : args.Format[1..];
-            if (args.IsoFormats.Count == 1)
+            // Validate every precision, even if a later option supersedes it.
+            var iso = "";
+            foreach (var value in args.IsoFormats)
             {
-                if (!TryGetOutputFormat(args.IsoFormats[0].HasValue ? args.IsoFormats[0].Value : "date", false, out outputFormat))
+                if (!TryGetOutputFormat(value.HasValue ? value.Value : "date", false, out iso))
                     return Failure("invalid ISO precision; expected date, hours, minutes, seconds or ns");
             }
-            if (args.RfcFormats.Length == 1 && !TryGetOutputFormat(args.RfcFormats[0], true, out outputFormat))
-                return Failure("invalid RFC 3339 precision; expected date, seconds or ns");
+            var rfc = "";
+            foreach (var value in args.RfcFormats)
+            {
+                if (!TryGetOutputFormat(value, true, out rfc))
+                    return Failure("invalid RFC 3339 precision; expected date, seconds or ns");
+            }
+            var outputFormat = preset switch
+            {
+                Preset.RfcEmail => "%a, %d %b %Y %H:%M:%S %z",
+                Preset.Rfc3339 => rfc,
+                Preset.Iso => iso,
+                _ => args.Format is null ? "%a %b %e %H:%M:%S %Z %Y" : args.Format[1..]
+            };
 
             return new Date(invocation, clock, outputFormat, source);
 
@@ -156,8 +171,9 @@ public sealed partial class Date : IShellTool
 
         // GNU -I=FMT includes the '=' in the precision, whereas Lokad.Cli accepts
         // '=' assignments on short options. Preserve this rejection without rewriting argv.
-        bool HasShortIsoAssignment()
+        (Preset, bool) ReadFormatOptions()
         {
+            var preset = Preset.None;
             var parser = new CommandLineOptionParser(invocation.Arguments, false);
             var hasAssignment = false;
             while (parser.TryRead(out var item))
@@ -166,24 +182,38 @@ public sealed partial class Date : IShellTool
                     throw new ParseException($"unknown short option '-{rune}'");
                 if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName == (byte)'I')
                 {
+                    preset = Preset.Iso;
                     if (parser.TryReadShortGroupRemainder(out var precision)
                         && precision.Bytes.Span.StartsWith("="u8))
                         hasAssignment = true;
                 }
+                else if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName == (byte)'R')
+                    preset = Preset.RfcEmail;
                 else if (item.Kind == CommandLineOptionKind.ShortOption
                     && item.ShortName is (byte)'d' or (byte)'f' or (byte)'r')
                 {
                     if (!parser.TryReadShortGroupRemainder(out _))
                         parser.TryReadRaw(out _);
                 }
-                else if (item.Kind == CommandLineOptionKind.LongOption && !item.HasValue
-                    && (item.LongName.Bytes.Span.SequenceEqual("date"u8)
-                        || item.LongName.Bytes.Span.SequenceEqual("file"u8)
-                        || item.LongName.Bytes.Span.SequenceEqual("reference"u8)
-                        || item.LongName.Bytes.Span.SequenceEqual("rfc-3339"u8)))
-                    parser.TryReadRaw(out _);
+                else if (item.Kind == CommandLineOptionKind.LongOption)
+                {
+                    var name = item.LongName.Bytes.Span;
+                    if (name.SequenceEqual("iso-8601"u8))
+                        preset = Preset.Iso;
+                    else if (name.SequenceEqual("rfc-email"u8) || name.SequenceEqual("rfc-822"u8) || name.SequenceEqual("rfc-2822"u8))
+                        preset = Preset.RfcEmail;
+                    else if (name.SequenceEqual("rfc-3339"u8))
+                    {
+                        preset = Preset.Rfc3339;
+                        if (!item.HasValue)
+                            parser.TryReadRaw(out _);
+                    }
+                    else if (!item.HasValue && (name.SequenceEqual("date"u8) || name.SequenceEqual("file"u8)
+                        || name.SequenceEqual("reference"u8)))
+                        parser.TryReadRaw(out _);
+                }
             }
-            return hasAssignment;
+            return (preset, hasAssignment);
         }
 
         static bool TryGetOutputFormat(string precision, bool rfc3339, out string format)

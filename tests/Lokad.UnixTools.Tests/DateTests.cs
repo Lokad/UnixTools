@@ -124,8 +124,8 @@ public sealed partial class DateTests
     [InlineData("-I", "+%Y")]
     [InlineData("+%Y", "-I")]
     [InlineData("--iso-8601=seconds", "--", "+%Y")]
-    [InlineData("-I", "--iso-8601=date")]
-    [InlineData("-Is", "-I")]
+    [InlineData("-Ibad", "-R")]
+    [InlineData("--iso-8601=bad", "-I")]
     [InlineData("--", "-I")]
     [InlineData("--", "--iso-8601")]
     public async Task InvalidIsoArguments_DoNotReadClockOrProduceOutput(params string[] arguments)

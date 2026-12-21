@@ -119,6 +119,8 @@
   keeps the start origin across repeated counts. `split` rejects invalid lowercase units.
 - `stat` inspects the final link by default and follows it with `-L`. The last explicit
   format wins over terse mode. Known empty files and invalid cache hints are distinguished.
+- `date` uses the last expression, file or reference of the chosen source kind and the last
+  format option. Mixing source kinds or adding `+FORMAT` to a preset still fails.
 
 ## 0.2.0
 

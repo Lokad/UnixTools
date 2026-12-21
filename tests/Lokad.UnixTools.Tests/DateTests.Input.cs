@@ -118,14 +118,46 @@ public sealed partial class DateTests
     }
 
     [Theory]
+    [InlineData("-d", "invalid", "--date=@1", "1\n")]
+    [InlineData("-f", "/missing", "--file=/dates", "2\n")]
+    [InlineData("-r", "/missing", "--reference=/dates", "3\n")]
+    public async Task OnlyTheLastSourceInOneFamilyIsEvaluated(string option, string first, string last, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/dates", "@2\n", DateTimeOffset.UnixEpoch.AddSeconds(3));
+        var tool = Parse(new DateTestClock(), option, first, last, "+%s");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-R", "-I", "1970-01-01")]
+    [InlineData("-I", "-uR", "Thu, 01 Jan 1970 00:00:00 +0000")]
+    [InlineData("-Is", "-I", "1970-01-01")]
+    [InlineData("-I", "--iso-8601=hours", "1970-01-01T00+00:00")]
+    [InlineData("--rfc-3339=date", "--rfc-3339=ns", "1970-01-01 00:00:00.000000000+00:00")]
+    [InlineData("--rfc-3339=ns", "--rfc-822", "Thu, 01 Jan 1970 00:00:00 +0000")]
+    [InlineData("--rfc-email", "-RI", "1970-01-01")]
+    public async Task LastOutputOptionSelectsFormat(string first, string last, string expected)
+    {
+        var host = new MockFileSystem();
+        var tool = Parse(new DateTestClock(), "-d", "@0", first, last);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-d")]
     [InlineData("-f")]
     [InlineData("--reference")]
     [InlineData("--rfc-3339")]
     [InlineData("--rfc-3339=hours")]
-    [InlineData("-R", "-I")]
+    [InlineData("-R", "-I", "+%F")]
     [InlineData("-R", "+%F")]
-    [InlineData("--rfc-3339=date", "--rfc-3339=ns")]
+    [InlineData("--rfc-3339=bad", "--rfc-3339=ns")]
     [InlineData("-d", "now", "-f", "-")]
     [InlineData("-d", "now", "-r", "/file")]
     [InlineData("-f", "-", "-r", "/file")]
