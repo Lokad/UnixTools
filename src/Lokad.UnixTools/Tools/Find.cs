@@ -254,7 +254,7 @@ public sealed class Find : IShellTool
 
         var kind = info.Kind;
         var isDirectory = kind == FilePathKind.Directory;
-        var metadata = new MetadataCache(path);
+        var metadata = new VisitCache(path);
         if (info.HasMetadata)
         {
             metadata.Metadata = info.Metadata;
@@ -280,7 +280,9 @@ public sealed class Find : IShellTool
         var descendantListingFailed = false;
         if (isDirectory && (_maxDepth == null || depth < _maxDepth.Value) && !evaluation.Prune)
         {
-            var listing = await host.ListDirectoryAsync(path.Lookup,
+            // Reuse a pre-order -empty probe. Never carry this listing into
+            // postorder predicates, since children may have been deleted.
+            var listing = metadata.Listing ?? await host.ListDirectoryAsync(path.Lookup,
                 logical ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None, DirectorySnapshotRequest.None,
                 depth == 0 && _maxDepth == null && !_mayStopTraversal
                     ? DirectoryAccessPattern.RecursiveTraversal : DirectoryAccessPattern.SingleDirectory,
@@ -338,20 +340,21 @@ public sealed class Find : IShellTool
         IShellHost host,
         ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics,
-        MetadataCache metadataCache,
+        VisitCache visit,
         ResolvedPath rootPath,
         FilePathKind kind,
         int depth,
         bool descendantListingFailed,
         CancellationToken cancellationToken)
     {
-        var path = metadataCache.Path;
+        if (depth < _minDepth)
+            return default;
+        var path = visit.Path;
         // Output and predicates must name the same entry as the preserved lookup.
         var pathBytes = Utf8Text.Encode(path.Lookup.Path);
         var rootPathBytes = Utf8Text.Encode(rootPath.Lookup.Path);
         var displayPath = path.Display;
         var name = ShellPathText.GetBaseName(ShellValue.FromBytes(pathBytes)).Bytes;
-        var eligible = depth >= _minDepth;
         var context = new EvaluationContext(
             host,
             output,
@@ -362,9 +365,8 @@ public sealed class Find : IShellTool
             name,
             kind,
             depth,
-            eligible,
             descendantListingFailed,
-            metadataCache,
+            visit,
             cancellationToken);
 
         bool match;
@@ -379,7 +381,7 @@ public sealed class Find : IShellTool
             return new EvaluationResult(context.Prune, control);
         }
 
-        if (!_hasExplicitAction && match && eligible && context.Control == TraversalControl.Continue)
+        if (!_hasExplicitAction && match && context.Control == TraversalControl.Continue)
         {
             await output.WriteAsync(ByteLines.AppendNewline(pathBytes)).ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
@@ -415,14 +417,14 @@ public sealed class Find : IShellTool
 
     private static async Task<bool> MatchesTimeAsync(
         IShellHost host,
-        MetadataCache metadataCache,
+        VisitCache visit,
         Term term,
         CancellationToken cancellationToken)
     {
-        await EnsureMetadataAsync(host, metadataCache, FileSizeRequest.KnownOnly, cancellationToken)
+        await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
             .ConfigureAwait(false);
 
-        var age = DateTimeOffset.UtcNow - metadataCache.Metadata.ModifiedAt;
+        var age = DateTimeOffset.UtcNow - visit.Metadata.ModifiedAt;
         var value = term.NumericValue;
         var compare = term.NumericCompare;
 
@@ -438,14 +440,14 @@ public sealed class Find : IShellTool
 
     private static async Task<bool> MatchesSizeAsync(
         IShellHost host,
-        MetadataCache metadataCache,
+        VisitCache visit,
         Term term,
         CancellationToken cancellationToken)
     {
-        await EnsureMetadataAsync(host, metadataCache, FileSizeRequest.Exact, cancellationToken)
+        await EnsureMetadataAsync(host, visit, FileSizeRequest.Exact, cancellationToken)
             .ConfigureAwait(false);
 
-        return term.Size.Matches(metadataCache.Metadata.GetRequiredSize());
+        return term.Size.Matches(visit.Metadata.GetRequiredSize());
     }
 
     private async Task<TraversalControl> ReportPathErrorAsync(
@@ -473,22 +475,22 @@ public sealed class Find : IShellTool
 
     private static async Task EnsureMetadataAsync(
         IShellHost host,
-        MetadataCache metadataCache,
+        VisitCache visit,
         FileSizeRequest sizeRequest,
         CancellationToken cancellationToken)
     {
-        if (metadataCache.Loaded && (sizeRequest == FileSizeRequest.KnownOnly || metadataCache.Metadata.Size.HasValue))
+        if (visit.Loaded && (sizeRequest == FileSizeRequest.KnownOnly || visit.Metadata.Size.HasValue))
         {
             return;
         }
 
-        var info = await host.GetPathInfoAsync(metadataCache.Path.Lookup, sizeRequest == FileSizeRequest.Exact
+        var info = await host.GetPathInfoAsync(visit.Path.Lookup, sizeRequest == FileSizeRequest.Exact
             ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata, cancellationToken).ConfigureAwait(false);
         // Preserve find's zero/default metadata when an earlier action removed the path.
-        metadataCache.Metadata = info.Kind == FilePathKind.Missing
+        visit.Metadata = info.Kind == FilePathKind.Missing
             ? new FileMetadata(0, default, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute, null, null, specialModeBits: null, ownershipMatch: null, identity: null)
             : info.Metadata;
-        metadataCache.Loaded = true;
+        visit.Loaded = true;
     }
 
     private async Task<bool> ExecuteActionAsync(Term term, EvaluationContext context)
@@ -497,13 +499,16 @@ public sealed class Find : IShellTool
         if (term.Kind == TermKind.Delete && context.DescendantListingFailed)
             return false;
 
+        if (term.Kind is TermKind.Delete or TermKind.Exec or TermKind.ExecPlus)
+            context.VisitCache.Listing = null;
+
         // A later size consumer must see the same file as earlier timestamp/permission checks.
         // Only complete an existing snapshot; the first metadata lookup still follows expression order.
         if (_sizeRequestBeforeMutation == FileSizeRequest.Exact
-            && context.MetadataCache.Loaded && context.MetadataCache.Metadata.Size == null
+            && context.VisitCache.Loaded && context.VisitCache.Metadata.Size == null
             && term.Kind is TermKind.Delete or TermKind.Exec or TermKind.ExecPlus)
         {
-            await EnsureMetadataAsync(context.Host, context.MetadataCache, FileSizeRequest.Exact, context.CancellationToken)
+            await EnsureMetadataAsync(context.Host, context.VisitCache, FileSizeRequest.Exact, context.CancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -584,8 +589,8 @@ public sealed class Find : IShellTool
 
         async Task ExecuteLsAsync()
         {
-            await EnsureMetadataAsync(context.Host, context.MetadataCache, FileSizeRequest.Exact, context.CancellationToken).ConfigureAwait(false);
-            var output = FormatLsOutput(context.Path, context.Kind, context.MetadataCache.Metadata);
+            await EnsureMetadataAsync(context.Host, context.VisitCache, FileSizeRequest.Exact, context.CancellationToken).ConfigureAwait(false);
+            var output = FormatLsOutput(context.Path, context.Kind, context.VisitCache.Metadata);
             await context.Output.WriteAsync(output).ConfigureAwait(false);
             await context.Output.FlushAsync().ConfigureAwait(false);
         }
@@ -609,7 +614,7 @@ public sealed class Find : IShellTool
                         context.RootPath,
                         context.Depth,
                         context.Kind,
-                        context.MetadataCache,
+                        context.VisitCache,
                         context.CancellationToken)
                     .ConfigureAwait(false);
                 return true;
@@ -626,7 +631,7 @@ public sealed class Find : IShellTool
                 return false;
             case TermKind.Delete:
                 var pathText = Utf8Text.Decode(context.DisplayPath);
-                var entryPath = context.MetadataCache.Path.Lookup.EntryPath;
+                var entryPath = context.VisitCache.Path.Lookup.EntryPath;
                 var error = context.IsDirectory
                     ? await context.Host.DeleteDirectoryAsync(entryPath, context.CancellationToken).ConfigureAwait(false)
                     : await context.Host.DeleteFileAsync(entryPath, context.CancellationToken).ConfigureAwait(false);
@@ -648,7 +653,7 @@ public sealed class Find : IShellTool
             ReadOnlyMemory<byte> rootPath,
             int depth,
             FilePathKind kind,
-            MetadataCache metadataCache,
+            VisitCache visit,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -663,9 +668,9 @@ public sealed class Find : IShellTool
             var effectiveAccess = FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute;
             if (needsSize || needsModifiedAt || needsPermission)
             {
-                await EnsureMetadataAsync(host, metadataCache,
+                await EnsureMetadataAsync(host, visit,
                     needsSize ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly, cancellationToken).ConfigureAwait(false);
-                var metadata = metadataCache.Metadata;
+                var metadata = visit.Metadata;
                 if (needsSize)
                     size = metadata.GetRequiredSize();
                 if (needsModifiedAt)
@@ -1011,9 +1016,8 @@ public sealed class Find : IShellTool
         ReadOnlyMemory<byte> name,
         FilePathKind kind,
         int depth,
-        bool eligible,
         bool descendantListingFailed,
-        MetadataCache metadataCache,
+        VisitCache visit,
         CancellationToken cancellationToken)
     {
         public IShellHost Host { get; } = host;
@@ -1037,11 +1041,9 @@ public sealed class Find : IShellTool
 
         public int Depth { get; } = depth;
 
-        public bool Eligible { get; } = eligible;
-
         public bool DescendantListingFailed { get; } = descendantListingFailed;
 
-        public MetadataCache MetadataCache { get; } = metadataCache;
+        public VisitCache VisitCache { get; } = visit;
 
         public CancellationToken CancellationToken { get; } = cancellationToken;
 
@@ -1064,16 +1066,13 @@ public sealed class Find : IShellTool
             bool result;
             if (term.Kind == TermKind.Quit)
             {
-                if (context.Eligible)
-                {
-                    context.Control = TraversalControl.Quit;
-                }
+                context.Control = TraversalControl.Quit;
 
                 result = true;
             }
             else if (term.Kind == TermKind.Prune)
             {
-                if (context.Eligible && context.IsDirectory)
+                if (context.IsDirectory)
                 {
                     context.Prune = true;
                 }
@@ -1082,14 +1081,9 @@ public sealed class Find : IShellTool
             }
             else if (term.IsAction)
             {
-                result = true;
-                if (context.Eligible)
-                {
-                    result = await find.ExecuteActionAsync(term, context)
-                        .ConfigureAwait(false);
-                    if (!context.Output.IsOpen)
-                        context.Control = TraversalControl.Quit;
-                }
+                result = await find.ExecuteActionAsync(term, context).ConfigureAwait(false);
+                if (!context.Output.IsOpen)
+                    context.Control = TraversalControl.Quit;
             }
             else
             {
@@ -1110,13 +1104,13 @@ public sealed class Find : IShellTool
                     TermKind.Path => MatchesPattern(term.Pattern, context.Path, term.IgnoreCase),
                     TermKind.MTime or TermKind.MMin => await MatchesTimeAsync(
                             context.Host,
-                            context.MetadataCache,
+                            context.VisitCache,
                             term,
                             context.CancellationToken)
                         .ConfigureAwait(false),
                     TermKind.Size => await MatchesSizeAsync(
                             context.Host,
-                            context.MetadataCache,
+                            context.VisitCache,
                             term,
                             context.CancellationToken)
                         .ConfigureAwait(false),
@@ -1136,16 +1130,19 @@ public sealed class Find : IShellTool
             {
                 if (context.IsDirectory)
                 {
-                    var path = context.MetadataCache.Path.Lookup;
-                    var listing = await context.Host.ListDirectoryAsync(path, context.CancellationToken).ConfigureAwait(false);
+                    var visit = context.VisitCache;
+                    var listing = visit.Listing ??= await context.Host.ListDirectoryAsync(visit.Path.Lookup,
+                        find._linkMode == LinkMode.FollowAll ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
+                        DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory,
+                        context.CancellationToken).ConfigureAwait(false);
                     // One known child disproves emptiness. Zero known children only prove it
                     // when enumeration is complete. An indeterminate test stops even a negation.
-                    if (listing.HasListing && listing.Entries.Count != 0)
+                    if (listing.HasListing && listing.Entries.Any(entry => !entry.IsDot))
                         return false;
                     if (listing.Error is { } error)
                     {
                         context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
-                            Utf8Text.Encode(path.Path), error, context.CancellationToken).ConfigureAwait(false);
+                            visit.Path.Display, error, context.CancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     return true;
@@ -1153,9 +1150,9 @@ public sealed class Find : IShellTool
 
                 if (context.Kind != FilePathKind.File)
                     return false;
-                await EnsureMetadataAsync(context.Host, context.MetadataCache,
+                await EnsureMetadataAsync(context.Host, context.VisitCache,
                     FileSizeRequest.Exact, context.CancellationToken).ConfigureAwait(false);
-                return context.MetadataCache.Metadata.GetRequiredSize() == 0;
+                return context.VisitCache.Metadata.GetRequiredSize() == 0;
             }
         }
     }
@@ -1224,9 +1221,11 @@ public sealed class Find : IShellTool
     /// Converts ASCII uppercase to lowercase when applicable.
     /// </summary>
     /// <summary> Caches metadata for a single path during predicate evaluation. </summary>
-    private sealed class MetadataCache(ResolvedPath path)
+    private sealed class VisitCache(ResolvedPath path)
     {
         public ResolvedPath Path { get; } = path;
+
+        public DirectoryListingResult? Listing { get; set; }
 
         /// <summary> Tracks whether metadata has been loaded for the current path. </summary>
         public bool Loaded { get; set; }
