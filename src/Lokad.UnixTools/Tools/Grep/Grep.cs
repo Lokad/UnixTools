@@ -161,7 +161,7 @@ public sealed partial class Grep : IShellTool
     /// <summary> Stores inline search patterns collected from the command line. </summary>
     private readonly IReadOnlyList<ReadOnlyMemory<byte>> _inlinePatterns;
     /// <summary> Stores pattern-file paths to read before searching. </summary>
-    private readonly IReadOnlyList<ResolvedPath> _patternFiles;
+    private readonly IReadOnlyList<SearchPatternFile> _patternFiles;
     /// <summary> Stores the input paths to search. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
     /// <summary> Stores file name patterns included in traversal. </summary>
@@ -184,7 +184,7 @@ public sealed partial class Grep : IShellTool
     private Grep(
         UnixToolOptions options,
         IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
-        IReadOnlyList<ResolvedPath> patternFiles,
+        IReadOnlyList<SearchPatternFile> patternFiles,
         IReadOnlyList<ResolvedPath> paths,
         IReadOnlyList<string> includedFiles,
         IReadOnlyList<string> excludedDirectories,
@@ -222,6 +222,9 @@ public sealed partial class Grep : IShellTool
             return null;
         }
 
+        var inlinePatterns = new List<ReadOnlyMemory<byte>>();
+        var patternFiles = new List<SearchPatternFile>();
+        var currentDirectory = invocation.CurrentDirectory;
         NormalizedGrepArguments normalizedArguments;
         GrepArgs args;
         try
@@ -229,7 +232,28 @@ public sealed partial class Grep : IShellTool
             if (!TryNormalizeArguments(invocation, out normalizedArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<GrepArgs>(normalizedArguments.Arguments);
-            args = Parser.ParseTokenized<GrepArgs>(tokens);
+            // The public GrepArgs.PatternFlag is a scalar. Collect all values before binding
+            // so that attached, separate and long forms interleave with files in argv order.
+            var classified = new List<ITokenizedArguments>();
+            while (tokens.Shift() is { } token)
+            {
+                var value = token switch
+                {
+                    ShortArgWithValue option => option.Value,
+                    LongArgWithValue option => option.Value,
+                    _ => null
+                };
+                if (value is not null)
+                {
+                    if (token is ShortArgWithValue { Name: 'e' } or LongArgWithValue { Name: "regexp" })
+                        inlinePatterns.Add(Utf8Text.Encode(value));
+                    else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
+                        patternFiles.Add(new SearchPatternFile(
+                            PathResolution.ResolveReadArgument(value, currentDirectory), inlinePatterns.Count));
+                }
+                classified.Add(token);
+            }
+            args = Parser.ParseTokenized<GrepArgs>(new TokenizedArguments(classified));
         }
         catch (ParseException ex)
         {
@@ -271,36 +295,16 @@ public sealed partial class Grep : IShellTool
                 args);
         }
 
-        var currentDirectory = invocation.CurrentDirectory;
-
-        var inlinePatterns = new List<ReadOnlyMemory<byte>>();
-        var inlinePattern = args.PatternFlag;
-        string[] filePaths;
-        if (args.PatternFiles.Length > 0 || inlinePattern != null)
+        var filePaths = args.Args;
+        if (patternFiles.Count == 0 && inlinePatterns.Count == 0)
         {
-            filePaths = args.Args;
-        }
-        else if (args.Args.Length > 0)
-        {
-            inlinePattern = args.Args[0];
-            filePaths = args.Args[1..];
-        }
-        else
-        {
-            return new Error(Utf8Text.Encode("grep: missing search pattern\n"), invocation, 2);
-        }
-
-        if (inlinePattern != null)
-        {
-            // The early checks bound parser copies; this check enforces the parsed pattern's limit.
-            if (ExceedsPatternLimit(inlinePattern.AsSpan()))
+            if (filePaths.Length == 0)
+                return new Error(Utf8Text.Encode("grep: missing search pattern\n"), invocation, 2);
+            if (ExceedsPatternLimit(filePaths[0]))
                 return new Error(Utf8Text.Encode(ErrorPatternLimit), invocation, 2);
-            inlinePatterns.Add(Utf8Text.Encode(inlinePattern));
+            inlinePatterns.Add(Utf8Text.Encode(filePaths[0]));
+            filePaths = filePaths[1..];
         }
-
-        var patternFiles = args.PatternFiles
-            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
-            .ToList();
 
         var resolvedPaths = filePaths
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
@@ -344,6 +348,8 @@ public sealed partial class Grep : IShellTool
             List<NormalizedGrepArgument>? normalized = null;
             ShellValue? positionalPattern = null;
             var hasExplicitPattern = false;
+            var remainingBytes = SearchPatternLoader.MaximumBytes;
+            var remainingPatterns = SearchPatternLoader.MaximumCount;
             var seenBooleanOptions = GrepBooleanOptions.None;
             var parseOptions = true;
             var nextArgumentIsOptionValue = false;
@@ -427,10 +433,6 @@ public sealed partial class Grep : IShellTool
                     var option = argument.Bytes.Span[optionIndex];
                     var optionMetadata = FindShortOption(option);
                     int? valueOffset = optionIndex + 1 < argument.Bytes.Length ? optionIndex + 1 : null;
-                    // Account for removed flags: the parser strips '=' from the resulting -e=value.
-                    if ((rebuilt?.Length ?? optionIndex) == 1
-                        && valueOffset is { } offset && argument.Bytes.Span[offset] == '=')
-                        valueOffset = offset + 1;
                     if (!CheckInlinePatternOption(optionMetadata, argumentIndex, valueOffset))
                     {
                         error = Utf8Text.Encode(ErrorPatternLimit);
@@ -457,10 +459,12 @@ public sealed partial class Grep : IShellTool
                     if (optionMetadata is { TakesValue: true } && optionIndex + 1 < argument.Bytes.Length)
                     {
                         var prefix = rebuilt?.ToMemory() ?? argument.Bytes[..optionIndex];
-                        if (prefix.Length > 1)
+                        // GNU short options consume the whole suffix, including a leading '='.
+                        if (prefix.Length > 1 || argument.Bytes.Span[optionIndex + 1] == '=')
                         {
                             var attachedValueArguments = StartNormalization(argumentIndex);
-                            attachedValueArguments.Add(new NormalizedGrepArgument(ShellValue.FromBytes(prefix), string.Empty));
+                            if (prefix.Length > 1)
+                                attachedValueArguments.Add(new NormalizedGrepArgument(ShellValue.FromBytes(prefix), string.Empty));
                             attachedValueArguments.Add(
                                 new NormalizedGrepArgument(ShellValue.FromBytes(argument.Bytes[(optionIndex + 1)..]),
                                     $"--{optionMetadata.Value.LongName}="));
@@ -635,7 +639,11 @@ public sealed partial class Grep : IShellTool
                 var pattern = valueOffset is { } offset
                     ? arguments[argumentIndex].Bytes.Span[offset..]
                     : argumentIndex + 1 < arguments.Count ? arguments[argumentIndex + 1].Bytes.Span : default;
-                return pattern.Length <= SearchPatternLoader.MaximumBytes;
+                if (pattern.Length > remainingBytes)
+                    return false;
+                remainingBytes -= pattern.Length;
+                remainingPatterns -= 1 + pattern.Count((byte)'\n');
+                return remainingPatterns >= 0;
             }
 
             List<NormalizedGrepArgument> StartNormalization(int currentArgumentIndex)
@@ -829,57 +837,25 @@ public sealed partial class Grep : IShellTool
 
         async Task<(PatternSet PatternSet, int ExitCode)> LoadPatternSetAsync()
         {
-            var loader = new SearchPatternLoader(_inlinePatterns, patternMemory);
-            foreach (var path in _patternFiles)
+            var loader = new SearchPatternLoader(patternMemory);
+            try
             {
-                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken)
-                    .ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } descriptor)
+                if (await loader.LoadAsync(host, _stdIn, _inlinePatterns, _patternFiles, splitInline: true, cancellationToken)
+                        .ConfigureAwait(false) is { } failure)
                 {
-                    await ReportFileErrorAsync(
-                            diagnostics,
-                            ShellToolErrors.FormatPathError("grep", path.Display, opened.Error),
-                            cancellationToken)
+                    await ReportReadErrorAsync(diagnostics, failure.Path.Display, failure.Error, cancellationToken)
                         .ConfigureAwait(false);
-                    return (PatternSet.Empty, 2);
-                }
-
-                OperationError? closeError = null;
-                var loaded = false;
-                try
-                {
-                    if (await loader.ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
-                    {
-                        await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
-                        return (PatternSet.Empty, 2);
-                    }
-                    loaded = true;
-                }
-                catch (SearchPatternLoader.LimitExceededException)
-                {
-                    await diagnostics.WriteAsync(Utf8Text.Encode(ErrorPatternLimit), cancellationToken)
-                        .ConfigureAwait(false);
-                    return (PatternSet.Empty, 2);
-                }
-                finally
-                {
-                    var close = await ShellDescriptorCleanup.CloseAsync(host, descriptor, earlierException: null)
-                        .ConfigureAwait(false);
-                    if (loaded)
-                    {
-                        close.Exception?.Throw();
-                        closeError = close.Error;
-                    }
-                }
-                if (closeError is { } closeFailure)
-                {
-                    await ReportReadErrorAsync(diagnostics, path.Display, closeFailure, cancellationToken).ConfigureAwait(false);
                     return (PatternSet.Empty, 2);
                 }
             }
+            catch (SearchPatternLoader.LimitExceededException)
+            {
+                await diagnostics.WriteAsync(Utf8Text.Encode(ErrorPatternLimit), cancellationToken).ConfigureAwait(false);
+                return (PatternSet.Empty, 2);
+            }
 
-            loader.ReserveCompilation();
-            var patternSetBuild = PatternSet.Build(loader.Patterns, _args, _options.SearchRegexEngine, patternMemory, cancellationToken);
+            var patternSetBuild = PatternSet.Build(loader.ReserveCompilation(), _args, _options.SearchRegexEngine,
+                patternMemory, cancellationToken);
             if (!patternSetBuild.Success)
             {
                 await diagnostics.WriteAsync(patternSetBuild.Error, cancellationToken).ConfigureAwait(false);

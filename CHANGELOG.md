@@ -158,6 +158,10 @@
   Named output is staged under the host budget so it can safely replace an input.
 - Honor cancellation before a zero-match limit in grep and rg, and check
   cancellation while validating rg patterns and determining smart case.
+- Preserve interleaved grep -e and -f values and split inline patterns at LF,
+  including trailing empty patterns. Short grep options keep a leading equals
+  sign in their attached value. Both grep and rg accept -f - for borrowed
+  standard input.
 
 ## 0.2.0
 

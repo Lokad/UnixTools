@@ -9,6 +9,9 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
 
+/// <summary>A pattern source positioned between inline arguments, before splitting their contents.</summary>
+internal readonly record struct SearchPatternFile(ResolvedPath Path, int PrecedingInlineCount);
+
 /// <summary>Loads LF-separated patterns and admits compilation under the search owner's memory scope.</summary>
 internal sealed class SearchPatternLoader
 {
@@ -28,35 +31,95 @@ internal sealed class SearchPatternLoader
     private byte[]? _buffer;
     private int _remainingBytes = MaximumBytes;
 
-    public SearchPatternLoader(IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns, IMemoryBudget memoryBudget)
+    private int _remainingCount = MaximumCount;
+    private readonly List<ReadOnlyMemory<byte>> _patterns = [];
+
+    public SearchPatternLoader(IMemoryBudget memoryBudget) => _memoryBudget = memoryBudget;
+
+    /// <summary>Reserves every inline pattern before opening files and preserves source order for the matcher.</summary>
+    public async Task<(ResolvedPath Path, OperationError Error)?> LoadAsync(
+        IShellHost host, FileDescriptor standardInput, IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
+        IReadOnlyList<SearchPatternFile> files, bool splitInline, CancellationToken cancellationToken)
     {
-        _memoryBudget = memoryBudget;
-        if (inlinePatterns.Count > MaximumCount)
-            throw new LimitExceededException();
         foreach (var pattern in inlinePatterns)
         {
-            if (pattern.Length > _remainingBytes)
-                throw new LimitExceededException();
+            cancellationToken.ThrowIfCancellationRequested();
             _remainingBytes -= pattern.Length;
+            _remainingCount -= splitInline ? 1 + pattern.Span.Count((byte)'\n') : 1;
+            if (_remainingBytes < 0 || _remainingCount < 0)
+                throw new LimitExceededException();
         }
+        var inlineCount = MaximumCount - _remainingCount;
+        _memoryBudget.Reserve((long)PatternListEntryBytes * inlineCount);
+        _patterns.EnsureCapacity(inlineCount);
+        var inlineIndex = 0;
+        foreach (var file in files)
+        {
+            AppendInline(file.PrecedingInlineCount);
+            var path = file.Path;
+            if (path.Display.Span.SequenceEqual("-"u8))
+            {
+                if (await ReadFileAsync(host, standardInput, cancellationToken).ConfigureAwait(false) is { } failure)
+                    return (path, failure);
+                continue;
+            }
 
-        memoryBudget.Reserve((long)PatternListEntryBytes * inlinePatterns.Count);
-        Patterns = new List<ReadOnlyMemory<byte>>(inlinePatterns);
+            var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
+                return (path, opened.Error ?? new OperationError("Cannot open file\n"));
+
+            var loaded = false;
+            OperationError? closeError;
+            try
+            {
+                if (await ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
+                    return (path, error);
+                loaded = true;
+            }
+            finally
+            {
+                closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !loaded).ConfigureAwait(false);
+            }
+            if (closeError is { } closeFailure)
+                return (path, closeFailure);
+        }
+        AppendInline(inlinePatterns.Count);
+        return null;
+
+        void AppendInline(int end)
+        {
+            while (inlineIndex < end)
+            {
+                var pattern = inlinePatterns[inlineIndex++];
+                if (splitInline)
+                {
+                    // GNU grep appends a separator after each argument, even after a trailing LF.
+                    int separator;
+                    while ((separator = pattern.Span.IndexOf((byte)'\n')) >= 0)
+                    {
+                        _patterns.Add(pattern[..separator]);
+                        pattern = pattern[(separator + 1)..];
+                    }
+                }
+                _patterns.Add(pattern);
+            }
+        }
     }
 
-    /// <summary>The collected patterns, owned by this loader until handed to the matcher builder.</summary>
-    public List<ReadOnlyMemory<byte>> Patterns { get; }
-
-    /// <summary>Admits compilation and retained matchers before either search tool builds them.</summary>
-    public void ReserveCompilation() => _memoryBudget.Reserve(CompilationWorkspaceBytes
-        + (long)CompiledPatternOverheadBytes * Patterns.Count
-        + (long)CompiledBytesPerPatternByte * (MaximumBytes - _remainingBytes));
+    /// <summary>Admits compilation and hands the ordered list to the matcher for in-place deduplication.</summary>
+    public List<ReadOnlyMemory<byte>> ReserveCompilation()
+    {
+        _memoryBudget.Reserve(CompilationWorkspaceBytes
+            + (long)CompiledPatternOverheadBytes * _patterns.Count
+            + (long)CompiledBytesPerPatternByte * (MaximumBytes - _remainingBytes));
+        return _patterns;
+    }
 
     /// <summary>
     /// Appends patterns from an already-open descriptor, returning null on success or its read error. The caller owns
     /// the descriptor. File bytes include LF separators, matching the retained backing buffers.
     /// </summary>
-    public async Task<OperationError?> ReadFileAsync(
+    private async Task<OperationError?> ReadFileAsync(
         IShellHost host,
         FileDescriptor descriptor,
         CancellationToken cancellationToken)
@@ -78,19 +141,20 @@ internal sealed class SearchPatternLoader
         var patternCount = bytes.Span.Count((byte)'\n');
         if (!bytes.IsEmpty && bytes.Span[^1] != (byte)'\n')
             patternCount++;
-        if (patternCount > MaximumCount - Patterns.Count)
+        if (patternCount > _remainingCount)
             throw new LimitExceededException();
 
         // Admit this file's list entries and resize overlap together before adding any patterns.
         _memoryBudget.Reserve((long)PatternListEntryBytes * patternCount);
-        Patterns.EnsureCapacity(Patterns.Count + patternCount);
+        _remainingCount -= patternCount;
+        _patterns.EnsureCapacity(MaximumCount - _remainingCount);
         _remainingBytes -= builder.Length;
         var content = builder.DetachSnapshot();
         while (!content.IsEmpty)
         {
             var newline = content.Span.IndexOf((byte)'\n');
             var length = newline < 0 ? content.Length : newline + 1;
-            Patterns.Add(new ByteLine(content[..length]).Content);
+            _patterns.Add(new ByteLine(content[..length]).Content);
             content = content[length..];
         }
 

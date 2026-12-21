@@ -89,7 +89,7 @@ public sealed partial class Rg : IShellTool
     /// <summary> Stores inline search patterns collected from the command line. </summary>
     private readonly IReadOnlyList<ReadOnlyMemory<byte>> _inlinePatterns;
     /// <summary> Stores pattern files and their positions among inline patterns. </summary>
-    private readonly IReadOnlyList<PatternFile> _patternFiles;
+    private readonly IReadOnlyList<SearchPatternFile> _patternFiles;
     /// <summary> Stores the input paths to search. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
@@ -118,7 +118,7 @@ public sealed partial class Rg : IShellTool
     private Rg(
         UnixToolOptions options,
         IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
-        IReadOnlyList<PatternFile> patternFiles,
+        IReadOnlyList<SearchPatternFile> patternFiles,
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
         IReadOnlyList<RgGlob> globs,
@@ -279,14 +279,14 @@ public sealed partial class Rg : IShellTool
         var currentDirectory = invocation.CurrentDirectory;
         var defaultPath = PathResolution.ResolveReadArgument(".", currentDirectory);
         // Binding keeps values per option; the same tokens retain their interleaving.
-        var patternFiles = new List<PatternFile>(args.PatternFiles.Length);
+        var patternFiles = new List<SearchPatternFile>(args.PatternFiles.Length);
         var precedingInlineCount = 0;
         foreach (var token in parserArguments)
         {
             if (token is ShortArgWithValue { Name: 'e' } or LongArgWithValue { Name: "regexp" })
                 precedingInlineCount++;
             else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
-                patternFiles.Add(new PatternFile(
+                patternFiles.Add(new SearchPatternFile(
                     PathResolution.ResolveReadArgument(args.PatternFiles[patternFiles.Count], currentDirectory),
                     precedingInlineCount));
         }
@@ -502,7 +502,6 @@ public sealed partial class Rg : IShellTool
 
     private readonly record struct FileSizeLimit(long Bytes);
 
-    private readonly record struct PatternFile(ResolvedPath Path, int PrecedingInlineCount);
 
     private enum RgBinaryMode { Automatic, Text, Binary }
 

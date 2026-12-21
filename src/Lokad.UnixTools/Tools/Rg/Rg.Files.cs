@@ -178,73 +178,16 @@ public sealed partial class Rg
         // --no-messages suppresses the read diagnostic, while --quiet does not.
         async Task<(PatternSet PatternSet, int ExitCode)> LoadPatternSetAsync()
         {
-            // Reserve all inline bytes before reading files, but preserve argument order
-            // in the matcher's pattern list: earlier patterns win overlapping matches.
-            var loader = new SearchPatternLoader(_inlinePatterns, budget.MemoryBudget);
-            var orderedPatterns = new List<ReadOnlyMemory<byte>>(_inlinePatterns.Count);
-            var inlineIndex = 0;
-            foreach (var file in _patternFiles)
+            var loader = new SearchPatternLoader(budget.MemoryBudget);
+            if (await loader.LoadAsync(host, _stdIn, _inlinePatterns, _patternFiles, splitInline: false, cancellationToken)
+                    .ConfigureAwait(false) is { } failure)
             {
-                while (inlineIndex < file.PrecedingInlineCount)
-                    orderedPatterns.Add(_inlinePatterns[inlineIndex++]);
-                var firstFilePattern = loader.Patterns.Count;
-                var path = file.Path;
-                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken)
+                await ReportFileErrorAsync(diagnostics,
+                        ShellToolErrors.FormatPathError("rg", failure.Path.Display, failure.Error), cancellationToken)
                     .ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } descriptor)
-                {
-                    await ReportFileErrorAsync(
-                            diagnostics,
-                            ShellToolErrors.FormatPathError("rg", path.Display, opened.Error),
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    return (PatternSet.Empty, 2);
-                }
-
-                OperationError? closeError = null;
-                var failed = false;
-                try
-                {
-                    if (await loader.ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
-                    {
-                        failed = true;
-                        await ReportFileErrorAsync(
-                                diagnostics,
-                                ShellToolErrors.FormatPathError("rg", path.Display, error),
-                                cancellationToken)
-                            .ConfigureAwait(false);
-                        return (PatternSet.Empty, 2);
-                    }
-                }
-                catch
-                {
-                    failed = true;
-                    throw;
-                }
-                finally
-                {
-                    // Await terminal cleanup without replacing an earlier failure.
-                    // Close exceptions propagate only when no read/limit failure or exception is pending.
-                    var closeResult = await ShellDescriptorCleanup.CloseAsync(host, descriptor, earlierException: null)
-                        .ConfigureAwait(false);
-                    if (!failed)
-                    {
-                        closeResult.Exception?.Throw();
-                        closeError = closeResult.Error;
-                    }
-                }
-                if (closeError is { } closeFailure)
-                {
-                    await ReportFileErrorAsync(diagnostics, ShellToolErrors.FormatPathError("rg", path.Display, closeFailure), cancellationToken).ConfigureAwait(false);
-                    return (PatternSet.Empty, 2);
-                }
-                for (var index = firstFilePattern; index < loader.Patterns.Count; index++)
-                    orderedPatterns.Add(loader.Patterns[index]);
+                return (PatternSet.Empty, 2);
             }
-            while (inlineIndex < _inlinePatterns.Count)
-                orderedPatterns.Add(_inlinePatterns[inlineIndex++]);
-
-            loader.ReserveCompilation();
+            var orderedPatterns = loader.ReserveCompilation();
             var patternSetBuild = PatternSet.Build(orderedPatterns, _args, _options.SearchRegexEngine,
                 budget.MemoryBudget, scanProgress, cancellationToken);
             if (!patternSetBuild.Success)
