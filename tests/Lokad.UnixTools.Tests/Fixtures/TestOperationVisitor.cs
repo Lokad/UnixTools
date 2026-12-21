@@ -158,8 +158,10 @@ public sealed class TestOperationVisitor : IShellHost, Examples.IBashHostStreams
     {
         cancellationToken.ThrowIfCancellationRequested();
         DirectoryCreationRequests.Add(path);
-        return Task.FromResult(DirectoryCreationOverride?.Invoke(path)
-            ?? throw new NotSupportedException("TestOperationVisitor does not create directories."));
+        if (DirectoryCreationOverride != null)
+            return Task.FromResult(DirectoryCreationOverride(path));
+        return FileHost?.CreateDirectoryAsync(path, cancellationToken)
+            ?? throw new NotSupportedException("TestOperationVisitor does not create directories.");
     }
 
     public List<FilePathLookup> DirectoryCreationRequests { get; } = [];

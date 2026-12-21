@@ -277,6 +277,8 @@
   selection to stdout. Named output descriptors close even after interruption.
 - `tar` reports missing member requests with status 2 after listing or extracting
   matching entries. Selection respects request order and literal path spelling.
+- `tar` detects gzip in named archives, replays short reads and validates gzip
+  trailers after a full read. Compressed stdin requires `-z`. Zero-byte input fails.
 
 ## 0.2.0
 

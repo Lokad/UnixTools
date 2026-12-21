@@ -1,5 +1,6 @@
 using System.Formats.Tar;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Tools;
 
 namespace Lokad.UnixTools.Tests;
@@ -42,6 +43,81 @@ public sealed partial class TarTests
         Assert.Equal("tar: x: Not found in archive\ntar: /a: Not found in archive\ntar: ./a: Not found in archive\n" +
             "tar: Exiting with failure status due to previous errors\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.False(host.FileExists("/a"));
+    }
+
+    [Theory]
+    [InlineData("-tf", true)]
+    [InlineData("-tf", false)]
+    [InlineData("-xf", true)]
+    [InlineData("-xf", false)]
+    public async Task ArchiveInput_DistinguishesZeroBytesFromAnEmptyArchive(string option, bool stdin)
+    {
+        foreach (var size in new[] { 0, 1024 })
+        {
+            var host = new MockFileSystem();
+            if (stdin)
+                host.SetStandardInputBytes(new byte[size]);
+            else
+                host.AddFile("/t", new byte[size]);
+            var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", option, stdin ? "-" : "t")));
+            Assert.Equal(size == 0 ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+            Assert.Equal(size == 0 ? "tar: This does not look like a tar archive\n" : "", host.GetOutput(FileDescriptor.StdErr));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Theory]
+    [InlineData("-tf", false)]
+    [InlineData("-tf", true)]
+    [InlineData("-xf", true)]
+    public async Task ArchiveInput_ReplaysFragmentedMagicOnNonSeekableFile(string option, bool compressed)
+    {
+        var bytes = await SelectionArchiveAsync();
+        if (compressed)
+            bytes = CompressArchive(bytes);
+        var files = new MockFileSystem();
+        files.AddFile("/t", "unused");
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueueByteReadResult(bytes.AsMemory(0, 1), ByteReadResult.Success(1, false));
+        host.EnqueueByteReadResult(bytes.AsMemory(1), ByteReadResult.Success(bytes.Length - 1, true));
+
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", option, "t")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(files.GetOutput(FileDescriptor.StdErr));
+        if (option == "-xf")
+            Assert.Equal("B", files.ReadFile("/d/b"));
+        else
+            Assert.Equal("a\nd/\nd/b\n", files.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(option == "-xf" ? 3 : 1, host.ClosedDescriptors.Count);
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-tf", true, false, 2)]
+    [InlineData("-tzf", true, false, 0)]
+    [InlineData("-tf", false, false, 0)]
+    [InlineData("-tf", false, true, 1)]
+    [InlineData("-tzf", true, true, 1)]
+    public async Task ArchiveInput_RecognizesGzipAndChecksTheTrailer(string option, bool stdin, bool truncate, int status)
+    {
+        var bytes = CompressArchive(await SelectionArchiveAsync());
+        if (truncate)
+            bytes = bytes[..^1];
+        var host = new MockFileSystem();
+        if (stdin)
+            host.SetStandardInputBytes(bytes);
+        else
+            host.AddFile("/unnamed", bytes);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", option, stdin ? "-" : "unnamed")));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        if (status == 0)
+            Assert.Equal("a\nd/\nd/b\n", host.GetOutput(FileDescriptor.StdOut));
+        else if (status == 2)
+            Assert.Contains("-z", host.GetOutput(FileDescriptor.StdErr));
+        else
+            Assert.StartsWith("tar: ", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private static async Task<byte[]> SelectionArchiveAsync()

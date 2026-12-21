@@ -462,11 +462,31 @@ public sealed partial class Tar : IShellTool
             {
                 if (_archive is not null && !_gzip)
                     await input.EnableRandomAccessAsync(host.MemoryBudget, ct).ConfigureAwait(false);
-                await using var decompressed = _gzip ? new GZipStream(input, CompressionMode.Decompress) : null;
-                var source = (Stream?)decompressed ?? input;
+                // Probe at most one TAR record. A short read can split the gzip magic.
+                const int recordSize = 512;
+                using var prefixMemory = host.MemoryBudget.Reserve(recordSize);
+                var prefix = new byte[recordSize];
+                var count = await input.ReadAtLeastAsync(prefix, 2, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+                if (count == 0)
+                {
+                    await diagnostics.WriteAsync("tar: This does not look like a tar archive\n", ct).ConfigureAwait(false);
+                    return 2;
+                }
+                var gzip = count >= 2 && prefix[0] == 0x1f && prefix[1] == 0x8b;
+                if (gzip && !_gzip && _archive == null)
+                {
+                    await diagnostics.WriteAsync("tar: Archive is compressed. Use -z option\n", ct).ConfigureAwait(false);
+                    return 2;
+                }
 
-                using var reader = new TarMetadataReader(source, host.MemoryBudget);
-                var result = await ReadMembersAsync(host, reader, diagnostics, ct).ConfigureAwait(false);
+                var rewind = input.CanSeek && !input.ReadFailure.IsError;
+                if (rewind)
+                    input.Position = 0;
+                using var replay = rewind ? null : ReplayPrefix(input, prefix.AsMemory(0, count));
+                var archiveInput = replay ?? input;
+                using var decompressed = _gzip || gzip ? new GzipReadStream(archiveInput) : null;
+                using var reader = new TarMetadataReader((Stream?)decompressed ?? archiveInput, host.MemoryBudget);
+                var result = await ReadMembersAsync(host, reader, diagnostics, decompressed, ct).ConfigureAwait(false);
                 input.ReadFailure.ThrowIfError();
                 completed = result == 0;
                 return result;
@@ -498,8 +518,23 @@ public sealed partial class Tar : IShellTool
         }
     }
 
+    // The returned adapter borrows both the prefix and the archive stream.
+    private static HostDescriptorReadStream ReplayPrefix(Stream input, ReadOnlyMemory<byte> prefix) =>
+        new(async (buffer, token) =>
+        {
+            if (!prefix.IsEmpty)
+            {
+                var length = Math.Min(prefix.Length, buffer.Length);
+                prefix[..length].CopyTo(buffer);
+                prefix = prefix[length..];
+                return ByteReadResult.Success(length, reachedEoF: false);
+            }
+            var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
+            return count == 0 ? ByteReadResult.EndOfFile : ByteReadResult.Success(count, reachedEoF: false);
+        }, CancellationToken.None);
+
     private async Task<int> ReadMembersAsync(
-        IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
         using var reservation = host.MemoryBudget.Reserve(_memberFilters.Count);
         var matched = new bool[_memberFilters.Count];
@@ -522,6 +557,15 @@ public sealed partial class Tar : IShellTool
                 await diagnostics.ReportOutputFailureAsync("tar", _stdOut, write, ct).ConfigureAwait(false);
                 return write.IsError ? 1 : 0;
             }
+        }
+
+        // TarReader stops at the zero record, before the gzip footer. Only drain
+        // after normal archive completion, never after early output closure.
+        if (decompressed != null)
+        {
+            const int drainBufferSize = 8192;
+            using var memory = host.MemoryBudget.Reserve(drainBufferSize);
+            await decompressed.CopyToAsync(Stream.Null, drainBufferSize, ct).ConfigureAwait(false);
         }
 
         var missing = false;

@@ -111,7 +111,8 @@ public sealed class TarMetadataLimitTests
             bytes.Write(CreateHeader('L', MetadataBlockBytes, false));
         else
             bytes.Write(new byte[RecordBytes * 2]);
-        const long MemoryBudgetBytes = 32L * 1024 * 1024 + 64 * 1024;
+        // Four metadata blocks, reader growth rounded to 64 KiB, and the archive sniff buffer.
+        const long MemoryBudgetBytes = 32L * 1024 * 1024 + 64 * 1024 + RecordBytes;
         var host = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(MemoryBudgetBytes) };
         host.AddFile("/archive.tar", bytes.ToArray());
         var command = Assert.IsType<Tar>(Tar.TryParse(ZipTestHelpers.Invocation("tar", "-tf", "/archive.tar")));
