@@ -6,10 +6,7 @@ using Lokad.UnixTools.Hosting.Formatting;
 
 namespace Lokad.UnixTools.Tools;
 
-/// <summary> A minimal implementation of the echo tool. </summary>
-/// <remarks>
-/// Shares byte formatting and option handling with the echo builtin.
-/// </remarks>
+/// <summary>Writes arguments using Bash echo option groups and byte escapes.</summary>
 public sealed class Echo : IShellTool
 {
     private readonly CommandInvocation _invocation;

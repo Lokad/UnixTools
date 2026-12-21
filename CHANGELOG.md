@@ -105,6 +105,9 @@
 - `join` checks the selected key, skips headers in order comparisons and accepts `-i`,
   `--check-order` and `--nocheck-order`. Strict checks admit both matching groups against
   the memory budget before publishing a pair.
+- Registered `echo` consumes consecutive Bash option groups and interprets byte, octal,
+  hexadecimal and Unicode escapes under `-e`, including early termination by `\c`. The
+  `Lokad.Bash` 0.1.0 builtin is separate.
 
 ## 0.2.0
 

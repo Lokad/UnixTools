@@ -68,6 +68,8 @@ The inclusive limit counts files selected for content search after filtering. It
 
 The optional [Bash host adapter](examples/BashHostAdapter.cs) lets a Bash interpreter use the same host as UnixTools. Add `Lokad.Bash` 0.1.0 to the application that runs scripts and include the adapter source there. Supply an `IShellHost` with the desired command registry, `IBashHostStreams` for pipes and terminal checks, and the interpreter's timing provider.
 
+Bash handles builtins before consulting the command registry. For example, in a script run with `Lokad.Bash` 0.1.0, use `/usr/bin/echo` to select the UnixTools implementation with grouped `-n`, `-e` and `-E` options.
+
 The adapter preserves imported Bash state for nested executions and shares the host's memory budget and Bash's argument-copy allowance. The portable hosting contracts and helpers were adapted from the MIT-licensed [Lokad.Bash 0.1.0 source](https://github.com/Lokad/Bash/tree/878fa7c88c261007b01fd5e2d13d4f4f168ee7df/src/Lokad.Bash).
 
 ## Regular expression providers

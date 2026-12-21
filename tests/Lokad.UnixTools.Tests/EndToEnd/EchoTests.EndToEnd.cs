@@ -2,6 +2,18 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class EchoTestsEndToEnd
 {
+    [Fact]
+    public async Task RegisteredEchoConsumesRepeatedOptionGroupsAndStopsAtBackslashC()
+    {
+        // A bare echo in this fixture is a builtin owned by the Bash dependency.
+        var result = await EndToEndHarness.RunScriptAsync(
+            "/usr/bin/echo -neE -e 'one\\ttwo\\c' three", EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("one\ttwo", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("echo hello 1</dev/null", 1)]
     [InlineData("/usr/bin/echo hello 1</dev/null", 1)]

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -9,6 +8,7 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Formatting;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -93,22 +93,42 @@ public sealed class EchoTests
         Assert.Equal("hi\n", fileSystem.GetOutput(5));
     }
 
-    /// <summary>
-    /// Builds a command invocation with UTF-8 encoded arguments for tool tests.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
+    [Theory]
+    [InlineData("-n -n hi", "hi")]
+    [InlineData("-nn hi", "hi")]
+    [InlineData(@"-enE a\tb", @"a\tb")]
+    [InlineData(@"-nE -e a\tb", "a\tb")]
+    [InlineData(@"-e -- -n a\tb", "-- -n a\tb\n")]
+    [InlineData(@"-enx -e a\tb", "-enx -e a\\tb\n")]
+    [InlineData(@"-e - -n a\tb", "- -n a\tb\n")]
+    [InlineData(@"-e left \cnext last", "left ")]
+    [InlineData(@"-e \x4a\u754C\U0001F600", "J界😀\n")]
+    [InlineData(@"-e \0123\123\q\x\u\U\", "S\\123\\q\\x\\u\\U\\\n")]
+    public async Task Echo_MeasuresAndWritesBashEscapeSequences(string command, string expected)
     {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
+        var invocation = BuildInvocation("echo", command.Split(' '));
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Echo>(Echo.TryParse(invocation));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(host.GetOutputBytes(FileDescriptor.StdOut).Length, EchoFormatting.GetOutputFormat(invocation.Arguments).Length);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
-    /// <summary>
-    /// Passes through a string value for test inputs.
-    /// </summary>
-    private static string Utf8(string value) => value;
+    [Fact]
+    public async Task Echo_PreservesRawBytesAndEscapedNul()
+    {
+        var invocation = new CommandInvocation("echo",
+            [ShellValue.FromText("-e"), ShellValue.FromBytes(new byte[] { 0xff }), ShellValue.FromText(@"\0\0377\c"), ShellValue.FromText("ignored")],
+            ShellPath.Root, [], null, null, null);
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Echo>(Echo.TryParse(invocation));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, 32, 0, 0xff }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
+        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
+            [], stdIn: null, stdOut: null, stdErr: null);
 }
