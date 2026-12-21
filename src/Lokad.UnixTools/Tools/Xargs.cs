@@ -17,7 +17,7 @@ namespace Lokad.UnixTools.Tools;
 /// Commands run in input order. The current reader buffers input; -n bounds item counts, not the
 /// host's command-line capacity. Replacement mode uses logical lines, or literal items with -0/-d.
 /// </remarks>
-public sealed class Xargs : IShellTool
+public sealed partial class Xargs : IShellTool
 {
     // ShellValue slots, list capacity/growth overlap, and each parsed token's array header.
     private const int ParsedArgumentOverheadBytes = 96;
@@ -41,6 +41,9 @@ public sealed class Xargs : IShellTool
         "  -I REPLSTR              replace REPLSTR in initial arguments, one command per input line\n" +
         "  -i[REPLSTR], --replace[=REPLSTR]\n" +
         "                          like -I, with REPLSTR defaulting to {}\n" +
+        "  -L MAX-LINES, --max-lines[=MAX-LINES]\n" +
+        "                          use at most MAX-LINES logical lines per command\n" +
+        "  -P 1, --max-procs=1     run one command at a time (only serial dispatch is supported)\n" +
         "  -n MAX-ARGS, --max-args=MAX-ARGS\n" +
         "                          use at most MAX-ARGS input items per command\n" +
         "  -r, --no-run-if-empty   do not run COMMAND if input is empty\n" +
@@ -56,8 +59,12 @@ public sealed class Xargs : IShellTool
     private readonly ShellValue? _endMarker;
     private readonly bool _runIfEmpty;
     private readonly bool _printHelp;
-    private readonly ShellValue? _replacement;
-    private readonly int _maxArguments;
+    private readonly Grouping? _grouping;
+
+    private abstract record Grouping(string Name);
+    private sealed record ByArguments(int Count) : Grouping("--max-args");
+    private sealed record ByLines(int Count) : Grouping("--max-lines");
+    private sealed record ByReplacement(ShellValue Marker) : Grouping("--replace");
 
     private Xargs(
         CommandInvocation invocation,
@@ -69,8 +76,7 @@ public sealed class Xargs : IShellTool
         ShellValue? endMarker,
         bool runIfEmpty,
         bool printHelp,
-        ShellValue? replacement,
-        int maxArguments)
+        Grouping? grouping)
     {
         _invocation = invocation;
         _commandName = commandName;
@@ -81,288 +87,7 @@ public sealed class Xargs : IShellTool
         _endMarker = endMarker;
         _runIfEmpty = runIfEmpty;
         _printHelp = printHelp;
-        _replacement = replacement;
-        _maxArguments = maxArguments;
-    }
-
-    /// <summary> Parses xargs invocations, leaving generated command arguments byte-valued. </summary>
-    public static IShellTool? TryParse(CommandInvocation invocation)
-    {
-        if (invocation.CommandName != "xargs"
-            && !invocation.CommandName.EndsWith("/xargs", StringComparison.Ordinal))
-            return null;
-
-        long characters = 0;
-        if (invocation.Arguments.Count <= CommandArgumentLimits.MaximumCount)
-            foreach (var argument in invocation.Arguments)
-                characters += System.Text.Encoding.UTF8.GetCharCount(argument.Bytes.Span);
-        if (!TryCheckArgumentLimits(invocation.Arguments.Count, characters, out var limitError))
-            return new Error(Utf8Text.Encode(limitError + "\n"), invocation, 2);
-
-        if (!invocation.TryChargeArgumentCopies(out var copyError))
-            return new Error(copyError, invocation, 2);
-
-        var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
-        byte? delimiter = null;
-        ResolvedPath? argumentFile = null;
-        ShellValue? endMarker = null;
-        var runIfEmpty = true;
-        ShellValue? replacement = null;
-        int? maxArguments = null;
-        var diagnostics = ByteMemoryBuilder.CreateUnaccounted(0);
-
-        while (parser.TryRead(out var option))
-        {
-            if (option.Kind == CommandLineOptionKind.Argument)
-            {
-                var arguments = new List<ShellValue>();
-                while (parser.TryReadRaw(out var argument))
-                    arguments.Add(argument);
-                // Command names still cross a text-only host boundary.
-                if (!option.ArgumentValue.TryGetUtf8Text(out var commandName))
-                    return new Error("shell: text argument must be valid UTF-8\n"u8.ToArray(), invocation, 2);
-                return Create(commandName, arguments, printHelp: false);
-            }
-
-            var isShortOption = option.Kind == CommandLineOptionKind.ShortOption;
-            if (isShortOption ? option.ShortName == 'a' : option.LongName.Bytes.Span.SequenceEqual("arg-file"u8))
-            {
-                var value = option.Value;
-                var attached = isShortOption ? parser.TryReadShortGroupRemainder(out value) : option.HasValue;
-                if (!TryReadRequiredValue(attached, value, out var file))
-                    return Fail("xargs: option requires an argument -- 'a'\n"u8.ToArray());
-                if (!invocation.TryDecodeArgument(file, out var pathText, out var error))
-                    return new Error(error, invocation, 2);
-                if (pathText == "-")
-                    argumentFile = null;
-                else if (PathResolution.TryResolveReadArgument(pathText, invocation.CurrentDirectory, out var path))
-                    argumentFile = path;
-                else
-                    return Fail("xargs: invalid input path\n"u8.ToArray());
-                continue;
-            }
-
-            if (isShortOption ? option.ShortName is (byte)'E' or (byte)'e' : option.LongName.Bytes.Span.SequenceEqual("eof"u8))
-            {
-                var value = option.Value;
-                var attached = isShortOption ? parser.TryReadShortGroupRemainder(out value) : option.HasValue;
-                if (!attached && option.ShortName == 'E' && !parser.TryReadRaw(out value))
-                    return Fail("xargs: option requires an argument -- 'E'\n"u8.ToArray());
-                endMarker = value.IsEmpty ? null : value;
-                continue;
-            }
-
-            if (isShortOption ? option.ShortName == 'd' : option.LongName.Bytes.Span.SequenceEqual("delimiter"u8))
-            {
-                var optionName = isShortOption ? "-d" : "--delimiter";
-                var attached = option.Value;
-                var hasAttached = isShortOption
-                    ? parser.TryReadShortGroupRemainder(out attached)
-                    : option.HasValue;
-                // Preserve delimiter errors' status 2 and lack of the option-help hint.
-                if (!TryReadRequiredValue(hasAttached, attached, out var value))
-                    return new Error(diagnostics.Append(Utf8Text.Encode(
-                        $"xargs: option requires an argument -- {optionName}\n")).ToMemory(), invocation, 2);
-                if (!TryParseDelimiter(value.Bytes.Span, out var parsedDelimiter))
-                    return new Error(diagnostics.Append(Utf8Text.Encode(
-                        $"xargs: invalid argument for {optionName} -- ")).Append(value.Bytes)
-                        .Append((byte)'\n').ToMemory(), invocation, 2);
-                delimiter = parsedDelimiter;
-                continue;
-            }
-
-            if (option.Kind == CommandLineOptionKind.ShortOption)
-            {
-                switch (option.ShortName)
-                {
-                    case (byte)'0':
-                        delimiter = 0;
-                        break;
-                    case (byte)'r':
-                        runIfEmpty = false;
-                        break;
-                    case (byte)'i':
-                        SetReplacement(parser.TryReadShortGroupRemainder(out var marker)
-                            ? marker : ShellValue.FromText("{}"));
-                        break;
-                    case (byte)'I':
-                    case (byte)'n':
-                        if (!TryReadRequiredValue(parser.TryReadShortGroupRemainder(out var attached), attached, out var value))
-                            return Fail(ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: option requires an argument -- '"u8)
-                                .Append(option.ShortName).Append("'\n"u8).ToMemory());
-                        if (option.ShortName == 'n')
-                        {
-                            var error = SetMaxArguments(value);
-                            if (!error.IsEmpty)
-                                return Fail(error);
-                        }
-                        else
-                            SetReplacement(value);
-                        break;
-                    default:
-                        return Fail(ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: invalid option -- '"u8)
-                            .Append(option.ShortName).Append("'\n"u8).ToMemory());
-                }
-                continue;
-            }
-
-            var name = option.LongName.Bytes.Span;
-            if (name.SequenceEqual("null"u8) || name.SequenceEqual("no-run-if-empty"u8)
-                || name.SequenceEqual("help"u8))
-            {
-                if (option.HasValue)
-                    return Fail(ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: option '--"u8)
-                        .Append(option.LongName.Bytes).Append("' doesn't allow an argument\n"u8).ToMemory());
-                if (name.SequenceEqual("help"u8))
-                    return Create(DefaultCommandName, [], printHelp: true);
-                if (name.SequenceEqual("null"u8))
-                    delimiter = 0;
-                else
-                    runIfEmpty = false;
-            }
-            else if (name.SequenceEqual("replace"u8))
-                SetReplacement(option.HasValue ? option.Value : ShellValue.FromText("{}"));
-            else if (name.SequenceEqual("max-args"u8))
-            {
-                if (!TryReadRequiredValue(option.HasValue, option.Value, out var value))
-                    return Fail("xargs: option '--max-args' requires an argument\n"u8.ToArray());
-                var error = SetMaxArguments(value);
-                if (!error.IsEmpty)
-                    return Fail(error);
-            }
-            else
-            {
-                var error = ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: unrecognized option '--"u8)
-                    .Append(option.LongName.Bytes);
-                if (option.HasValue)
-                    error.Append((byte)'=').Append(option.Value.Bytes);
-                return Fail(error.Append("'\n"u8).ToMemory());
-            }
-        }
-        return Create(DefaultCommandName, [], printHelp: false);
-
-        Xargs Create(string name, IReadOnlyList<ShellValue> initialArguments, bool printHelp)
-        {
-            if (!printHelp && endMarker != null && delimiter != null)
-                diagnostics.Append("xargs: warning: the -E option has no effect if -0 or -d is used.\n\n"u8);
-            return new Xargs(invocation, name, initialArguments, diagnostics.ToMemory(), delimiter,
-                argumentFile, endMarker, runIfEmpty, printHelp, replacement, maxArguments ?? int.MaxValue);
-        }
-
-        Error Fail(ReadOnlyMemory<byte> message) =>
-            new(diagnostics.Append(message).Append(HelpHint).ToMemory(), invocation, 1);
-
-        bool TryReadRequiredValue(bool hasAttached, ShellValue attached, out ShellValue value)
-        {
-            if (hasAttached)
-            {
-                value = attached;
-                return true;
-            }
-            return parser.TryReadRaw(out value);
-        }
-
-        static bool TryParseDelimiter(ReadOnlySpan<byte> value, out byte delimiter)
-        {
-            delimiter = 0;
-            // Literal delimiters are bytes; escapes retain the existing one-byte range.
-            if (value.Length == 1)
-            {
-                delimiter = value[0];
-                return true;
-            }
-
-            if (value.Length < 2 || value[0] != '\\')
-                return false;
-
-            var decoded = value.Length == 2 ? value[1] switch
-            {
-                (byte)'a' => '\a',
-                (byte)'b' => '\b',
-                (byte)'f' => '\f',
-                (byte)'n' => '\n',
-                (byte)'r' => '\r',
-                (byte)'t' => '\t',
-                (byte)'v' => '\v',
-                (byte)'\\' => '\\',
-                _ => -1
-            } : -1;
-            if (decoded >= 0)
-            {
-                delimiter = (byte)decoded;
-                return true;
-            }
-
-            var hexadecimal = value[1] == 'x';
-            var digits = value[(hexadecimal ? 2 : 1)..];
-            if (digits.IsEmpty)
-                return false;
-
-            var radix = hexadecimal ? 16 : 8;
-            var number = 0;
-            foreach (var character in digits)
-            {
-                var digit = character switch
-                {
-                    >= (byte)'0' and <= (byte)'9' => character - '0',
-                    >= (byte)'a' and <= (byte)'f' => character - 'a' + 10,
-                    >= (byte)'A' and <= (byte)'F' => character - 'A' + 10,
-                    _ => -1
-                };
-                if (digit < 0 || digit >= radix)
-                    return false;
-                number = number * radix + digit;
-                if (number > byte.MaxValue)
-                    return false;
-            }
-
-            delimiter = (byte)number;
-            return true;
-        }
-
-        void SetReplacement(ShellValue value)
-        {
-            if (maxArguments != null)
-                diagnostics.Append("xargs: warning: options --max-args and --replace/-I/-i are mutually exclusive, ignoring previous --max-args value\n"u8);
-            maxArguments = null;
-            replacement = value;
-        }
-
-        ReadOnlyMemory<byte> SetMaxArguments(ShellValue value)
-        {
-            var bytes = value.Bytes.Span;
-            var cursor = 0;
-            while (cursor < bytes.Length && AsciiByte.IsPosixWhitespace(bytes[cursor]))
-                cursor++;
-            var negative = cursor < bytes.Length && bytes[cursor] == '-';
-            if (cursor < bytes.Length && bytes[cursor] is (byte)'+' or (byte)'-')
-                cursor++;
-
-            var digitStart = cursor;
-            var count = 0;
-            while (cursor < bytes.Length && char.IsAsciiDigit((char)bytes[cursor]))
-            {
-                var digit = bytes[cursor++] - '0';
-                // Larger valid limits are equivalent for an int-indexed input list; keep checking all digits.
-                count = count > (int.MaxValue - digit) / 10 ? int.MaxValue : count * 10 + digit;
-            }
-            if (cursor != bytes.Length || cursor == digitStart)
-                return ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: invalid number \""u8).Append(value.Bytes)
-                    .Append("\" for -n option\n"u8).ToMemory();
-            if (negative || count == 0)
-                return ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: value "u8).Append(value.Bytes)
-                    .Append(" for -n option should be >= 1\n"u8).ToMemory();
-
-            if (replacement != null)
-            {
-                if (count == 1)
-                    return ReadOnlyMemory<byte>.Empty;
-                diagnostics.Append("xargs: warning: options --replace and --max-args/-n are mutually exclusive, ignoring previous --replace value\n"u8);
-                replacement = null;
-            }
-            maxArguments = count;
-            return ReadOnlyMemory<byte>.Empty;
-        }
+        _grouping = grouping;
     }
 
     /// <summary> Executes generated commands in order, stopping after a launch failure or child status 255. </summary>
@@ -449,7 +174,7 @@ public sealed class Xargs : IShellTool
             if (!parsed.ErrorMessage.IsEmpty)
                 exitCode = await ReportAsync(parsed.ErrorMessage, 1).ConfigureAwait(false);
 
-            if (parsed.Arguments.Count > 0 && _replacement is { IsEmpty: true })
+            if (parsed.Arguments.Count > 0 && _grouping is ByReplacement { Marker.IsEmpty: true })
             {
                 // An empty marker cannot advance through a nonempty template. Reject it instead of looping.
                 foreach (var argument in _initialArguments)
@@ -487,7 +212,7 @@ public sealed class Xargs : IShellTool
             Task<int> ReportCommandErrorAsync(string reason, int code) =>
                 ReportAsync(Utf8Text.Encode($"xargs: {_commandName}: {reason}\n"), code);
 
-            void AddInputArgument(List<ShellValue> arguments, ReadOnlyMemory<byte> input)
+            void AddInputArgument(List<InputItem> arguments, ReadOnlyMemory<byte> input, bool endsLine)
             {
                 if (arguments.Count >= CommandArgumentLimits.MaximumCount)
                     throw new XargsException("xargs: input exceeds the 65536-item limit");
@@ -499,12 +224,12 @@ public sealed class Xargs : IShellTool
                     input = input[..nul];
                 }
                 argumentMemory.Grow(ParsedArgumentOverheadBytes);
-                arguments.Add(ShellValue.FromBytes(input));
+                arguments.Add(new InputItem(ShellValue.FromBytes(input), endsLine));
             }
 
             IEnumerable<IReadOnlyList<ShellValue>> GenerateArguments()
             {
-                if (_replacement is { } replacement)
+                if (_grouping is ByReplacement { Marker: var replacement })
                 {
                     // Preflight the complete command before allocating any replacement values.
                     long occurrences = 0;
@@ -527,8 +252,9 @@ public sealed class Xargs : IShellTool
                         }
                         literalCharacters += System.Text.Encoding.UTF8.GetCharCount(remaining.Span);
                     }
-                    foreach (var value in parsed.Arguments)
+                    foreach (var item in parsed.Arguments)
                     {
+                        var value = item.Value;
                         cancellationToken.ThrowIfCancellationRequested();
                         CheckArgumentLimits(_initialArguments.Count, literalCharacters
                             + occurrences * System.Text.Encoding.UTF8.GetCharCount(value.Bytes.Span));
@@ -578,16 +304,27 @@ public sealed class Xargs : IShellTool
                 for (var start = 0; start < parsed.Arguments.Count;)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var count = Math.Min(_maxArguments, parsed.Arguments.Count - start);
+                    var count = 0;
+                    var lines = 0;
                     var characters = initialCharacters;
-                    for (var index = 0; index < count; index++)
-                        characters += System.Text.Encoding.UTF8.GetCharCount(parsed.Arguments[start + index].Bytes.Span);
+                    while (start + count < parsed.Arguments.Count)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var item = parsed.Arguments[start + count];
+                        characters += System.Text.Encoding.UTF8.GetCharCount(item.Value.Bytes.Span);
+                        count++;
+                        if (item.EndsLine)
+                            lines++;
+                        if ((_grouping is ByArguments items && count == items.Count)
+                            || (_grouping is ByLines limit && lines == limit.Count))
+                            break;
+                    }
                     CheckArgumentLimits((long)_initialArguments.Count + count, characters);
                     using var commandMemory = memory.CreateScope();
                     var arguments = CreateArguments(_initialArguments.Count + count, commandMemory);
                     arguments.AddRange(_initialArguments);
                     for (var index = 0; index < count; index++)
-                        arguments.Add(parsed.Arguments[start + index]);
+                        arguments.Add(parsed.Arguments[start + index].Value);
                     yield return arguments;
                     start += count;
                 }
@@ -609,24 +346,24 @@ public sealed class Xargs : IShellTool
 
             InputParseResult ParseDelimitedInput(ReadOnlyMemory<byte> bytes, byte delimiter)
             {
-                var arguments = new List<ShellValue>();
+                var arguments = new List<InputItem>();
                 var start = 0;
                 for (var index = 0; index < bytes.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (bytes.Span[index] != delimiter)
                         continue;
-                    AddInputArgument(arguments, bytes.Slice(start, index - start));
+                    AddInputArgument(arguments, bytes.Slice(start, index - start), endsLine: true);
                     start = index + 1;
                 }
                 if (start < bytes.Length)
-                    AddInputArgument(arguments, bytes[start..]);
+                    AddInputArgument(arguments, bytes[start..], endsLine: true);
                 return new InputParseResult(arguments, ReadOnlyMemory<byte>.Empty);
             }
 
             InputParseResult ParseQuotedInput(ReadOnlyMemory<byte> bytes)
             {
-                var arguments = new List<ShellValue>();
+                var arguments = new List<InputItem>();
                 // Removing quotes and escapes cannot enlarge input. All tokens share one arena.
                 var arena = ScopedMemory.Allocate(bytes.Length, memory);
                 var tokenStart = 0;
@@ -634,9 +371,10 @@ public sealed class Xargs : IShellTool
                 var hasToken = false;
                 byte quote = 0;
                 var escaped = false;
-                foreach (var value in bytes.Span)
+                for (var index = 0; index < bytes.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var value = bytes.Span[index];
                     if (escaped)
                     {
                         arena[written++] = value;
@@ -654,9 +392,12 @@ public sealed class Xargs : IShellTool
                             arena[written++] = value;
                         continue;
                     }
-                    if (value == '\n' || (value is (byte)' ' or (byte)'\t' && (_replacement == null || !hasToken)))
+                    if (value == '\n' || (value is (byte)' ' or (byte)'\t' && (_grouping is not ByReplacement || !hasToken)))
                     {
-                        if (!FinishArgument())
+                        // Empty lines are skipped. A trailing blank leaves the logical line open.
+                        var endsLine = value == '\n'
+                            && (index == 0 || bytes.Span[index - 1] is not ((byte)' ' or (byte)'\t'));
+                        if (!FinishArgument(endsLine))
                             return new InputParseResult(arguments, ReadOnlyMemory<byte>.Empty);
                         continue;
                     }
@@ -675,20 +416,20 @@ public sealed class Xargs : IShellTool
                 }
                 if (quote != 0)
                     return QuoteError();
-                FinishArgument();
+                FinishArgument(endsLine: true);
                 return new InputParseResult(arguments, ReadOnlyMemory<byte>.Empty);
 
                 InputParseResult QuoteError() =>
                     new(arguments, Utf8Text.Encode($"xargs: unmatched {(quote == '\'' ? "single" : "double")} quote; by default quotes are special to xargs unless you use the -0 option\n"));
 
-                bool FinishArgument()
+                bool FinishArgument(bool endsLine)
                 {
                     if (!hasToken)
                         return true;
                     var token = arena.AsMemory(tokenStart, written - tokenStart);
                     if (_endMarker is { } end && token.Span.SequenceEqual(end.Bytes.Span))
                         return false;
-                    AddInputArgument(arguments, token);
+                    AddInputArgument(arguments, token, endsLine);
                     tokenStart = written;
                     hasToken = false;
                     return true;
@@ -715,7 +456,9 @@ public sealed class Xargs : IShellTool
 
     private sealed class XargsException(string message) : Exception(message);
 
+    private readonly record struct InputItem(ShellValue Value, bool EndsLine);
+
     private readonly record struct InputParseResult(
-        IReadOnlyList<ShellValue> Arguments,
+        IReadOnlyList<InputItem> Arguments,
         ReadOnlyMemory<byte> ErrorMessage);
 }
