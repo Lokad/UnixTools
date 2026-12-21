@@ -1,5 +1,6 @@
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 
@@ -26,5 +27,87 @@ public sealed class TextSliceCountTests
         Assert.Equal(expectedExitCode == 0 ? "" : "shell: word expansion exceeds its word or character limit\n",
             host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(expectedExitCode != 0, invocation.ArgumentCopyLimitExceeded);
+    }
+
+    [Theory]
+    [InlineData("head", "-c1K", 1024)]
+    [InlineData("head", "-c1kB", 1000)]
+    [InlineData("head", "--bytes=1b", 512)]
+    [InlineData("tail", "-c1KiB", 1024)]
+    [InlineData("tail", "--bytes=KB", 1000)]
+    public async Task ByteSuffixesUseTheDeclaredScale(string command, string count, int length)
+    {
+        var host = new MockFileSystem();
+        var input = new byte[1100];
+        input[0] = 0xff;
+        input[^1] = 0xfe;
+        host.SetStandardInputBytes(input);
+        Assert.Equal(0, await Parse(command, count).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(command == "head" ? input[..length] : input[^length..], host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData(false, 65535)]
+    [InlineData(false, 65536)]
+    [InlineData(true, 65537)]
+    public async Task NullRecordsAndFinalFragmentsSurviveBlockBoundaries(bool terminated, int length)
+    {
+        var first = Enumerable.Repeat((byte)0xff, length).Append((byte)0).ToArray();
+        var second = Enumerable.Repeat((byte)'\n', 131_073).Append((byte)0).ToArray();
+        byte[] third = terminated ? [0xfe, 0] : [0xfe];
+        var input = first.Concat(second).Concat(third).ToArray();
+        foreach (var (command, count, expected) in new[]
+        {
+            ("head", "-n1", first), ("tail", "-n1", third),
+            ("head", "-n-2", first), ("tail", "-n+2", second.Concat(third).ToArray()),
+            ("head", "-c-65537", input[..^65537]), ("tail", "-c65537", input[^65537..])
+        })
+        {
+            var host = new MockFileSystem();
+            host.SetStandardInputBytes(input);
+            Assert.Equal(0, await Parse(command, "-zz", "--zero-terminated", count, "-").ExecuteAsync(host, CancellationToken.None));
+            Assert.Equal(expected, host.GetOutputBytes(FileDescriptor.StdOut));
+        }
+    }
+
+    [Fact]
+    public async Task KnownSizeByteOmissionReadsOnlyThePrefix()
+    {
+        var budget = new MemoryGovernor(3);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", new byte[3 + 1024 * 1024]);
+        Assert.Equal(0, await Parse("head", "-c-1M", "/input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(3, host.GetOutputBytes(FileDescriptor.StdOut).Length);
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task UndecidedSuffixCannotExceedTheSessionBudget()
+    {
+        var budget = new MemoryGovernor(256 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", new byte[1024 * 1024]);
+        Assert.Equal(1, await Parse("head", "-n-1", "/input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("head: shared memory budget exhausted\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task NegativeHeadStopsWhenTheConsumerCloses()
+    {
+        var host = new MockFileSystem { AppendRemainsOpen = false };
+        host.SetStandardInputBytes(new byte[1024 * 1024]);
+        Assert.Equal(0, await Parse("head", "-c-1").ExecuteAsync(host, CancellationToken.None));
+        Assert.InRange(host.ReadCallCount, 1, 3);
+    }
+
+    private static IShellTool Parse(string command, params string[] args)
+    {
+        var invocation = new CommandInvocation(command, args.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], null, null, null);
+        return Assert.IsAssignableFrom<IShellTool>(Head.TryParse(invocation) ?? Tail.TryParse(invocation));
     }
 }

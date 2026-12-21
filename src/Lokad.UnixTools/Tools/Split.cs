@@ -135,9 +135,7 @@ public sealed class Split : IShellTool
             return Failure("line count must be greater than zero");
         if (args.Bytes.Length > 0)
         {
-            if (!invocation.TryChargeArgumentCopies(System.Text.Encoding.UTF8.GetByteCount(args.Bytes[0]), out var copyError))
-                return new Error(copyError, invocation, 2);
-            if (!TryParseByteSize(Utf8Text.Encode(args.Bytes[0]).Span, out var bytes))
+            if (!ScaledCount.TryParse(args.Bytes[0], saturate: false, out var bytes) || bytes == 0)
                 return Failure($"invalid byte count '{args.Bytes[0]}'");
             limit = new ChunkLimit(ChunkKind.Bytes, bytes);
         }
@@ -212,59 +210,6 @@ public sealed class Split : IShellTool
         }
 
         IShellTool Failure(string message) => new Error(Utf8Text.Encode($"split: {message}\n"), invocation, 1);
-
-        // GNU byte counts differ from the signed, whitespace-trimming human-number
-        // parser used by sort and rg. Reuse decimal parsing and keep these units local.
-        static bool TryParseByteSize(ReadOnlySpan<byte> span, out long value)
-        {
-            value = 0;
-            var originalLength = span.Length;
-            span = span.TrimStart(" \t\n\r\f\v"u8);
-            if (span.IsEmpty)
-                return false;
-            var numberLength = span[0] == (byte)'+' ? 1 : 0;
-            var digitStart = numberLength;
-            while (numberLength < span.Length && span[numberLength] is >= (byte)'0' and <= (byte)'9')
-                numberLength++;
-            long parsed;
-            if (numberLength == digitStart)
-            {
-                if (numberLength != 0 || span.Length != originalLength)
-                    return false;
-                parsed = 1;
-            }
-            else if (!Integers.TryParseNumber(span[..numberLength], out parsed) || parsed <= 0)
-                return false;
-
-            var suffix = span[numberLength..];
-            var power = 0;
-            var scale = 1024;
-            if (suffix.SequenceEqual("b"u8))
-            {
-                power = 1;
-                scale = 512;
-            }
-            else if (!suffix.IsEmpty)
-            {
-                var unit = AsciiByte.ToLowerAscii(suffix[0]);
-                power = "kmgtpezy"u8.IndexOf(unit) + 1;
-                if (power == 0)
-                    return false;
-                var ending = suffix[1..];
-                if (ending.SequenceEqual("B"u8))
-                    scale = 1000;
-                else if (!ending.IsEmpty && !ending.SequenceEqual("iB"u8))
-                    return false;
-            }
-            for (var exponent = 0; exponent < power; exponent++)
-            {
-                if (parsed > long.MaxValue / scale)
-                    return false;
-                parsed *= scale;
-            }
-            value = parsed;
-            return true;
-        }
 
         // Unlike schema help inspection, split validates only the prefix ending in
         // --help. Keep that boundary; option binding and optional values are generated.

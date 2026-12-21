@@ -67,7 +67,7 @@ public sealed partial class TailTests
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("==> ./bad <==\nbad==> ./good <==\ngood\n", Utf8Text.Decode(host.Appends
+        Assert.Equal("==> ./bad <==\nbad\n==> ./good <==\ngood\n", Utf8Text.Decode(host.Appends
             .Where(append => append.Descriptor == FileDescriptor.StdOut)
             .SelectMany(append => append.Content).ToArray()));
         Assert.Equal("tail: ./bad: provider failed\n",
@@ -88,7 +88,7 @@ public sealed partial class TailTests
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("==> ./first <==\nb==> ./blocked <==\n==> ./last <==\nd\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("==> ./first <==\nb\n==> ./last <==\nd\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("tail: ./blocked: " + detail, host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -105,13 +105,13 @@ public sealed partial class TailTests
     public async Task Tail_StoppedDiagnosticsOnlyStopLaterHeadersAndInputsWhenMerged(bool merged, bool writeFailure, bool openFailure)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
-        host.EnqueueAppendResult(DescriptorWriteResult.Open); // First input header.
         var error = new OperationError("provider failed\n");
         var expectedClosed = new List<FileDescriptor>();
         if (openFailure)
             host.EnqueueFileOpenResult(FileOpenResult.Failed(error));
         else
         {
+            host.EnqueueAppendResult(DescriptorWriteResult.Open); // First successful header.
             host.EnqueueOpenFileDescriptor(3);
             host.EnqueueByteReadResult("a\npartial"u8.ToArray(), ByteReadResult.Failure(9, error, reachedEoF: false));
             host.EnqueueCloseDescriptor();
@@ -125,7 +125,7 @@ public sealed partial class TailTests
             host.EnqueueOpenFileDescriptor(4);
             host.EnqueueByteReadResult("good\n"u8.ToArray(), ByteReadResult.Failure(5, error, reachedEoF: true));
             host.EnqueueCloseDescriptor();
-            for (var index = 0; index < 3; index++) // Two headers and the last input's bytes.
+            for (var index = 0; index < 2; index++) // Header and the last input's bytes.
                 host.EnqueueAppendResult(DescriptorWriteResult.Open);
             expectedClosed.Add(new(4));
         }
@@ -134,9 +134,9 @@ public sealed partial class TailTests
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        var firstOutput = "==> ./bad <==\n" + (openFailure ? "" : "partial");
+        var firstOutput = openFailure ? "" : "==> ./bad <==\npartial";
         const string diagnostic = "tail: ./bad: provider failed\n";
-        Assert.Equal(merged ? firstOutput + diagnostic : firstOutput + "==> ./also-bad <==\n==> ./last <==\ngood\n",
+        Assert.Equal(merged ? firstOutput + diagnostic : firstOutput + (openFailure ? "" : "\n") + "==> ./last <==\ngood\n",
             InputFailureOutput(host, FileDescriptor.StdOut));
         if (!merged)
             Assert.Equal(diagnostic, InputFailureOutput(host, standardError));
@@ -220,14 +220,13 @@ public sealed partial class TailTests
             host.EnqueueByteReadResult(chunk, ByteReadResult.Success(chunk.Length, reachedEoF: false));
         };
         host.EnqueueCloseDescriptorException(new IOException("cleanup failed"));
-        host.EnqueueAppendResult(DescriptorWriteResult.Open); // First header.
         host.EnqueueAppendResult(DescriptorWriteResult.Closed); // Open diagnostic.
-        host.EnqueueAppendResult(DescriptorWriteResult.Open); // Second header.
+        host.EnqueueAppendResult(DescriptorWriteResult.Open); // First successful header.
 
         Assert.Equal(1, await ParseInputFailureTool(["./bad", "./large", "./last"], FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("==> ./bad <==\n==> ./large <==\n", InputFailureOutput(host, FileDescriptor.StdOut));
+        Assert.Equal("==> ./large <==\n", InputFailureOutput(host, FileDescriptor.StdOut));
         Assert.Equal("tail: ./bad: provider failed\n", InputFailureOutput(host, FileDescriptor.StdErr));
         Assert.InRange(retainedReads, 1, maximumReads);
         Assert.Equal(2, host.ResolutionBatches.Count);

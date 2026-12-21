@@ -261,7 +261,7 @@ public sealed partial class TailTests
         var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", "-n", "1", "/first", "/missing", "/last")));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("==> /first <==\nb==> /missing <==\n==> /last <==\nd\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("==> /first <==\nb\n==> /last <==\nd\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("tail: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }

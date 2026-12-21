@@ -26,10 +26,22 @@ public sealed class TextSliceCountTestsEndToEnd
     [InlineData("tail -n-9223372036854775807", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
     [InlineData("tail -c+9223372036854775807", "")]
     [InlineData("tail -n+9223372036854775807", "")]
-    [InlineData("tail -n +3 -12", "1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
-    [InlineData("tail -c +2 -1", "c")]
-    [InlineData("tail -12 -c3", "b\nc")]
-    [InlineData("tail -c3 -12", "1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("tail -n+3 -n2", "1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("tail -c+2 --lines=1", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("tail -n+2 -c-23", "b\nc")]
+    [InlineData("tail -n1 --bytes 3", "b\nc")]
+    [InlineData("tail -3c", "b\nc")]
+    [InlineData("tail -n9223372036854775808", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("tail -c-9223372036854775808", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("head -c9223372036854775808", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("head -c -1", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\n")]
+    [InlineData("head --lines=-2", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\n")]
+    [InlineData("head -n-0", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\nc")]
+    [InlineData("head -n-1 --bytes=3", "0\n1")]
+    [InlineData("head -1 -n2", "0\n1\n")]
+    [InlineData("head -3c", "0\n1")]
+    [InlineData("head -c-1K", "")]
+    [InlineData("head -n -100", "")]
     [InlineData("head -12", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\na\nb\n")]
     [InlineData("head -n+2", "0\n1\n")]
     [InlineData("head -c3", "0\n1")]
@@ -60,16 +72,22 @@ public sealed class TextSliceCountTestsEndToEnd
     [InlineData("tail", "-c+", "invalid count")]
     [InlineData("tail", "-n12x", "invalid count")]
     [InlineData("head", "-12x", "invalid count")]
-    [InlineData("head", "-n-2", "invalid count")]
-    [InlineData("tail", "-n9223372036854775808", "invalid count")]
-    [InlineData("tail", "-c-9223372036854775808", "invalid count")]
-    [InlineData("head", "-c9223372036854775808", "invalid count")]
+    [InlineData("head", "-n1g", "invalid count")]
+    [InlineData("tail", "-c1KBx", "invalid count")]
+    [InlineData("head", "-1 -2", "invalid option -- -2")]
+    [InlineData("tail", "-1 -2", "invalid option -- -1")]
+    [InlineData("tail", "-c3 -12", "invalid option -- -1")]
+    [InlineData("tail", "-1 a b", "invalid option -- -1")]
+    [InlineData("tail", "-n +3 -12", "invalid option -- -1")]
+    [InlineData("tail", "-12 -c3", "invalid option -- -1")]
+    [InlineData("head", "--quiet=1", "invalid option -- --quiet")]
+    [InlineData("tail", "--zero-terminated=", "invalid option -- --zero-terminated")]
     public async Task InvalidCountsHaveDistinctDiagnostics(string tool, string arguments, string diagnostic)
     {
         var result = await EndToEndHarness.RunScriptAsync(
             tool + " " + arguments, EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal(tool + ": " + diagnostic + "\n", result.StdErr);
     }
@@ -87,5 +105,23 @@ public sealed class TextSliceCountTestsEndToEnd
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal("shell: text argument must be valid UTF-8\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("tail -n1 - ./- -", "==> standard input <==\nb\n==> ./- <==\nd\n\n==> standard input <==\n")]
+    [InlineData("tail -vvq -n1 - ./-", "bd\n")]
+    [InlineData("tail -q --verbose --lines=1", "==> standard input <==\nb")]
+    [InlineData("head --silent -v --quiet -n1 - ./-", "a\nc\n")]
+    [InlineData("head -qv -n1", "==> standard input <==\na\n")]
+    [InlineData("head -n-1 /empty", "")]
+    [InlineData("head -c-1 /empty", "")]
+    [InlineData("head -n-1 - ./-", "==> standard input <==\na\n\n==> ./- <==\nc\n")]
+    public async Task HeaderModesAndBorrowedStdinFollowOperandOrder(string command, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/-", "c\nd\n"), ("/empty", "")]);
+        var result = await EndToEndHarness.RunScriptAsync("printf 'a\\nb' | " + command, tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
     }
 }

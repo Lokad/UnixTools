@@ -45,6 +45,8 @@ public sealed class SplitTestsEndToEnd
     [InlineData("-1")]
     [InlineData("1 ")]
     [InlineData("1.5K")]
+    [InlineData("1g")]
+    [InlineData("1tiB")]
     [InlineData("1H")]
     [InlineData("1Kb")]
     [InlineData("1c")]

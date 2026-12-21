@@ -16,6 +16,10 @@ public sealed class FifoInputTests
     [InlineData("grep -F hit", "hit\n")]
     [InlineData("rg -F --no-filename hit", "hit\n")]
     [InlineData("head -n 1", "hit\n")]
+    [InlineData("head -n -1", "hit\n")]
+    [InlineData("head -c -5", "hit\n")]
+    [InlineData("tail -c5", "miss\n")]
+    [InlineData("tail -n1", "miss\n")]
     [InlineData("wc -l", "2 alias/../stream\n")]
     public async Task OpensExplicitInputOnceInTraversalOrder(string command, string expected)
     {
@@ -76,6 +80,8 @@ public sealed class FifoInputTests
     }
 
     [Theory]
+    [InlineData("head -n-1")]
+    [InlineData("tail -c2")]
     [InlineData("cat")]
     [InlineData("grep -F hit")]
     [InlineData("rg -F hit")]
