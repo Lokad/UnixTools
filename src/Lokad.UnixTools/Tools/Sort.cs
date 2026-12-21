@@ -42,6 +42,7 @@ public sealed partial class Sort : IShellTool
           -z, --zero-terminated           end records with NUL, not newline
           -t, --field-separator=SEP       use SEP as the field separator
           -k, --key=KEY                   sort by FIELD[.BYTE][,FIELD[.BYTE]] in priority order
+              --files0-from=FILE          read NUL-terminated input names from FILE, or - for stdin
               --help                      display this help and exit
 
         Key suffixes bdfghiMnrV override global ordering options for that key.
@@ -52,6 +53,8 @@ public sealed partial class Sort : IShellTool
 
     private readonly SortMode _mode;
     private readonly ResolvedPath? _output;
+    private readonly TextInputOperand? _filesFrom;
+    private readonly ShellPath _currentDirectory;
     private readonly IReadOnlyList<TextInputOperand> _paths;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
@@ -73,6 +76,7 @@ public sealed partial class Sort : IShellTool
         CommandInvocation invocation,
         SortMode mode,
         ResolvedPath? output,
+        TextInputOperand? filesFrom,
         bool unique,
         bool stable,
         bool zeroTerminated,
@@ -83,6 +87,8 @@ public sealed partial class Sort : IShellTool
         _paths = paths;
         _mode = mode;
         _output = output;
+        _filesFrom = filesFrom;
+        _currentDirectory = invocation.CurrentDirectory;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
@@ -117,6 +123,7 @@ public sealed partial class Sort : IShellTool
 
         var mode = SortMode.Order;
         ResolvedPath? output = null;
+        TextInputOperand? filesFrom = null;
         var unique = false;
         var stable = false;
         var zeroTerminated = false;
@@ -139,10 +146,11 @@ public sealed partial class Sort : IShellTool
                 continue;
             }
 
+            var listOption = item.Kind == CommandLineOptionKind.LongOption && item.LongName.Bytes.Span.SequenceEqual("files0-from"u8);
             var option = item.Kind == CommandLineOptionKind.ShortOption
                 ? item.ShortName
                 : GetLongOption(item.LongName.Bytes.Span);
-            if (item.Kind == CommandLineOptionKind.LongOption && option == 0)
+            if (item.Kind == CommandLineOptionKind.LongOption && option == 0 && !listOption)
                 return OptionError("unknown option "u8, item, "\n"u8);
 
             if (option is (byte)'c' or (byte)'C')
@@ -164,7 +172,7 @@ public sealed partial class Sort : IShellTool
                 continue;
             }
 
-            if (option is (byte)'t' or (byte)'k' or (byte)'o')
+            if (listOption || option is (byte)'t' or (byte)'k' or (byte)'o')
             {
                 var value = item.Value;
                 if (!item.HasValue
@@ -174,12 +182,17 @@ public sealed partial class Sort : IShellTool
                     return OptionError("option "u8, item, " expects a value\n"u8);
                 }
 
-                if (option == (byte)'o')
+                if (listOption || option == (byte)'o')
                 {
                     if (!invocation.TryDecodeArgument(value, out var raw, out var decodeError))
                         return new Error(decodeError, invocation, 2);
                     if (!PathResolution.TryResolveReadArgument(raw, invocation.CurrentDirectory, out var path))
-                        return new Error("sort: invalid output file\n"u8.ToArray(), invocation, 2);
+                        return new Error("sort: invalid file name\n"u8.ToArray(), invocation, 2);
+                    if (listOption)
+                    {
+                        filesFrom = raw == "-" ? TextInputOperand.StandardInput : new TextInputOperand(path);
+                        continue;
+                    }
                     if (output is { } previous && !previous.Display.Span.SequenceEqual(path.Display.Span))
                         return new Error("sort: multiple output files specified\n"u8.ToArray(), invocation, 2);
                     output = path;
@@ -249,11 +262,13 @@ public sealed partial class Sort : IShellTool
             keys.Add(new SortKey(default, null, comparison));
         }
 
+        if (filesFrom.HasValue && files.Count != 0)
+            return new Error("sort: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 2);
         if (mode != SortMode.Order && (files.Count > 1 || output.HasValue))
             return new Error("sort: checking requires one input and no output file\n"u8.ToArray(), invocation, 2);
         var paths = TextToolIO.ResolveOperands(files, invocation.CurrentDirectory);
         return new Sort(
-            paths, invocation, mode, output, unique, stable, zeroTerminated,
+            paths, invocation, mode, output, filesFrom, unique, stable, zeroTerminated,
             keys, (globalComparison & OrderFlags.Reverse) != 0, separator);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
@@ -465,12 +480,43 @@ public sealed partial class Sort : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var paths = _paths;
+        if (_filesFrom is { } source)
+        {
+            var names = new List<TextInputOperand>();
+            var invalid = false;
+            var listed = await SequentialTextInputs.ProcessAsync(host, [source], null, _stdIn, _stdOut, diagnostics,
+                "sort", ReadListAsync, cancellationToken).ConfigureAwait(false);
+            if (listed.ExitCode != 0 || !listed.OutputOpen || invalid)
+                return 2;
+            if (names.Count == 0 || _mode != SortMode.Order && names.Count > 1)
+            {
+                await diagnostics.WriteAsync(names.Count == 0 ? "sort: no input from file list\n"
+                    : "sort: checking requires one input\n", cancellationToken).ConfigureAwait(false);
+                return 2;
+            }
+            paths = names;
+
+            async Task<TextInputProcessingResult> ReadListAsync(SequentialTextInput list)
+            {
+                using var reader = new NulPathReader(host, list, _stdOut, _stdErr, _currentDirectory, diagnostics,
+                    "sort", cancellationToken) { RequireFiles = true };
+                while (await reader.ReadNextAsync().ConfigureAwait(false) is { } operand)
+                {
+                    memory.Grow(256 + (operand.Path?.EstimateMemoryBytes(0) ?? 0));
+                    names.Add(operand);
+                }
+                invalid = reader.HadInvalidPath;
+                return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Open);
+            }
+        }
+
         var keyReader = new KeyReader(_keys, _separator, memory, cancellationToken);
         var terminator = _zeroTerminated ? (byte)'\0' : (byte)'\n';
         var disorder = false;
-        var inputs = await SequentialTextInputs.ProcessAsync(host, _paths, null, _stdIn, _stdOut, diagnostics,
+        var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
             "sort", _mode == SortMode.Order ? CollectAsync : CheckAsync, cancellationToken).ConfigureAwait(false);
-        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (_mode != SortMode.Order || _output.HasValue))
+        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (_mode != SortMode.Order || _output.HasValue || _filesFrom.HasValue))
             return 2;
         if (_mode != SortMode.Order)
             return disorder ? 1 : 0;

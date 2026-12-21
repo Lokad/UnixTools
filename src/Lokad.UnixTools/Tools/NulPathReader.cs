@@ -36,6 +36,9 @@ internal sealed class NulPathReader : IDisposable
             _scratch.Grow, keepBorrow: list.Descriptor != output && list.Descriptor != error, token);
     }
 
+    /// <summary>Strict file lists reject stdin entries and stop at the first invalid name.</summary>
+    public bool RequireFiles { get; init; }
+
     public long RecordCount { get; private set; }
     public bool HadInvalidPath { get; private set; }
     public ByteReadResult ReadFailure => _reader.ReadFailure;
@@ -43,7 +46,7 @@ internal sealed class NulPathReader : IDisposable
     public async ValueTask<TextInputOperand?> ReadNextAsync()
     {
         const int maximumBytes = 3 * PathResolution.MaximumPathCharacters;
-        while (_diagnostics.CanWriteTo(_output))
+        while (_diagnostics.CanWriteTo(_output) && !(RequireFiles && HadInvalidPath))
         {
             _token.ThrowIfCancellationRequested();
             if (RecordCount > 0)
@@ -62,7 +65,7 @@ internal sealed class NulPathReader : IDisposable
                 reason = "invalid UTF-8 in file name";
             else if (record.Content.Span.SequenceEqual("-"u8))
             {
-                if (_source != "-")
+                if (!RequireFiles && _source != "-")
                     return TextInputOperand.StandardInput;
                 HadInvalidPath = true;
                 await _diagnostics.WriteAsync(

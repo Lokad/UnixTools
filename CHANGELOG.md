@@ -152,6 +152,8 @@
 - `sort` accepts explicit stdin, `-c`, `-C`, `--check` and `-o`. Disorder returns 1 and
   I/O errors return 2. Named output waits for successful reads, closes and output buffer
   admission. Standard output retains available records after partial reads.
+- `sort --files0-from` reads NUL-delimited input names, rejecting empty and malformed
+  entries before opening any output.
 
 ## 0.2.0
 
