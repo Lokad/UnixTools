@@ -87,7 +87,41 @@ public sealed class SplitTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("-t, -l2 --separator=,", "a,,", "b\nc,tail")]
+    [InlineData("--separator=, -l1", "a,", ",")]
+    [InlineData("-b2 -t,", "a,", ",b")]
+    public async Task Split_CustomSeparatorRetainsDelimitersAndPartialRecords(string options, string first, string second)
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            $"split {options}", EndToEndHarness.BuildTree([]), new MemoryStore(), "a,,b\nc,tail"u8.ToArray());
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(first, await EndToEndHarness.ReadFileAsync(result.Host, "/xaa"));
+        Assert.Equal(second, await EndToEndHarness.ReadFileAsync(result.Host, "/xab"));
+    }
+
+    [Fact]
+    public async Task Split_NulSeparatorsOnBufferBoundaryPreserveArbitraryRecordBytes()
+    {
+        var input = Enumerable.Repeat((byte)0xff, 65535).Concat(new byte[] { 0, 0, 0x80, 10 }).ToArray();
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "split -t '\\0' -l1", EndToEndHarness.BuildTree([]), new MemoryStore(), input);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(input[..65536], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/xaa"));
+        Assert.Equal(new byte[] { 0 }, await EndToEndHarness.ReadFileBytesAsync(result.Host, "/xab"));
+        Assert.Equal(input[65537..], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/xac"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/xad"));
+    }
+
+    [Theory]
     [InlineData("-d", "00", "01")]
+    [InlineData("-xx --hex-suffixes", "00", "01")]
+    [InlineData("--numeric-suffixes=9 -dx", "09", "0a")]
+    [InlineData("--hex-suffixes=9 -xd", "09", "10")]
+    [InlineData("--hex-suffixes=0f", "0f", "10")]
+    [InlineData("--hex-suffixes=00ee --hex-suffixes", "ee", "ef")]
     [InlineData("--numeric-suffixes", "00", "01")]
     [InlineData("--numeric-suffixes=", "00", "01")]
     [InlineData("--numeric-suffixes=7 --numeric-suffixes=", "00", "01")]
@@ -110,6 +144,7 @@ public sealed class SplitTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("-x", 240, "/pef", "/pf000")]
     [InlineData("-d", 90, "/p89", "/p9000")]
     [InlineData("", 650, "/pyz", "/pzaaa")]
     public async Task Split_DefaultSuffixesGrowWithoutChangingSortOrder(
@@ -142,6 +177,13 @@ public sealed class SplitTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("split -t, -t:", "multiple separator")]
+    [InlineData("split -t ''", "empty record")]
+    [InlineData("split -té", "multi-character")]
+    [InlineData("split -t --help", "multi-character")]
+    [InlineData("split --hex-suffixes=ff -d", "numeric suffix")]
+    [InlineData("split --hex-suffixes=Z --hex-suffixes=1", "hexadecimal suffix")]
+    [InlineData("split --hex-suffixes=100", "too large")]
     [InlineData("split -b0", "invalid byte count")]
     [InlineData("split -b-1", "invalid byte count")]
     [InlineData("split -b8E", "invalid byte count")]

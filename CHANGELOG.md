@@ -267,6 +267,8 @@
 - Support `cp` and `mv` update modes and force precedence. New destinations use exclusive
   creation under `-u`. Existing targets use a non-atomic timestamp comparison. Force uses
   host replacement and never separately unlinks the destination after a failed transfer.
+- `split -t` and `--separator` accept a single ASCII byte or `\0`. Add `-x` and
+  `--hex-suffixes` with lowercase hexadecimal counting and automatic width growth.
 
 ## 0.2.0
 

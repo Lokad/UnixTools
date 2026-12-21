@@ -29,11 +29,20 @@ public partial record SplitArgs
     [Argument("Bytes per output file, optionally followed by a size unit.", Short = 'b', Long = "bytes", ConsumeNextValueVerbatim = true)]
     public string[] Bytes { get; init; } = [];
 
+    [Argument("Record separator (one byte or \\0).", Short = 't', Long = "separator", ConsumeNextValueVerbatim = true)]
+    public string[] Separators { get; init; } = [];
+
     [Argument("Suffix width; zero restores the default.", Short = 'a', Long = "suffix-length", ConsumeNextValueVerbatim = true)]
     public int[] SuffixLengths { get; init; } = [];
 
     [Argument("Use decimal suffixes starting at zero.", Short = 'd', AllowRepeated = true)]
     public bool Numeric { get; init; }
+
+    [Argument("Use hexadecimal suffixes starting at zero.", Short = 'x', AllowRepeated = true)]
+    public bool Hexadecimal { get; init; }
+
+    [Argument("Starting hexadecimal suffix.", Long = "hex-suffixes")]
+    public IReadOnlyList<OptionalValue<string>> HexadecimalStarts { get; init; } = [];
 
     [Argument("Starting decimal suffix.", Long = "numeric-suffixes")]
     public IReadOnlyList<OptionalValue<string>> NumericStarts { get; init; } = [];
@@ -64,15 +73,17 @@ public sealed class Split : IShellTool
 
           -l, --lines=N                lines per output file
           -b, --bytes=SIZE             bytes per output file
+          -t, --separator=SEP          use a single byte or \0 as the record separator
           -a, --suffix-length=N        fixed suffix width; zero restores automatic width
           -d, --numeric-suffixes[=FROM] decimal suffixes starting at FROM (default 0)
+          -x, --hex-suffixes[=FROM]     hexadecimal suffixes starting at FROM (default 0)
               --additional-suffix=TEXT append TEXT after each generated suffix
               --help                  display this help and exit
 
         SIZE is a positive integer, optionally with b (512), K/M/G/T/P/E
         (powers of 1024), KB/MB/... (powers of 1000), or KiB/MiB/... units.
         Byte limits preserve raw data and may split a text character or line.
-        Line mode treats LF as the only delimiter and retains CR and final partial lines.
+        Line mode defaults to LF and retains CR and final partial records.
         Automatic suffix width starts at 2 and grows; explicit FROM fixes the width.
         Suffix width is limited to 255 characters; at most 676 files are created.
         An exhausted suffix or output limit leaves completed files in place.
@@ -82,6 +93,7 @@ public sealed class Split : IShellTool
     private readonly ResolvedPath? _input;
     private readonly SplitPrefix _prefix;
     private readonly ChunkLimit _limit;
+    private readonly byte _separator;
     private readonly SuffixOptions _suffixOptions;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
@@ -90,6 +102,7 @@ public sealed class Split : IShellTool
         ResolvedPath? input,
         SplitPrefix prefix,
         ChunkLimit limit,
+        byte separator,
         SuffixOptions suffixOptions,
         FileDescriptor stdIn,
         FileDescriptor stdErr)
@@ -97,6 +110,7 @@ public sealed class Split : IShellTool
         _input = input;
         _prefix = prefix;
         _limit = limit;
+        _separator = separator;
         _suffixOptions = suffixOptions;
         _stdIn = stdIn;
         _stdErr = stdErr;
@@ -110,6 +124,8 @@ public sealed class Split : IShellTool
         }
 
         SplitArgs args;
+        var suffixKind = SuffixKind.Alphabetic;
+        string? explicitStart = null;
         try
         {
             var arguments = new List<string>();
@@ -120,7 +136,31 @@ public sealed class Split : IShellTool
                     return new Error(decodeError, invocation, 2);
                 arguments.Add(text);
             }
-            args = Parser.Parse<SplitArgs>(arguments);
+            var tokens = TextToolIO.TokenizeArguments<SplitArgs>(arguments);
+            var parsed = new List<ITokenizedArguments>(arguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                parsed.Add(token);
+                switch (token)
+                {
+                    case ShortArgSet flags:
+                        foreach (var flag in flags.Options)
+                        {
+                            if (flag == 'd') suffixKind = SuffixKind.Numeric;
+                            if (flag == 'x') suffixKind = SuffixKind.Hexadecimal;
+                        }
+                        break;
+                    case LongArg { Name: "numeric-suffixes" }: suffixKind = SuffixKind.Numeric; break;
+                    case LongArg { Name: "hex-suffixes" }: suffixKind = SuffixKind.Hexadecimal; break;
+                    case LongArgWithValue { Name: "numeric-suffixes" or "hex-suffixes" } option:
+                        suffixKind = option.Name == "numeric-suffixes" ? SuffixKind.Numeric : SuffixKind.Hexadecimal;
+                        explicitStart = option.Value;
+                        if (!ValidStart(explicitStart, suffixKind))
+                            return Failure($"invalid {SuffixDescription(suffixKind)} suffix start '{explicitStart}'");
+                        break;
+                }
+            }
+            args = Parser.ParseTokenized<SplitArgs>(new TokenizedArguments(parsed));
         }
         catch (ParseException ex)
         {
@@ -142,11 +182,17 @@ public sealed class Split : IShellTool
 
         if (args.SuffixLengths.Any(length => length < 0))
             return Failure("suffix length must be nonnegative");
-        var explicitStarts = args.NumericStarts.Where(start => start.HasValue).Select(start => start.Value).ToArray();
-        foreach (var start in explicitStarts)
+        byte? separator = null;
+        foreach (var value in args.Separators)
         {
-            if (start.Any(character => character is < '0' or > '9'))
-                return Failure($"invalid numeric suffix start '{start}'");
+            if (value.Length == 0)
+                return Failure("empty record separator");
+            if (value != "\\0" && (value.Length != 1 || !char.IsAscii(value[0])))
+                return Failure($"multi-character separator '{value}'");
+            var next = value == "\\0" ? (byte)0 : (byte)value[0];
+            if (separator.HasValue && separator.Value != next)
+                return Failure("multiple separator characters specified");
+            separator = next;
         }
         if (args.AdditionalSuffixes.Any(suffix => suffix.Contains('/', StringComparison.Ordinal)))
             return Failure("additional suffix must not contain a directory separator");
@@ -160,9 +206,10 @@ public sealed class Split : IShellTool
         var requestedWidth = args.SuffixLengths.LastOrDefault();
         var width = requestedWidth == 0 ? DefaultSuffixLength : requestedWidth;
         var numericStart = "0";
-        if (explicitStarts.Length > 0)
+        if (explicitStart is { } start)
         {
-            var start = explicitStarts[^1];
+            if (!ValidStart(start, suffixKind))
+                return Failure($"invalid {SuffixDescription(suffixKind)} suffix start '{start}'");
             if (!invocation.TryChargeArgumentCopies(start.Length, out var copyError))
                 return new Error(copyError, invocation, 2);
             numericStart = start.TrimStart('0');
@@ -170,12 +217,12 @@ public sealed class Split : IShellTool
                 numericStart = "0";
         }
         if (numericStart.Length > width)
-            return Failure("numeric suffix start is too large for the suffix length");
+            return Failure($"{SuffixDescription(suffixKind)} suffix start is too large for the suffix length");
         var additional = args.AdditionalSuffixes.LastOrDefault() ?? "";
         var suffixOptions = new SuffixOptions(
-            args.Numeric || args.NumericStarts.Count > 0 ? SuffixKind.Numeric : SuffixKind.Alphabetic,
+            suffixKind,
             width,
-            requestedWidth == 0 && explicitStarts.Length == 0,
+            requestedWidth == 0 && explicitStart == null,
             numericStart,
             additional);
 
@@ -200,6 +247,7 @@ public sealed class Split : IShellTool
                 input,
                 prefix,
                 limit,
+                separator ?? (byte)'\n',
                 suffixOptions,
                 invocation.StdIn,
                 invocation.StdErr);
@@ -208,6 +256,12 @@ public sealed class Split : IShellTool
         {
             return new Error(Utf8Text.Encode($"split: {ex.Message}\n"), invocation, 1);
         }
+
+        static bool ValidStart(string value, SuffixKind kind) =>
+            kind == SuffixKind.Hexadecimal ? value.All(char.IsAsciiHexDigitLower) : value.All(char.IsAsciiDigit);
+
+        static string SuffixDescription(SuffixKind kind) =>
+            kind == SuffixKind.Hexadecimal ? "hexadecimal" : "numeric";
 
         IShellTool Failure(string message) => new Error(Utf8Text.Encode($"split: {message}\n"), invocation, 1);
 
@@ -232,11 +286,11 @@ public sealed class Split : IShellTool
                     }
                     if (!item.HasValue && (name.SequenceEqual("lines"u8)
                         || name.SequenceEqual("bytes"u8) || name.SequenceEqual("suffix-length"u8)
-                        || name.SequenceEqual("additional-suffix"u8)))
+                        || name.SequenceEqual("additional-suffix"u8) || name.SequenceEqual("separator"u8)))
                         parser.TryReadRaw(out _);
                 }
                 else if (item.Kind == CommandLineOptionKind.ShortOption
-                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a')
+                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a' or (byte)'t')
                 {
                     if (!parser.TryReadShortGroupRemainder(out _))
                         parser.TryReadRaw(out _);
@@ -293,7 +347,7 @@ public sealed class Split : IShellTool
         {
             using var memory = host.MemoryBudget.Reserve(BufferSize);
             var buffer = new byte[BufferSize];
-            using var chunks = new ChunkReadStream(host, inputDescriptor, buffer);
+            using var chunks = new ChunkReadStream(host, inputDescriptor, buffer, _separator);
             exitCode = await ExecuteCoreAsync(chunks).ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -322,10 +376,16 @@ public sealed class Split : IShellTool
         {
             var outputIndex = 0;
             var digits = new char[_suffixOptions.Width];
-            var firstDigit = _suffixOptions.Kind == SuffixKind.Numeric ? '0' : 'a';
-            var lastDigit = _suffixOptions.Kind == SuffixKind.Numeric ? '9' : 'z';
+            var alphabet = _suffixOptions.Kind switch
+            {
+                SuffixKind.Numeric => "0123456789",
+                SuffixKind.Hexadecimal => "0123456789abcdef",
+                _ => "abcdefghijklmnopqrstuvwxyz"
+            };
+            var firstDigit = alphabet[0];
+            var lastDigit = alphabet[^1];
             Array.Fill(digits, firstDigit);
-            if (_suffixOptions.Kind == SuffixKind.Numeric)
+            if (_suffixOptions.Kind != SuffixKind.Alphabetic)
                 _suffixOptions.NumericStart.AsSpan().CopyTo(digits.AsSpan(digits.Length - _suffixOptions.NumericStart.Length));
             var firstSuffix = true;
             var growthPosition = 0;
@@ -438,7 +498,7 @@ public sealed class Split : IShellTool
                         suffix = new SplitSuffix("");
                         return false;
                     }
-                    digits[position]++;
+                    digits[position] = alphabet[alphabet.IndexOf(digits[position]) + 1];
                 }
                 firstSuffix = false;
                 if (_suffixOptions.AutomaticWidth && digits[growthPosition] == lastDigit)
@@ -462,7 +522,7 @@ public sealed class Split : IShellTool
 
     /// <summary>Exposes one chunk at a time, retaining only a borrowed read buffer between output files.</summary>
     /// <remarks>The host borrows this stream for each write; neither it nor the input descriptor is owned here.</remarks>
-    private sealed class ChunkReadStream(IShellHost host, FileDescriptor input, Memory<byte> buffer) : Stream
+    private sealed class ChunkReadStream(IShellHost host, FileDescriptor input, Memory<byte> buffer, byte separator) : Stream
     {
         private ReadOnlyMemory<byte> _remaining;
         private bool _finished;
@@ -506,20 +566,20 @@ public sealed class Split : IShellTool
             }
             else
             {
-                length = GetWriteLength(available.Span, _unitsRemaining, out var newlineCount);
+                length = GetWriteLength(available.Span, _unitsRemaining, separator, out var newlineCount);
                 _unitsRemaining -= newlineCount;
             }
             available[..length].CopyTo(destination);
             _remaining = _remaining[length..];
             return length;
 
-            static int GetWriteLength(ReadOnlySpan<byte> content, long linesRemaining, out int newlineCount)
+            static int GetWriteLength(ReadOnlySpan<byte> content, long linesRemaining, byte separator, out int newlineCount)
             {
                 newlineCount = 0;
                 var offset = 0;
                 while (offset < content.Length)
                 {
-                    var newline = content[offset..].IndexOf((byte)'\n');
+                    var newline = content[offset..].IndexOf(separator);
                     if (newline < 0)
                         return content.Length;
 
@@ -566,7 +626,7 @@ public sealed class Split : IShellTool
 
     private enum ChunkKind { Lines, Bytes }
     private readonly record struct ChunkLimit(ChunkKind Kind, long Count);
-    private enum SuffixKind { Alphabetic, Numeric }
+    private enum SuffixKind { Alphabetic, Numeric, Hexadecimal }
     private readonly record struct SuffixOptions(
         SuffixKind Kind, int Width, bool AutomaticWidth, string NumericStart, string Additional);
 }
