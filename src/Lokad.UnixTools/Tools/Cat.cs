@@ -182,7 +182,7 @@ public sealed class Cat : IShellTool
                         continue;
                     previousBlank = newline;
                     if (_args.NumberNonBlank ? !newline : _args.NumberLines)
-                        count += WriteNumber(++lineNumber, destination[count..]);
+                        count += NumberFormatting.WriteCountField(++lineNumber, 6, (byte)'\t', destination[count..]);
                 }
                 atStart = newline;
                 if (newline)
@@ -210,13 +210,6 @@ public sealed class Cat : IShellTool
             }
             return count;
         }
-    }
-
-    internal static int WriteNumber(long number, Span<byte> destination)
-    {
-        var length = NumberFormatting.WritePaddedNumber(number, 6, destination);
-        destination[length] = (byte)'\t';
-        return length + 1;
     }
 
     /// <summary>

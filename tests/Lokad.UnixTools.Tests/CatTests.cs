@@ -67,14 +67,6 @@ public sealed class CatTests
     }
 
     [Fact]
-    public void NumberingExpandsBeyondInt32()
-    {
-        Span<byte> buffer = stackalloc byte[24];
-        var length = Cat.WriteNumber((long)int.MaxValue + 1, buffer);
-        Assert.True(buffer[..length].SequenceEqual("2147483648\t"u8));
-    }
-
-    [Fact]
     public async Task SqueezeUsesPhysicalLinesAcrossBoundariesAndRespectsEndOfOptions()
     {
         var host = new MockFileSystem();

@@ -307,6 +307,8 @@
   flattening, policy checks and file reads. Updates preserve unselected members.
 - `gzip` and `gunzip` require a regular file for named output. Stream modes still
   follow links and can read FIFOs.
+- `grep` tracks record numbers, byte offsets and match counts in 64 bits. `-m` accepts
+  large decimal counts and treats negative nonzero values as unlimited.
 
 ## 0.2.0
 

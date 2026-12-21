@@ -267,8 +267,8 @@ public sealed class Uniq : IShellTool
                 if (_args.Count)
                 {
                     Span<byte> field = stackalloc byte[20];
-                    var length = NumberFormatting.WritePaddedNumber(count, 7, field);
-                    outputBuffer.Append(field[..length]).Append((byte)' ');
+                    var length = NumberFormatting.WriteCountField(count, 7, (byte)' ', field);
+                    outputBuffer.Append(field[..length]);
                 }
                 outputBuffer.Append(previous.ToMemory()).Append(_terminator);
                 if (lastInGroup && (_separation == Separation.Append || (_separation == Separation.Both && final)))

@@ -35,6 +35,14 @@ public static class NumberFormatting
         return buffer[..length].ToArray();
     }
 
+    /// <summary>Writes a record count and its trailing separator into the supplied output buffer.</summary>
+    internal static int WriteCountField(long count, int width, byte separator, Span<byte> destination)
+    {
+        var length = WritePaddedNumber(count, width, destination[..^1]);
+        destination[length] = separator;
+        return length + 1;
+    }
+
     /// <summary>Writes an invariant, right-aligned decimal field without truncating wide counts.</summary>
     internal static int WritePaddedNumber(Int128 value, int width, Span<byte> destination)
     {

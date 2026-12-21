@@ -166,6 +166,7 @@ public sealed partial class Grep : IShellTool
         + "  -G, --basic-regexp            use basic regular expressions (default)\n"
         + "  -e, --regexp=PATTERN          add patterns separated by LF\n"
         + "  -f, --file=FILE               read patterns from FILE or -\n"
+        + "  -m, --max-count=NUM           stop after NUM selected records per input\n"
         + "  -q, --quiet, --silent         stop on the first match\n"
         + "      --label=NAME              use NAME for standard input\n"
         + "  -L, --files-without-match     print names of files without matches\n"
@@ -217,6 +218,7 @@ public sealed partial class Grep : IShellTool
     private readonly FileDescriptor _stdErr;
     /// <summary> Stores the parsed arguments controlling grep behavior. </summary>
     private readonly GrepArgs _args;
+    private readonly long? _maxMatches;
 
     private readonly UnixToolOptions _options;
 
@@ -230,8 +232,10 @@ public sealed partial class Grep : IShellTool
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        GrepArgs args)
+        GrepArgs args,
+        long? maxMatches)
     {
+        _maxMatches = maxMatches;
         _options = options;
         _recordEnd = args.NullData ? "\0"u8.ToArray() : "\n"u8.ToArray();
         _contextGroupSeparator = args.GroupSeparator is { } separator
@@ -270,6 +274,7 @@ public sealed partial class Grep : IShellTool
         var dereference = false;
         string? groupSeparator = "--";
         var binaryMode = GrepBinaryMode.Default;
+        long? maxMatches = null;
         var currentDirectory = invocation.CurrentDirectory;
         NormalizedGrepArguments normalizedArguments;
         GrepArgs args;
@@ -340,18 +345,29 @@ public sealed partial class Grep : IShellTool
                             default: return new Error("grep: invalid argument for --directories\n"u8.ToArray(), invocation, 2);
                         }
                     }
+                    else if (token is ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" })
+                    {
+                        // Bypass the public Int32 property for this option only. GNU accepts
+                        // larger counts and treats a negative nonzero count as unlimited.
+                        var digits = value.AsSpan().TrimStart(" \t\n\r\f\v");
+                        var negative = digits.StartsWith("-");
+                        if (negative || digits.StartsWith("+"))
+                            digits = digits[1..];
+                        if (digits.IsEmpty || digits.ContainsAnyExceptInRange('0', '9'))
+                            return InvalidNumber(token, value);
+                        if (!long.TryParse(digits, System.Globalization.NumberStyles.None,
+                                System.Globalization.CultureInfo.InvariantCulture, out var count))
+                            count = long.MaxValue;
+                        maxMatches = negative && count != 0 ? null : count;
+                        continue;
+                    }
                     else if (token is ShortArgWithValue { Name: 'A' or 'B' or 'C' }
-                        or LongArgWithValue { Name: "after-context" or "before-context" or "context" }
-                        or ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" })
+                        or LongArgWithValue { Name: "after-context" or "before-context" or "context" })
                     {
                         if (!int.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign,
                                 System.Globalization.CultureInfo.InvariantCulture, out var length))
-                        {
-                            var flag = token is ShortArgWithValue shortOption
-                                ? "-" + shortOption.Name : "--" + ((LongArgWithValue)token).Name;
-                            return new Error(Utf8Text.Encode($"grep: invalid value `{value}` for `{flag}`\n"), invocation, 2);
-                        }
-                        if (length < 0 && token is not (ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" }))
+                            return InvalidNumber(token, value);
+                        if (length < 0)
                             return new Error("grep: context length must be non-negative\n"u8.ToArray(), invocation, 2);
                     }
                 }
@@ -385,7 +401,7 @@ public sealed partial class Grep : IShellTool
                 invocation.StdIn,
                 invocation.StdOut,
                 invocation.StdErr,
-                args);
+                args, maxMatches);
         }
 
         var filePaths = args.Args;
@@ -437,7 +453,14 @@ public sealed partial class Grep : IShellTool
             filters,
             directories,
             invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            args);
+            args, maxMatches);
+
+        Error InvalidNumber(ITokenizedArguments option, string value)
+        {
+            var flag = option is ShortArgWithValue shortOption
+                ? "-" + shortOption.Name : "--" + ((LongArgWithValue)option).Name;
+            return new Error(Utf8Text.Encode($"grep: invalid value `{value}` for `{flag}`\n"), invocation, 2);
+        }
 
         // Keep the pre-copy pattern limit, binary-mode ordering and legacy group spellings
         // on the same raw boundaries. Removing duplicates can expose a single-dash long name
@@ -853,7 +876,7 @@ public sealed partial class Grep : IShellTool
         }
 
         using var patternSet = patternSetLoad.PatternSet;
-        if (_args.MaxMatches == 0 && !_args.ListWithoutMatch)
+        if (_maxMatches == 0 && !_args.ListWithoutMatch)
         {
             return 1;
         }
@@ -864,7 +887,7 @@ public sealed partial class Grep : IShellTool
         var includeFilename = _args.ShowFilename;
         var pendingFiles = new Queue<(int Index, ResolvedPath Path)>();
         var nextFile = 0;
-        var canReadAhead = !_args.Quiet && !_args.ListFilesOnly && _args.MaxMatches == null;
+        var canReadAhead = !_args.Quiet && !_args.ListFilesOnly && _maxMatches == null;
         using var captureMemory = new MemoryCapacity(host.MemoryBudget, 0);
         var pending = new FileReadAhead<FileOpenResult>(
             OpenAheadAsync, DiscardOpenAsync, static _ => { }, static _ => { }, cancellationToken);
@@ -1205,11 +1228,8 @@ public sealed partial class Grep : IShellTool
         var hasOutputGroup = false;
         var onlyMatchContextEnd = 0L;
         var hasOnlyMatchContextGroup = false;
-        long lineNumber = 1;
-        long byteOffset = 0;
-        var matched = false;
+        var progress = new SearchProgress(0, 0, 0);
         var binaryMatch = false;
-        long matchCount = 0;
         using var onlyMatchOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
         using var formattedOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
         var outputResult = DescriptorWriteResult.Open;
@@ -1274,7 +1294,7 @@ public sealed partial class Grep : IShellTool
             var payloadBytes = (long)content.Length + ContextArrayOverhead;
             CheckContextMemory(payloadBytes);
             // Exact copies cannot pin a host batch or be overwritten by the reusable reader.
-            lines.Enqueue(new LineInfo(lineNumber, byteOffset, content.ToArray()));
+            lines.Enqueue(new LineInfo(progress.LineNumber, progress.ByteOffset, content.ToArray()));
             contextPayloadBytes += payloadBytes;
         }
 
@@ -1314,7 +1334,7 @@ public sealed partial class Grep : IShellTool
             {
                 if (!Printable(onlyMatch))
                     continue;
-                var matchOffset = byteOffset;
+                var matchOffset = progress.ByteOffset;
                 if (_args.ByteOffset)
                 {
                     if (!line.Span.Overlaps(onlyMatch.Span, out var start)
@@ -1348,7 +1368,7 @@ public sealed partial class Grep : IShellTool
 
                     if (prefixBound > 0)
                     {
-                        AppendPrefix(onlyMatchOutput, name, includeFilename, lineNumber, matchOffset, (byte)':');
+                        AppendPrefix(onlyMatchOutput, name, includeFilename, progress.LineNumber, matchOffset, (byte)':');
                         if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
                             return false;
                         onlyMatchOutput.Truncate(0);
@@ -1367,7 +1387,7 @@ public sealed partial class Grep : IShellTool
                     onlyMatchOutput.Truncate(0);
                 }
 
-                AppendPrefix(onlyMatchOutput, name, includeFilename, lineNumber, matchOffset, (byte)':');
+                AppendPrefix(onlyMatchOutput, name, includeFilename, progress.LineNumber, matchOffset, (byte)':');
                 onlyMatchOutput.Append(onlyMatch).Append(_recordEnd);
                 if (onlyMatchOutput.Length >= OnlyMatchOutputBatchBytes)
                 {
@@ -1403,11 +1423,8 @@ public sealed partial class Grep : IShellTool
                 isMatch = _args.InvertMatch ? !matchedLine : matchedLine;
             }
 
-            var acceptsAnotherMatch = _args.MaxMatches is not > 0 || matchCount < _args.MaxMatches;
-            if (isMatch && acceptsAnotherMatch)
+            if (isMatch && progress.TrySelect(_maxMatches))
             {
-                matched = true;
-                matchCount++;
                 if (_args.Quiet)
                 {
                     return true;
@@ -1441,13 +1458,13 @@ public sealed partial class Grep : IShellTool
                         contextPayloadBytes = 0;
                     }
 
-                    if (!await WriteContextLineAsync(new LineInfo(lineNumber, byteOffset, line), isMatch: true).ConfigureAwait(false))
+                    if (!await WriteContextLineAsync(new LineInfo(progress.LineNumber, progress.ByteOffset, line), isMatch: true).ConfigureAwait(false))
                         return true;
                     afterRemaining = afterContext;
                 }
                 else if (!_args.CountOnly && onlyMatchCursor is { } populatedOnlyMatchCursor)
                 {
-                    var contextStart = Math.Max(1L, lineNumber - (long)beforeContext);
+                    var contextStart = Math.Max(1L, progress.LineNumber - (long)beforeContext);
                     var separatesContextGroup = useContext
                         && hasOnlyMatchContextGroup
                         && contextStart > onlyMatchContextEnd + 1;
@@ -1457,18 +1474,18 @@ public sealed partial class Grep : IShellTool
                         hasOnlyMatchContextGroup = true;
                         onlyMatchContextEnd = Math.Max(
                             onlyMatchContextEnd,
-                            lineNumber + (long)afterContext);
+                            progress.LineNumber + (long)afterContext);
                     }
                 }
                 else if (!_args.CountOnly && !_args.OnlyMatching && Printable(line))
                 {
-                    await TryWriteAsync(FormatOutputLine(name, new LineInfo(lineNumber, byteOffset, line), includeFilename, (byte)':', formattedOutput))
+                    await TryWriteAsync(FormatOutputLine(name, new LineInfo(progress.LineNumber, progress.ByteOffset, line), includeFilename, (byte)':', formattedOutput))
                         .ConfigureAwait(false);
                 }
             }
             else if (afterRemaining > 0 && !_args.CountOnly && !_args.ListFilesOnly && !_args.OnlyMatching)
             {
-                if (!await WriteContextLineAsync(new LineInfo(lineNumber, byteOffset, line), isMatch: false).ConfigureAwait(false))
+                if (!await WriteContextLineAsync(new LineInfo(progress.LineNumber, progress.ByteOffset, line), isMatch: false).ConfigureAwait(false))
                     return true;
                 afterRemaining--;
             }
@@ -1476,30 +1493,22 @@ public sealed partial class Grep : IShellTool
             if (!outputResult.CanAcceptMore)
                 return true;
 
-            if (lineNumber > lastOutputLine && beforeLines is { } bufferedLinesForNextMatch)
+            if (progress.LineNumber > lastOutputLine && beforeLines is { } bufferedLinesForNextMatch)
             {
                 RetainContextLine(bufferedLinesForNextMatch, line);
             }
 
-            lineNumber++;
-            if (_args.MaxMatches is > 0
-                && matchCount >= _args.MaxMatches
-                && afterRemaining == 0)
-            {
-                return true;
-            }
-
-            return false;
+            return progress.AtLimit(_maxMatches) && afterRemaining == 0;
         }
 
-        while (_args.MaxMatches != 0 && await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
+        while (_maxMatches != 0 && await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
         {
             if (_args.IgnoreBinary && reader.HasNul)
                 break;
             if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
                 break;
 
-            byteOffset += (long)record.Content.Length + (record.HasTerminator ? 1 : 0);
+            progress.Advance(record);
 
             // Refund completed reads, allowing overlap with the previous record's backing
             // array while assembling the next one. Split records grow geometrically.
@@ -1507,12 +1516,12 @@ public sealed partial class Grep : IShellTool
                 + (long)record.Content.Length * ContextCapacityGrowthFactor + ContextArrayOverhead;
         }
 
-        if (outputResult.CanAcceptMore && _args.ListWithoutMatch && !matched && !reader.ReadFailure.IsError)
+        if (outputResult.CanAcceptMore && _args.ListWithoutMatch && progress.MatchCount == 0 && !reader.ReadFailure.IsError)
             await TryWriteAsync(FormatFileName(name)).ConfigureAwait(false);
 
         if (outputResult.CanAcceptMore && _args.CountOnly && !_args.ListFilesOnly && !_args.Quiet)
         {
-            await TryWriteAsync(FormatCountLine(name, matchCount, includeFilename)).ConfigureAwait(false);
+            await TryWriteAsync(FormatCountLine(name, progress.MatchCount, includeFilename)).ConfigureAwait(false);
         }
 
         if (binaryMatch && outputResult.CanAcceptMore)
@@ -1532,7 +1541,7 @@ public sealed partial class Grep : IShellTool
             if (_stdErr == _stdOut)
                 outputResult = diagnostic;
         }
-        return new SearchResult(matched, readFailure.IsError, outputResult);
+        return new SearchResult(progress.MatchCount != 0, readFailure.IsError, outputResult);
     }
 
     private ReadOnlyMemory<byte> FormatFileName(ReadOnlyMemory<byte> name) =>
@@ -1565,14 +1574,15 @@ public sealed partial class Grep : IShellTool
         }
     }
 
-    private ReadOnlyMemory<byte> FormatCountLine(
+    internal ReadOnlyMemory<byte> FormatCountLine(
         ReadOnlyMemory<byte> fileName,
         long count,
         bool includeFilename)
     {
-        var countBytes = NumberFormatting.FormatNumber(count);
+        Span<byte> digits = stackalloc byte[20];
+        var length = NumberFormatting.WritePaddedNumber(count, 0, digits);
         var prefixLength = includeFilename ? fileName.Length + 1 : 0;
-        var buffer = new byte[prefixLength + countBytes.Length + 1];
+        var buffer = new byte[prefixLength + length + 1];
         var offset = 0;
         if (includeFilename)
         {
@@ -1581,7 +1591,7 @@ public sealed partial class Grep : IShellTool
             buffer[offset++] = _args.NullAfterFilename ? (byte)0 : (byte)':';
         }
 
-        countBytes.CopyTo(buffer.AsMemory(offset));
+        digits[..length].CopyTo(buffer.AsSpan(offset));
         buffer[^1] = (byte)'\n';
         return buffer;
     }
@@ -1624,6 +1634,29 @@ public sealed partial class Grep : IShellTool
         public DescriptorWriteResult Output { get; }
     }
 
+    /// <summary>Position before a record and the number of records selected in this input.</summary>
+    internal struct SearchProgress(long recordsRead, long bytesRead, long matches)
+    {
+        public long LineNumber { get; private set; } = recordsRead + 1;
+        public long ByteOffset { get; private set; } = bytesRead;
+        public long MatchCount { get; private set; } = matches;
+
+        public readonly bool AtLimit(long? limit) => limit.HasValue && MatchCount >= limit.Value;
+
+        public bool TrySelect(long? limit)
+        {
+            if (AtLimit(limit))
+                return false;
+            MatchCount++;
+            return true;
+        }
+
+        public void Advance(DelimitedRecord record)
+        {
+            LineNumber++;
+            ByteOffset += (long)record.Content.Length + (record.HasTerminator ? 1 : 0);
+        }
+    }
 
     private readonly record struct LineInfo(long LineNumber, long ByteOffset, ReadOnlyMemory<byte> Content);
 
