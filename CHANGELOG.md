@@ -305,6 +305,8 @@
   outside listing mode.
 - `zip -i` and `-x` accept repeated patterns and `@FILE` lists. Filters apply before
   flattening, policy checks and file reads. Updates preserve unselected members.
+- `gzip` and `gunzip` require a regular file for named output. Stream modes still
+  follow links and can read FIFOs.
 
 ## 0.2.0
 

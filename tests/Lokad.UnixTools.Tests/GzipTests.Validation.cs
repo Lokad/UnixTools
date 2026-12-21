@@ -8,6 +8,54 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class GzipTests
 {
     [Theory]
+    [InlineData("gzip", "link", FilePathKind.SymbolicLink, 1)]
+    [InlineData("gunzip", "link.gz", FilePathKind.SymbolicLink, 1)]
+    [InlineData("gzip", "pipe", FilePathKind.Fifo, 2)]
+    [InlineData("gunzip", "pipe.gz", FilePathKind.Fifo, 2)]
+    [InlineData("gzip", "dir", FilePathKind.Directory, 2)]
+    public async Task NamedOutputRequiresARegularInput(string command, string name, FilePathKind kind, int status)
+    {
+        var host = new TestOperationVisitor([])
+        {
+            RecordAppends = true,
+            PathResolutions = [FilePathResolutionResult.Success(FilePathInfo.FromKind(kind))
+                with { File = FileSnapshotResult.NotFile(kind) }]
+        };
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(status, await RunAsync(host, command, name));
+        var lookup = Assert.Single(Assert.Single(host.ResolutionBatches));
+        Assert.Equal(FileLinkFollowing.NoFollow, lookup.LinkFollowing);
+        Assert.Equal("/" + name, lookup.Path);
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.DeleteFileRequests);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+    }
+
+    [Theory]
+    [InlineData("-t")]
+    [InlineData("-c")]
+    public async Task StreamModesFollowTheFinalLinkWithoutMutation(string mode)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var member = CompressBytes("abc"u8.ToArray());
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult(member, ByteReadResult.Success(member.Length, true));
+        host.EnqueueCloseDescriptor();
+        if (mode == "-c")
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, "gunzip", mode, "link.gz"));
+        Assert.Equal(FileLinkFollowing.Follow, Assert.Single(Assert.Single(host.ResolutionBatches)).LinkFollowing);
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.DeleteFileRequests);
+        Assert.Equal(new FileDescriptor(3), Assert.Single(host.ClosedDescriptors));
+        if (mode == "-c")
+            Assert.Equal("abc"u8.ToArray(), Assert.Single(host.Appends).Content);
+        else
+            Assert.Empty(host.Appends);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

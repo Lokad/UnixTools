@@ -14,6 +14,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
+using Lokad.UnixTools.Hosting.Tree;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -197,7 +198,50 @@ public sealed class Gzip : IShellTool
                 continue;
             }
 
-            var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+            // Only a regular file can authorize creating a sibling and removing
+            // the operand. A stream-only invocation may follow a link or open a FIFO.
+            if (namedOutput)
+                path = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            FilePathResolutionResult resolved;
+            try
+            {
+                resolved = await host.ResolveFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is PermissionDeniedException or MissingPathException or IOException)
+            {
+                await ReportAsync(path.Display, OperationError.FromException(error)).ConfigureAwait(false);
+                continue;
+            }
+            var captureError = resolved.File?.Outcome == FileSnapshotOutcome.Failed ? resolved.File.Error : null;
+            if ((resolved.Error ?? captureError) is { } failure)
+            {
+                await ReportAsync(path.Display, failure).ConfigureAwait(false);
+                continue;
+            }
+            var kind = resolved.Info.Kind;
+            if (kind == FilePathKind.Missing)
+            {
+                await ReportAsync(path.Display, resolved.File?.Error ?? new OperationError("No such file or directory\n"))
+                    .ConfigureAwait(false);
+                continue;
+            }
+            if (namedOutput && kind == FilePathKind.SymbolicLink)
+            {
+                await ReportAsync(path.Display, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
+                continue;
+            }
+            if (kind == FilePathKind.Directory || namedOutput && kind != FilePathKind.File)
+            {
+                hadWarning = true;
+                var reason = kind == FilePathKind.Directory
+                    ? "is a directory -- ignored" : "is not a directory or a regular file - ignored";
+                await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} {reason}\n", cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            var opened = await host.OpenInputAsync(path.Lookup, resolved.File, !namedOutput && kind == FilePathKind.Fifo,
+                cancellationToken).ConfigureAwait(false);
             if (opened.FileDescriptor is not { } inputFd)
             {
                 hadError = true;
