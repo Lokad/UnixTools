@@ -97,17 +97,7 @@ public sealed class Sort : IShellTool
             return null;
         }
 
-        var globalComparison = new ComparisonOptions(
-            IgnoreLeadingBlanks: false,
-            DictionaryOrder: false,
-            FoldCase: false,
-            GeneralNumeric: false,
-            HumanNumeric: false,
-            IgnoreNonprinting: false,
-            MonthSort: false,
-            Numeric: false,
-            Reverse: false,
-            Version: false);
+        var globalComparison = OrderFlags.None;
         var separator = new FieldSeparator(IsCustom: false, Value: 0);
 
         if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
@@ -178,20 +168,17 @@ public sealed class Sort : IShellTool
             if (item.HasValue)
                 return OptionError("unexpected option "u8, item, "\n"u8);
 
+            var flag = OrderFlag((char)option);
+            if (flag != OrderFlags.None)
+            {
+                globalComparison |= flag;
+                continue;
+            }
+
             switch (option)
             {
                 case (byte)'u': unique = true; break;
                 case (byte)'z': zeroTerminated = true; break;
-                case (byte)'b': globalComparison = globalComparison with { IgnoreLeadingBlanks = true }; break;
-                case (byte)'d': globalComparison = globalComparison with { DictionaryOrder = true }; break;
-                case (byte)'f': globalComparison = globalComparison with { FoldCase = true }; break;
-                case (byte)'g': globalComparison = globalComparison with { GeneralNumeric = true }; break;
-                case (byte)'h': globalComparison = globalComparison with { HumanNumeric = true }; break;
-                case (byte)'i': globalComparison = globalComparison with { IgnoreNonprinting = true }; break;
-                case (byte)'M': globalComparison = globalComparison with { MonthSort = true }; break;
-                case (byte)'n': globalComparison = globalComparison with { Numeric = true }; break;
-                case (byte)'r': globalComparison = globalComparison with { Reverse = true }; break;
-                case (byte)'V': globalComparison = globalComparison with { Version = true }; break;
                 case (byte)'R':
                     return new Error("sort: random sort (-R) is not supported because Lokad.UnixTools execution is deterministic.\n"u8.ToArray(), invocation, 2);
                 default:
@@ -209,13 +196,17 @@ public sealed class Sort : IShellTool
             keys.Add(key);
         }
         if (keys.Count == 0)
-            keys.Add(new SortKey(0, 0, globalComparison));
+        {
+            if (!ComparisonOptions.TryCreate(globalComparison, out var comparison))
+                return new Error("sort: incompatible ordering options\n"u8.ToArray(), invocation, 2);
+            keys.Add(new SortKey(0, 0, comparison));
+        }
 
         var paths = files.Select(f => PathResolution.ResolveReadArgument(f.Raw, invocation.CurrentDirectory)).ToList();
         return new Sort(
             paths, invocation.StdIn, invocation.StdOut, invocation.StdErr,
             unique, zeroTerminated,
-            keys, globalComparison.Reverse, separator);
+            keys, (globalComparison & OrderFlags.Reverse) != 0, separator);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
         {
@@ -247,9 +238,24 @@ public sealed class Sort : IShellTool
             return 0;
         }
 
+        static OrderFlags OrderFlag(char name) => name switch
+        {
+            'b' => OrderFlags.IgnoreLeadingBlanks,
+            'd' => OrderFlags.DictionaryOrder,
+            'f' => OrderFlags.FoldCase,
+            'g' => OrderFlags.GeneralNumeric,
+            'h' => OrderFlags.HumanNumeric,
+            'i' => OrderFlags.IgnoreNonprinting,
+            'M' => OrderFlags.Month,
+            'n' => OrderFlags.Numeric,
+            'r' => OrderFlags.Reverse,
+            'V' => OrderFlags.Version,
+            _ => OrderFlags.None
+        };
+
         static bool TryParseKey(
             string key,
-            ComparisonOptions globalComparison,
+            OrderFlags globalComparison,
             out SortKey sortKey,
             out string error)
         {
@@ -282,7 +288,7 @@ public sealed class Sort : IShellTool
             // GNU sort inherits global options only when neither position has modifiers.
             var comparison = startModifiers.IsEmpty && endModifiers.IsEmpty
                 ? globalComparison
-                : new ComparisonOptions();
+                : OrderFlags.None;
             if (!TryApplyKeyModifiers(key, keyStart, startModifiers, ref comparison, out error)
                 || !TryApplyKeyModifiers(key, keyStart, endModifiers, ref comparison, out error))
             {
@@ -290,13 +296,14 @@ public sealed class Sort : IShellTool
             }
 
             // Without character offsets, an end-position 'b' does not move either boundary.
-            comparison = comparison with
+            if (!startModifiers.Contains('b') && (!startModifiers.IsEmpty || !endModifiers.IsEmpty))
+                comparison &= ~OrderFlags.IgnoreLeadingBlanks;
+            if (!ComparisonOptions.TryCreate(comparison, out var options))
             {
-                IgnoreLeadingBlanks = startModifiers.IsEmpty && endModifiers.IsEmpty
-                    ? globalComparison.IgnoreLeadingBlanks
-                    : startModifiers.Contains('b')
-            };
-            sortKey = new SortKey(keyStart, keyEnd, comparison);
+                error = "sort: incompatible ordering options\n";
+                return false;
+            }
+            sortKey = new SortKey(keyStart, keyEnd, options);
             return true;
         }
 
@@ -317,46 +324,22 @@ public sealed class Sort : IShellTool
             string key,
             int keyStart,
             ReadOnlySpan<char> suffix,
-            ref ComparisonOptions keyComparison,
+            ref OrderFlags keyComparison,
             out string error)
         {
             foreach (var modifier in suffix)
             {
+                var flag = OrderFlag(modifier);
+                if (flag != OrderFlags.None)
+                {
+                    keyComparison |= flag;
+                    continue;
+                }
                 switch (modifier)
                 {
-                    case 'b':
-                        keyComparison = keyComparison with { IgnoreLeadingBlanks = true };
-                        continue;
-                    case 'd':
-                        keyComparison = keyComparison with { DictionaryOrder = true };
-                        continue;
-                    case 'f':
-                        keyComparison = keyComparison with { FoldCase = true };
-                        continue;
-                    case 'g':
-                        keyComparison = keyComparison with { GeneralNumeric = true };
-                        continue;
-                    case 'h':
-                        keyComparison = keyComparison with { HumanNumeric = true };
-                        continue;
-                    case 'i':
-                        keyComparison = keyComparison with { IgnoreNonprinting = true };
-                        continue;
-                    case 'M':
-                        keyComparison = keyComparison with { MonthSort = true };
-                        continue;
-                    case 'n':
-                        keyComparison = keyComparison with { Numeric = true };
-                        continue;
                     case 'R':
                         error = "sort: random sort key modifier 'R' is not supported because Lokad.UnixTools execution is deterministic.\n";
                         return false;
-                    case 'r':
-                        keyComparison = keyComparison with { Reverse = true };
-                        continue;
-                    case 'V':
-                        keyComparison = keyComparison with { Version = true };
-                        continue;
                     default:
                         error = "sort: unsupported key modifier '" + modifier + "' in -k" + key
                             + "; supported key modifiers are b, d, f, g, h, i, M, n, r, and V. Use explicit options where possible, for example 'sort -n -r -k"
@@ -435,7 +418,7 @@ public sealed class Sort : IShellTool
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var conversionWorkspace = 0L;
-        var hasGeneralNumeric = _keys.Any(key => key.Comparison.UsesGeneralNumeric);
+        var hasGeneralNumeric = _keys.Any(key => key.Comparison.Mode == ComparisonMode.GeneralNumeric);
         var terminator = _zeroTerminated ? (byte)'\0' : (byte)'\n';
 
         if (_paths.Count == 0)
@@ -535,7 +518,19 @@ public sealed class Sort : IShellTool
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     keys[index] = ExtractKey(record.Content, _keys[index]);
-                    if (_keys[index].Comparison.UsesGeneralNumeric)
+                    var options = _keys[index].Comparison;
+                    if (options.Mode == ComparisonMode.Version && (options.DictionaryOrder || options.IgnoreNonprinting))
+                    {
+                        var content = keys[index].Span;
+                        ReserveMemory(24L + content.Length);
+                        var filtered = new byte[content.Length];
+                        var position = 0;
+                        var count = 0;
+                        while (TryReadComparableByte(content, ref position, options, out var value))
+                            filtered[count++] = value;
+                        keys[index] = filtered.AsMemory(0, count);
+                    }
+                    if (options.Mode == ComparisonMode.GeneralNumeric)
                         generalKeys[index] = ExtendedFloatingPoint.ParseGeneral(keys[index].Span, reserveWorkspace, cancellationToken);
                 }
                 lines.Add(new LineEntry(record.Content, keys, generalKeys, lines.Count));
@@ -619,7 +614,7 @@ public sealed class Sort : IShellTool
         for (var index = 0; index < _keys.Count; index++)
         {
             var options = _keys[index].Comparison;
-            var comparison = options.UsesGeneralNumeric
+            var comparison = options.Mode == ComparisonMode.GeneralNumeric
                 ? left.GeneralKeys[index].CompareTo(right.GeneralKeys[index])
                 : CompareKeys(left.Keys[index].Span, right.Keys[index].Span, options);
             if (comparison != 0)
@@ -640,22 +635,22 @@ public sealed class Sort : IShellTool
             right = AsciiByte.TrimLeadingSortBlanks(right);
         }
 
-        if (options.Version)
+        if (options.Mode == ComparisonMode.Version)
         {
-            return CompareVersion(left, right, options.FoldCase);
+            return VersionOrder.Compare(left, right, options.FoldCase);
         }
 
-        if (options.MonthSort)
+        if (options.Mode == ComparisonMode.Month)
         {
             return ParseMonth(left).CompareTo(ParseMonth(right));
         }
 
-        if (options.HumanNumeric)
+        if (options.Mode == ComparisonMode.HumanNumeric)
         {
             return CompareNumericKeys(left, right, humanNumeric: true);
         }
 
-        if (options.Numeric)
+        if (options.Mode == ComparisonMode.Numeric)
         {
             return CompareNumericKeys(left, right, humanNumeric: false);
         }
@@ -732,6 +727,8 @@ public sealed class Sort : IShellTool
     /// </summary>
     private static int CompareBytes(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, ComparisonOptions options)
     {
+        if (!options.FoldCase && !options.IgnoreNonprinting && !options.DictionaryOrder)
+            return left.SequenceCompareTo(right);
         var leftIndex = 0;
         var rightIndex = 0;
         while (leftIndex < left.Length || rightIndex < right.Length)
@@ -753,110 +750,41 @@ public sealed class Sort : IShellTool
         }
 
         return 0;
-
-        static bool TryReadComparableByte(ReadOnlySpan<byte> span, ref int index, ComparisonOptions options, out byte value)
-        {
-            while (index < span.Length)
-            {
-                value = options.FoldCase ? AsciiByte.ToLowerAscii(span[index]) : span[index];
-                index++;
-
-                if (options.IgnoreNonprinting && !IsPrintable(value))
-                {
-                    continue;
-                }
-
-                if (options.DictionaryOrder && !IsDictionaryByte(value))
-                {
-                    continue;
-                }
-
-                return true;
-            }
-
-            value = 0;
-            return false;
-        }
-
-        static bool IsPrintable(byte value) => value is >= 32 and <= 126;
-
-        static bool IsDictionaryByte(byte value) =>
-            AsciiByte.IsSortBlank(value)
-                || value is >= (byte)'0' and <= (byte)'9'
-                or >= (byte)'a' and <= (byte)'z'
-                or >= (byte)'A' and <= (byte)'Z';
     }
 
-    /// <summary>
-    /// Compares two byte spans using version sort semantics.
-    /// </summary>
-    private static int CompareVersion(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, bool foldCase)
+    private static bool TryReadComparableByte(ReadOnlySpan<byte> span, ref int index, ComparisonOptions options, out byte value)
     {
-        var leftIndex = 0;
-        var rightIndex = 0;
-
-        while (leftIndex < left.Length || rightIndex < right.Length)
+        while (index < span.Length)
         {
-            var leftIsDigit = leftIndex < left.Length && Integers.IsDigit(left[leftIndex]);
-            var rightIsDigit = rightIndex < right.Length && Integers.IsDigit(right[rightIndex]);
+            value = span[index];
+            if (options.FoldCase && value is >= (byte)'a' and <= (byte)'z')
+                value -= 32;
+            index++;
 
-            if (leftIsDigit && rightIsDigit)
+            if (options.IgnoreNonprinting && !IsPrintable(value))
             {
-                var leftStart = leftIndex;
-                var rightStart = rightIndex;
-
-                while (leftIndex < left.Length && Integers.IsDigit(left[leftIndex]))
-                {
-                    leftIndex++;
-                }
-
-                while (rightIndex < right.Length && Integers.IsDigit(right[rightIndex]))
-                {
-                    rightIndex++;
-                }
-
-                var leftSlice = left.Slice(leftStart, leftIndex - leftStart);
-                var rightSlice = right.Slice(rightStart, rightIndex - rightStart);
-
-                var compare = CompareDigitValues(leftSlice, rightSlice);
-                if (compare != 0)
-                {
-                    return compare;
-                }
-
-                compare = leftSlice.Length.CompareTo(rightSlice.Length);
-                if (compare != 0)
-                {
-                    return compare;
-                }
-
                 continue;
             }
 
-            if (leftIsDigit != rightIsDigit)
+            if (options.DictionaryOrder && !IsDictionaryByte(value))
             {
-                return leftIsDigit ? 1 : -1;
+                continue;
             }
 
-            if (leftIndex >= left.Length || rightIndex >= right.Length)
-            {
-                break;
-            }
-
-            var leftByte = foldCase ? AsciiByte.ToLowerAscii(left[leftIndex]) : left[leftIndex];
-            var rightByte = foldCase ? AsciiByte.ToLowerAscii(right[rightIndex]) : right[rightIndex];
-            if (leftByte != rightByte)
-            {
-                return leftByte.CompareTo(rightByte);
-            }
-
-            leftIndex++;
-            rightIndex++;
+            return true;
         }
 
-        return left.Length.CompareTo(right.Length);
+        value = 0;
+        return false;
     }
 
+    private static bool IsPrintable(byte value) => value is >= 32 and <= 126;
+
+    private static bool IsDictionaryByte(byte value) =>
+        AsciiByte.IsSortBlank(value)
+            || value is >= (byte)'0' and <= (byte)'9'
+            or >= (byte)'a' and <= (byte)'z'
+            or >= (byte)'A' and <= (byte)'Z';
 
     /// <summary> Holds the optional field separator as a non-null value. </summary>
     private readonly record struct FieldSeparator(bool IsCustom, byte Value);
@@ -864,20 +792,54 @@ public sealed class Sort : IShellTool
     /// <summary>Holds a validated field range and its effective comparison options.</summary>
     private readonly record struct SortKey(int StartField, int EndField, ComparisonOptions Comparison);
 
-    /// <summary> Holds the ordering options used for a selected sort key. </summary>
-    private readonly record struct ComparisonOptions(
-        bool IgnoreLeadingBlanks,
-        bool DictionaryOrder,
-        bool FoldCase,
-        bool GeneralNumeric,
-        bool HumanNumeric,
-        bool IgnoreNonprinting,
-        bool MonthSort,
-        bool Numeric,
-        bool Reverse,
-        bool Version)
+    // Retain every requested mode until we know whether this key inherits global options.
+    [Flags]
+    private enum OrderFlags
     {
-        public bool UsesGeneralNumeric => GeneralNumeric && !Version && !MonthSort && !HumanNumeric;
+        None = 0,
+        IgnoreLeadingBlanks = 1,
+        DictionaryOrder = 2,
+        FoldCase = 4,
+        IgnoreNonprinting = 8,
+        Reverse = 16,
+        GeneralNumeric = 32,
+        HumanNumeric = 64,
+        Month = 128,
+        Numeric = 256,
+        Version = 512
+    }
+
+    private enum ComparisonMode { Ordinal, GeneralNumeric, HumanNumeric, Month, Numeric, Version }
+
+    private readonly record struct ComparisonOptions(
+        ComparisonMode Mode, bool IgnoreLeadingBlanks, bool DictionaryOrder, bool FoldCase,
+        bool IgnoreNonprinting, bool Reverse)
+    {
+        public static bool TryCreate(OrderFlags flags, out ComparisonOptions options)
+        {
+            const OrderFlags modes = OrderFlags.GeneralNumeric | OrderFlags.HumanNumeric
+                | OrderFlags.Month | OrderFlags.Numeric | OrderFlags.Version;
+            var mode = (flags & modes) switch
+            {
+                OrderFlags.None => ComparisonMode.Ordinal,
+                OrderFlags.GeneralNumeric => ComparisonMode.GeneralNumeric,
+                OrderFlags.HumanNumeric => ComparisonMode.HumanNumeric,
+                OrderFlags.Month => ComparisonMode.Month,
+                OrderFlags.Numeric => ComparisonMode.Numeric,
+                OrderFlags.Version => ComparisonMode.Version,
+                _ => (ComparisonMode?)null
+            };
+            if (mode == null || mode is not (ComparisonMode.Ordinal or ComparisonMode.Version)
+                && (flags & (OrderFlags.DictionaryOrder | OrderFlags.IgnoreNonprinting)) != 0)
+            {
+                options = default;
+                return false;
+            }
+            options = new ComparisonOptions(mode.Value, (flags & OrderFlags.IgnoreLeadingBlanks) != 0,
+                (flags & OrderFlags.DictionaryOrder) != 0, (flags & OrderFlags.FoldCase) != 0,
+                (flags & OrderFlags.IgnoreNonprinting) != 0, (flags & OrderFlags.Reverse) != 0);
+            return true;
+        }
     }
 
     /// <summary> Holds a delimiter-free line, its selected keys and its original input order. </summary>

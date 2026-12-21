@@ -144,6 +144,8 @@
   keeps the largest requested context across repeated options.
 - `sdiff` matches tab-aligned column widths and empty gutters, accepts `-s`, `-w`, `-t` and
   `-a`, and shares binary input handling with `diff`.
+- `sort` now rejects incompatible modes per effective key. Version ordering handles `~`,
+  file extensions, hidden names and equivalent digit runs such as `1` and `01`.
 
 ## 0.2.0
 
