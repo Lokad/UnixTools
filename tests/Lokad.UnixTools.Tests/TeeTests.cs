@@ -361,6 +361,101 @@ public sealed class TeeTests
             host.Appends[exceptionFirst ? 1 : 0].Content);
     }
 
+    [Theory]
+    [InlineData("-pp", false, false)]
+    [InlineData("--output-error", false, false)]
+    [InlineData("--output-error=warn-nopipe", false, false)]
+    [InlineData("--output-error=warn", true, false)]
+    [InlineData("--output-error=exit-n", false, false)]
+    [InlineData("--output-error=exit", true, true)]
+    [InlineData("-p --output-error=exit", true, true)]
+    [InlineData("--output-error=exit -p", false, false)]
+    public async Task SelectedModeDistinguishesDownstreamClosure(string options, bool diagnose, bool stop)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(7);
+        host.EnqueueByteReadResult("one"u8.ToArray(), ByteReadResult.Success(3, reachedEoF: false));
+        if (!stop)
+            host.EnqueueByteReadResult("two"u8.ToArray(), ByteReadResult.Success(3, reachedEoF: true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Closed);
+        if (diagnose)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        if (!stop)
+        {
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        }
+        host.EnqueueCloseDescriptor();
+        var tool = ParseTee([.. options.Split(' '), "/copy"], FileDescriptor.StdErr);
+        Assert.Equal(diagnose ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new FileDescriptor(7), Assert.Single(host.ClosedDescriptors));
+        Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdOut);
+        Assert.Equal(stop ? [] : "onetwo"u8.ToArray(), host.Appends.Where(a => a.Descriptor == new FileDescriptor(7))
+            .SelectMany(a => a.Content).ToArray());
+        var diagnostics = host.Appends.Where(a => a.Descriptor == FileDescriptor.StdErr);
+        if (diagnose)
+            Assert.Equal("tee: standard output: Broken pipe\n"u8.ToArray(), Assert.Single(diagnostics).Content);
+        else
+            Assert.Empty(diagnostics);
+    }
+
+    [Theory]
+    [InlineData("-p", false)]
+    [InlineData("--output-error=warn", false)]
+    [InlineData("--output-error=exit", true)]
+    [InlineData("--output-error=exit-nopipe", true)]
+    public async Task FileFailureStopsOnlyExitModesAndClosesAllDestinations(string option, bool stop)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueOpenFileDescriptor(4);
+        host.EnqueueByteReadResult("ok"u8.ToArray(), ByteReadResult.Success(2, reachedEoF: true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Failure(new OperationError("full\n")));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        if (!stop)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptor();
+        host.EnqueueCloseDescriptor();
+        var tool = ParseTee([option, "/bad", "/last"], FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal<FileDescriptor>([new(3), new(4)], host.ClosedDescriptors);
+        Assert.Equal("tee: /bad: full\n"u8.ToArray(), Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdErr).Content);
+        Assert.Equal(!stop, host.Appends.Any(a => a.Descriptor == new FileDescriptor(4)));
+    }
+
+    [Theory]
+    [InlineData("--output-error=exit")]
+    [InlineData("--output-error=exit-nopipe")]
+    public async Task FatalOpenFailureClosesPreviousFilesAndSkipsLaterOnes(string option)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("unread");
+        var tool = ParseTee([option, "/first", "/missing/child", "/last"], FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("/missing/child", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Empty(host.ReadFileBytes("/first"));
+        Assert.False(host.FileExists("/last"));
+    }
+
+    [Theory]
+    [InlineData("--output-error=bad")]
+    [InlineData("--output-error=w")]
+    [InlineData("--output-error=")]
+    [InlineData("--append=true")]
+    public async Task InvalidModeCannotBeMaskedByLaterOptions(string option)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Tee.TryParse(new CommandInvocation("tee",
+            [ShellValue.FromText(option), ShellValue.FromText("-p"), ShellValue.FromText("out")],
+            ShellPath.Root, [], null, null, null)));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
     private static Tee ParseTee(string[] arguments, FileDescriptor standardError) =>
         Assert.IsType<Tee>(Tee.TryParse(new CommandInvocation("tee", arguments.Select(ShellValue.FromText).ToArray(),
             ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: standardError)));

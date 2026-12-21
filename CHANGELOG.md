@@ -136,6 +136,8 @@
 - `xargs` groups logical lines with `-L`, accepts explicit serial dispatch (`-P1`), limits
   command bytes with `-s`, enforces requested groups with `-x` and traces launches with `-t`.
   Host argument limits still apply independently.
+- `tee` accepts `-p` and each GNU `--output-error` mode. Explicit `warn` and `exit` treat
+  downstream closure as a broken pipe. The host default continues writing to other outputs.
 
 ## 0.2.0
 

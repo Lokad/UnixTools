@@ -21,6 +21,12 @@ public partial record TeeArgs
     [Argument("Append instead of overwriting files.", Short = 'a', Long = "append", AllowRepeated = true)]
     public bool Append { get; init; }
 
+    [Argument("Continue after downstream closure (warn-nopipe).", Short = 'p', AllowRepeated = true)]
+    public bool Pipe { get; init; }
+
+    [Argument("Write error policy (warn, warn-nopipe, exit or exit-nopipe).", Long = "output-error")]
+    public IReadOnlyList<OptionalValue<string>> OutputErrors { get; init; } = [];
+
     [Argument("Output files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -28,10 +34,13 @@ public partial record TeeArgs
 /// <summary>Streams bytes from standard input to standard output and VFS-backed files.</summary>
 public sealed class Tee : IShellTool
 {
+    private enum OutputPolicy { WarnNoPipe, Warn, ExitNoPipe, Exit }
+
     private const int BufferSize = 64 * 1024;
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly bool _append;
+    private readonly OutputPolicy _policy;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -39,12 +48,14 @@ public sealed class Tee : IShellTool
     private Tee(
         IReadOnlyList<ResolvedPath> paths,
         bool append,
+        OutputPolicy policy,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr)
     {
         _paths = paths;
         _append = append;
+        _policy = policy;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
@@ -58,11 +69,38 @@ public sealed class Tee : IShellTool
         }
 
         TeeArgs args;
+        // The host treats closure as a successful terminal write. Without a policy,
+        // preserve that contract and keep the remaining destinations open.
+        var policy = OutputPolicy.WarnNoPipe;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<TeeArgs>(textArguments);
+            var tokens = TextToolIO.TokenizeArguments<TeeArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ShortArgSet flags && flags.Options.Contains('p')
+                    || token is LongArg { Name: "output-error" })
+                    policy = OutputPolicy.WarnNoPipe;
+                else if (token is LongArgWithValue { Name: "output-error" } option)
+                {
+                    if (option.Value == "warn")
+                        policy = OutputPolicy.Warn;
+                    else if (option.Value == "exit")
+                        policy = OutputPolicy.Exit;
+                    else if (option.Value.Length > 4 && "warn-nopipe".StartsWith(option.Value, StringComparison.Ordinal))
+                        policy = OutputPolicy.WarnNoPipe;
+                    else if (option.Value.Length > 4 && "exit-nopipe".StartsWith(option.Value, StringComparison.Ordinal))
+                        policy = OutputPolicy.ExitNoPipe;
+                    else
+                        return new Error(Utf8Text.Encode($"tee: invalid --output-error mode '{option.Value}'\n"), invocation, 1);
+                }
+                else if (token is LongArgWithValue { Name: "append" })
+                    return new Error("tee: --append takes no argument\n"u8.ToArray(), invocation, 1);
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<TeeArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
@@ -83,6 +121,7 @@ public sealed class Tee : IShellTool
         return new Tee(
             paths,
             args.Append,
+            policy,
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr);
@@ -101,6 +140,9 @@ public sealed class Tee : IShellTool
             : null;
         HashSet<FileDescriptor>? stoppedOutputs = null;
         var hadError = false;
+        var exitOnError = _policy is OutputPolicy.Exit or OutputPolicy.ExitNoPipe;
+        var diagnosePipe = _policy is OutputPolicy.Warn or OutputPolicy.Exit;
+        var stop = false;
         using var memory = host.MemoryBudget.Reserve(BufferSize);
         var buffer = new byte[BufferSize];
         ExceptionDispatchInfo? executionError = null;
@@ -126,6 +168,11 @@ public sealed class Tee : IShellTool
                     await ReportErrorAsync(
                             ShellToolErrors.FormatPathError("tee", path.Display, opened.Error), cancellationToken)
                         .ConfigureAwait(false);
+                    if (exitOnError)
+                    {
+                        stop = true;
+                        break;
+                    }
                     continue;
                 }
 
@@ -135,7 +182,7 @@ public sealed class Tee : IShellTool
                 outputs.Add(output);
             }
 
-            while (HasOpenOutput())
+            while (!stop && HasOpenOutput())
             {
                 var read = await host.ReadBytesAsync(_stdIn, buffer, cancellationToken).ConfigureAwait(false);
                 if (read.BytesRead > 0)
@@ -143,12 +190,19 @@ public sealed class Tee : IShellTool
                     var content = buffer.AsMemory(0, read.BytesRead);
                     foreach (var output in outputs)
                     {
+                        if (stoppedOutputs?.Contains(output.Descriptor) == true)
+                            continue;
                         var written = await WriteAsync(output.Descriptor, content, cancellationToken).ConfigureAwait(false);
-                        if (written.Error is { } writeError)
+                        if (written.CanAcceptMore || (!written.IsError && !diagnosePipe))
+                            continue;
+
+                        var error = written.Error ?? new OperationError("Broken pipe\n");
+                        await ReportErrorAsync(ShellToolErrors.FormatPathError("tee", output.DisplayPath, error),
+                            cancellationToken).ConfigureAwait(false);
+                        if (exitOnError)
                         {
-                            await ReportErrorAsync(
-                                    ShellToolErrors.FormatPathError("tee", output.DisplayPath, writeError), cancellationToken)
-                                .ConfigureAwait(false);
+                            stop = true;
+                            break;
                         }
                     }
                 }
