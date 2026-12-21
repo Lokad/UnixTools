@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,23 +14,39 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Joins sorted text records on a selected field.")]
+[Arguments("Joins sorted text records on a selected field.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record JoinArgs
 {
-    [Argument("Use this input and output field separator.", Short = 't')]
+    [Argument("Use this input and output field separator.", Short = 't', ConsumeNextValueVerbatim = true)]
     public string? Separator { get; init; }
 
-    [Argument("Join on this field of the first file.", Short = '1')]
+    [Argument("Join on this field of the first file.", Short = '1', ConsumeNextValueVerbatim = true)]
     public int? FirstField { get; init; }
 
-    [Argument("Join on this field of the second file.", Short = '2')]
+    [Argument("Join on this field of the second file.", Short = '2', ConsumeNextValueVerbatim = true)]
     public int? SecondField { get; init; }
 
-    [Argument("Select these output fields.", Short = 'o')]
+    [Argument("Select these output fields.", Short = 'o', ConsumeNextValueVerbatim = true)]
     public string[] OutputFields { get; init; } = [];
 
-    [Argument("Include unpaired lines from this file.", Short = 'a')]
+    [Argument("Include unpaired lines from this file.", Short = 'a', ConsumeNextValueVerbatim = true)]
     public int[] IncludeUnpaired { get; init; } = [];
+
+    [Argument("Join on the same field of both files.", Short = 'j', ConsumeNextValueVerbatim = true)]
+    public int? CommonField { get; init; }
+
+    [Argument("Select unpaired lines and suppress matched pairs.", Short = 'v', ConsumeNextValueVerbatim = true)]
+    public int[] OnlyUnpaired { get; init; } = [];
+
+    [Argument("Replace missing or empty output fields with this text.", Short = 'e', ConsumeNextValueVerbatim = true)]
+    public string[] EmptyFields { get; init; } = [];
+
+    [Argument("Pair the first records as headers.", Long = "header", AllowRepeated = true)]
+    public bool Header { get; init; }
+
+    [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
+    public bool ZeroTerminated { get; init; }
 
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
@@ -50,7 +67,12 @@ public sealed class Join : IShellTool
           -t CHAR   use CHAR as the input and output field separator
           -1 FIELD  join on FIELD of FILE1
           -2 FIELD  join on FIELD of FILE2
-          -o LIST   select output fields
+          -j FIELD  join on FIELD of both files
+          -o LIST   select output fields, or use auto for the widths of the first rows
+          -e TEXT   replace empty output fields
+          -v FILENO select unpaired lines from file 1 or 2 and suppress matched lines
+          -z, --zero-terminated  end records with NUL instead of newline
+              --header  join the first lines as headers
           -a FILENO include unpaired lines from file 1 or 2
               --help  display this help and exit
         """);
@@ -77,7 +99,7 @@ public sealed class Join : IShellTool
 
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
-        if (invocation.CommandName is not "join" && !invocation.CommandName.EndsWith("/join"))
+        if (invocation.CommandName is not "join" && !invocation.CommandName.EndsWith("/join", StringComparison.Ordinal))
         {
             return null;
         }
@@ -87,85 +109,81 @@ public sealed class Join : IShellTool
             return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
         }
 
-        var normalizedArguments = new List<string>(invocation.Arguments.Count);
-        var parseOptions = true;
-        for (var index = 0; index < invocation.Arguments.Count; index++)
-        {
-            if (!invocation.TryDecodeArgument(invocation.Arguments[index], out var argument, out var decodeError))
-                return new Error(decodeError, invocation, 2);
-            if (argument == "--")
-            {
-                parseOptions = false;
-            }
-
-            if (parseOptions
-                && argument.Length > 2
-                && argument[0] == '-'
-                && argument[1] is 't' or '1' or '2' or 'o' or 'a')
-            {
-                normalizedArguments.Add(argument[..2]);
-                normalizedArguments.Add(argument[2..]);
-            }
-            else
-            {
-                normalizedArguments.Add(argument);
-            }
-        }
-
         JoinArgs args;
+        int? first = null, second = null;
+        string? separatorText = null;
         try
         {
-            args = Parser.Parse<JoinArgs>([.. normalizedArguments]);
+            if (!invocation.TryGetTextArguments(out var text, out var error))
+                return new Error(error, invocation, 1);
+            var tokens = TextToolIO.TokenizeArguments<JoinArgs>(text);
+            var arguments = new List<ITokenizedArguments>(text.Count);
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ShortArgWithValue { Name: '1' or '2' or 'j' } key)
+                {
+                    if (!int.TryParse(key.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
+                        out var number) || number <= 0)
+                        return Invalid("field numbers must be positive");
+                    if (key.Name != '2' && !Agree(ref first, number) || key.Name != '1' && !Agree(ref second, number))
+                        return Invalid("incompatible join fields");
+                }
+                else if (token is ShortArgWithValue { Name: 't' } tab)
+                {
+                    if (separatorText != null && separatorText != tab.Value)
+                        return Invalid("incompatible tabs");
+                    separatorText = tab.Value;
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<JoinArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"join: {ex.Message}\n"), invocation, 2);
+            return Invalid(ex.Message);
         }
 
-        var firstField = args.FirstField ?? 1;
-        var secondField = args.SecondField ?? 1;
-        if (firstField <= 0 || secondField <= 0)
-        {
-            return new Error(Utf8Text.Encode("join: field numbers must be positive\n"), invocation, 2);
-        }
+        static bool Agree(ref int? field, int number) => (field ??= number) == number;
+        Error Invalid(string message) => new(Utf8Text.Encode($"join: {message}\n"), invocation, 1);
 
         byte? separator = null;
-        if (args.Separator != null)
+        if (separatorText is { Length: > 0 })
         {
-            if (!TextToolIO.TryDecodeDelimiterList(args.Separator, out var decoded)
-                || decoded.Length != 1
-                || TextToolIO.IsEmptyDelimiter(decoded.Span[0]))
-            {
-                return new Error(Utf8Text.Encode(
-                    "join: -t requires one non-empty single-byte separator\n"), invocation, 2);
-            }
-
-            separator = decoded.Span[0];
+            if (separatorText == @"\0")
+                separator = 0;
+            else if (separatorText.Length == 1 && char.IsAscii(separatorText[0]))
+                separator = (byte)separatorText[0];
+            else
+                return Invalid("-t requires a single byte");
         }
+        var whitespace = separatorText == "" ? ByteFieldWhitespace.WholeRecord : ByteFieldWhitespace.Blanks;
+        var replacement = args.EmptyFields.FirstOrDefault() ?? "";
+        if (args.EmptyFields.Any(value => value != replacement))
+            return Invalid("conflicting empty-field replacement strings");
 
         var includeFirst = false;
         var includeSecond = false;
-        for (var index = 0; index < args.IncludeUnpaired.Length; index++)
+        foreach (var file in args.IncludeUnpaired.Concat(args.OnlyUnpaired))
         {
-            if (args.IncludeUnpaired[index] == 1)
-            {
+            if (file == 1)
                 includeFirst = true;
-            }
-            else if (args.IncludeUnpaired[index] == 2)
-            {
+            else if (file == 2)
                 includeSecond = true;
-            }
             else
-            {
-                return new Error(Utf8Text.Encode("join: -a accepts only file number 1 or 2\n"), invocation, 2);
-            }
+                return Invalid("expected file number 1 or 2");
         }
 
+        var automatic = false;
         var outputFields = new List<OutputField>();
         var firstProjectionIndices = new Dictionary<int, int>();
         var secondProjectionIndices = new Dictionary<int, int>();
         for (var index = 0; index < args.OutputFields.Length; index++)
         {
+            if (args.OutputFields[index] == "auto")
+            {
+                automatic = true;
+                continue;
+            }
             if (!TryParseOutputFields(
                     args.OutputFields[index],
                     outputFields,
@@ -173,7 +191,7 @@ public sealed class Join : IShellTool
                     secondProjectionIndices))
             {
                 return new Error(Utf8Text.Encode(
-                    $"join: invalid output field list '{args.OutputFields[index]}'\n"), invocation, 2);
+                    $"join: invalid output field list '{args.OutputFields[index]}'\n"), invocation, 1);
             }
         }
 
@@ -182,22 +200,28 @@ public sealed class Join : IShellTool
 
         if (args.Files.Length != 2)
         {
-            return new Error(Utf8Text.Encode("join: expected exactly two file operands\n"), invocation, 2);
+            return new Error(Utf8Text.Encode("join: expected exactly two file operands\n"), invocation, 1);
         }
 
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
         if (TextToolIO.ReferToSameStandardInput(operands))
         {
-            return new Error(Utf8Text.Encode("join: both files cannot be standard input\n"), invocation, 2);
+            return new Error(Utf8Text.Encode("join: both files cannot be standard input\n"), invocation, 1);
         }
 
         var options = new JoinOptions(
-            firstField,
-            secondField,
+            first ?? 1,
+            second ?? 1,
+            whitespace,
             separator,
             separator ?? (byte)' ',
             includeFirst,
             includeSecond,
+            args.OnlyUnpaired.Length == 0,
+            args.Header,
+            automatic && outputFields.Count == 0,
+            Utf8Text.Encode(replacement),
+            args.ZeroTerminated ? (byte)0 : (byte)'\n',
             [.. outputFields],
             firstProjections,
             secondProjections);
@@ -214,13 +238,15 @@ public sealed class Join : IShellTool
             var parsedAny = false;
             while (valueOffset < valueSpan.Length)
             {
-                while (valueOffset < valueSpan.Length && valueSpan[valueOffset] is ',' or ' ')
+                if (valueSpan[valueOffset] is ',' or ' ' or '\t')
+                {
                     valueOffset++;
-                if (valueOffset >= valueSpan.Length)
-                    break;
+                    if (!parsedAny || valueOffset == valueSpan.Length || valueSpan[valueOffset] is ',' or ' ' or '\t')
+                        return false;
+                }
 
                 var partStart = valueOffset;
-                while (valueOffset < valueSpan.Length && valueSpan[valueOffset] is not (',' or ' '))
+                while (valueOffset < valueSpan.Length && valueSpan[valueOffset] is not (',' or ' ' or '\t'))
                     valueOffset++;
 
                 var part = valueSpan[partStart..valueOffset];
@@ -232,7 +258,7 @@ public sealed class Join : IShellTool
                 }
 
                 if (part.Length < 3 || part[0] is not ('1' or '2') || part[1] != '.'
-                    || !int.TryParse(part[2..], out var field) || field <= 0)
+                    || !int.TryParse(part[2..], NumberStyles.None, CultureInfo.InvariantCulture, out var field) || field <= 0)
                 {
                     return false;
                 }
@@ -299,6 +325,7 @@ public sealed class Join : IShellTool
                 "join",
                 TextInputErrorMode.Report,
                 ReserveRecordMemory,
+                _options.Terminator,
                 cancellationToken)
             .ConfigureAwait(false);
         if (inputs == null)
@@ -310,6 +337,7 @@ public sealed class Join : IShellTool
         var secondProjectionCount = _options.SecondProjections.Length;
         var selectedFieldCount = checked(firstProjectionCount + secondProjectionCount);
         var selectedFields = Array.Empty<ReadOnlyMemory<byte>>();
+        int? leftWidth = null, rightWidth = null;
         var failed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
@@ -355,6 +383,19 @@ public sealed class Join : IShellTool
 
             var left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
             var right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+            if (_options.Automatic)
+            {
+                leftWidth = CountFields(left);
+                rightWidth = CountFields(right);
+            }
+            if (_options.Header && (left != null || right != null))
+            {
+                await WriteRecordAsync(left, right, null, null).ConfigureAwait(false);
+                if (output.IsOpen && left != null)
+                    left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                if (output.IsOpen && right != null)
+                    right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+            }
             while (output.IsOpen && (left != null || right != null))
             {
                 if (left == null)
@@ -391,6 +432,21 @@ public sealed class Join : IShellTool
                         await WriteRecordAsync(null, right, null, null).ConfigureAwait(false);
 
                     right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (!_options.PrintPairs)
+                {
+                    // -v removes the entire product. Skip both groups without buffering duplicates.
+                    var matchedKey = left.Value.Key;
+                    do
+                    {
+                        left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                    } while (left is { } l && l.Key.Span.SequenceEqual(matchedKey.Span));
+                    do
+                    {
+                        right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+                    } while (right is { } r && r.Key.Span.SequenceEqual(matchedKey.Span));
                     continue;
                 }
 
@@ -605,7 +661,18 @@ public sealed class Join : IShellTool
         JoinedRecord ParseRecord(DelimitedRecord record, int keyField)
         {
             var key = GetField(record.Content, _options.Separator, keyField);
-            return new JoinedRecord(record.Content, key, keyField);
+            return new JoinedRecord(record.Content, key);
+        }
+
+        int CountFields(JoinedRecord? record)
+        {
+            if (record == null)
+                return 0;
+            int cursor = 0, count = 0;
+            while (ByteFields.TryReadNext(record.Value.Content.Span, _options.Separator, _options.Whitespace,
+                       ref cursor, out _, out _))
+                count++;
+            return count;
         }
 
         async Task WriteRecordAsync(
@@ -619,10 +686,8 @@ public sealed class Join : IShellTool
             {
                 await WriteFieldAsync(left?.Key ?? right?.Key ?? ReadOnlyMemory<byte>.Empty)
                     .ConfigureAwait(false);
-                if (left is { } leftRecord)
-                    await WriteNonKeyFieldsAsync(leftRecord).ConfigureAwait(false);
-                if (right is { } rightRecord)
-                    await WriteNonKeyFieldsAsync(rightRecord).ConfigureAwait(false);
+                await WriteNonKeyFieldsAsync(left, leftWidth, _options.FirstField).ConfigureAwait(false);
+                await WriteNonKeyFieldsAsync(right, rightWidth, _options.SecondField).ConfigureAwait(false);
             }
             else
             {
@@ -664,33 +729,32 @@ public sealed class Join : IShellTool
                 }
             }
 
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            await output.WriteByteAsync(_options.Terminator).ConfigureAwait(false);
 
-            async ValueTask WriteNonKeyFieldsAsync(JoinedRecord record)
+            async ValueTask WriteNonKeyFieldsAsync(JoinedRecord? record, int? width, int keyField)
             {
                 var fieldNumber = 0;
                 var fieldCursor = 0;
-                while (ByteFields.TryReadNext(
-                           record.Content.Span,
-                           _options.Separator,
-                           ByteFieldWhitespace.Blanks,
-                           ref fieldCursor,
-                           out var fieldStart,
-                           out var fieldEnd))
+                if (record is { } row)
                 {
-                    fieldNumber++;
-                    if (fieldNumber != record.KeyField)
+                    while (output.IsOpen && fieldNumber < (width ?? int.MaxValue) && ByteFields.TryReadNext(
+                               row.Content.Span, _options.Separator, _options.Whitespace,
+                               ref fieldCursor, out var start, out var end))
                     {
-                        await WriteFieldAsync(record.Content[fieldStart..fieldEnd]).ConfigureAwait(false);
+                        if (++fieldNumber != keyField)
+                            await WriteFieldAsync(row.Content[start..end]).ConfigureAwait(false);
                     }
                 }
+                while (output.IsOpen && fieldNumber < width)
+                    if (++fieldNumber != keyField)
+                        await WriteFieldAsync(ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
             }
 
             async ValueTask WriteFieldAsync(ReadOnlyMemory<byte> field)
             {
                 if (!isFirstField)
                     await output.WriteByteAsync(_options.OutputSeparator).ConfigureAwait(false);
-                await output.WriteAsync(field).ConfigureAwait(false);
+                await output.WriteAsync(field.IsEmpty ? _options.EmptyField : field).ConfigureAwait(false);
                 isFirstField = false;
             }
         }
@@ -708,7 +772,7 @@ public sealed class Join : IShellTool
                    && ByteFields.TryReadNext(
                        record.Content.Span,
                        _options.Separator,
-                       ByteFieldWhitespace.Blanks,
+                       _options.Whitespace,
                        ref fieldCursor,
                        out var fieldStart,
                        out var fieldEnd))
@@ -730,7 +794,7 @@ public sealed class Join : IShellTool
             }
         }
 
-        static ReadOnlyMemory<byte> GetField(
+        ReadOnlyMemory<byte> GetField(
             ReadOnlyMemory<byte> content,
             byte? separator,
             int fieldNumber)
@@ -739,7 +803,7 @@ public sealed class Join : IShellTool
                 content.Span,
                 fieldNumber,
                 separator,
-                ByteFieldWhitespace.Blanks,
+                _options.Whitespace,
                 out var start,
                 out var end)
                 ? content[start..end]
@@ -749,8 +813,7 @@ public sealed class Join : IShellTool
 
     private readonly record struct JoinedRecord(
         ReadOnlyMemory<byte> Content,
-        ReadOnlyMemory<byte> Key,
-        int KeyField);
+        ReadOnlyMemory<byte> Key);
 
 
     private readonly struct JoinGroup
@@ -807,10 +870,16 @@ public sealed class Join : IShellTool
     private readonly record struct JoinOptions(
         int FirstField,
         int SecondField,
+        ByteFieldWhitespace Whitespace,
         byte? Separator,
         byte OutputSeparator,
         bool IncludeFirstUnpaired,
         bool IncludeSecondUnpaired,
+        bool PrintPairs,
+        bool Header,
+        bool Automatic,
+        ReadOnlyMemory<byte> EmptyField,
+        byte Terminator,
         OutputField[] OutputFields,
         OutputProjection[] FirstProjections,
         OutputProjection[] SecondProjections);

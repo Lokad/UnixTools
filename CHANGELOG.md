@@ -99,6 +99,9 @@
 - `comm` supports `--total`, `--output-delimiter`, `-z` and explicit input order checking.
   Automatic checks begin after the first unpaired record. A repeated stdin operand uses
   one borrowed stream and reports failure after consuming its records.
+- `join` checks repeated key and separator options for agreement and accepts `-j`, `-v`,
+  `-e`, `--header`, `-o auto` and `-z`. Unpaired-only output skips duplicate match groups
+  without retaining their cross product.
 
 ## 0.2.0
 
