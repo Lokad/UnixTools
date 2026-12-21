@@ -290,6 +290,9 @@
   `--null` and `--no-null` selecting the terminator for following literal lists.
   Repeated named lists report 2. Stdin conflicts fail before opening files.
 - `unzip -n` no longer treats a publication failure as an existing destination.
+- `tar -xO` streams regular files in archive order. Extraction supports
+  `--strip-components`, `--keep-old-files` and `--skip-old-files`, validates
+  original paths before stripping and atomically claims protected destinations.
 
 ## 0.2.0
 

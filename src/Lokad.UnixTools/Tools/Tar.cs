@@ -28,6 +28,14 @@ public partial record TarArgs
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
     [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
+    [Argument("Send extracted files to standard output.", Short = 'O', Long = "to-stdout", AllowRepeated = true)]
+    public bool ToStdout { get; init; }
+    [Argument("Remove leading components when extracting.", Long = "strip-components", ConsumeNextValueVerbatim = true)]
+    public int[] StripComponents { get; init; } = [];
+    [Argument("Report existing files and keep them intact.", Short = 'k', Long = "keep-old-files", AllowRepeated = true)]
+    public bool KeepOld { get; init; }
+    [Argument("Skip existing files without failing.", Long = "skip-old-files", AllowRepeated = true)]
+    public bool SkipOld { get; init; }
     [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
     [Argument("Read NUL-delimited names from subsequent file lists.", Long = "null", AllowRepeated = true)]
     public bool Null { get; init; }
@@ -51,6 +59,13 @@ public sealed partial class Tar : IShellTool
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
           -z, --gzip         use gzip compression
+          -O, --to-stdout    write extracted file contents to stdout in archive order
+          -k, --keep-old-files
+                            preserve existing files and report an error
+              --skip-old-files
+                            preserve existing files without failing
+              --strip-components=N
+                            remove N leading components from extracted paths
           -f, --file=FILE    use FILE as the archive
           -T, --files-from=FILE
                             insert literal paths or member names from FILE (or - for stdin)
@@ -67,6 +82,7 @@ public sealed partial class Tar : IShellTool
 
     private readonly Mode _mode;
     private readonly Detail _detail;
+    private readonly Extraction _extraction;
     private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
     private readonly ShellPath _destination;
@@ -81,6 +97,7 @@ public sealed partial class Tar : IShellTool
     private Tar(
         Mode mode,
         Detail detail,
+        Extraction extraction,
         IReadOnlyList<Source> sources,
         ResolvedPath? archive,
         bool gzip,
@@ -90,6 +107,7 @@ public sealed partial class Tar : IShellTool
         _options = options;
         _mode = mode;
         _detail = detail;
+        _extraction = extraction;
         _sources = sources;
         _archive = archive;
         _destination = invocation.CurrentDirectory;
@@ -131,7 +149,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T'))
+                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'O' or 'k'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T')
@@ -209,8 +227,14 @@ public sealed partial class Tar : IShellTool
         if (mode == Mode.Create && sources.Count == 0)
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
+        if (args.StripComponents.Any(count => count < 0))
+            return Invalid(invocation, "tar: Invalid number of elements\n");
+        if (args.KeepOld && args.SkipOld)
+            return Invalid(invocation, "tar: '--skip-old-files' cannot be used with '--keep-old-files'\n");
+        var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip : ExistingFile.Overwrite;
+        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
-        return new Tar(mode, detail, sources, archive, args.Gzip, invocation, options);
+        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, invocation, options);
     }
 
     private async Task<int> CreateAsync(
@@ -582,22 +606,27 @@ public sealed partial class Tar : IShellTool
     {
         using var reservation = host.MemoryBudget.Reserve(filters.Count);
         var matched = new bool[filters.Count];
+        var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
             if (!Selected(entry.Name))
                 continue;
             if (_mode == Mode.Extract)
             {
-                var status = await ExtractEntryAsync(host, entry, diagnostics, ct).ConfigureAwait(false);
-                if (status != 0)
-                    return status;
+                switch (await ExtractEntryAsync(host, entry, diagnostics, ct).ConfigureAwait(false))
+                {
+                    case ExtractionResult.Omitted: continue;
+                    case ExtractionResult.Kept: failed = true; break;
+                    case ExtractionResult.Closed: return failed ? 2 : 0;
+                    case ExtractionResult.Failed: return 1;
+                }
             }
             else if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
                 return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
             var report = await ReportEntryAsync(host, diagnostics, entry, ct).ConfigureAwait(false);
             if (!report.CanAcceptMore)
-                return report.IsError ? 1 : 0;
+                return report.IsError ? 1 : failed ? 2 : 0;
         }
 
         // TarReader stops at the zero record, before the gzip footer. Only drain
@@ -609,15 +638,14 @@ public sealed partial class Tar : IShellTool
             await decompressed.CopyToAsync(Stream.Null, drainBufferSize, ct).ConfigureAwait(false);
         }
 
-        var missing = false;
         for (var i = 0; i < matched.Length; i++)
         {
             if (matched[i])
                 continue;
-            missing = true;
+            failed = true;
             await diagnostics.WriteAsync($"tar: {filters[i]}: Not found in archive\n", ct).ConfigureAwait(false);
         }
-        if (!missing)
+        if (!failed)
             return 0;
         await diagnostics.WriteAsync("tar: Exiting with failure status due to previous errors\n", ct).ConfigureAwait(false);
         return 2;
@@ -642,70 +670,6 @@ public sealed partial class Tar : IShellTool
             }
             return false;
         }
-    }
-
-    private async Task<int> ExtractEntryAsync(
-        IShellHost host, TarEntry entry, ShellDiagnosticWriter diagnostics, CancellationToken ct)
-    {
-        if (!PathResolution.FitsPathLimits(_destination.Path, entry.Name))
-            return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-
-        var destination = ArchiveMemberPath.TryResolveMember(entry.Name, _destination);
-        if (destination is null)
-            return await ErrorAsync(diagnostics, $"tar: removing leading or embedded '..' from member name {entry.Name}\n", ct).ConfigureAwait(false);
-        if (entry.EntryType == TarEntryType.Directory)
-        {
-            var directoryError = await host.EnsureDirectoryAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
-            if (directoryError is { } error)
-            {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), error), ct)
-                    .ConfigureAwait(false);
-                return 1;
-            }
-            return 0;
-        }
-
-        if (entry.EntryType != TarEntryType.RegularFile)
-            return await ErrorAsync(diagnostics, $"tar: unsupported member type for {entry.Name}\n", ct).ConfigureAwait(false);
-
-        if (destination.Parent is not { } parent)
-            return await ErrorAsync(diagnostics, $"tar: invalid member name {entry.Name}\n", ct).ConfigureAwait(false);
-
-        var parentDirectoryError = await host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
-        if (parentDirectoryError is { } parentError)
-        {
-            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), parentError), ct)
-                .ConfigureAwait(false);
-            return 1;
-        }
-
-        var data = entry.DataStream;
-        if (data is null && entry.Length != 0)
-            return await ErrorAsync(diagnostics, $"tar: missing data for {entry.Name}\n", ct).ConfigureAwait(false);
-
-        // TarReader represents empty regular files without a data stream.
-        OperationError? writeError;
-        try
-        {
-            writeError = await host.WriteFileAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), data ?? Stream.Null,
-                FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
-        }
-        catch (ShellDescriptorWriteException exception)
-        {
-            writeError = exception.Error;
-        }
-        catch (ClosedPipeException)
-        {
-            ct.ThrowIfCancellationRequested();
-            writeError = new OperationError("Output closed before the file was written\n");
-        }
-        if (writeError is { } failure)
-        {
-            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), failure), ct)
-                .ConfigureAwait(false);
-            return 1;
-        }
-        return 0;
     }
 
     private static async Task<int> ErrorAsync(ShellDiagnosticWriter diagnostics, string message, CancellationToken ct)

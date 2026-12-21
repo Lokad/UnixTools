@@ -20,7 +20,7 @@ public sealed partial class Tar
         if (_detail == Detail.Silent)
             return DescriptorWriteResult.Open;
         var line = _detail == Detail.Name ? entry.Name + "\n" : Describe(entry);
-        if (_mode == Mode.Create && _archive == null)
+        if (_mode == Mode.Create ? _archive == null : _extraction.ToStdout)
             return await diagnostics.WriteAsync(line, token).ConfigureAwait(false);
 
         var result = await host.WriteAsync(_stdOut, Utf8Text.Encode(line), token).ConfigureAwait(false);
