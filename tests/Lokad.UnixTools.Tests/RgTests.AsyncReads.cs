@@ -17,7 +17,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var content = "original\n"u8.ToArray();
         var blob = new ObservedBlob(store[(await store.WriteAsync(content, CancellationToken.None)).Hash], delayOpen: false);
-        var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", content.Length, blob))).Host;
+        await using var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", content.Length, blob))).Host;
         var path = new ShellPath("/input");
         var prepared = Assert.IsAssignableFrom<FileSnapshot>((await host.ResolveFileAsync(new FilePathLookup(path, FileLinkFollowing.Follow), CancellationToken.None)).File?.Snapshot);
         Assert.Equal(0, blob.OpenCount);
@@ -52,7 +52,7 @@ public sealed partial class RgTests
         {
             ContentStream = stream
         };
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("blob.txt", large ? 1024 * 1024 : content.Length, blob),
             TreeSource.File("inline.txt", content)));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -88,7 +88,7 @@ public sealed partial class RgTests
         var large = new ObservedBlob(inner, delayOpen: false) { ContentStream = stream };
         var files = Enumerable.Range(0, 20)
             .Select(index => TreeSource.BlobFile($"small{index}.txt", content.Length, small));
-        var fileSystem = new RgTestHost(TreeSource.Source([
+        await using var fileSystem = new RgTestHost(TreeSource.Source([
             .. files,
             TreeSource.BlobFile("large.txt", 1024 * 1024, large),
             TreeSource.File("inline.txt", content)]));

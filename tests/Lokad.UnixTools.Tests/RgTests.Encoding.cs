@@ -188,7 +188,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_DetectsEachFilesBomIndependently()
     {
-        var host = new RgTestHost(TreeSource.Source(
+        await using var host = new RgTestHost(TreeSource.Source(
             TreeSource.File("a", EncodeSearchInput("utf-16le", true, "café\n")),
             TreeSource.File("b", EncodeSearchInput("utf-16be", true, "café\n")),
             TreeSource.File("c", "café\n")));

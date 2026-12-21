@@ -33,7 +33,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob, "1\n", "-Uc", "hit\\nafter")]
     public async Task Rg_NoFilenameSuppressesPrefixesAcrossOutputModes(OutputInputKind kind, string expected, params string[] args)
     {
-        var fileSystem = await OutputInputAsync(kind, "before\nhit hit\nafter\nlast\n");
+        await using var fileSystem = await OutputInputAsync(kind, "before\nhit hit\nafter\nlast\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["-I", .. args, "/input"])));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -46,7 +46,7 @@ public sealed partial class RgTests
     [InlineData(true)]
     public async Task Rg_StandardInputStopsReadingAfterTerminalOutput(bool appendFailed)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueueReadResult(ReadResult.Success("hit\n"u8.ToArray(), [], reachedEoF: false));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hit", "-")));
@@ -66,7 +66,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob, true)]
     public async Task Rg_StopsAfterTerminalOutput(OutputInputKind kind, bool appendFailed)
     {
-        var fileSystem = await OutputInputAsync(kind, "x\nx\n");
+        await using var fileSystem = await OutputInputAsync(kind, "x\nx\n");
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "/input")));
@@ -91,7 +91,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob, "--json", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
     public async Task Rg_OutputModesRetainFailure(OutputInputKind kind, string option, string expected)
     {
-        var fileSystem = await OutputInputAsync(kind, "before\nxx\nafter\nx\n");
+        await using var fileSystem = await OutputInputAsync(kind, "before\nxx\nafter\nx\n");
         var host = OutputHost(fileSystem.Host, appendFailed: true);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         string[] args = option == "-C" ? [option, "1", "x", "/input"] : [option, "x", "/input"];
@@ -109,9 +109,9 @@ public sealed partial class RgTests
     [InlineData(true, true)]
     public async Task Rg_FileListingStopsAtTerminalOutput(bool json, bool appendFailed)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/first", "x\n");
-        fileSystem.AddFile("/later", "x\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/first", "x\n");
+        await fileSystem.AddFileAsync("/later", "x\n");
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
@@ -135,7 +135,7 @@ public sealed partial class RgTests
         var active = new ObservedBlob(blob, delayOpen: false) { ContentStream = stream };
         var later = new ObservedBlob(blob, delayOpen: false);
         var speculative = new ObservedBlob(blob, delayOpen: true);
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("active", 1024 * 1024, active),
             TreeSource.BlobFile("later", 1024 * 1024, later),
             TreeSource.BlobFile("small", content.Length, speculative)));
@@ -165,8 +165,8 @@ public sealed partial class RgTests
         var blob = new ObservedBlob(store[(await store.WriteAsync("x\nx\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen);
         var source = TreeSource.Source(Enumerable.Range(0, 20)
             .Select(index => TreeSource.BlobFile($"{index}.txt", 4, blob)).ToArray());
-        var fileSystem = new RgTestHost(source);
-        fileSystem.AddFile("/!inline", "x\nx\n");
+        await using var fileSystem = new RgTestHost(source);
+        await fileSystem.AddFileAsync("/!inline", "x\nx\n");
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueueDirectoryEntries((await fileSystem.Host.ListDirectoryAsync(new FilePathLookup(ShellPath.Root, FileLinkFollowing.Follow),
@@ -189,7 +189,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var content = store[(await store.WriteAsync("x\nx\n"u8.ToArray(), CancellationToken.None)).Hash];
         var pending = new ObservedBlob(content, delayOpen: true);
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("large", 1024 * 1024, pending),
             TreeSource.BlobFile("small", 4, content)));
         var host = OutputHost(fileSystem.Host, appendFailed);
@@ -216,7 +216,7 @@ public sealed partial class RgTests
         {
             ContentStream = stream
         };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-o", "x", "/input")));
@@ -236,7 +236,7 @@ public sealed partial class RgTests
     [InlineData(true, 2)]
     public async Task Rg_PathErrorSurvivesClosureButNotOutputFailure(bool appendFailed, int expected)
     {
-        var fileSystem = await OutputInputAsync(OutputInputKind.Inline, "x\n");
+        await using var fileSystem = await OutputInputAsync(OutputInputKind.Inline, "x\n");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
@@ -260,7 +260,7 @@ public sealed partial class RgTests
         var content = store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash];
         var bad = new ObservedBlob(content, delayOpen: false) { OpenFailure = new IOException("unavailable") };
         var size = large ? 1024 * 1024 : 2;
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("bad", size, bad),
             TreeSource.BlobFile("input", size, content)));
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
@@ -295,9 +295,7 @@ public sealed partial class RgTests
     {
         if (kind == OutputInputKind.Inline)
         {
-            var host = new RgTestHost();
-            host.AddFile("/input", text);
-            return host;
+            return new RgTestHost(TreeSource.Source(TreeSource.File("input", Encoding.UTF8.GetBytes(text))));
         }
 
         var store = new MemoryStore();

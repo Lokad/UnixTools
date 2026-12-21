@@ -37,10 +37,10 @@ public sealed partial class RgTests
     [InlineData(true, true)]
     public async Task Rg_MaxFileSizeIncludesBoundaryAndSkipsLargerFiles(bool listFiles, bool explicitPaths)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/small.txt", "needle");
-        fileSystem.AddFile("/exact.txt", "needle\n");
-        fileSystem.AddFile("/nested/large.txt", "needle!\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/small.txt", "needle");
+        await fileSystem.AddFileAsync("/exact.txt", "needle\n");
+        await fileSystem.AddFileAsync("/nested/large.txt", "needle!\n");
         string[] paths = explicitPaths ? ["/small.txt", "/exact.txt", "/nested/large.txt"] : ["/"];
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation(
             "rg", ["--max-filesize", "7", listFiles ? "--files" : "needle", .. paths])));
@@ -68,7 +68,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("needle\n"u8.ToArray(), CancellationToken.None)).Hash],
             delayOpen: false);
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("exact.txt", bytes, blob),
             TreeSource.BlobFile("large.txt", bytes + 1, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "--max-filesize=" + value, "/")));
@@ -88,7 +88,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("needle\n"u8.ToArray(), CancellationToken.None)).Hash],
             delayOpen: false);
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("large.txt", size, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("large.txt", size, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--max-filesize", "6", "needle", "/large.txt")));
 
         Assert.Equal(1, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -122,7 +122,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("needle\n"u8.ToArray(), CancellationToken.None)).Hash],
             delayOpen: false);
-        var fileSystem = new RgTestHost(TreeSource.Source([
+        await using var fileSystem = new RgTestHost(TreeSource.Source([
             .. Enumerable.Range(0, count).Select(index => TreeSource.BlobFile($"file-{index}.txt", size, blob))]));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation(
             "rg", "--max-filesize", "9223372036854775807", "needle", "/")));
@@ -154,7 +154,7 @@ public sealed partial class RgTests
     [InlineData("8589934592G")]
     public async Task Rg_MaxFileSizeRejectsInvalidValues(string value)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var tool = SearchTestTools.ParseRg(BuildInvocation("rg", "--max-filesize=" + value, "needle", "/"));
         Assert.NotNull(tool);
 

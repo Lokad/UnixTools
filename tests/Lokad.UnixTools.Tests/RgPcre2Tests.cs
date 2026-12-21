@@ -1,5 +1,3 @@
-using System.Text;
-using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Tools.Rg;
 using Lokad.UnixTools.Hosting;
@@ -57,8 +55,8 @@ public sealed class RgPcre2Tests
     [Fact]
     public async Task Rg_ShortP_EnablesPcre2()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "Saturday\nSunday\nMonday\n");
+        await using var fileSystem = new RgTestHost(TestMemoryBudget.DefaultBytes);
+        await fileSystem.AddFileAsync("/file.txt", "Saturday\nSunday\nMonday\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-P", "(?|(Sat)ur|(Sun))day", "/file.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
@@ -71,9 +69,9 @@ public sealed class RgPcre2Tests
     [Fact]
     public async Task Rg_Pcre2_FilePattern_MatchesPcreSyntax()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns.txt", "(?|(Sat)ur|(Sun))day\n");
-        fileSystem.AddFile("/file.txt", "Saturday\nSunday\nMonday\n");
+        await using var fileSystem = new RgTestHost(TestMemoryBudget.DefaultBytes);
+        await fileSystem.AddFileAsync("/patterns.txt", "(?|(Sat)ur|(Sun))day\n");
+        await fileSystem.AddFileAsync("/file.txt", "Saturday\nSunday\nMonday\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-P", "-f", "/patterns.txt", "/file.txt")));
@@ -87,8 +85,8 @@ public sealed class RgPcre2Tests
     [Fact]
     public async Task Rg_Pcre2OnlyMatchingOutputsEachMatch()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "Saturday Sunday Monday\n");
+        await using var fileSystem = new RgTestHost(TestMemoryBudget.DefaultBytes);
+        await fileSystem.AddFileAsync("/file.txt", "Saturday Sunday Monday\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-P", "-o", "(?|(Sat)ur|(Sun))day", "/file.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
@@ -100,77 +98,15 @@ public sealed class RgPcre2Tests
 
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunAsync(string pattern, string content)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", content);
+        await using var fileSystem = new RgTestHost(TestMemoryBudget.DefaultBytes);
+        await fileSystem.AddFileAsync("/file.txt", content);
 
-        var tool = SearchTestTools.ParseRg(BuildInvocation("rg", "--pcre2", pattern, "/file.txt"))!;
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--pcre2", pattern, "/file.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
 
         return (
             exitCode,
             fileSystem.GetOutput(FileDescriptor.StdOut),
             fileSystem.GetOutput(FileDescriptor.StdErr));
-    }
-
-    private sealed class RgTestHost
-    {
-        public RgTestHost()
-        {
-            Host = new BasicShellHost(TreeSource.Empty(), StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        }
-
-        public BasicShellHost Host { get; }
-
-        public FileTree FileTree => Host.FileTree;
-
-        public void AddFile(string path, string content)
-        {
-            EnsureParentDirectory(path);
-            var descriptor = FileTree.OpenFileAsync(path, FileOpenMode.WriteTruncate, CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            if (descriptor == null)
-            {
-                throw new InvalidOperationException($"Could not open {path} for writing.");
-            }
-
-            descriptor.WriteAsync(Encoding.UTF8.GetBytes(content), CancellationToken.None)
-                .AsTask()
-                .GetAwaiter()
-                .GetResult();
-            descriptor.CloseAsync(CancellationToken.None)
-                .AsTask()
-                .GetAwaiter()
-                .GetResult();
-        }
-
-        public string GetOutput(FileDescriptor descriptor)
-        {
-            if (descriptor == FileDescriptor.StdOut)
-            {
-                return Host.StandardOutput.TextContent;
-            }
-
-            if (descriptor == FileDescriptor.StdErr)
-            {
-                return Host.StandardError.TextContent;
-            }
-
-            throw new ArgumentOutOfRangeException(nameof(descriptor));
-        }
-
-        private void EnsureParentDirectory(string path)
-        {
-            var slash = path.LastIndexOf('/');
-            if (slash <= 0)
-            {
-                return;
-            }
-
-            FileTree.CreateDirectoryAsync(path[..slash], CancellationToken.None)
-                .AsTask()
-                .GetAwaiter()
-                .GetResult();
-        }
     }
 }

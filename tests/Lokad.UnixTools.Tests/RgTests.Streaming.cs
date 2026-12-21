@@ -17,7 +17,7 @@ public sealed partial class RgTests
         using var stream = new OutputSearchStream(content, failOnClose: false) { ReadGate = release.Task };
         var large = new ObservedBlob(inner, delayOpen: false) { ContentStream = stream };
         var small = new ObservedBlob(inner, delayOpen: false);
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("large", 1024 * 1024, large),
             TreeSource.File("inline", content),
             TreeSource.BlobFile("small", content.Length, small)));
@@ -46,7 +46,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob)]
     public async Task Rg_MaxCountRetainsContextAcrossReadBatches(OutputInputKind kind)
     {
-        var fileSystem = await OutputInputAsync(kind,
+        await using var fileSystem = await OutputInputAsync(kind,
             string.Concat(Enumerable.Repeat("miss\n", 255)) + "before\nhit\nhit\nafter\nunread\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-I", "-n", "-m1", "-C2", "hit", "/input")));
 
@@ -61,7 +61,7 @@ public sealed partial class RgTests
     [InlineData("-P", true)]
     public async Task Rg_RejectsInvalidPatternBytesBeforeMatching(string mode, bool zeroMatches)
     {
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("patterns", new byte[] { 0xff, (byte)'\n' })));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("patterns", new byte[] { 0xff, (byte)'\n' })));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", zeroMatches
             ? [mode, "-m0", "-f", "/patterns", "/missing"] : [mode, "-f", "/patterns", "/missing"])));
 
@@ -75,8 +75,8 @@ public sealed partial class RgTests
     [InlineData(true)]
     public async Task Rg_ZeroMatchesDoesNotCompileOrSearch(bool patternFile)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns", "(\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/patterns", "(\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", patternFile
             ? ["-m0", "-f", "/patterns", "/missing"] : ["-m0", "(", "/missing"])));
 
@@ -91,7 +91,7 @@ public sealed partial class RgTests
     [InlineData("\\x{FFFD}x", false)]
     public async Task Rg_RegexKeepsMalformedBytesDistinctFromUnicode(string pattern, bool matches)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(new byte[] { 0xff, (byte)'x', (byte)'\n' });
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", pattern, "-")));
 

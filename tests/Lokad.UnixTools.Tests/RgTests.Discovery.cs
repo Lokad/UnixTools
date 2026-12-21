@@ -98,7 +98,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FileListingUsesHostMetadataForFilesAbsentFromTheTree()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
@@ -116,8 +116,8 @@ public sealed partial class RgTests
     [InlineData(true)]
     public async Task Rg_HostMissingMetadataOverridesFilesInTheTree(bool listFiles)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "match\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "match\n");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
         if (!listFiles)
@@ -146,9 +146,9 @@ public sealed partial class RgTests
     [InlineData(true, true)]
     public async Task Rg_UsesHostDirectoryEntriesWithExistingOrderAndFilters(bool listFiles, bool includeHidden)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         foreach (var path in new[] { "z.txt", "nested/b.txt", "a.txt", ".hidden.txt", ".hidden/c.txt", "skip.log", "omitted.txt" })
-            fileSystem.AddFile("/docs/" + path, "match\n");
+            await fileSystem.AddFileAsync("/docs/" + path, "match\n");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueueDirectoryEntries([
@@ -188,9 +188,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_HostDiscoveryStopsAtTheSearchFileLimitBeforeLaterDirectories()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         for (var index = 0; index < SearchTestTools.FileLimit + 1; index++)
-            fileSystem.AddFile($"/{index}.txt", "");
+            await fileSystem.AddFileAsync($"/{index}.txt", "");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueueDirectoryEntries([

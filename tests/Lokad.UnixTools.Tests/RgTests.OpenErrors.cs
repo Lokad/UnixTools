@@ -29,7 +29,7 @@ public sealed partial class RgTests
                 _ => throw new ArgumentOutOfRangeException(nameof(failure))
             }
         };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "./bad.txt")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -53,7 +53,7 @@ public sealed partial class RgTests
         };
         // Both reads are deferred, so the first failure is selected before the match.
         var good = store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash];
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob),
             TreeSource.BlobFile("good.txt", 2, good)));
         var args = quiet ? new[] { "-q", "x", "/bad.txt", "/good.txt" } : new[] { "x", "/bad.txt", "/good.txt" };
@@ -75,7 +75,7 @@ public sealed partial class RgTests
         var content = store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash];
         var bad = new ObservedBlob(content, delayOpen: false) { OpenFailure = new MissingPathException("gone") };
         var size = large ? 1024 * 1024 : 2;
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("good.txt", size, content),
             TreeSource.BlobFile("bad.txt", size, bad)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "/good.txt", "/bad.txt")));
@@ -92,7 +92,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var content = store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash];
         var bad = new ObservedBlob(content, delayOpen: false) { OpenFailure = new MissingPathException("gone") };
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("small.txt", 2, bad),
             TreeSource.BlobFile("large.txt", 1024 * 1024, content)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-q", "x", "/large.txt", "/small.txt")));
@@ -115,7 +115,7 @@ public sealed partial class RgTests
         {
             OpenFailure = failure
         };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "/bad.txt")));
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -135,7 +135,7 @@ public sealed partial class RgTests
         {
             OpenFailure = new MissingPathException("gone")
         };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("bad.txt", large ? 1024 * 1024 : 2, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "x", "/bad.txt")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));

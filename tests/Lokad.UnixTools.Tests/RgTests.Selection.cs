@@ -100,7 +100,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash],
             delayOpen: false);
-        var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("huge.PNG", 200L * 1024 * 1024, blob)));
+        await using var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("huge.PNG", 200L * 1024 * 1024, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/")));
 
         Assert.Equal(1, await tool.ExecuteAsync(host.Host, CancellationToken.None));
@@ -119,7 +119,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync(prefix, CancellationToken.None)).Hash], false)
             { ContentStream = stream };
-        var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("asset.png", 100, blob)));
+        await using var host = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("asset.png", 100, blob)));
         string[] options = multiline ? ["-U"] : [];
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [..options, "needle", "/asset.png"])));
 

@@ -16,7 +16,7 @@ public sealed partial class RgTests
     public async Task Rg_StreamsEscapedJsonWithinAFixedOutputAllowance(OutputInputKind kind)
     {
         var line = new string('<', 32 * 1024) + "é😀\t\r\n";
-        var fileSystem = await OutputInputAsync(kind, line + "second\n");
+        await using var fileSystem = await OutputInputAsync(kind, line + "second\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--json", ".", "/input")));
         using var budget = new Rg.SearchBudget(new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(2 * 1024 * 1024));
         // Enough for input and the fixed output buffer, not a whole escaped record
@@ -37,7 +37,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob, true, false)]
     public async Task Rg_StopsPartwayThroughAnOversizedRecord(OutputInputKind kind, bool json, bool appendFailed)
     {
-        var fileSystem = await OutputInputAsync(kind, new string('<', 128 * 1024) + "\n");
+        await using var fileSystem = await OutputInputAsync(kind, new string('<', 128 * 1024) + "\n");
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", json ? "--json" : "-n", "<", "/input")));
@@ -53,7 +53,7 @@ public sealed partial class RgTests
     public async Task Rg_CancellationInterruptsJsonEscaping()
     {
         using var cancellation = new CancellationTokenSource();
-        var fileSystem = await OutputInputAsync(OutputInputKind.Inline, new string('<', 32 * 1024) + "\n");
+        await using var fileSystem = await OutputInputAsync(OutputInputKind.Inline, new string('<', 32 * 1024) + "\n");
         var host = new TestOperationVisitor([])
         {
             FileHost = fileSystem.Host, RecordAppends = true,
@@ -74,8 +74,8 @@ public sealed partial class RgTests
     public async Task Rg_LongFilenameRecordsAreNotMaterialized(bool json)
     {
         var path = "/" + new string('<', 32 * 1024);
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile(path, "hit\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync(path, "hit\n");
         using var budget = new Rg.SearchBudget(new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(2 * 1024 * 1024));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", json ? "--json" : "-0", path)));
 

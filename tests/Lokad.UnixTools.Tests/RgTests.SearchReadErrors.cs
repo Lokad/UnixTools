@@ -33,8 +33,8 @@ public sealed partial class RgTests
         var written = await store.WriteAsync(prefix, CancellationToken.None);
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
-        fileSystem.AddFile("/next", "x\n");
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await fileSystem.AddFileAsync("/next", "x\n");
         var invocation = option.Length == 0
             ? BuildInvocation("rg", "x", "/input", "/next")
             : BuildInvocation("rg", option, "x", "/input", "/next");
@@ -63,7 +63,7 @@ public sealed partial class RgTests
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
         var nextBlob = store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash];
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("input", 1024 * 1024, blob),
             TreeSource.BlobFile("next", 1024 * 1024, nextBlob)));
         var invocation = silent
@@ -95,7 +95,7 @@ public sealed partial class RgTests
         var written = await store.WriteAsync(prefix, CancellationToken.None);
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. option.Split(' '), "x", "/input"])));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -115,7 +115,7 @@ public sealed partial class RgTests
         var written = await store.WriteAsync("data"u8.ToArray(), CancellationToken.None);
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "/input")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -144,7 +144,7 @@ public sealed partial class RgTests
         var written = await store.WriteAsync("data"u8.ToArray(), CancellationToken.None);
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : 16, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : 16, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "x", "/input")));
 
         var actual = await Record.ExceptionAsync(() => tool.ExecuteAsync(fileSystem.Host, cancellation.Token));
@@ -169,7 +169,7 @@ public sealed partial class RgTests
         var written = await store.WriteAsync("data"u8.ToArray(), CancellationToken.None);
         var blob = new ObservedBlob(store[written.Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
 
         var result = await fileSystem.Host.RunCommandAsync(BuildInvocation("rg", "x", "./input"),
             CommandLaunchFailureReporting.Host, CancellationToken.None);
@@ -195,7 +195,7 @@ public sealed partial class RgTests
         var input = new ObservedBlob(content, false) { ContentStream = failed };
         var following = new ObservedBlob(content, false) { ContentStream = next };
         var unopened = new ObservedBlob(content, false);
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.BlobFile("input", 1024 * 1024, input),
             TreeSource.BlobFile("next", 1024 * 1024, following),
             TreeSource.BlobFile("later", 1024 * 1024, unopened)));
@@ -277,8 +277,8 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 16, blob)));
-        fileSystem.AddFile("/next", option == "-q" ? "absent\n" : "x\n");
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 16, blob)));
+        await fileSystem.AddFileAsync("/next", option == "-q" ? "absent\n" : "x\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "x", "/input", "/next")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -305,7 +305,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync(prefix, CancellationToken.None)).Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 1024 * 1024, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", encoding, option, "x", "/input")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -322,8 +322,8 @@ public sealed partial class RgTests
     [InlineData("-l", "/input\n", 0)]
     public async Task Rg_BufferedHostPreservesReturnedLinesAndObservedFailures(string option, string expected, int expectedStatus)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/input", "unused snapshot content");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/input", "unused snapshot content");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var prefix = Utf8Text.Encode(string.Concat(Enumerable.Repeat("miss\n", 255)) + "x\n");
@@ -359,7 +359,7 @@ public sealed partial class RgTests
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync(prefix, CancellationToken.None)).Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : prefix.Length, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : prefix.Length, blob)));
         var host = OutputHost(fileSystem.Host, appendFailed);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var invocation = new CommandInvocation("rg", [ShellValue.FromText(option), ShellValue.FromText("x"), ShellValue.FromText("/input")],
@@ -387,7 +387,7 @@ public sealed partial class RgTests
         var stream = new OutputSearchStream("x\n"u8.ToArray(), failOnClose: true);
         var blob = new ObservedBlob(store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash], false)
             { ContentStream = stream };
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : 2, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", large ? 1024 * 1024 : 2, blob)));
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueueReadResult(earlierReadFailure ? ReadResult.ReadFailure : ReadResult.EndOfFile);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));

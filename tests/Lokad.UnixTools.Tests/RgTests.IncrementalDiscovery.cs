@@ -147,7 +147,7 @@ public sealed partial class RgTests
     {
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("hit\n"u8.ToArray(), CancellationToken.None)).Hash], false);
-        var host = new RgTestHost(TreeSource.Source(Enumerable.Range(0, 5)
+        await using var host = new RgTestHost(TreeSource.Source(Enumerable.Range(0, 5)
             .Select(index => TreeSource.BlobFile($"{index}", 110L * 1024 * 1024, blob)).ToArray()));
         host.Host.SetStandardInput("hit stdin\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hit", "/0", "/1", "/2", "/3", "-", "/4")));

@@ -17,7 +17,7 @@ public sealed partial class RgTests
             TreeSource.File("a.tsv.gz", compressed),
             TreeSource.File("b.tsv", "hit\n"),
             TreeSource.File("excluded.csv.gz", compressed)));
-        var fileSystem = new RgTestHost(source);
+        await using var fileSystem = new RgTestHost(source);
 
         var result = await fileSystem.Host.RunAsync("rg -znF -g '*.tsv*' hit /data", CancellationToken.None);
 
@@ -32,7 +32,7 @@ public sealed partial class RgTests
     [InlineData("-zUo", "hit\\nhit", "hit\nhit\n")]
     public async Task Rg_SearchZipFeedsCountAndMultilineSearches(string options, string pattern, string expected)
     {
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.File("input.txt.gz", GzipBytes("start\nhit\nhit\nend\n"u8.ToArray()))));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation(
             "rg", ["-I", .. options.Split(' '), pattern, "/input.txt.gz"])));
@@ -46,7 +46,7 @@ public sealed partial class RgTests
     public async Task Rg_SearchZipDetectsEncodingAfterDecompression()
     {
         var content = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("café\n")).ToArray();
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("input.txt.gz", GzipBytes(content))));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("input.txt.gz", GzipBytes(content))));
 
         var result = await fileSystem.Host.RunAsync("rg -zn café /input.txt.gz", CancellationToken.None);
 
@@ -59,7 +59,7 @@ public sealed partial class RgTests
     [InlineData(true)]
     public async Task Rg_SearchZipReportsInvalidDataAndContinues(bool noMessages)
     {
-        var fileSystem = new RgTestHost(TreeSource.Source(
+        await using var fileSystem = new RgTestHost(TreeSource.Source(
             TreeSource.File("bad.gz", "not gzip\n"), TreeSource.File("good.txt", "hit\n")));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", noMessages
             ? ["-z", "--no-messages", "hit", "/bad.gz", "/good.txt"]

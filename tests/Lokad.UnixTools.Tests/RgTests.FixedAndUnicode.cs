@@ -10,10 +10,10 @@ public sealed partial class RgTests
     public async Task Rg_MultipleFixedDenseMatchesRetainLookaheadResults()
     {
         const int occurrenceCount = 8_192;
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var earlierPattern = new string('a', 4_096) + "b";
-        fileSystem.AddFile("/patterns.txt", $"{earlierPattern}\na\n");
-        fileSystem.AddFile("/file.txt", new string('a', occurrenceCount));
+        await fileSystem.AddFileAsync("/patterns.txt", $"{earlierPattern}\na\n");
+        await fileSystem.AddFileAsync("/file.txt", new string('a', occurrenceCount));
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -28,9 +28,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_MultipleFixedPatternsPreferLeftmostLaterAlternative()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns.txt", "c\nabcde\n");
-        fileSystem.AddFile("/file.txt", "abcde\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/patterns.txt", "c\nabcde\n");
+        await fileSystem.AddFileAsync("/file.txt", "abcde\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -43,10 +43,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_MultipleFixedLongLaterPatternExpandsPendingWindowBackward()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var content = new string('a', 65_536) + "x" + new string('a', 4_463);
-        fileSystem.AddFile("/patterns.txt", $"x\n{content}\n");
-        fileSystem.AddFile("/file.txt", content);
+        await fileSystem.AddFileAsync("/patterns.txt", $"x\n{content}\n");
+        await fileSystem.AddFileAsync("/file.txt", content);
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -59,8 +59,8 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_SingleFixedIgnoreCaseUsesOccurrenceCursor()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "NEEDLE needle\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "NEEDLE needle\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "needle", "/file.txt")));
@@ -73,8 +73,8 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedIgnoreCaseOccurrenceSwitchesToUnicodeAfterAsciiMatch()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "k K\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "k K\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "k", "/file.txt")));
@@ -87,8 +87,8 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedIgnoreCaseFallbackRetainsAsciiPrefixOfUnicodeMatch()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "plain sſ\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "plain sſ\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "ss", "/file.txt")));
@@ -101,9 +101,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedUnicodeFallbackPrefersLeftmostLaterAlternative()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns.txt", "c\nabcde\n");
-        fileSystem.AddFile("/file.txt", "Kabcde\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/patterns.txt", "c\nabcde\n");
+        await fileSystem.AddFileAsync("/file.txt", "Kabcde\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -116,9 +116,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedIgnoreCaseUsesSimpleUnicodeCaseFolding()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "ſ K ı\n");
-        fileSystem.AddFile("/patterns.txt", "s\nk\nI\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "ſ K ı\n");
+        await fileSystem.AddFileAsync("/patterns.txt", "s\nk\nI\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation(
@@ -160,8 +160,8 @@ public sealed partial class RgTests
         string pattern,
         string input)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", $"{input}\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", $"{input}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-q", "-F", "-i", pattern, "/file.txt")));
@@ -175,8 +175,8 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedWordOccurrenceSwitchesToUnicodeAfterAsciiMatch()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "a éa a\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "a éa a\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-w", "-o", "a", "/file.txt")));
@@ -189,10 +189,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_AsciiFixedSearchDoesNotBuildLargeUnicodeAutomaton()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "plain text\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "plain text\n");
         var oversizedPattern = new string('a', 40_000);
-        fileSystem.AddFile("/patterns.txt", $"{oversizedPattern}\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{oversizedPattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -206,10 +206,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_LazyFixedUnicodeFallbackAcceptsLargeFixedPattern()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "é\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "é\n");
         var oversizedPattern = new string('a', 40_000);
-        fileSystem.AddFile("/patterns.txt", $"{oversizedPattern}\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{oversizedPattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -223,10 +223,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_LazyFixedUnicodeFallbackMatchesLargeFixedPattern()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var largePattern = new string('s', 70_000);
-        fileSystem.AddFile("/file.txt", $"{new string('ſ', largePattern.Length)}\n");
-        fileSystem.AddFile("/patterns.txt", $"{largePattern}\n");
+        await fileSystem.AddFileAsync("/file.txt", $"{new string('ſ', largePattern.Length)}\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{largePattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-q", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -240,10 +240,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_QuietUnicodeFallbackDoesNotResolveEarlierOccurrences()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var earlierPattern = new string('a', 70_000) + "b";
-        fileSystem.AddFile("/patterns.txt", $"{earlierPattern}\ns\n");
-        fileSystem.AddFile("/file.txt", "ſ\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{earlierPattern}\ns\n");
+        await fileSystem.AddFileAsync("/file.txt", "ſ\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-q", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -257,9 +257,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_QuietUnicodeWordFallbackRejectsSharedRightBoundary()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns.txt", "as\ns\n");
-        fileSystem.AddFile("/file.txt", "aſx\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/patterns.txt", "as\ns\n");
+        await fileSystem.AddFileAsync("/file.txt", "aſx\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation(
@@ -287,10 +287,10 @@ public sealed partial class RgTests
         char patternValue,
         char inputValue)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var pattern = new string(patternValue, 20_000);
-        fileSystem.AddFile("/file.txt", $"{new string(inputValue, pattern.Length)}\n");
-        fileSystem.AddFile("/patterns.txt", $"{pattern}\n");
+        await fileSystem.AddFileAsync("/file.txt", $"{new string(inputValue, pattern.Length)}\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{pattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-q", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -304,10 +304,10 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_LargeFixedFallbackDoesNotMergeTurkicCaseFolding()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var pattern = new string('I', 20_000);
-        fileSystem.AddFile("/file.txt", $"{new string('\u0131', pattern.Length)}\n");
-        fileSystem.AddFile("/patterns.txt", $"{pattern}\n");
+        await fileSystem.AddFileAsync("/file.txt", $"{new string('\u0131', pattern.Length)}\n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{pattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-q", "-F", "-i", "-f", "/patterns.txt", "/file.txt")));
@@ -321,11 +321,11 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_LargeFixedFallbackAppliesUnicodeWordBoundaries()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var pattern = new string('s', 20_000);
         var matchingText = new string('ſ', pattern.Length);
-        fileSystem.AddFile("/file.txt", $"é{matchingText}\n {matchingText} \n");
-        fileSystem.AddFile("/patterns.txt", $"{pattern}\n");
+        await fileSystem.AddFileAsync("/file.txt", $"é{matchingText}\n {matchingText} \n");
+        await fileSystem.AddFileAsync("/patterns.txt", $"{pattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-w", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -339,13 +339,13 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedUnicodeFallbackScansLargePatternSetsOnce()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var patterns = new StringBuilder();
         for (var index = 0; index < 3_000; index++)
             patterns.Append("absent").Append(index).Append('\n');
         patterns.Append("needle\n");
-        fileSystem.AddFile("/patterns.txt", patterns.ToString());
-        fileSystem.AddFile("/file.txt", "K needle\n");
+        await fileSystem.AddFileAsync("/patterns.txt", patterns.ToString());
+        await fileSystem.AddFileAsync("/file.txt", "K needle\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -360,8 +360,8 @@ public sealed partial class RgTests
     public async Task Rg_FixedUnicodeFallbackMatchesLiteralRegexCharacters()
     {
         const string pattern = @"\*+?|{[()^$.# ";
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", $"K {pattern}\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", $"K {pattern}\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", pattern, "/file.txt")));
@@ -375,9 +375,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedUnicodeFallbackPreservesEmptyAlternativeByteOrder()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "éz\n");
-        fileSystem.AddFile("/patterns.txt", "z\n\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "éz\n");
+        await fileSystem.AddFileAsync("/patterns.txt", "z\n\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "-f", "/patterns.txt", "/file.txt")));
@@ -391,9 +391,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_FixedUnicodeFallbackPreservesSimpleFoldBeforeEmptyAlternative()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/file.txt", "\u1FD3\n");
-        fileSystem.AddFile("/patterns.txt", "\u0390\n\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/file.txt", "\u1FD3\n");
+        await fileSystem.AddFileAsync("/patterns.txt", "\u0390\n\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-I", "-F", "-i", "-o", "-f", "/patterns.txt", "/file.txt")));

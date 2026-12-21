@@ -84,12 +84,12 @@ public sealed partial class RgTests
     [InlineData("-Pn", "(tab){1,2}.*region|region.*tab|show tabs|show tile.*General")]
     public async Task Rg_SearchesLongLinesAndContinuesToLaterMatches(string options, string pattern)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var prefix = "<table>" + new string('x', 200_000);
         var matchingLine = prefix + "region</table>";
-        fileSystem.AddFile("/docs/search.md", prefix + "</table>\nshow tabs\n");
-        fileSystem.AddFile("/docs/nested/table.md", matchingLine + "\n");
-        fileSystem.AddFile("/docs/no-match.md", prefix + "</table>\n");
+        await fileSystem.AddFileAsync("/docs/search.md", prefix + "</table>\nshow tabs\n");
+        await fileSystem.AddFileAsync("/docs/nested/table.md", matchingLine + "\n");
+        await fileSystem.AddFileAsync("/docs/no-match.md", prefix + "</table>\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", options, pattern, "/docs", "-g", "*.md")));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -104,7 +104,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_BoundsBacktrackingOnLongLines()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(new string('a', 200_000) + "!\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-P", "^(a+)+$", "-")));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -121,7 +121,7 @@ public sealed partial class RgTests
     [InlineData("-UPc", "^(a+){2,}$|!")]
     public async Task Rg_UnvisitedMultilineSuffixDoesNotFundBacktracking(string options, string pattern)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         // The expensive branch can finish under an allowance based on the suffix's
         // size, then match '!'. Those unvisited bytes must not fund that work.
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(
@@ -142,7 +142,7 @@ public sealed partial class RgTests
     public async Task Rg_WordBoundarySearchesScaleWithLongLines(
         string options, string pattern, string suffix, int exitCode, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(new string('a', 200_000) + suffix));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", options, pattern, "-")));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -155,7 +155,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_MultilineRecountsDisjointRangesWithoutRevalidatingInput()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(
             string.Concat(Enumerable.Repeat("é\n\n", 160_000))));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-UPc", "(*NO_JIT)é", "-")));
@@ -174,10 +174,10 @@ public sealed partial class RgTests
     public async Task Rg_FixedMultilineStopsScanningAfterSelectedLines(
         string arguments, bool emptyPattern, string prefix, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var patterns = (emptyPattern ? "\n" : "") + "z\n"
             + string.Join('\n', Enumerable.Range(1, 512).Select(length => new string('a', length))) + "\n";
-        fileSystem.AddFile("/patterns", patterns);
+        await fileSystem.AddFileAsync("/patterns", patterns);
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(
             prefix + new string('a', 4_000_000) + "\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
@@ -194,7 +194,7 @@ public sealed partial class RgTests
     [InlineData("(*NO_JIT)\\G.")]
     public async Task Rg_InvertedMultilineDoesNotRevalidateEveryUnicodeSuffix(string pattern)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(
             string.Concat(Enumerable.Repeat("é\n", 160_000))));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-UPvc", pattern, "-")));
@@ -208,7 +208,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_InvertedInterpretedSearchAcceptsMalformedBytesAfterLineFeed()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         byte[] content = [.. "é\n"u8, 0x80, .. "b\n"u8];
         fileSystem.Host.SetStandardInput(content);
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-aUPvc", "(*NO_JIT).", "-")));
@@ -224,7 +224,7 @@ public sealed partial class RgTests
     [InlineData("(?(?=a)a*|b*)", false)]
     public async Task Rg_InterpretedEmptyMatchesRejectPartialUtf8Offsets(string pattern, bool malformed)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         byte[] content = malformed ? [.. "é"u8, 0xff, (byte)'\n'] : "é\n"u8.ToArray();
         fileSystem.Host.SetStandardInput(content);
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-UPco", pattern, "-")));
@@ -239,9 +239,9 @@ public sealed partial class RgTests
     [InlineData("-Fwo", "z ")]
     public async Task Rg_CancelsWordMatchingWithinOneLine(string arguments, string prefix)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var patterns = "\nz\n" + string.Join('\n', Enumerable.Range(1, 512).Select(length => new string('a', length))) + "\n";
-        fileSystem.AddFile("/patterns", patterns);
+        await fileSystem.AddFileAsync("/patterns", patterns);
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(prefix + new string('a', 1_000_000) + "\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", arguments, "-f", "/patterns", "-")));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
@@ -264,7 +264,7 @@ public sealed partial class RgTests
     public async Task Rg_RegexCountsDoNotRevalidateEveryUnicodeSuffix(
         string arguments, string pattern, bool malformed, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var content = System.Text.Encoding.UTF8.GetBytes(new string('é', 160_000) + "\n");
         if (malformed)
             content = [.. content.AsSpan(0, content.Length - 1), 0xff, (byte)'\n'];
@@ -285,7 +285,7 @@ public sealed partial class RgTests
     public async Task Rg_MalformedUtf8BoundsInterpretedValidation(
         string arguments, string pattern, int lineLength, int lineCount)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         byte[] line = [.. System.Text.Encoding.UTF8.GetBytes(new string('é', lineLength)), 0xff, (byte)'\n'];
         fileSystem.Host.SetStandardInput(Enumerable.Repeat(line, lineCount).SelectMany(bytes => bytes).ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
@@ -302,7 +302,7 @@ public sealed partial class RgTests
     [InlineData("-UFwico")]
     public async Task Rg_EmptyWordSearchDoesNotRescanUnicodeInput(string arguments)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(new string('é', 160_000) + "\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", arguments, "", "-")));
@@ -318,7 +318,7 @@ public sealed partial class RgTests
     [InlineData("-UPq")]
     public async Task Rg_DotStarSearchDoesNotRetryEveryStartingPosition(string arguments)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(new string('a', 32_000)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", arguments, "(?s).*a[bc]", "-")));
@@ -343,7 +343,7 @@ public sealed partial class RgTests
         // Short content keeps matching cheap while exercising the same allocations.
         var files = Enumerable.Range(0, fileCount)
             .Select(index => TreeSource.BlobFile($"input{index}", bufferSize, blob)).ToArray();
-        var fileSystem = new RgTestHost(TreeSource.Source(files));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(files));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", options, "^x", "/")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -358,7 +358,7 @@ public sealed partial class RgTests
     {
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("hit\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen: true);
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 4, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("input", 4, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "hit", "/input")));
         using var cancellation = new CancellationTokenSource();
 
@@ -382,7 +382,7 @@ public sealed partial class RgTests
     [InlineData("-aP", true, "(*NO_JIT)^(a+){2,}$")]
     public async Task Rg_BoundsBacktracking(string options, bool malformed, string pattern)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var content = System.Text.Encoding.UTF8.GetBytes(new string('a', 4000) + "!");
         if (malformed)
             content = [.. content, 0xff];
@@ -401,7 +401,7 @@ public sealed partial class RgTests
     public async Task Rg_MultilineSpansBatchesAndPreservesInputBytes(OutputInputKind kind)
     {
         var text = string.Concat(Enumerable.Repeat("before\n", 255)) + "hité\0\nthere\nlast";
-        var fileSystem = await OutputInputAsync(kind, text);
+        await using var fileSystem = await OutputInputAsync(kind, text);
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-aUn", "hité\\x00\\nthere", "/input")));
 
@@ -416,7 +416,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob)]
     public async Task Rg_CountsEachFileWithoutLinePrefixesOrContext(OutputInputKind kind)
     {
-        var fileSystem = await OutputInputAsync(kind, "hit hit\nmiss\nhit");
+        await using var fileSystem = await OutputInputAsync(kind, "hit hit\nmiss\nhit");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-cnC", "100", "hit", "/input")));
 
@@ -442,7 +442,7 @@ public sealed partial class RgTests
     public async Task Rg_MultilineRetainsOnlyLinesNeededForOutput(
         string arguments, string pattern, string suffix, string expected, int exitCode)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(
             new string('\n', 1024) + suffix));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
@@ -473,7 +473,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_MultilineBoundsWholeInput()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         const int AllowanceBytes = 1024 * 1024;
         var content = new byte[4 * 1024 * 1024];
         Array.Fill(content, (byte)'x');
@@ -493,7 +493,7 @@ public sealed partial class RgTests
     public async Task Rg_TextMultilineRetainsMalformedUtf8AroundMatches()
     {
         byte[] content = [(byte)'a', 0xff, (byte)'\n', (byte)'b', (byte)'\n'];
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("input.ref", content)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.File("input.ref", content)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-aU", "a|b", "/input.ref")));
 

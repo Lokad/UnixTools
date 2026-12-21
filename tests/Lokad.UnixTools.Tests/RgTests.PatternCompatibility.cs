@@ -25,7 +25,7 @@ public sealed partial class RgTests
     [InlineData("-Uo", @"\A{0}x", "x\n")]
     public async Task Rg_DefaultRegexSupportsQuantifiedAssertions(string option, string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("x\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, pattern, "-")));
 
@@ -39,7 +39,7 @@ public sealed partial class RgTests
     [InlineData("^*x")]
     public async Task Rg_PcreStillRejectsQuantifiedAssertions(string pattern)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("x\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", pattern, "-")));
 
@@ -59,7 +59,7 @@ public sealed partial class RgTests
     [InlineData("-Po", @"(\C){2}", "xx\n")]
     public async Task Rg_CountedGroupsPreserveMatching(string option, string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("xx\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, pattern, "-")));
 
@@ -79,7 +79,7 @@ public sealed partial class RgTests
     [InlineData(@"\B", "\n")]
     public async Task Rg_DefaultWordEscapesExcludeOtherNumbers(string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("x²\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-o", pattern, "-")));
 
@@ -94,7 +94,7 @@ public sealed partial class RgTests
     [InlineData("-Pwo", "")]
     public async Task Rg_DefaultAndFixedWordBoundariesAgree(string option, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("x²\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "x", "-")));
 
@@ -112,7 +112,7 @@ public sealed partial class RgTests
     [InlineData("-Um1", @"[^\W]", "ax bx\n")]
     public async Task Rg_DefaultWordNormalizationPreservesMultilineLineSelection(string option, string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("ax bx\nxy z\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, pattern, "-")));
 
@@ -153,7 +153,7 @@ public sealed partial class RgTests
     [InlineData(@"(\b)+(x)\2", "xx\n", "xx\n")]
     public async Task Rg_DefaultWordNormalizationPreservesTokenContext(string pattern, string input, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(Encoding.UTF8.GetBytes(input));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-o", pattern, "-")));
 
@@ -176,7 +176,7 @@ public sealed partial class RgTests
     [InlineData("-Po", @"\S", "x\n")]
     public async Task Rg_DefaultWhitespaceEscapesKeepTheirMeaning(string option, string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(Encoding.UTF8.GetBytes("\v\f\r\u180e\u00a0x\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, pattern, "-")));
 
@@ -191,7 +191,7 @@ public sealed partial class RgTests
     [InlineData(@"\\S", @"\S")]
     public async Task Rg_DefaultEscapeNormalizationPreservesLiteralBackslashes(string pattern, string expected)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("\\v \\s \\S\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-o", pattern, "-")));
 
@@ -206,7 +206,7 @@ public sealed partial class RgTests
     [InlineData("ASCII\n", "410A530A430A490A490A")]
     public async Task Rg_PcreByteEscapeContinuesAfterPartialScalars(string input, string expectedHex)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(Encoding.UTF8.GetBytes(input));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", @"\C", "-")));
 
@@ -218,7 +218,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_PcreByteEscapeBoundsRepeatedValidation()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(Encoding.UTF8.GetBytes(new string('é', 16_384) + "\n"));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", @"\C", "-")));
 
@@ -229,7 +229,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_DefaultRegexRejectsPcreByteEscapeBeforeOutput()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput("éx\n"u8.ToArray());
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-o", @"\C", "-")));
 
@@ -241,7 +241,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_OnlyMatchingStopsBeforeLaterRegexWork()
     {
-        var fileSystem = await OutputInputAsync(OutputInputKind.Inline, "x" + new string('a', 4000) + "!\n");
+        await using var fileSystem = await OutputInputAsync(OutputInputKind.Inline, "x" + new string('a', 4000) + "!\n");
         var host = OutputHost(fileSystem.Host, appendFailed: true);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Po", "x|(a+)+$", "/input")));

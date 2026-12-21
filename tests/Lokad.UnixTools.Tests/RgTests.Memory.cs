@@ -192,7 +192,7 @@ public sealed partial class RgTests
     [InlineData(false)]
     public async Task Rg_CountsOccurrencesWithoutReservingMatchStorage(bool count)
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(System.Text.Encoding.UTF8.GetBytes(new string(' ', 1_024)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", count ? "-Fco" : "-Fo", " ", "-")));
         using var budget = new Rg.SearchBudget(new MemoryGovernor(2 * 1024 * 1024));
@@ -282,7 +282,7 @@ public sealed partial class RgTests
         Array.Fill(content, (byte)'x');
         for (var end = lineLength - 1; end < content.Length; end += lineLength)
             content[end] = (byte)'\n';
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(content);
         var result = await fileSystem.Host.RunAsync("rg --json x - | wc -l", CancellationToken.None);
 
@@ -305,7 +305,7 @@ public sealed partial class RgTests
             content[^1] = (byte)'\n';
         var store = new MemoryStore();
         var blob = store[(await store.WriteAsync(content, CancellationToken.None)).Hash];
-        var fileSystem = new RgTestHost(TreeSource.Source(blobBacked
+        await using var fileSystem = new RgTestHost(TreeSource.Source(blobBacked
             ? TreeSource.BlobFile("input.txt", content.Length, blob)
             : TreeSource.File("input.txt", content)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
@@ -320,8 +320,8 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_JsonMatchPreservesEscapingAndTerminator()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/a<é>.txt", "a<é>\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/a<é>.txt", "a<é>\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "--json", "-F", "a<é>", "/")));
 
@@ -335,8 +335,8 @@ public sealed partial class RgTests
     [InlineData(true)]
     public async Task Rg_JsonFilePreservesEscapingAndTerminator(bool matchingFilesOnly)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/a<é>.txt", "hello\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/a<é>.txt", "hello\n");
         var invocation = matchingFilesOnly
             ? BuildInvocation("rg", "--json", "-l", "hello", "/")
             : BuildInvocation("rg", "--json", "--files", "/");
@@ -353,7 +353,7 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob)]
     public async Task Rg_ReleasesLineAndMatchMemory(OutputInputKind kind)
     {
-        var fileSystem = await OutputInputAsync(kind, new string('\n', 16_384));
+        await using var fileSystem = await OutputInputAsync(kind, new string('\n', 16_384));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "absent", "/input")));
         using var budget = new Rg.SearchBudget(new MemoryGovernor(2 * 1024 * 1024));
 
@@ -395,8 +395,8 @@ public sealed partial class RgTests
     [InlineData("-Po")]
     public async Task Rg_StreamsDenseMatchesWithinTheRemainingAllowance(string options)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/matches.txt", new string('a', 1024));
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/matches.txt", new string('a', 1024));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-I", options, "a", "/matches.txt")));
         using var budget = new Rg.SearchBudget(new MemoryGovernor(2 * 1024 * 1024));
 
@@ -412,9 +412,9 @@ public sealed partial class RgTests
     [InlineData(4097, '\n', 2)]
     public async Task Rg_BoundsPatternFileBytesAndCount(int length, char value, int expectedExitCode)
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/patterns.txt", new string(value, length));
-        fileSystem.AddFile("/input.txt", "hello\n");
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/patterns.txt", new string(value, length));
+        await fileSystem.AddFileAsync("/input.txt", "hello\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "--no-messages", "-Ff", "/patterns.txt", "/input.txt")));
 
@@ -426,9 +426,9 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_SharesPatternLimitAcrossFiles()
     {
-        var fileSystem = new RgTestHost();
-        fileSystem.AddFile("/one.txt", new string('a', 512 * 1024));
-        fileSystem.AddFile("/two.txt", new string('b', 512 * 1024 + 1));
+        await using var fileSystem = new RgTestHost();
+        await fileSystem.AddFileAsync("/one.txt", new string('a', 512 * 1024));
+        await fileSystem.AddFileAsync("/two.txt", new string('b', 512 * 1024 + 1));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", "-Ff", "/one.txt", "-f", "/two.txt", "/")));
 
@@ -439,7 +439,7 @@ public sealed partial class RgTests
     [Fact]
     public async Task Rg_RejectsOversizedInlinePatternBeforeEncoding()
     {
-        var fileSystem = new RgTestHost();
+        await using var fileSystem = new RgTestHost();
         var tool = SearchTestTools.ParseRg(BuildInvocation("rg", "-F", new string('é', 512 * 1024 + 1), "/"));
 
         Assert.NotNull(tool);
@@ -452,7 +452,7 @@ public sealed partial class RgTests
     {
         var store = new MemoryStore();
         var blob = store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash];
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("small.txt", 1, blob)));
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("small.txt", 1, blob)));
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/")));
 
         Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -468,8 +468,8 @@ public sealed partial class RgTests
         var blob = new ObservedBlob(store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen);
         var source = TreeSource.Source(Enumerable.Range(0, 20)
             .Select(index => TreeSource.BlobFile($"{index}.txt", 6, blob)).ToArray());
-        var fileSystem = new RgTestHost(source);
-        fileSystem.AddFile("/inline.txt", "hello\n");
+        await using var fileSystem = new RgTestHost(source);
+        await fileSystem.AddFileAsync("/inline.txt", "hello\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-q", "hello", "/")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -484,7 +484,7 @@ public sealed partial class RgTests
         var blob = new ObservedBlob(store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen: false);
         var source = TreeSource.Source(Enumerable.Range(0, 20)
             .Select(index => TreeSource.BlobFile($"{index}.txt", 6, blob)).ToArray());
-        var fileSystem = new RgTestHost(source);
+        await using var fileSystem = new RgTestHost(source);
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
@@ -498,8 +498,8 @@ public sealed partial class RgTests
     {
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("hello\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen: true);
-        var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("large.txt", 1024 * 1024, blob)));
-        fileSystem.AddFile("/inline.txt", "hello\n");
+        await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("large.txt", 1024 * 1024, blob)));
+        await fileSystem.AddFileAsync("/inline.txt", "hello\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-q", "hello", "/")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
