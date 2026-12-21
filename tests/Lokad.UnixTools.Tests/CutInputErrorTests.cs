@@ -107,7 +107,7 @@ public sealed class CutInputErrorTests
     [Theory]
     [InlineData(false, "a\rb\tx\n", "a\rb\n")]
     [InlineData(true, "a\tb\0c\td\0", "a\0c\0")]
-    [InlineData(false, "a\tb", "a")]
+    [InlineData(false, "a\tb", "a\n")]
     public async Task Cut_PreservesRecordBytesAndTerminators(bool zeroTerminated, string input, string expected)
     {
         var host = new MockFileSystem();

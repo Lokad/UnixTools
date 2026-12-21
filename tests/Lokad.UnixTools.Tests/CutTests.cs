@@ -110,20 +110,42 @@ public sealed class CutTests
         var tool = Cut.Parse(BuildInvocation("cut", "-f0"));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("cut: invalid field list '0'\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
-    [Fact]
-    public async Task Cut_ReturnsErrorForMultipleModes()
+    [Theory]
+    [InlineData("-f1 -c1")]
+    [InlineData("-b1 -b2")]
+    [InlineData("-c1 --characters=1")]
+    [InlineData("--fields=1 -f 1")]
+    [InlineData("-d:: -d: -f2")]
+    public async Task InvalidEarlierSelectionOrDelimiterFailsBeforeInput(string arguments)
     {
-        var fileSystem = new MockFileSystem();
+        var host = new MockFileSystem();
+        var tool = Cut.Parse(BuildInvocation("cut", [..arguments.Split(' '), "/missing"]));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.DoesNotContain("/missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Contains(arguments.StartsWith("-d", StringComparison.Ordinal) ? "single character" : "only one type",
+            host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+    }
 
-        var tool = Cut.Parse(BuildInvocation("cut", "-f1", "-c1"));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(2, exitCode);
-        Assert.Equal("cut: only one type of list may be specified\n", fileSystem.GetOutput(FileDescriptor.StdErr));
+    [Theory]
+    [InlineData("-b2-", "x", "\n")]
+    [InlineData("-zb1", "x", "x\0")]
+    [InlineData("-zb1", "", "")]
+    [InlineData("-sf2", "x", "")]
+    [InlineData("-f2 -d: -d,", "a:b,c", "c\n")]
+    [InlineData("-f2 --delimiter=", "a\0b", "b\n")]
+    [InlineData("-f1,2 -d, --output-delimiter=", "a,b", "a\0b\n")]
+    public async Task FinalRecordUsesItsSelectedTerminator(string options, string input, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Cut.Parse(BuildInvocation("cut", options.Split(' ')));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -241,7 +263,7 @@ public sealed class CutTests
     [Theory]
     [InlineData("2,4", false, "aé😀界z\n", "é|界\n")]
     [InlineData("2,4", true, "aé😀界z\n", "a|😀|z\n")]
-    [InlineData("2,3", false, "aé😀界z", "é|😀")]
+    [InlineData("2,3", false, "aé😀界z", "é|😀\n")]
     [InlineData("2-3,3-4", false, "aé😀界z\n", "é😀界\n")]
     [InlineData("2-2147483647", true, "aé😀界z\n", "a\n")]
     [InlineData("1-2147483647", true, "aé😀界z\n", "\n")]
@@ -279,7 +301,7 @@ public sealed class CutTests
         var tool = Assert.IsType<Cut>(Cut.TryParse(new CommandInvocation("cut", arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 

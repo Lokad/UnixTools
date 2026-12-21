@@ -80,6 +80,10 @@
 - Repeated switches work in `wc`, `cut`, `paste`, `nl`, `column`, `seq`, `tee`,
   `tree`, `stat`, `cmp`, `comm` and `diff`. Added long count selectors for `wc`
   and `uniq`, plus `cmp --quiet`.
+- `cut` requires exactly one selection, checks every input delimiter and exits 1
+  on invalid syntax. An empty delimiter denotes NUL. Normal EOF now terminates
+  the last emitted record. `cut --help`, `cut --version` and `sort --help`
+  propagate failed writes.
 
 ## 0.2.0
 

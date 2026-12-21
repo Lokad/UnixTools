@@ -53,7 +53,6 @@ public sealed class Sort : IShellTool
     /// <summary>Gets whether records end with NUL instead of LF.</summary>
     private readonly bool _zeroTerminated;
     /// <summary> Gets whether the invocation prints help and exits. </summary>
-    private readonly bool _printHelp;
     /// <summary> Gets the selected fields and comparison options in priority order. </summary>
     private readonly IReadOnlyList<SortKey> _keys;
     /// <summary> Gets whether whole-line tie-breakers are reversed. </summary>
@@ -68,7 +67,6 @@ public sealed class Sort : IShellTool
         FileDescriptor stdErr,
         bool unique,
         bool zeroTerminated,
-        bool printHelp,
         IReadOnlyList<SortKey> keys,
         bool reverse,
         FieldSeparator separator)
@@ -79,7 +77,6 @@ public sealed class Sort : IShellTool
         _stdErr = stdErr;
         _unique = unique;
         _zeroTerminated = zeroTerminated;
-        _printHelp = printHelp;
         _keys = keys;
         _reverse = reverse;
         _separator = separator;
@@ -114,12 +111,7 @@ public sealed class Sort : IShellTool
         var separator = new FieldSeparator(IsCustom: false, Value: 0);
 
         if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
-        {
-            return new Sort(
-                [], invocation.StdIn, invocation.StdOut, invocation.StdErr,
-                unique: false, zeroTerminated: false, printHelp: true,
-                keys: [], reverse: false, separator: separator);
-        }
+            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
 
         var unique = false;
         var zeroTerminated = false;
@@ -222,7 +214,7 @@ public sealed class Sort : IShellTool
         var paths = files.Select(f => PathResolution.ResolveReadArgument(f.Raw, invocation.CurrentDirectory)).ToList();
         return new Sort(
             paths, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            unique, zeroTerminated, printHelp: false,
+            unique, zeroTerminated,
             keys, globalComparison.Reverse, separator);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
@@ -438,12 +430,6 @@ public sealed class Sort : IShellTool
     /// </remarks>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        if (_printHelp)
-        {
-            await host.WriteAsync(_stdOut, HelpMessage, cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
-
         var hadError = false;
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var lines = new List<LineEntry>();

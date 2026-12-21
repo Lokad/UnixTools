@@ -45,7 +45,7 @@ public sealed class CutTestsEndToEnd
         var malformed = await EndToEndHarness.RunScriptAsync("cut -f0", tree);
         var missing = await EndToEndHarness.RunScriptAsync("still_missing", tree);
 
-        Assert.Equal(2, malformed.ExitCode);
+        Assert.Equal(1, malformed.ExitCode);
         Assert.Equal("cut: invalid field list '0'\n", malformed.StdErr);
         Assert.Equal(127, missing.ExitCode);
         Assert.Equal("still_missing: command not found\n", missing.StdErr);

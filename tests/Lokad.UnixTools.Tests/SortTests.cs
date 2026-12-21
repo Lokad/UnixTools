@@ -207,7 +207,7 @@ public sealed class SortTests
     {
         var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
 
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "--help")));
+        var tool = Assert.IsType<TextToolHelp>(Sort.TryParse(BuildInvocation("sort", "--help")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);

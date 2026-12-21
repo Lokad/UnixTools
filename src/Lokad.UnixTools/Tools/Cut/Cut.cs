@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Text;
@@ -72,7 +71,6 @@ public sealed partial class Cut : IShellTool
     private readonly bool _onlyDelimited;
     private readonly bool _complement;
     private readonly byte _recordTerminator;
-    private readonly CutSpecialOutput _specialOutput;
 
     private Cut(
         IReadOnlyList<TextInputOperand> inputs,
@@ -85,8 +83,7 @@ public sealed partial class Cut : IShellTool
         ReadOnlyMemory<byte>? outputDelimiter,
         bool onlyDelimited,
         bool complement,
-        byte recordTerminator,
-        CutSpecialOutput specialOutput)
+        byte recordTerminator)
     {
         _inputs = inputs;
         _stdIn = stdIn;
@@ -99,7 +96,6 @@ public sealed partial class Cut : IShellTool
         _onlyDelimited = onlyDelimited;
         _complement = complement;
         _recordTerminator = recordTerminator;
-        _specialOutput = specialOutput;
     }
 
     public static IShellTool Parse(CommandInvocation invocation)
@@ -108,34 +104,68 @@ public sealed partial class Cut : IShellTool
             throw new ArgumentException("Invocation command is not cut.", nameof(invocation));
 
         CutArgs args;
+        CutMode? selected = null;
+        ReadOnlyMemory<byte> fieldDelimiter = TabDelimiter;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
-                return new Error(decodeError, invocation, 2);
+                return new Error(decodeError, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<CutArgs>(textArguments);
-            args = Parser.ParseTokenized<CutArgs>(tokens);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                if (token is LongArg { Name: "help" or "version" } special)
+                    return new TextToolHelp(special.Name == "help" ? HelpMessage : VersionMessage,
+                        invocation.StdOut, failureExitCode: 1);
+
+                // Count occurrences before scalar parsing collapses repeated options.
+                CutMode? selection = token switch
+                {
+                    ShortArgWithValue { Name: 'b' } or LongArgWithValue { Name: "bytes" } => CutMode.Bytes,
+                    ShortArgWithValue { Name: 'c' } or LongArgWithValue { Name: "characters" } => CutMode.Characters,
+                    ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "fields" } => CutMode.Fields,
+                    _ => null
+                };
+                if (selection != null)
+                {
+                    if (selected != null)
+                        return Invalid("only one type of list may be specified");
+                    selected = selection;
+                }
+                var delimiter = token switch
+                {
+                    ShortArgWithValue { Name: 'd' } value => value.Value,
+                    LongArgWithValue { Name: "delimiter" } value => value.Value,
+                    _ => null
+                };
+                if (delimiter != null)
+                {
+                    if (delimiter.Length > 0 && (Rune.DecodeFromUtf16(delimiter, out _, out var consumed) != OperationStatus.Done
+                        || consumed != delimiter.Length))
+                        return Invalid("the delimiter must be a single character");
+                    fieldDelimiter = EncodeDelimiter(delimiter);
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<CutArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"cut: {ex.Message}\n"), invocation, 2);
+            return Invalid(ex.Message);
         }
 
-        if (args.Help)
-            return BuildSpecialTool(invocation, CutSpecialOutput.Help);
-        if (args.Version)
-            return BuildSpecialTool(invocation, CutSpecialOutput.Version);
-        if (!TryGetMode(args, out var mode, out var rangeSpec, out var modeError))
-            return new Error(Utf8Text.Encode($"cut: {modeError}\n"), invocation, 2);
+        if (selected is not { } mode || (args.Bytes ?? args.Characters ?? args.Fields) is not { } rangeSpec)
+            return Invalid("you must specify a list of bytes, characters, or fields");
         if (!CutRangeList.TryParse(rangeSpec, out var ranges))
-            return new Error(Utf8Text.Encode($"cut: invalid {GetRangeKind(mode)} list '{rangeSpec}'\n"), invocation, 2);
+            return Invalid($"invalid {GetRangeKind(mode)} list '{rangeSpec}'");
         if (args.Delimiter != null && mode != CutMode.Fields)
-            return new Error(Utf8Text.Encode("cut: an input delimiter may be specified only when operating on fields\n"), invocation, 2);
+            return Invalid("an input delimiter may be specified only when operating on fields");
         if (args.OnlyDelimited && mode != CutMode.Fields)
-            return new Error(Utf8Text.Encode("cut: suppressing non-delimited lines makes sense only when operating on fields\n"), invocation, 2);
-        if (!TryEncodeDelimiter(args.Delimiter, out var fieldDelimiter))
-            return new Error(Utf8Text.Encode("cut: the delimiter must be a single character\n"), invocation, 2);
+            return Invalid("suppressing non-delimited lines makes sense only when operating on fields");
 
-        var outputDelimiter = args.OutputDelimiter != null ? Utf8Text.Encode(args.OutputDelimiter) : (ReadOnlyMemory<byte>?)null;
+        ReadOnlyMemory<byte>? outputDelimiter = null;
+        if (args.OutputDelimiter != null)
+            outputDelimiter = EncodeDelimiter(args.OutputDelimiter);
         IReadOnlyList<TextInputOperand> inputs = args.Files.Length == 0
             ? [TextInputOperand.StandardInput]
             : TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
@@ -151,66 +181,12 @@ public sealed partial class Cut : IShellTool
             outputDelimiter,
             args.OnlyDelimited,
             args.Complement,
-            args.ZeroTerminated ? (byte)'\0' : (byte)'\n',
-            CutSpecialOutput.None);
+            args.ZeroTerminated ? (byte)'\0' : (byte)'\n');
 
-        static bool TryGetMode(CutArgs args, out CutMode mode, out string rangeSpec, out string error)
-        {
-            var count = 0;
-            var selectedMode = CutMode.Bytes;
-            var selectedRange = string.Empty;
+        Error Invalid(string message) => new(Utf8Text.Encode($"cut: {message}\n"), invocation, 1);
 
-            if (args.Bytes is { } bytes) Add(CutMode.Bytes, bytes);
-            if (args.Characters is { } characters) Add(CutMode.Characters, characters);
-            if (args.Fields is { } fields) Add(CutMode.Fields, fields);
-
-            if (count == 0)
-            {
-                mode = CutMode.Bytes;
-                rangeSpec = string.Empty;
-                error = "you must specify a list of bytes, characters, or fields";
-                return false;
-            }
-
-            if (count > 1)
-            {
-                mode = CutMode.Bytes;
-                rangeSpec = string.Empty;
-                error = "only one type of list may be specified";
-                return false;
-            }
-
-            mode = selectedMode;
-            rangeSpec = selectedRange;
-            error = string.Empty;
-            return true;
-
-            void Add(CutMode candidateMode, string candidateRange)
-            {
-                count++;
-                selectedMode = candidateMode;
-                selectedRange = candidateRange;
-            }
-        }
-
-        static bool TryEncodeDelimiter(string? delimiterText, out ReadOnlyMemory<byte> delimiter)
-        {
-            if (delimiterText == null)
-            {
-                delimiter = TabDelimiter;
-                return true;
-            }
-
-            var status = Rune.DecodeFromUtf16(delimiterText.AsSpan(), out _, out var charsConsumed);
-            if (delimiterText.Length == 0 || status != OperationStatus.Done || charsConsumed != delimiterText.Length)
-            {
-                delimiter = ReadOnlyMemory<byte>.Empty;
-                return false;
-            }
-
-            delimiter = Utf8Text.Encode(delimiterText);
-            return true;
-        }
+        static ReadOnlyMemory<byte> EncodeDelimiter(string value) =>
+            value.Length == 0 ? "\0"u8.ToArray() : Utf8Text.Encode(value);
 
         static string GetRangeKind(CutMode mode) =>
             mode switch
@@ -220,21 +196,6 @@ public sealed partial class Cut : IShellTool
                 CutMode.Fields => "field",
                 _ => "range"
             };
-
-        static Cut BuildSpecialTool(CommandInvocation invocation, CutSpecialOutput output) =>
-            new(
-                [],
-                invocation.StdIn,
-                invocation.StdOut,
-                invocation.StdErr,
-                CutMode.Bytes,
-                CutRangeList.Empty,
-                TabDelimiter,
-                null,
-                onlyDelimited: false,
-                complement: false,
-                (byte)'\n',
-                output);
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -244,16 +205,6 @@ public sealed partial class Cut : IShellTool
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        switch (_specialOutput)
-        {
-            case CutSpecialOutput.Help:
-                await host.WriteAsync(_stdOut, HelpMessage, cancellationToken).ConfigureAwait(false);
-                return 0;
-            case CutSpecialOutput.Version:
-                await host.WriteAsync(_stdOut, VersionMessage, cancellationToken).ConfigureAwait(false);
-                return 0;
-        }
-
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var fixedMemoryBytes = FixedWorkspaceBytes + _fieldDelimiter.Length + (_outputDelimiter?.Length ?? 0);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
@@ -370,7 +321,9 @@ public sealed partial class Cut : IShellTool
                     }
                 }
 
-                if (emitRecord && record.Value.HasTerminator)
+                // Normal EOF completes a final unterminated record. A failed
+                // read preserves only the data and terminators actually received.
+                if (emitRecord && (record.Value.HasTerminator || !reader.ReadFailure.IsError))
                     await output.WriteByteAsync(_recordTerminator).ConfigureAwait(false);
                 record = null;
             }
@@ -464,6 +417,5 @@ public sealed partial class Cut : IShellTool
 
     private enum CutMode { Bytes, Characters, Fields }
 
-    private enum CutSpecialOutput { None, Help, Version }
 
 }
