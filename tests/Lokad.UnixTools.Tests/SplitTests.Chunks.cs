@@ -63,6 +63,10 @@ public sealed partial class SplitTests
     }
 
     [Theory]
+    [InlineData("r/2", "a\nb\nc\n\nd", "a\nc\nd", "b\n\n")]
+    [InlineData("r/3", "a\nb\nc\n\nd", "a\n\n", "b\nd", "c\n")]
+    [InlineData("r/4", "a\nb", "a\n", "b", "", "")]
+    [InlineData("r/2", "", "", "")]
     [InlineData("5", "ab\ncd\nxy", "ab", "\nc", "d\n", "x", "y")]
     [InlineData("l/5", "ab\ncd\nxy", "ab\n", "cd\n", "", "xy", "")]
     [InlineData("l/4", "abcd\n\n3\n", "abcd\n", "", "\n", "3\n")]
@@ -100,6 +104,7 @@ public sealed partial class SplitTests
     }
 
     [Theory]
+    [InlineData("-enr/5")]
     [InlineData("-enl/5")]
     [InlineData("-enl/2147483647")]
     public async Task Number_SkipsEmptyPartitionsWithoutGaps(string option)
@@ -154,6 +159,73 @@ public sealed partial class SplitTests
     }
 
     [Fact]
+    public async Task Rounds_StreamSelectedRecordsAndStopImmediatelyOnOutputClosure()
+    {
+        var budget = new MemoryGovernor(65536);
+        var host = new TestOperationVisitor([]) { RecordAppends = true, MemoryBudget = budget };
+        host.EnqueueByteReadResult("abc\ndef"u8.ToArray(), ByteReadResult.Success(7, false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Closed);
+
+        Assert.Equal(0, await CreateSplit("-nr/2/9999").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("def"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Rounds_CloseEveryOutputPreservingEarlierFailures(bool cancel, bool writeError)
+    {
+        using var cts = new CancellationTokenSource();
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("a\nb\n"u8.ToArray(), ByteReadResult.Success(4, true));
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueOpenFileDescriptor(4);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(writeError ? DescriptorWriteResult.Failure(new OperationError("write failed\n")) : DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        host.EnqueueCloseDescriptorException(new IOException("secondary close failure"));
+
+        var tool = CreateSplit("-nr/2");
+        if (cancel)
+        {
+            host.BeforeAppend = (descriptor, _) =>
+            {
+                if (descriptor == new FileDescriptor(4))
+                    cts.Cancel();
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cts.Token));
+        }
+        else
+        {
+            Assert.Equal(1, await tool.ExecuteAsync(host, cts.Token));
+            Assert.Equal(writeError ? "split: xab: write failed\n"u8.ToArray() : "split: xaa: close failed\n"u8.ToArray(),
+                host.Appends[^1].Content);
+        }
+        Assert.Equal([new FileDescriptor(3), new FileDescriptor(4)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task Rounds_KeepLongRecordsTogetherAndSkipPaddingAfterReadFailure()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var firstPart = new string('x', 65536);
+        host.EnqueueByteReadResult(Utf8Text.Encode(firstPart), ByteReadResult.Success(65536, false));
+        host.EnqueueByteReadResult("z,b"u8.ToArray(), ByteReadResult.Failure(3, new OperationError("read error\n"), false));
+        Assert.Equal(1, await CreateSplit("-nr/3", "-t,").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(firstPart + "z,", files.ReadFile("/xaa"));
+        Assert.Equal("b", files.ReadFile("/xab"));
+        Assert.False(files.FileExists("/xac"));
+        Assert.Equal("split: read error\n", files.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Fact]
     public async Task Number_RequiresSuccessfulMeasurementBeforeCreatingFiles()
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
@@ -183,6 +255,8 @@ public sealed partial class SplitTests
     }
 
     [Theory]
+    [InlineData("-nr/3/2")]
+    [InlineData("-nr/")]
     [InlineData("-n0")]
     [InlineData("-n-2")]
     [InlineData("-n0/2")]

@@ -49,14 +49,14 @@ public sealed partial class Split
 
         public async Task CopyChunkAsync(Stream output)
         {
-            while (await ReadAsync().ConfigureAwait(false) is { IsEmpty: false } piece)
+            while (await ReadPieceAsync().ConfigureAwait(false) is { IsEmpty: false } piece)
             {
                 Delivered += piece.Length;
                 await output.WriteAsync(piece, token).ConfigureAwait(false);
             }
         }
 
-        private async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
+        public async ValueTask<ReadOnlyMemory<byte>> ReadPieceAsync()
         {
             token.ThrowIfCancellationRequested();
             if (_unitsRemaining == 0)

@@ -93,7 +93,8 @@ public sealed partial class Split : IShellTool
               --help                  display this help and exit
 
         CHUNKS is N or K/N for byte partitions. Prefix with l/ to keep records
-        whole in the partition where they begin. Unknown lengths use budgeted storage.
+        whole in the partition where they begin. Both use budgeted storage for unknown
+        lengths. Prefix with r/ to distribute records round-robin without measuring.
 
         SIZE is a positive integer, optionally with b (512), K/M/G/T/P/E
         (powers of 1024), KB/MB/... (powers of 1000), or KiB/MiB/... units.
@@ -432,7 +433,13 @@ public sealed partial class Split : IShellTool
                 _suffixOptions.NumericStart.AsSpan().CopyTo(digits.AsSpan(digits.Length - _suffixOptions.NumericStart.Length));
             var firstSuffix = true;
             var growthPosition = 0;
-            if (_plan is Partitions partitions)
+            if (_plan is Partitions { Mode: PartitionMode.RoundRobin } rounds)
+            {
+                if (!await WriteRoundsAsync(host, diagnostics, chunks, rounds, NextFileAsync, WriteChunkAsync, cancellationToken)
+                    .ConfigureAwait(false))
+                    return 1;
+            }
+            else if (_plan is Partitions partitions)
             {
                 if (!await WritePartitionsAsync(diagnostics, chunks, partitions, readSize, WriteChunkAsync, cancellationToken)
                     .ConfigureAwait(false))

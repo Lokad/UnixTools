@@ -273,6 +273,8 @@
   retaining only the pending record fragment across reads.
 - `split -n` supports byte and whole-record partitions, stdout selection and `-e`.
   Unknown input lengths use budgeted storage. Known sizes stream directly.
+- `split -n r/N` distributes records round-robin, with `r/K/N` streaming a single
+  selection to stdout. Named output descriptors close even after interruption.
 
 ## 0.2.0
 
