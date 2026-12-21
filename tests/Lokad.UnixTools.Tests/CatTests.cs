@@ -108,7 +108,7 @@ public sealed class CatTests
         fileSystem.AddFile("/file.txt", "value");
 
         var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
 
         Assert.Equal("value", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

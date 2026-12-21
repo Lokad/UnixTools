@@ -90,52 +90,28 @@ public sealed class SortTests
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
-    [Fact]
-    public async Task Sort_DefaultLexicographic()
+    [Theory]
+    [InlineData("", "b\nc\na\n", "a\nb\nc\n")]
+    [InlineData("-n", "10\n2\n1\n", "1\n2\n10\n")]
+    [InlineData("-n", "10 b\n2 a\n1 c\n", "1 c\n2 a\n10 b\n")]
+    [InlineData("-n", "2147483648\n10\n", "10\n2147483648\n")]
+    [InlineData("-r", "a\nb\n", "b\na\n")]
+    [InlineData("-u", "a\na\nb\n", "a\nb\n")]
+    [InlineData("-f", "B\na\n", "a\nB\n")]
+    [InlineData("-V", "v2\nv10\nv1\n", "v1\nv2\nv10\n")]
+    [InlineData("-h", "2K\n1M\n10K\n", "2K\n10K\n1M\n")]
+    [InlineData("-g", "10 a\n2 b\n", "2 b\n10 a\n")]
+    public async Task Sort_WholeRecordOrdering(string option, string input, string expected)
     {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "b\nc\na\n");
+        var host = new MockFileSystem();
+        host.AddFile("/input", input);
+        string[] arguments = option.Length == 0 ? ["/input"] : [option, "/input"];
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", arguments)));
 
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a\nb\nc\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_Numeric()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "10\n2\n1\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-n", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("1\n2\n10\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_Reverse()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "a\nb\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-r", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("b\na\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_Unique()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "a\na\nb\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-u", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -157,7 +133,7 @@ public sealed class SortTests
         fileSystem.AddFile("/file.txt", "b,2\na,1\nc,0\n");
 
         var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-t", ",", "-k", "2,2", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
 
         Assert.Equal("c,0\na,1\nb,2\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -169,7 +145,7 @@ public sealed class SortTests
         fileSystem.AddFile("/file.txt", "a,0,0,0,2\nb,0,0,0,1\n");
 
         var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-t", ",", "-k5", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
 
         Assert.Equal("b,0,0,0,1\na,0,0,0,2\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -255,68 +231,6 @@ public sealed class SortTests
         Assert.Equal(2, exitCode);
         Assert.Contains("deterministic", fileSystem.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_FoldCase()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "b\nA\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-f", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("A\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_Version()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "v2\nv10\nv1\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-V", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("v1\nv2\nv10\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_HumanNumeric()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "2K\n1K\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-h", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("1K\n2K\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Sort_GeneralNumeric_UsesLeadingNumber()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "10 a\n2 b\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-g", "/file.txt")));
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal("2 b\n10 a\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-        Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
-    }
-
-    [Fact]
-    public async Task Sort_Numeric_AllowsLargeValues()
-    {
-        var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
-        fileSystem.AddFile("/file.txt", "2147483648\n10\n");
-
-        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-n", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("10\n2147483648\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]

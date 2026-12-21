@@ -71,53 +71,15 @@ public sealed class SortTestsEndToEnd
     }
 
     [Fact]
-    public async Task Sort_DefaultLexicographic()
+    public async Task Sort_ShellExpandsFlagsAndRedirectsThePipeline()
     {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "b\nc\na\n")]);
+        var result = await EndToEndHarness.RunScriptAsync(
+            "flags=-nru; printf '10 b\\n2 a\\n10 c\\n1 d\\n' | sort \"$flags\" > /out && cat /out",
+            EndToEndHarness.BuildTree([]));
 
-        var result = await EndToEndHarness.RunScriptAsync("sort /file.txt", tree);
-
-        Assert.Equal("a\nb\nc\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_Numeric()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "10\n2\n1\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -n /file.txt", tree);
-
-        Assert.Equal("1\n2\n10\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_Numeric_UsesLeadingNumber()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "10 b\n2 a\n1 c\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -n /file.txt", tree);
-
-        Assert.Equal("1 c\n2 a\n10 b\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_Reverse()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -r /file.txt", tree);
-
-        Assert.Equal("b\na\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_Unique()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\na\nb\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -u /file.txt", tree);
-
-        Assert.Equal("a\nb\n", result.StdOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("10 b\n2 a\n1 d\n", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
@@ -160,28 +122,6 @@ public sealed class SortTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a\r\nb\r\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Sort_KeySelection()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "b,2\na,1\nc,0\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -t , -k 2,2 /file.txt", tree);
-
-        Assert.Equal("c,0\na,1\nb,2\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_KeySelection_NumericReverseSuffixes()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "b 2\na 10\nc 1\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -k2nr /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("a 10\nb 2\nc 1\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -360,72 +300,5 @@ public sealed class SortTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
-    }
-
-    [Fact]
-    public async Task Sort_HelpPrintsUsage()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort --help", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Usage: sort", result.StdOut);
-        Assert.Contains("--key=KEY", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Sort_KeySelection_ReverseSuffixDoesNotReverseTieBreak()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "b x\na x\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -k2r /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("a x\nb x\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Sort_FoldCase()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "b\nA\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -f /file.txt", tree);
-
-        Assert.Equal("A\nb\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_Version()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "v2\nv10\nv1\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -V /file.txt", tree);
-
-        Assert.Equal("v1\nv2\nv10\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_HumanNumeric()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "2K\n1K\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -h /file.txt", tree);
-
-        Assert.Equal("1K\n2K\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sort_GeneralNumeric_UsesLeadingNumber()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "10 a\n2 b\n")]);
-
-        var result = await EndToEndHarness.RunScriptAsync("sort -g /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2 b\n10 a\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
     }
 }
