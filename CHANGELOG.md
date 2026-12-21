@@ -174,6 +174,9 @@
   record. The example provider does so.
 - Grep detects NULs within input windows, accepts all --binary-files modes and
   suppresses malformed UTF-8 output outside text mode. Use -a for raw output.
+- Share fixed-string automaton construction between grep and rg, with separate
+  match priorities. Check cancellation while compiling fixed grep patterns and
+  scanning long records.
 
 ## 0.2.0
 

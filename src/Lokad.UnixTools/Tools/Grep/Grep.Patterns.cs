@@ -35,9 +35,9 @@ public sealed partial class Grep
             IMemoryBudget memoryBudget,
             CancellationToken cancellationToken)
         {
-            DeduplicatePatterns(patterns);
+            DeduplicatePatterns(patterns, cancellationToken);
 
-            static void DeduplicatePatterns(List<ReadOnlyMemory<byte>> source)
+            static void DeduplicatePatterns(List<ReadOnlyMemory<byte>> source, CancellationToken cancellationToken)
             {
                 if (source.Count < 2)
                 {
@@ -48,6 +48,7 @@ public sealed partial class Grep
                 var writeIndex = 0;
                 for (var readIndex = 0; readIndex < source.Count; readIndex++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var pattern = source[readIndex];
                     if (!seen.Add(pattern))
                     {
@@ -70,7 +71,7 @@ public sealed partial class Grep
                 return PatternSetBuildResult.FromPatternSet(Empty);
             if (args.UseFixedStrings)
             {
-                var plan = new FixedStringSearchPlan(patterns, args.IgnoreCase, needsOnlyMatchExtraction);
+                var plan = new FixedStringSearchPlan(patterns, args.IgnoreCase, needsOnlyMatchExtraction, null, cancellationToken);
                 return PatternSetBuildResult.FromPatternSet(new PatternSet(plan, args.WordMatch, args.WholeLine));
             }
 
