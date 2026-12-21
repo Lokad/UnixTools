@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
@@ -265,8 +264,4 @@ public sealed class UniqTests
     private static Task<int> RunAsync(MockFileSystem host, params string[] arguments) =>
         Assert.IsAssignableFrom<IShellTool>(Uniq.TryParse(BuildInvocation("uniq", arguments)))
             .ExecuteAsync(host, CancellationToken.None);
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
-        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
-            [], stdIn: null, stdOut: null, stdErr: null);
 }

@@ -49,7 +49,7 @@ public sealed partial class MvTests
         Assert.Equal(fail ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal([("/src", "/dest")], requests);
-        Assert.Equal("content", await ReadFileAsync(host, fail ? "/src/nested/file" : "/dest/nested/file"));
+        Assert.Equal("content", host.ReadFile(fail ? "/src/nested/file" : "/dest/nested/file"));
         Assert.Equal(fail ? "mv: /src -> /dest: rename denied\n" : "", host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -72,10 +72,10 @@ public sealed partial class MvTests
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("source", await ReadFileAsync(host, "/src/file"));
+        Assert.Equal("source", host.ReadFile("/src/file"));
         Assert.False(host.FileExists("/dest/file"));
         if (!directoryCollision)
-            Assert.Equal("concurrent", await ReadFileAsync(host, "/dest"));
+            Assert.Equal("concurrent", host.ReadFile("/dest"));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -96,7 +96,7 @@ public sealed partial class MvTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancellation.Token));
 
-        Assert.Equal("content", await ReadFileAsync(host, "/src/file"));
+        Assert.Equal("content", host.ReadFile("/src/file"));
         Assert.False(await DirectoryExistsAsync(host, "/dest"));
     }
 }

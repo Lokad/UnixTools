@@ -1,8 +1,6 @@
 using System.Globalization;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
@@ -306,16 +304,5 @@ public sealed class DuTests
         fileSystem.AddFile("/docs/archive/old.txt", "12");
         fileSystem.AddFile("/docs/log.txt", "abcd");
         return fileSystem;
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

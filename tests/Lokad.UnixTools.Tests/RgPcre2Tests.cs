@@ -1,5 +1,4 @@
 using System.Text;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Tools.Rg;
@@ -111,17 +110,6 @@ public sealed class RgPcre2Tests
             exitCode,
             fileSystem.GetOutput(FileDescriptor.StdOut),
             fileSystem.GetOutput(FileDescriptor.StdErr));
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 
     private sealed class RgTestHost

@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
@@ -429,37 +427,4 @@ public sealed partial class LsTests
 
         Assert.Equal("victor\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
-
-    /// <summary>
-    /// Builds a command invocation with UTF-8 encoded arguments for tool tests.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
-
-    private static CommandInvocation BuildInvocation(
-        string command,
-        ShellPath currentDirectory,
-        params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory, [], stdIn: null, stdOut: null, stdErr: null);
-    }
-
-    /// <summary>
-    /// Passes through a string value for test inputs.
-    /// </summary>
-    private static string Utf8(string value) => value;
 }

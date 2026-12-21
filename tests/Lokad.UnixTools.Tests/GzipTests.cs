@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Threading;
@@ -365,18 +364,5 @@ public sealed partial class GzipTests
         }
 
         return output.ToArray();
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        return new CommandInvocation(command, new List<string>(arguments).Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
-
-    private static CommandInvocation BuildInvocation(
-        string command,
-        ShellPath currentDirectory,
-        params string[] arguments)
-    {
-        return new CommandInvocation(command, new List<string>(arguments).Select(ShellValue.FromText).ToArray(), currentDirectory, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

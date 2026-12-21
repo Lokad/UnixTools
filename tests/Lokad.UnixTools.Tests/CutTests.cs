@@ -316,15 +316,4 @@ public sealed class CutTests
         Assert.Equal(new byte[] { 0xc3, (byte)'|', 0xf0, 0x9f, (byte)'\n' }, host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
 }

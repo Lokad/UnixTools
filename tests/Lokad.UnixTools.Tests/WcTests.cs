@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
@@ -413,8 +412,4 @@ public sealed class WcTests
         Assert.Contains("--files0-from", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.ReadCallCount);
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
-        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
-            [], stdIn: null, stdOut: null, stdErr: null);
 }

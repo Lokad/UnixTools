@@ -1,6 +1,5 @@
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
@@ -65,10 +64,5 @@ public sealed partial class RmTests
     {
         return await fileSystem.GetPathKindAsync(new FilePathLookup(new ShellPath(path), FileLinkFollowing.Follow), CancellationToken.None)
             == FilePathKind.Directory;
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        return new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

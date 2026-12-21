@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
@@ -293,14 +292,5 @@ public sealed partial class TrTests
     public void Tr_TryParseRejectsOtherCommands()
     {
         Assert.Null(Tr.TryParse(BuildInvocation("cat")));
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-            argumentBytes.Add(arguments[index]);
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

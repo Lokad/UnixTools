@@ -18,8 +18,7 @@ public sealed class SortByteArgumentTests
     {
         var bytes = new byte[1024 * 1024];
         Array.Fill(bytes, (byte)value);
-        var invocation = new CommandInvocation("sort",
-            [ShellValue.FromText("-t"), ShellValue.FromBytes(bytes)], currentDirectory: ShellPath.Root, [], null, null, null);
+        var invocation = BuildRawInvocation("sort", ShellValue.FromText("-t"), ShellValue.FromBytes(bytes));
         var host = new MockFileSystem();
 
         var before = GC.GetAllocatedBytesForCurrentThread();
@@ -103,10 +102,9 @@ public sealed class SortByteArgumentTests
         var input = new byte[] { (byte)'b', (byte)separator, (byte)'2', (byte)'\n',
                                 (byte)'a', (byte)separator, (byte)'1', (byte)'\n' };
         host.AddFile("/input", input);
-        var invocation = new CommandInvocation("sort",
-            [ShellValue.FromText("-t"), ShellValue.FromBytes(new byte[] { (byte)separator }),
-             ShellValue.FromText("-k2,2n"), ShellValue.FromText("/input")],
-            currentDirectory: ShellPath.Root, [], null, null, null);
+        var invocation = BuildRawInvocation("sort",
+            ShellValue.FromText("-t"), ShellValue.FromBytes(new byte[] { (byte)separator }),
+            ShellValue.FromText("-k2,2n"), ShellValue.FromText("/input"));
         var tool = Assert.IsType<Sort>(Sort.TryParse(invocation));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));

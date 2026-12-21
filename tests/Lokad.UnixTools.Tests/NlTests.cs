@@ -1,9 +1,7 @@
-using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.ContentAddr.Memory;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
@@ -101,7 +99,6 @@ public sealed class NlTests
 
         Assert.Equal("       alpha\n     1\tmatch here\n       beta\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
-
 
     [Theory]
     [InlineData(@"p^\(.\)\1$", "aa\nab\néé\ncc\r\n", "     1\taa\n       ab\n     2\téé\n       cc\r\n")]
@@ -401,16 +398,5 @@ public sealed class NlTests
         await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal("     1\talpha\n     2\tbeta\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

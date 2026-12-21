@@ -1,7 +1,5 @@
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
@@ -33,14 +31,5 @@ public sealed class DirnameTests
 
         Assert.Equal(1, exitCode);
         Assert.Equal("dirname: missing operand\n", fileSystem.GetOutput(FileDescriptor.StdErr));
-    }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentList = new List<string>(arguments.Length);
-        foreach (var argument in arguments)
-            argumentList.Add(argument);
-
-        return new CommandInvocation(command, argumentList.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
     }
 }

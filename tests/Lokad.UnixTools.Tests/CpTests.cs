@@ -1,19 +1,13 @@
 using System;
-using System.Collections.Generic;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools;
-using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Files;
-using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tree;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
-using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -29,7 +23,7 @@ public sealed partial class CpTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("hello\n", await ReadFileAsync(fileSystem, "/dest.txt"));
+        Assert.Equal("hello\n", fileSystem.ReadFile("/dest.txt"));
     }
 
     [Fact]
@@ -43,7 +37,7 @@ public sealed partial class CpTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("content\n", await ReadFileAsync(fileSystem, "/dir/source.txt"));
+        Assert.Equal("content\n", fileSystem.ReadFile("/dir/source.txt"));
     }
 
     [Fact]
@@ -59,15 +53,15 @@ public sealed partial class CpTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("one\n", await ReadFileAsync(fileSystem, "/dest/one.txt"));
-        Assert.Equal("two\n", await ReadFileAsync(fileSystem, "/dest/sub/two.txt"));
+        Assert.Equal("one\n", fileSystem.ReadFile("/dest/one.txt"));
+        Assert.Equal("two\n", fileSystem.ReadFile("/dest/sub/two.txt"));
     }
 
     [Fact]
     public async Task Cp_TracksInitialSourceContentInDiff()
     {
-        var root = TreeSource.Source(TreeSource.File("source.txt", Utf8Bytes("hello\n"), DateTimeOffset.UnixEpoch));
-        var host = new BasicShellHost(root, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+        var root = TreeSource.Source(TreeSource.File("source.txt", "hello\n"u8.ToArray(), DateTimeOffset.UnixEpoch));
+        await using var host = new BasicShellHost(root, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
 
         var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "/source.txt", "/dest.txt")));
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
@@ -86,12 +80,10 @@ public sealed partial class CpTests
     public async Task Cp_TracksNewSourceContentAsInline()
     {
         var root = TreeSource.Empty();
-        var host = new BasicShellHost(root, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+        await using var host = new BasicShellHost(root, StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
 
-        var descriptor = (await host.OpenWritableFileAsync(new FilePathLookup(new ShellPath("/new.txt"), FileLinkFollowing.Follow), WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, CancellationToken.None)).FileDescriptor;
-        Assert.NotNull(descriptor);
-        Assert.False((await host.WriteAsync(descriptor.Value, Utf8Bytes("hello\n"), CancellationToken.None)).IsError);
-        await host.CloseDescriptorAsync(descriptor.Value);
+        var path = new FilePathLookup(new ShellPath("/new.txt"), FileLinkFollowing.Follow);
+        Assert.True(await host.WriteFileAsync(path, "hello\n", CancellationToken.None));
 
         var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "/new.txt", "/copy.txt")));
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
@@ -104,46 +96,5 @@ public sealed partial class CpTests
             && string.Equals(change.Path.Path, "/copy.txt", StringComparison.Ordinal)
             && change.ContentSource.Kind == DiffContentSourceKind.Inline
             && change.ContentSource.InlineContent.Span.SequenceEqual("hello\n"u8));
-    }
-
-    /// <summary>
-    /// Reads a file from the mock filesystem as UTF-8 text for assertions.
-    /// </summary>
-    private static async Task<string> ReadFileAsync(MockFileSystem fileSystem, string path)
-    {
-        var descriptor = (await fileSystem.OpenFileAsync(new FilePathLookup(new ShellPath(path), FileLinkFollowing.Follow), CancellationToken.None)).FileDescriptor;
-        Assert.NotNull(descriptor);
-        var buffer = ByteMemoryBuilder.CreateUnaccounted(256);
-        while (true)
-        {
-            var result = await fileSystem.ReadLineAsync(descriptor.Value, CancellationToken.None);
-            result.ThrowIfError();
-
-            buffer.Append(result.Content);
-            if (result.ReachedEoF)
-                break;
-        }
-
-        await fileSystem.CloseDescriptorAsync(descriptor.Value);
-        return Encoding.UTF8.GetString(buffer.ToMemory().Span);
-    }
-
-    /// <summary>
-    /// Builds a command invocation with UTF-8 encoded arguments for tool tests.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
-
-    private static byte[] Utf8Bytes(string value)
-    {
-        return Encoding.UTF8.GetBytes(value);
     }
 }

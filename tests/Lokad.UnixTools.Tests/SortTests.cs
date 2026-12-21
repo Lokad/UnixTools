@@ -1,6 +1,5 @@
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
@@ -455,10 +454,4 @@ public sealed class SortTests
         Assert.Equal($"{first}{terminator}{second}{terminator}", fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
-
-    /// <summary>
-    /// Builds a tool invocation from already-expanded arguments.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-        => new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], null, null, null);
 }

@@ -127,8 +127,4 @@ public sealed class EchoTests
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(new byte[] { 0xff, 32, 0, 0xff }, host.GetOutputBytes(FileDescriptor.StdOut));
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
-        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root,
-            [], stdIn: null, stdOut: null, stdErr: null);
 }

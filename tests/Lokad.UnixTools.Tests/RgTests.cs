@@ -1,5 +1,4 @@
 using System.Text;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.ContentAddr;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Files;
@@ -634,9 +633,6 @@ public sealed partial class RgTests
         Assert.Equal(0, exitCode);
         Assert.Equal("/large.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
-        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
 
     private sealed class RgTestHost
     {

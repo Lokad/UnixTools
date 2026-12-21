@@ -804,9 +804,4 @@ public sealed class TextUtilityCompatibilityTests
         Assert.Equal(expectedExitCode, exitCode);
         return allocatedBytes;
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        return new CommandInvocation(command, [.. arguments.Select(ShellValue.FromText)], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
 }

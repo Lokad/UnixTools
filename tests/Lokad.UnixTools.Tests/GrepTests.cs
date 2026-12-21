@@ -1,9 +1,7 @@
 using Lokad.UnixTools.Files;
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
@@ -924,23 +922,4 @@ public partial class GrepTests
         Assert.Equal(2, exitCode);
         Assert.Equal("grep: invalid value `nope` for `--max-count`\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
-
-    /// <summary>
-    /// Builds a command invocation with UTF-8 encoded arguments for tool tests.
-    /// </summary>
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments)
-    {
-        var argumentBytes = new List<string>(arguments.Length);
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            argumentBytes.Add(arguments[index]);
-        }
-
-        return new CommandInvocation(command, argumentBytes.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-    }
-
-    /// <summary>
-    /// Passes through a string value for test inputs.
-    /// </summary>
-    private static string Utf8(string value) => value;
 }

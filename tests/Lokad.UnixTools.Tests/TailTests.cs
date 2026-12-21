@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -265,7 +264,4 @@ public sealed partial class TailTests
         Assert.Equal("tail: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
-
-    private static CommandInvocation BuildInvocation(string command, params string[] arguments) =>
-        new(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdErr);
 }
