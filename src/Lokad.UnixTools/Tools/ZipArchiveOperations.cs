@@ -103,10 +103,9 @@ internal static class ZipArchiveOperations
     }
 
     /// <summary>Copies one member, validating its uncompressed size and IEEE CRC-32 through EOF.</summary>
-    public static async Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream destination, byte[] buffer,
+    public static async Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream source, Stream destination, byte[] buffer,
         CancellationToken ct)
     {
-        using var source = await entry.OpenAsync(ct).ConfigureAwait(false);
         var crc = uint.MaxValue;
         var remaining = entry.Length;
         while (true)

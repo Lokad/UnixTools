@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Memory;
@@ -15,17 +16,21 @@ namespace Lokad.UnixTools.Helpers;
 public sealed class ZipArchiveInput : IDisposable
 {
     private readonly IMemoryScope _memory;
+    private readonly DirectoryData _directory;
     private bool _leaveOpen;
 
-    private ZipArchiveInput(Stream stream, IReadOnlyList<ZipEntryMetadata> entries, IMemoryScope memory)
+    private sealed record DirectoryData(
+        IReadOnlyList<ZipEntryMetadata> Entries, IReadOnlyList<long> Offsets, long Start);
+
+    private ZipArchiveInput(Stream stream, DirectoryData entries, IMemoryScope memory)
     {
         Stream = stream;
-        Entries = entries;
+        _directory = entries;
         _memory = memory;
     }
 
     public Stream Stream { get; }
-    public IReadOnlyList<ZipEntryMetadata> Entries { get; }
+    public IReadOnlyList<ZipEntryMetadata> Entries => _directory.Entries;
 
     public void Dispose()
     {
@@ -107,7 +112,55 @@ public sealed class ZipArchiveInput : IDisposable
         }
     }
 
-    private static async Task<IReadOnlyList<ZipEntryMetadata>> ValidateDirectoryAsync(
+    // The .NET 11 ZIP reader can throw on a CRC mismatch before returning its final
+    // chunk. Read stored and deflated payloads through a bounded cursor so that
+    // verification runs after delivery on every runtime. One active member at a time.
+    internal async ValueTask<Stream> OpenPayloadAsync(
+        int index, ZipArchiveEntry entry, Memory<byte> scratch, CancellationToken ct)
+    {
+        var method = Entries[index].CompressionMethod;
+        if (entry.IsEncrypted || method is not (0 or 8))
+            return await entry.OpenAsync(ct).ConfigureAwait(false);
+
+        const int HeaderSize = 30;
+        var offset = _directory.Offsets[index];
+        if (offset > _directory.Start - HeaderSize)
+            throw InvalidMember();
+
+        Stream.Position = offset;
+        await Stream.ReadExactlyAsync(scratch[..HeaderSize], ct).ConfigureAwait(false);
+        if (!scratch.Span[..4].SequenceEqual("PK\x03\x04"u8)
+            || (scratch.Span[6] & 1) != 0
+            || BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[8..]) != method)
+            throw InvalidMember();
+
+        var variableLength = BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[26..])
+            + BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[28..]);
+        var remaining = entry.CompressedLength;
+        if (remaining < 0 || remaining > _directory.Start - Stream.Position - variableLength
+            || (method == 0 && remaining != entry.Length))
+            throw InvalidMember();
+
+        Stream.Position += variableLength;
+        var payload = new HostDescriptorReadStream(ReadPayloadAsync, ct);
+        return method == 0 ? payload : new DeflateStream(payload, CompressionMode.Decompress);
+
+        InvalidDataException InvalidMember() => new($"invalid ZIP member {entry.FullName}");
+
+        async ValueTask<ByteReadResult> ReadPayloadAsync(Memory<byte> buffer, CancellationToken token)
+        {
+            if (remaining == 0)
+                return ByteReadResult.EndOfFile;
+            var count = await Stream.ReadAsync(buffer[..(int)Math.Min(buffer.Length, remaining)], token)
+                .ConfigureAwait(false);
+            if (count == 0)
+                throw InvalidMember();
+            remaining -= count;
+            return ByteReadResult.Success(count, remaining == 0);
+        }
+    }
+
+    private static async Task<DirectoryData> ValidateDirectoryAsync(
         Stream input, byte[] buffer, IMemoryBudget memory, CancellationToken ct)
     {
         const int EndRecordBytes = 22;
@@ -160,6 +213,7 @@ public sealed class ZipArchiveInput : IDisposable
 
         var position = (long)directoryOffset;
         var metadata = new List<ZipEntryMetadata>();
+        var offsets = new List<long>();
         // Prepay metadata in batches during the scan, so oversized directories fail early.
         using var metadataMemory = new MemoryCapacity(memory, 0);
         while (position <= input.Length - 4)
@@ -181,13 +235,39 @@ public sealed class ZipArchiveInput : IDisposable
                 BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(8)),
                 BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(10)),
                 extraBytes, BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(36))));
+            var offset = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(42));
+            offsets.Add(offset == uint.MaxValue ? await ReadZip64OffsetAsync().ConfigureAwait(false) : offset);
             position += headerBytes;
+
+            async ValueTask<long> ReadZip64OffsetAsync()
+            {
+                // In the ZIP64 extra field only sentinel-valued fields appear, in order.
+                var skip = (BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(24)) == uint.MaxValue ? 8 : 0)
+                    + (BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(20)) == uint.MaxValue ? 8 : 0);
+                var nameBytes = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(28));
+                await ReadAtAsync(position + DirectoryHeaderBytes + nameBytes, extraBytes).ConfigureAwait(false);
+                for (var start = 0; start <= extraBytes - 4;)
+                {
+                    var tag = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(start));
+                    var size = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(start + 2));
+                    start += 4;
+                    if (size > extraBytes - start)
+                        throw InvalidDirectory();
+                    if (tag == 1 && size >= skip + 8)
+                    {
+                        var value = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(start + skip));
+                        return value >= 0 ? value : throw InvalidDirectory();
+                    }
+                    start += size;
+                }
+                throw InvalidDirectory();
+            }
         }
         if ((ulong)metadata.Count != entries)
             throw InvalidDirectory();
 
         metadataMemory.DetachReservation();
-        return metadata;
+        return new DirectoryData(metadata, offsets, (long)directoryOffset);
 
         async ValueTask ReadAtAsync(long position, int count)
         {

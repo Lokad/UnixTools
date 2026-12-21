@@ -453,9 +453,13 @@ public static class ShellHostIOExtensions
     /// Open failures are classified as for IShellHost.OpenWritableFileAsync.
     /// Supply diagnostic detail without command or operand prefixes; callers format the original path.
     /// </returns>
-    public static async Task<OperationError?> WriteFileAsync(
+    public static Task<OperationError?> WriteFileAsync(
         this IShellHost host,
-        FilePathLookup path, Stream content, FileCreationMode mode, CancellationToken cancel)
+        FilePathLookup path, Stream content, FileCreationMode mode, CancellationToken cancel) =>
+        host.WriteFileContentAsync(path, output => content.CopyToAsync(output, cancel), mode, cancel);
+
+    internal static async Task<OperationError?> WriteFileContentAsync(
+        this IShellHost host, FilePathLookup path, Func<Stream, Task> write, FileCreationMode mode, CancellationToken cancel)
     {
         var opened = await host.OpenWritableFileAsync(path, WritableFileOpenMode.WriteTruncate, mode,
             FileWriteRetention.ReleaseOnClose, cancel).ConfigureAwait(false);
@@ -467,7 +471,7 @@ public static class ShellHostIOExtensions
         try
         {
             using var output = host.CreateDescriptorWriteStream(descriptor, cancel);
-            await content.CopyToAsync(output, cancel).ConfigureAwait(false);
+            await write(output).ConfigureAwait(false);
         }
         catch (Exception exception)
         {

@@ -191,8 +191,9 @@ public sealed partial class Zip
                     retained.LastWriteTime = entry.LastWriteTime;
                     retained.ExternalAttributes = entry.ExternalAttributes;
                     retained.Comment = entry.Comment;
+                    using var source = await input.OpenPayloadAsync(index, entry, buffer, token).ConfigureAwait(false);
                     using var destination = retained.Open();
-                    await ZipArchiveOperations.CopyVerifiedAsync(entry, destination, buffer, token).ConfigureAwait(false);
+                    await ZipArchiveOperations.CopyVerifiedAsync(entry, source, destination, buffer, token).ConfigureAwait(false);
                 }
                 foreach (var addition in members.Values)
                 {

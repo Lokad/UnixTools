@@ -182,84 +182,94 @@ public sealed class Unzip : IShellTool
                         _memberFilters, []),
                     _archive?.Display ?? "-"u8.ToArray(), _stdOut, ZipArchiveListingKind.Unzip, "unzip")
                     .ListAsync(host, archive, input, diagnostics, ct)
-                : _test ? TestArchiveAsync(host, archive, diagnostics, ct)
-                : _pipe ? PipeArchiveAsync(host, archive, diagnostics, ct)
-                : ExtractArchiveAsync(host, archive, diagnostics, ct),
+                : ProcessMembersAsync(host, archive, input, diagnostics, ct),
             cancellationToken);
     }
 
-    private async Task<int> ExtractArchiveAsync(IShellHost host, ZipArchive archive, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+    private async Task<int> ProcessMembersAsync(
+        IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        // The implicit destination can exceed the archive limits even without -d.
-        if (!PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
+        var extract = !_pipe && !_test;
+        if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
         // Conservative allowances for string headers, hash slots/buckets and resize overlap.
         const int DirectoryCacheEntryOverheadBytes = 128;
         const int DirectoryCacheFixedOverheadBytes = 256;
         var ensuredDirectories = new HashSet<string>(StringComparer.Ordinal);
-        using var memory = new MemoryCapacity(host.MemoryBudget, DirectoryCacheFixedOverheadBytes);
-
-        var destinationError = await EnsureDirectoryCachedAsync(_destination.Absolute).ConfigureAwait(false);
-        if (destinationError is { } destinationFailure)
+        using var memory = new MemoryCapacity(host.MemoryBudget, extract ? DirectoryCacheFixedOverheadBytes : 0);
+        if (extract && await EnsureDirectoryCachedAsync(_destination.Absolute).ConfigureAwait(false) is { } destinationFailure)
         {
             await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", _destination.Display, destinationFailure, ct)
                 .ConfigureAwait(false);
             return 1;
         }
 
-        foreach (var entry in archive.Entries)
+        await using var output = _pipe ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
+        var buffer = new byte[64 * 1024];
+        var status = 0;
+        for (var index = 0; index < archive.Entries.Count; index++)
         {
+            ct.ThrowIfCancellationRequested();
+            var entry = archive.Entries[index];
             if (!TrySelectMember(entry, out var destination))
                 continue;
-
             if (destination is null)
                 return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
-            if (entry.FullName.EndsWith("/", StringComparison.Ordinal))
-            {
-                var error = await EnsureDirectoryCachedAsync(destination).ConfigureAwait(false);
-                if (error is { } directoryFailure)
-                {
-                    await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", Utf8Text.Encode(entry.FullName), directoryFailure, ct)
-                        .ConfigureAwait(false);
-                    return 1;
-                }
-                continue;
-            }
-            if (destination.Parent is not { } parent)
-                return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: invalid member name {entry.FullName}\n", ct).ConfigureAwait(false);
-            var parentError = await EnsureDirectoryCachedAsync(parent).ConfigureAwait(false);
-            if (parentError is { } parentFailure)
-            {
-                await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", Utf8Text.Encode(entry.FullName), parentFailure, ct)
-                    .ConfigureAwait(false);
-                return 1;
-            }
 
-            using var input = await entry.OpenAsync(ct).ConfigureAwait(false);
-            OperationError? writeError;
+            var directory = entry.FullName.EndsWith('/');
+            if (extract)
+            {
+                if ((directory ? destination : destination.Parent) is not { } parent)
+                    return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: invalid member name {entry.FullName}\n", ct).ConfigureAwait(false);
+                if (await EnsureDirectoryCachedAsync(parent).ConfigureAwait(false) is { } error)
+                    return await ReportMemberErrorAsync(entry, error).ConfigureAwait(false);
+            }
+            if (directory && !_test)
+                continue;
+
             try
             {
-                writeError = await host.WriteFileAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), input,
-                    FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+                using var source = await input.OpenPayloadAsync(index, entry, buffer, ct).ConfigureAwait(false);
+                if (!extract)
+                {
+                    await CopyAsync(output).ConfigureAwait(false);
+                    continue;
+                }
+
+                var writeError = await host.WriteFileContentAsync(new FilePathLookup(destination, FileLinkFollowing.Follow),
+                    CopyAsync, FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+                if (writeError is { } failure)
+                    return await ReportMemberErrorAsync(entry, failure).ConfigureAwait(false);
+
+                Task CopyAsync(Stream target) => ZipArchiveOperations.CopyVerifiedAsync(entry, source, target, buffer, ct);
             }
-            catch (ShellDescriptorWriteException exception)
+            catch (InvalidDataException ex)
             {
-                writeError = exception.Error;
+                // A failed CRC leaves delivered data in place. Other selected entries
+                // can still be read independently using their directory offsets.
+                await diagnostics.WriteAsync($"unzip: {ex.Message}\n", ct).ConfigureAwait(false);
+                status = 2;
             }
-            catch (Lokad.UnixTools.Hosting.Exceptions.ClosedPipeException)
+            catch (ShellDescriptorWriteException exception) when (extract)
+            {
+                return await ReportMemberErrorAsync(entry, exception.Error).ConfigureAwait(false);
+            }
+            catch (Hosting.Exceptions.ClosedPipeException) when (extract)
             {
                 ct.ThrowIfCancellationRequested();
-                writeError = new OperationError("Output closed before the file was written\n");
-            }
-            if (writeError is { } failure)
-            {
-                await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", Utf8Text.Encode(entry.FullName), failure, ct)
+                return await ReportMemberErrorAsync(entry, new OperationError("Output closed before the file was written\n"))
                     .ConfigureAwait(false);
-                return 1;
             }
         }
-        return 0;
+        return status;
+
+        async Task<int> ReportMemberErrorAsync(ZipArchiveEntry entry, OperationError failure)
+        {
+            await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", Utf8Text.Encode(entry.FullName), failure, ct)
+                .ConfigureAwait(false);
+            return 1;
+        }
 
         async Task<OperationError?> EnsureDirectoryCachedAsync(ShellPath path)
         {
@@ -278,43 +288,6 @@ public sealed class Unzip : IShellTool
 
             return null;
         }
-    }
-
-    private async Task<int> PipeArchiveAsync(IShellHost host, ZipArchive archive, ShellDiagnosticWriter diagnostics, CancellationToken ct)
-    {
-        await using var output = diagnostics.CreateOutputStream(_stdOut, ct);
-        foreach (var entry in archive.Entries)
-        {
-            if (!TrySelectMember(entry, out var memberPath))
-                continue;
-
-            if (memberPath is null)
-                return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
-            if (entry.FullName.EndsWith("/", StringComparison.Ordinal))
-                continue;
-
-            using var input = await entry.OpenAsync(ct).ConfigureAwait(false);
-            await input.CopyToAsync(output, ct).ConfigureAwait(false);
-        }
-        return 0;
-    }
-
-    private async Task<int> TestArchiveAsync(IShellHost host, ZipArchive archive, ShellDiagnosticWriter diagnostics, CancellationToken ct)
-    {
-        foreach (var entry in archive.Entries)
-        {
-            if (!TrySelectMember(entry, out var memberPath))
-                continue;
-
-            if (memberPath is null)
-                return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
-            if (entry.FullName.EndsWith("/", StringComparison.Ordinal))
-                continue;
-
-            using var input = await entry.OpenAsync(ct).ConfigureAwait(false);
-            await input.CopyToAsync(Stream.Null, ct).ConfigureAwait(false);
-        }
-        return 0;
     }
 
     private bool TrySelectMember(ZipArchiveEntry entry, out ShellPath? memberPath)

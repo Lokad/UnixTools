@@ -315,6 +315,10 @@ public sealed class ZipTests
 
 internal static class ZipTestHelpers
 {
+    // Stored member a=A whose payload was changed to X without updating either CRC.
+    public static byte[] BadCrcArchive() => Convert.FromBase64String(
+            "UEsDBBQAAAAAAAAAIQCLntnTAQAAAAEAAAABAAAAYVhQSwECFAMUAAAAAAAAACEAi57Z0wEAAAABAAAAAQAAAAAAAAAAAAAAgAEAAAAAYVBLBQYAAAAAAQABAC8AAAAgAAAAAAA=");
+
     public static CommandInvocation Invocation(string command, params string[] arguments) =>
         new(command, new List<string>(arguments).Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
 }

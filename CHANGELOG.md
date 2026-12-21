@@ -41,6 +41,7 @@
   new names. It checks retained members against archive policy and verifies
   their contents before replacement. Recompression may change compressed
   bytes and extra metadata.
+- `unzip` validates stored and deflated members consistently on both target runtimes. A bad CRC gives status 2 after delivering the decoded bytes to the pipe or file. Later selected members are still processed.
 
 ## 0.2.0
 

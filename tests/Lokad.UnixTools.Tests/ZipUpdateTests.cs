@@ -93,8 +93,7 @@ public sealed class ZipUpdateTests
     public async Task CorruptRetainedMemberCannotBeRepackagedAsValid()
     {
         var host = new MockFileSystem();
-        var original = Convert.FromBase64String(
-            "UEsDBBQAAAAAAAAAIQCLntnTAQAAAAEAAAABAAAAYVhQSwECFAMUAAAAAAAAACEAi57Z0wEAAAABAAAAAQAAAAAAAAAAAAAAgAEAAAAAYVBLBQYAAAAAAQABAC8AAAAgAAAAAAA=");
+        var original = ZipTestHelpers.BadCrcArchive();
         host.AddFile("/t.zip", original);
         host.AddFile("/b", "new");
 
