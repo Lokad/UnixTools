@@ -483,6 +483,19 @@ public sealed class SortTests
     }
 
     [Fact]
+    public async Task Sort_NumericPreservesRecordsAcrossShortReads()
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 3 };
+        var numbers = Enumerable.Range(1, 5000);
+        host.SetStandardInput(string.Join('\n', numbers.Reverse()) + "\n");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-n")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(string.Join('\n', numbers) + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
     public async Task Sort_GeneralNumeric_PreservesExponentAndPrefixParsing()
     {
         var fileSystem = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };

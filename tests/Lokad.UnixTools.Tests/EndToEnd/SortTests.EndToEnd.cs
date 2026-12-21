@@ -31,14 +31,15 @@ public sealed class SortTestsEndToEnd
     }
 
     [Fact]
-    public async Task Sort_AcceptsShortReadsFromShellLoop()
+    public async Task Sort_ReadsNumericRecordsFromShellLoop()
     {
+        // Exceed the pipe's 64 queued chunks without running thousands of shell commands.
         var result = await EndToEndHarness.RunScriptAsync(
-            "for i in {1..5000}; do echo $i; done | sort -n",
+            "for i in {128..1}; do echo $i; done | sort -n",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Join('\n', Enumerable.Range(1, 5000)) + "\n", result.StdOut);
+        Assert.Equal(string.Join('\n', Enumerable.Range(1, 128)) + "\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
