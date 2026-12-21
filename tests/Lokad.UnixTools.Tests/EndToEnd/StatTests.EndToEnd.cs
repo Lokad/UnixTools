@@ -5,6 +5,37 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class StatTestsEndToEnd
 {
+    [Theory]
+    [InlineData(@"--printf=%s -c '%n\n'", "/a\\n\n")]
+    [InlineData(@"--format=%n --printf='%s\n'", "2\n")]
+    [InlineData("-t -c %n", "/a\n")]
+    [InlineData("-tc%n --terse", "/a\n")]
+    [InlineData("--printf=%n -t --printf=%s", "2")]
+    [InlineData("-c %s --format=%n", "/a\n")]
+    [InlineData("--cached=al --cached=n -c%F", "regular file\n")]
+    [InlineData("--printf='' -t", "")]
+    [InlineData("-c '-%n'", "-/a\n")]
+    public async Task LastExplicitFormatSelectsEscapingAndTerminator(string options, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            "stat " + options + " /a", EndToEndHarness.BuildTree([("/a", "A\n")]));
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
+    }
+
+    [Theory]
+    [InlineData("--cached=bad --cached=always")]
+    [InlineData("--cached=")]
+    public async Task InvalidCacheHintsFailBeforeLookup(string options)
+    {
+        var result = await EndToEndHarness.RunScriptAsync("stat " + options + " /missing", EndToEndHarness.BuildTree([]));
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("--cached", result.StdErr);
+        Assert.DoesNotContain("missing", result.StdErr);
+        Assert.Empty(result.StdOut);
+    }
+
     [Fact]
     public async Task Stat_FileReadWritePermissions_UseWritableFormats()
     {

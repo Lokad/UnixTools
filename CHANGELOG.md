@@ -117,6 +117,8 @@
 - `head` and `tail` share scaled counts, NUL records, ordered header modes and long options.
   Negative `head` limits omit a suffix. `tail` borrows `-`, separates successful headers and
   keeps the start origin across repeated counts. `split` rejects invalid lowercase units.
+- `stat` inspects the final link by default and follows it with `-L`. The last explicit
+  format wins over terse mode. Known empty files and invalid cache hints are distinguished.
 
 ## 0.2.0
 

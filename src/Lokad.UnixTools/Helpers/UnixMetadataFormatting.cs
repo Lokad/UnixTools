@@ -26,6 +26,7 @@ internal static class UnixMetadataFormatting
     {
         FilePathKind.Directory => "directory",
         FilePathKind.File => "regular file",
+        FilePathKind.SymbolicLink => "symbolic link",
         FilePathKind.BlockDevice => "block special file",
         FilePathKind.CharacterDevice => "character special file",
         FilePathKind.Fifo => "fifo",

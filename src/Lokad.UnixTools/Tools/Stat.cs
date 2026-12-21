@@ -14,17 +14,19 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Displays file status.", AllowSingleDashLongOptions = false)]
+[Arguments("Displays file status.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record StatArgs
 {
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
-    [Argument("Format string.", Short = 'c', Long = "format")] public string? Format { get; init; }
+    [Argument("Format string.", Short = 'c', Long = "format", ConsumeNextValueVerbatim = true)] public string? Format { get; init; }
     [Argument("File-system mode (unsupported).", Short = 'f', Long = "file-system", AllowRepeated = true)] public bool FileSystem { get; init; }
     [Argument("Terse output.", Short = 't', Long = "terse", AllowRepeated = true)] public bool Terse { get; init; }
-    [Argument("Printf format string.", Long = "printf")] public string? Printf { get; init; }
-    [Argument("Cached mode (accepted, ignored).", Long = "cached")] public string? Cached { get; init; }
+    [Argument("Printf format string.", Long = "printf", ConsumeNextValueVerbatim = true)] public string? Printf { get; init; }
+    [Argument("Cache hint (always, never or default), accepted and ignored.", Long = "cached", ConsumeNextValueVerbatim = true)] public string? Cached { get; init; }
+    [Argument("Follow the final symbolic link.", Short = 'L', Long = "dereference", AllowRepeated = true)]
+    public bool Dereference { get; init; }
     [Argument("Files to stat.", Name = "file")] public RawShellPath[] Files { get; init; } = [];
 }
 
@@ -68,6 +70,7 @@ public sealed class Stat : IShellTool
         }
 
         StatArgs args;
+        var outputMode = OutputMode.Default;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -75,11 +78,27 @@ public sealed class Stat : IShellTool
             var tokens = TextToolIO.TokenizeArguments<StatArgs>(textArguments);
             if (Parser.IsHelpRequested<StatArgs>(tokens))
                 return TextToolHelp.FromArguments<StatArgs>("stat", invocation.StdOut, failureExitCode: 1);
-            args = Parser.ParseTokenized<StatArgs>(tokens);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                switch (token)
+                {
+                    case ShortArgWithValue { Name: 'c' } or LongArgWithValue { Name: "format" }:
+                        outputMode = OutputMode.Format;
+                        break;
+                    case LongArgWithValue { Name: "printf" }:
+                        outputMode = OutputMode.Printf;
+                        break;
+                    case LongArgWithValue { Name: "cached" } cached when !IsCacheMode(cached.Value):
+                        return new Error(Utf8Text.Encode($"stat: invalid argument '{cached.Value}' for '--cached'\n"), invocation, 1);
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<StatArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"stat: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"stat: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.FileSystem)
@@ -87,21 +106,19 @@ public sealed class Stat : IShellTool
             return new Error(Utf8Text.Encode("stat: file system status is not supported on this system.\n"), invocation, 1);
         }
 
-        var outputMode = args.Printf != null ? OutputMode.Printf
-            : args.Terse ? OutputMode.Terse
-            : args.Format != null ? OutputMode.Format
-            : OutputMode.Default;
-
+        if (outputMode == OutputMode.Default && args.Terse)
+            outputMode = OutputMode.Terse;
         var format = outputMode switch
         {
-            OutputMode.Default => DefaultFormat,
+            OutputMode.Printf => args.Printf ?? "",
+            OutputMode.Format => args.Format ?? "",
             OutputMode.Terse => TerseFormat,
-            _ => args.Printf ?? args.Format ?? ""
+            _ => DefaultFormat
         };
 
-        var currentDirectory = invocation.CurrentDirectory;
+        var policy = args.Dereference ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
         var paths = args.Files
-            .Select(f => PathResolution.ResolveReadArgument(f.Raw, currentDirectory))
+            .Select(f => PathResolution.ResolveReadArgument(f.Raw, invocation.CurrentDirectory).WithLinkFollowing(policy))
             .ToList();
 
         if (paths.Count == 0)
@@ -110,6 +127,12 @@ public sealed class Stat : IShellTool
         }
 
         return new Stat(paths, format, outputMode, invocation.StdOut, invocation.StdErr);
+
+        // GNU accepts nonempty, unambiguous prefixes of the three hints.
+        static bool IsCacheMode(string mode) => mode.Length != 0 &&
+            ("always".StartsWith(mode, StringComparison.Ordinal)
+                || "never".StartsWith(mode, StringComparison.Ordinal)
+                || "default".StartsWith(mode, StringComparison.Ordinal));
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -305,7 +328,8 @@ public sealed class Stat : IShellTool
 
     private readonly record struct StatEntry(string Path, FilePathKind Kind, FileMetadata Metadata)
     {
-        public string FileType => UnixMetadataFormatting.DescribeKind(Kind);
+        public string FileType => Kind == FilePathKind.File && Metadata.Size == 0
+            ? "regular empty file" : UnixMetadataFormatting.DescribeKind(Kind);
 
         public string SymbolicPermission => PermissionFormatting.FormatSymbolic(Kind, Metadata.EffectiveAccess);
 

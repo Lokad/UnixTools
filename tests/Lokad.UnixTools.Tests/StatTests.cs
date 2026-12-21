@@ -12,6 +12,28 @@ namespace Lokad.UnixTools.Tests;
 public sealed class StatTests
 {
     [Theory]
+    [InlineData(false, FilePathKind.SymbolicLink, null, "symbolic link")]
+    [InlineData(true, FilePathKind.File, null, "regular file")]
+    [InlineData(true, FilePathKind.File, 0L, "regular empty file")]
+    [InlineData(true, FilePathKind.File, 4L, "regular file")]
+    public async Task FinalLinkPolicyPreservesTraversalAndReportsKnownSize(
+        bool follow, FilePathKind kind, long? size, string expected)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var metadata = new FileMetadata(size, DateTimeOffset.UnixEpoch, FileAccessRights.Read,
+            null, null, null, null, null);
+        host.EnqueuePathInfo(new FilePathInfo(kind, metadata));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = follow ? Parse("-LL", "--dereference", "-c%F", "dir/../link")
+            : Parse("-c%F", "dir/../link");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var lookup = Assert.Single(host.PathInfoRequests);
+        Assert.Equal("/dir/../link", lookup.Path);
+        Assert.Equal(follow ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow, lookup.LinkFollowing);
+        Assert.Equal(expected + "\n", Encoding.UTF8.GetString(Assert.Single(host.Appends).Content));
+    }
+
+    [Theory]
     [InlineData("-c", null, false, "-|-\n")]
     [InlineData("-c", null, true, "-|-\n")]
     [InlineData("--printf", null, true, "-|-")]
