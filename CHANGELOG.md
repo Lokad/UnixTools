@@ -289,6 +289,7 @@
 - `tar -T` honors argument order in create, list and extract modes, with
   `--null` and `--no-null` selecting the terminator for following literal lists.
   Repeated named lists report 2. Stdin conflicts fail before opening files.
+- `unzip -n` no longer treats a publication failure as an existing destination.
 
 ## 0.2.0
 

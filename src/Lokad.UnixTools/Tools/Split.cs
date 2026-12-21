@@ -494,9 +494,9 @@ public sealed partial class Split : IShellTool
                 OperationError? error;
                 try
                 {
-                    error = await host.WriteFileContentAsync(
+                    error = (await host.WriteFileContentAsync(
                             file.Path, chunks.CopyChunkAsync, file.Mode, cancellationToken)
-                        .ConfigureAwait(false);
+                        .ConfigureAwait(false))?.Error;
                 }
                 catch (ShellDescriptorReadException exception)
                 {

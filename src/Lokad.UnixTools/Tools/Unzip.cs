@@ -263,9 +263,9 @@ public sealed class Unzip : IShellTool
                 var lookup = new FilePathLookup(destination, skip ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
                 var writeError = await host.WriteFileContentAsync(lookup, CopyAsync,
                     skip ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
-                if (skip && writeError is { Kind: OperationErrorKind.AlreadyExists })
+                if (skip && writeError is { AlreadyExists: true })
                     continue;
-                if (writeError is { } failure)
+                if (writeError is { Error: var failure })
                     return await ReportMemberErrorAsync(entry, failure).ConfigureAwait(false);
 
                 Task CopyAsync(Stream target) => ZipArchiveOperations.CopyVerifiedAsync(entry, source, target, buffer, ct);

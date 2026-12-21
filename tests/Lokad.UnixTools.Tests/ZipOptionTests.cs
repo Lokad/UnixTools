@@ -87,6 +87,18 @@ public sealed class ZipOptionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Fact]
+    public async Task NeverOverwriteReportsAnAlreadyExistsErrorDuringPublication()
+    {
+        var host = TwoMembers();
+        host.AfterDescriptorClose = _ => new OperationError("publication failed\n") { Kind = OperationErrorKind.AlreadyExists };
+        var unzip = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "-n", "t.zip")));
+        Assert.Equal(1, await unzip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("publication failed", host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/b"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     private static MockFileSystem TwoMembers()
     {
         using var buffer = new MemoryStream();

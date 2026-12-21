@@ -453,18 +453,25 @@ public static class ShellHostIOExtensions
     /// Open failures are classified as for IShellHost.OpenWritableFileAsync.
     /// Supply diagnostic detail without command or operand prefixes; callers format the original path.
     /// </returns>
-    public static Task<OperationError?> WriteFileAsync(
+    public static async Task<OperationError?> WriteFileAsync(
         this IShellHost host,
         FilePathLookup path, Stream content, FileCreationMode mode, CancellationToken cancel) =>
-        host.WriteFileContentAsync(path, output => content.CopyToAsync(output, cancel), mode, cancel);
+        (await host.WriteFileContentAsync(path, output => content.CopyToAsync(output, cancel), mode, cancel)
+            .ConfigureAwait(false))?.Error;
 
-    internal static async Task<OperationError?> WriteFileContentAsync(
+    /// <summary>Exclusive creation can skip an occupied name only on open, never after writing.</summary>
+    internal readonly record struct FileWriteFailure(OperationError Error, bool DuringOpen)
+    {
+        public bool AlreadyExists => DuringOpen && Error.Kind == OperationErrorKind.AlreadyExists;
+    }
+
+    internal static async Task<FileWriteFailure?> WriteFileContentAsync(
         this IShellHost host, FilePathLookup path, Func<Stream, Task> write, FileCreationMode mode, CancellationToken cancel)
     {
         var opened = await host.OpenWritableFileAsync(path, WritableFileOpenMode.WriteTruncate, mode,
             FileWriteRetention.ReleaseOnClose, cancel).ConfigureAwait(false);
         if (opened.FileDescriptor is not { } descriptor)
-            return opened.Error ?? new OperationError("Cannot create\n");
+            return new FileWriteFailure(opened.Error ?? new OperationError("Cannot create\n"), DuringOpen: true);
 
         Exception? failure = null;
         OperationError? closeError = null;
@@ -482,7 +489,7 @@ public static class ShellHostIOExtensions
         {
             closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: failure != null).ConfigureAwait(false);
         }
-        return closeError;
+        return closeError is { } error ? new FileWriteFailure(error, DuringOpen: false) : null;
     }
 
     /// <summary>
