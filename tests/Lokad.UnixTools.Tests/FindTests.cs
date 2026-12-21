@@ -233,7 +233,7 @@ public sealed class FindTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("/\n/docs\n/docs/notes.txt\n/readme.md\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(".\n./docs\n./docs/notes.txt\n./readme.md\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

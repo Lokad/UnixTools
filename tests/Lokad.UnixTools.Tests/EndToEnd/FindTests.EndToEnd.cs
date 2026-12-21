@@ -8,7 +8,7 @@ public sealed class FindTestsEndToEnd
     [InlineData("find /input -printf --help", "--help\n")]
     [InlineData("find /input -exec echo --help {} \\;", "--help /input\n")]
     [InlineData("find /input -exec echo --help {} +", "--help /input\n")]
-    [InlineData("find -- --help", "/--help\n")]
+    [InlineData("find -- --help", "--help\n")]
     public async Task Find_HelpLookingValuesRemainData(string script, string expected)
     {
         await using var result = await EndToEndHarness.RunScriptAsync(script,
@@ -70,7 +70,7 @@ public sealed class FindTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("cd /; find", tree);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/\n/docs\n/docs/notes.txt\n/readme.md\n", result.StdOut);
+        Assert.Equal(".\n./docs\n./docs/notes.txt\n./readme.md\n", result.StdOut);
     }
 
     [Fact]

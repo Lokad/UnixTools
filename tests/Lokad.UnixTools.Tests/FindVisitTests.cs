@@ -7,6 +7,25 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FindVisitTests
 {
     [Theory]
+    [InlineData("a\n", "a", "-print")]
+    [InlineData("./a\0", ".", "-path", "./a", "-print0")]
+    [InlineData("./a\n", "-path", "*/a")]
+    [InlineData("./.dot\n", ".", "-name", "*dot")]
+    [InlineData("d/../a\n", "d/../a", "-ipath", "D/../A")]
+    public async Task PredicatesAndOutputKeepOperandSpelling(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        host.AddFile("/.dot", "");
+        host.AddDirectory("/d");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", arguments)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-empty")]
     [InlineData("-empty", "-o", "-empty")]
     [InlineData("-empty", "-o", "-type", "d")]

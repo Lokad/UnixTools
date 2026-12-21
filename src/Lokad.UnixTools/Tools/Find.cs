@@ -350,18 +350,13 @@ public sealed class Find : IShellTool
         if (depth < _minDepth)
             return default;
         var path = visit.Path;
-        // Output and predicates must name the same entry as the preserved lookup.
-        var pathBytes = Utf8Text.Encode(path.Lookup.Path);
-        var rootPathBytes = Utf8Text.Encode(rootPath.Lookup.Path);
-        var displayPath = path.Display;
-        var name = ShellPathText.GetBaseName(ShellValue.FromBytes(pathBytes)).Bytes;
+        var name = ShellPathText.GetBaseName(ShellValue.FromBytes(path.Display)).Bytes;
         var context = new EvaluationContext(
             host,
             output,
             diagnostics,
-            pathBytes,
-            rootPathBytes,
-            displayPath,
+            path.Display,
+            rootPath.Display,
             name,
             kind,
             depth,
@@ -383,36 +378,13 @@ public sealed class Find : IShellTool
 
         if (!_hasExplicitAction && match && context.Control == TraversalControl.Continue)
         {
-            await output.WriteAsync(ByteLines.AppendNewline(pathBytes)).ConfigureAwait(false);
+            await output.WriteAsync(ByteLines.AppendNewline(path.Display)).ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
             if (!output.IsOpen)
                 return new EvaluationResult(context.Prune, TraversalControl.Quit);
         }
 
         return new EvaluationResult(context.Prune, context.Control);
-    }
-
-    /// <summary>
-    /// Matches a glob-style pattern against a value, respecting dotfile rules.
-    /// </summary>
-    private static bool MatchesPattern(ReadOnlyMemory<byte> pattern, ReadOnlyMemory<byte> value, bool ignoreCase)
-    {
-        if (pattern.IsEmpty)
-        {
-            return false;
-        }
-
-        var patternSpan = pattern.Span;
-        var valueSpan = value.Span;
-        if (valueSpan.Length > 0 && valueSpan[0] == (byte)'.')
-        {
-            if (patternSpan.Length == 0 || patternSpan[0] != (byte)'.')
-            {
-                return false;
-            }
-        }
-
-        return IsMatch(patternSpan, valueSpan, ignoreCase);
     }
 
     private static async Task<bool> MatchesTimeAsync(
@@ -625,12 +597,12 @@ public sealed class Find : IShellTool
             case TermKind.ExecPlus:
                 if (term.ExecAction != null)
                 {
-                    return await term.ExecAction.ExecuteAsync(this, context.Host, context.DisplayPath, context.CancellationToken).ConfigureAwait(false);
+                    return await term.ExecAction.ExecuteAsync(this, context.Host, context.Path, context.CancellationToken).ConfigureAwait(false);
                 }
 
                 return false;
             case TermKind.Delete:
-                var pathText = Utf8Text.Decode(context.DisplayPath);
+                var pathText = Utf8Text.Decode(context.Path);
                 var entryPath = context.VisitCache.Path.Lookup.EntryPath;
                 var error = context.IsDirectory
                     ? await context.Host.DeleteDirectoryAsync(entryPath, context.CancellationToken).ConfigureAwait(false)
@@ -1012,7 +984,6 @@ public sealed class Find : IShellTool
         ShellDiagnosticWriter diagnostics,
         ReadOnlyMemory<byte> path,
         ReadOnlyMemory<byte> rootPath,
-        ReadOnlyMemory<byte> displayPath,
         ReadOnlyMemory<byte> name,
         FilePathKind kind,
         int depth,
@@ -1025,13 +996,10 @@ public sealed class Find : IShellTool
         public ShellOutputBuffer Output { get; } = output;
         public ShellDiagnosticWriter Diagnostics { get; } = diagnostics;
 
-        /// <summary>The absolute lookup spelling used by output and path predicates.</summary>
+        /// <summary>The spelling supplied by the caller, including a relative starting point.</summary>
         public ReadOnlyMemory<byte> Path { get; } = path;
 
         public ReadOnlyMemory<byte> RootPath { get; } = rootPath;
-
-        /// <summary>The original traversal spelling passed to -exec.</summary>
-        public ReadOnlyMemory<byte> DisplayPath { get; } = displayPath;
 
         public ReadOnlyMemory<byte> Name { get; } = name;
 
@@ -1100,8 +1068,8 @@ public sealed class Find : IShellTool
                         TypeKind.Symlink => context.Kind == FilePathKind.SymbolicLink,
                         _ => false
                     },
-                    TermKind.Name => MatchesPattern(term.Pattern, context.Name, term.IgnoreCase),
-                    TermKind.Path => MatchesPattern(term.Pattern, context.Path, term.IgnoreCase),
+                    TermKind.Name => IsMatch(term.Pattern.Span, context.Name.Span, term.IgnoreCase),
+                    TermKind.Path => IsMatch(term.Pattern.Span, context.Path.Span, term.IgnoreCase),
                     TermKind.MTime or TermKind.MMin => await MatchesTimeAsync(
                             context.Host,
                             context.VisitCache,

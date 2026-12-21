@@ -229,6 +229,8 @@
   Hold space shares the host memory budget and resets between separate inputs.
 - Report sed status 2 when an input cannot be opened, including when a later input
   issues a quit command. Return 4 for in-place editing without input operands.
+- Match and print find paths using the caller's spelling. The implicit starting point
+  displays as `.` and wildcard predicates include dotfiles.
 
 ## 0.2.0
 
