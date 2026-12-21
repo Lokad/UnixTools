@@ -228,11 +228,7 @@ public sealed partial class Zip : IShellTool
         {
             return await ReportAsync($"zip: {ex.Message}\n", ct).ConfigureAwait(false);
         }
-        var hadError = false;
-        var completed = false;
-        OperationError? inputReadError = null;
-        ReadOnlyMemory<byte> failedInputDisplay = default;
-        OperationError? closeError = null;
+        var creation = new ArchiveCreation(host, "zip", _archive, diagnostics, ct);
         var descriptor = _stdOut;
         if (_archive is { } archivePath)
         {
@@ -253,85 +249,20 @@ public sealed partial class Zip : IShellTool
             descriptor = output;
         }
 
-        var exitCode = await ProcessArchiveAsync().ConfigureAwait(false);
-        if (closeError is { } closeFailure)
-        {
-            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("zip", _archive?.Display ?? ReadOnlyMemory<byte>.Empty, closeFailure), ct).ConfigureAwait(false);
-            return 1;
-        }
-        return exitCode;
+        return await creation.WriteAsync(descriptor, GenerateAsync).ConfigureAwait(false);
 
-        async Task<int> ProcessArchiveAsync()
+        async Task<bool> GenerateAsync(Stream output)
         {
+            var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+            var completed = false;
             try
             {
-                await using var output = diagnostics.CreateOutputStream(descriptor, ct);
-                var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-                var walked = false;
-                try
-                {
-                    hadError = !await WalkInputsAsync(member => WriteEntryAsync(archive, member)).ConfigureAwait(false);
-                    walked = true;
-                }
-                finally
-                {
-                    ResourceCleanup.Dispose(archive, operationFailed: !walked || hadError);
-                }
-
-                completed = !hadError;
-                return hadError ? 1 : 0;
-            }
-            catch (ClosedPipeException)
-            {
-                completed = false;
-                ct.ThrowIfCancellationRequested();
-                if (_archive is not { } closedArchive)
-                {
-                    if (inputReadError is { } error)
-                        await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("zip", failedInputDisplay, error), ct).ConfigureAwait(false);
-                    return hadError || inputReadError != null ? 1 : 0;
-                }
-                if (!hadError)
-                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", closedArchive.Display,
-                        new OperationError("Output closed before the file was written\n")), ct).ConfigureAwait(false);
-                return 1;
-            }
-            catch (ShellDescriptorWriteException) when (hadError)
-            {
-                completed = false;
-                ct.ThrowIfCancellationRequested();
-                return 1;
-            }
-            catch (ShellDescriptorWriteException exception)
-            {
-                completed = false;
-                if (_archive is null)
-                    diagnostics.Observe(_stdOut, DescriptorWriteResult.Failure(exception.Error));
-                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("zip",
-                    _archive?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), ct).ConfigureAwait(false);
-                return 1;
-            }
-            catch (InvalidDataException ex)
-            {
-                completed = false;
-                return await ReportAsync($"zip: {ex.Message}\n", ct).ConfigureAwait(false);
-            }
-            catch (IOException ex)
-            {
-                completed = false;
-                return await ReportAsync($"zip: {ex.Message}\n", ct).ConfigureAwait(false);
-            }
-
-            catch
-            {
-                completed = false;
-                throw;
+                completed = await WalkInputsAsync(member => WriteEntryAsync(archive, member)).ConfigureAwait(false);
+                return completed;
             }
             finally
             {
-                if (_archive is not null)
-                    // Descriptor cleanup must also run after command cancellation.
-                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
+                ResourceCleanup.Dispose(archive, operationFailed: !completed);
             }
         }
 
@@ -415,18 +346,9 @@ public sealed partial class Zip : IShellTool
             if (entry.IsDirectory)
                 return true;
 
-            var opened = await host.OpenFileAsync(entry.Lookup, entry.Captured, ct).ConfigureAwait(false);
-            if (opened.FileDescriptor is not { } descriptor)
-            {
-                hadError = true;
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip",
-                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), opened.Error), ct).ConfigureAwait(false);
-                return false;
-            }
+            return await creation.CopyAsync(root, entry, CopyAsync).ConfigureAwait(false) == ArchiveInputResult.Written;
 
-            var inputFailed = true;
-            await using var input = new HostDescriptorReadStream(host, descriptor, ct);
-            try
+            async Task CopyAsync(Stream input)
             {
                 var target = zipEntry.Open();
                 var readCompleted = false;
@@ -439,46 +361,7 @@ public sealed partial class Zip : IShellTool
                 {
                     ResourceCleanup.Dispose(target, operationFailed: !readCompleted);
                 }
-                inputFailed = false;
             }
-            catch (ClosedPipeException) when (_archive is null && !hadError
-                && !input.ReadFailure.IsError && !ct.IsCancellationRequested)
-            {
-                // Quiet stdout closure succeeds, so input cleanup failures remain visible.
-                inputFailed = false;
-                throw;
-            }
-            catch (ShellDescriptorReadException exception)
-            {
-                hadError = true;
-                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("zip",
-                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), exception.Error), ct).ConfigureAwait(false);
-                return false;
-            }
-            finally
-            {
-                // Output can stop before the next read exposes a pending failure.
-                if (input.ReadFailure.Error is { } error)
-                {
-                    inputReadError = error;
-                    failedInputDisplay = entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path);
-                }
-                // A canceled copy still owns its input descriptor.
-                var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
-                if (!inputFailed)
-                {
-                    // Check cancellation after cleanup, before propagating its failure.
-                    ct.ThrowIfCancellationRequested();
-                    close.Exception?.Throw();
-                    if (close.Error is { } closeError)
-                    {
-                        hadError = true;
-                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip",
-                            entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), closeError), ct).ConfigureAwait(false);
-                    }
-                }
-            }
-            return !hadError;
         }
 
         async Task<int> ReportAsync(string message, CancellationToken token)

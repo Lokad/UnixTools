@@ -291,25 +291,14 @@ public sealed partial class Tar : IShellTool
             descriptor = output;
         }
 
-        var completed = false;
-        var hadError = false;
-        var discoveryFailed = false;
-        OperationError? inputReadError = null;
-        ReadOnlyMemory<byte> failedInputDisplay = default;
-        OperationError? closeError = null;
-        var exitCode = await ProcessArchiveAsync().ConfigureAwait(false);
-        if (closeError is { } closeFailure)
-        {
-            await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", _archive?.Display ?? ReadOnlyMemory<byte>.Empty, closeFailure), ct).ConfigureAwait(false);
-            return 1;
-        }
-        return exitCode;
+        var creation = new ArchiveCreation(host, "tar", _archive, diagnostics, ct);
+        return await creation.WriteAsync(descriptor, GenerateAsync).ConfigureAwait(false);
 
-        async Task<int> ProcessArchiveAsync()
+        async Task<bool> GenerateAsync(Stream output)
         {
+            var completed = false;
             try
             {
-                await using var output = diagnostics.CreateOutputStream(descriptor, ct);
                 var compressed = _gzip ? new GZipStream(output, CompressionLevel.Optimal, true) : null;
                 try
                 {
@@ -326,10 +315,7 @@ public sealed partial class Tar : IShellTool
                                 _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
                             if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, FileSizeRequest.Exact, ct)
                                 .ConfigureAwait(false))
-                            {
-                                hadError = true;
-                                return 1;
-                            }
+                                return false;
 
                             async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry)
                             {
@@ -352,7 +338,7 @@ public sealed partial class Tar : IShellTool
 
                         async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
                         {
-                            discoveryFailed = true;
+                            creation.Incomplete = true;
                             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", path.Display, error), ct)
                                 .ConfigureAwait(false);
                             return true;
@@ -369,7 +355,7 @@ public sealed partial class Tar : IShellTool
                         ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
                     }
                     completed = true;
-                    return discoveryFailed ? 2 : 0;
+                    return true;
 
                     async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
                         ArchiveMemberSelector members, ReadOnlyMemory<char> name)
@@ -389,86 +375,30 @@ public sealed partial class Tar : IShellTool
                             return false;
                         }
 
-                        TarEntry written;
+                        var written = entry.IsDirectory
+                            ? new PaxTarEntry(TarEntryType.Directory, string.Concat(name.Span, "/"))
+                            : new PaxTarEntry(TarEntryType.RegularFile, name.ToString());
+                        written.ModificationTime = entry.Metadata.ModifiedAt;
                         if (entry.IsDirectory)
-                        {
-                            var directoryEntry = new PaxTarEntry(TarEntryType.Directory, string.Concat(name.Span, "/"))
-                            {
-                                ModificationTime = entry.Metadata.ModifiedAt
-                            };
-                            written = directoryEntry;
-                            await writer.WriteEntryAsync(directoryEntry, ct).ConfigureAwait(false);
-                        }
+                            await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
                         else
                         {
-                            var opened = await host.OpenFileAsync(entry.Lookup, entry.Captured, ct).ConfigureAwait(false);
-                            if (opened.FileDescriptor is not { } inputDescriptor)
+                            var result = await creation.CopyAsync(root, entry, async source =>
                             {
-                                // The writer has not seen this member yet. Later inputs remain writable.
-                                discoveryFailed = true;
-                                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
-                                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), opened.Error), ct).ConfigureAwait(false);
+                                using var input = new LengthAwareReadStream(source, entry.Metadata.GetRequiredSize());
+                                written.DataStream = input;
+                                await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
+                            }).ConfigureAwait(false);
+                            if (result == ArchiveInputResult.Unavailable)
+                            {
+                                creation.Incomplete = true;
                                 return true;
                             }
-
-                            var inputFailed = true;
-                            using var source = new HostDescriptorReadStream(host, inputDescriptor, ct);
-                            try
-                            {
-                                await using var input = new LengthAwareReadStream(
-                                    source,
-                                    entry.Metadata.GetRequiredSize());
-                                var fileEntry = new PaxTarEntry(TarEntryType.RegularFile, name.ToString())
-                                {
-                                    DataStream = input,
-                                    ModificationTime = entry.Metadata.ModifiedAt
-                                };
-                                written = fileEntry;
-                                await writer.WriteEntryAsync(fileEntry, ct).ConfigureAwait(false);
-                                source.ReadFailure.ThrowIfError();
-                                inputFailed = false;
-                            }
-                            catch (ClosedPipeException) when (_archive is null && !hadError
-                                && !source.ReadFailure.IsError && !ct.IsCancellationRequested)
-                            {
-                                // Quiet stdout closure succeeds, so input cleanup failures remain visible.
-                                inputFailed = false;
-                                throw;
-                            }
-                            catch (ShellDescriptorReadException exception)
-                            {
-                                hadError = true;
-                                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar",
-                                    entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), exception.Error), ct).ConfigureAwait(false);
+                            if (result == ArchiveInputResult.Failed)
                                 return false;
-                            }
-                            finally
-                            {
-                                // Output can stop before the next read exposes a pending failure.
-                                if (source.ReadFailure.Error is { } error)
-                                {
-                                    inputReadError = error;
-                                    failedInputDisplay = entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path);
-                                }
-                                var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, inputDescriptor).ConfigureAwait(false);
-                                if (!inputFailed)
-                                {
-                                    // Check cancellation after cleanup, before propagating its failure.
-                                    ct.ThrowIfCancellationRequested();
-                                    close.Exception?.Throw();
-                                    if (close.Error is { } closeError)
-                                    {
-                                        hadError = true;
-                                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar",
-                                            entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), closeError), ct).ConfigureAwait(false);
-                                    }
-                                }
-                            }
                         }
 
                         wroteEntry = true;
-                        if (hadError)
-                            return false;
                         var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
                         return report.CanAcceptMore;
                     }
@@ -476,63 +406,13 @@ public sealed partial class Tar : IShellTool
                 finally
                 {
                     if (compressed is not null)
-                    {
-                        var archiveCompleted = completed;
-                        completed = false;
-                        await ResourceCleanup.DisposeAsync(compressed, operationFailed: !archiveCompleted).ConfigureAwait(false);
-                        completed = archiveCompleted;
-                    }
+                        await ResourceCleanup.DisposeAsync(compressed, operationFailed: !completed).ConfigureAwait(false);
                 }
-            }
-            catch (ClosedPipeException)
-            {
-                completed = false;
-                ct.ThrowIfCancellationRequested();
-                if (_archive is not { } closedArchive)
-                {
-                    if (inputReadError is { } error)
-                        await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar", failedInputDisplay, error), ct).ConfigureAwait(false);
-                    return hadError || inputReadError != null ? 1 : discoveryFailed ? 2 : 0;
-                }
-                if (!hadError)
-                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", closedArchive.Display,
-                        new OperationError("Output closed before the file was written\n")), ct).ConfigureAwait(false);
-                return 1;
-            }
-            catch (ShellDescriptorWriteException) when (hadError)
-            {
-                completed = false;
-                ct.ThrowIfCancellationRequested();
-                return 1;
-            }
-            catch (ShellDescriptorWriteException exception)
-            {
-                completed = false;
-                if (_archive is null)
-                    diagnostics.Observe(_stdOut, DescriptorWriteResult.Failure(exception.Error));
-                await diagnostics.WriteAsync(ShellToolErrors.FormatReadError("tar",
-                    _archive?.Display ?? ReadOnlyMemory<byte>.Empty, exception.Error), ct).ConfigureAwait(false);
-                return 1;
             }
             catch (InvalidOperationException ex)
             {
-                completed = false;
-                return await ReportAsync(ex.Message, ct).ConfigureAwait(false);
-            }
-            catch (IOException ex)
-            {
-                completed = false;
-                return await ReportAsync($"tar: {ex.Message}\n", ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                completed = false;
-                throw;
-            }
-            finally
-            {
-                if (_archive is not null)
-                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
+                await ReportAsync(ex.Message, ct).ConfigureAwait(false);
+                return false;
             }
         }
 
