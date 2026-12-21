@@ -13,19 +13,19 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Counts lines, words, bytes, or characters in files.")]
+[Arguments("Counts lines, words, bytes, or characters in files.", AllowSingleDashLongOptions = false)]
 public partial record WcArgs
 {
-    [Argument("Count lines.", Short = 'l')]
+    [Argument("Count lines.", Short = 'l', Long = "lines", AllowRepeated = true)]
     public bool Lines { get; init; }
 
-    [Argument("Count words.", Short = 'w')]
+    [Argument("Count words.", Short = 'w', Long = "words", AllowRepeated = true)]
     public bool Words { get; init; }
 
-    [Argument("Count bytes.", Short = 'c')]
+    [Argument("Count bytes.", Short = 'c', Long = "bytes", AllowRepeated = true)]
     public bool Bytes { get; init; }
 
-    [Argument("Count characters.", Short = 'm')]
+    [Argument("Count characters.", Short = 'm', Long = "chars", AllowRepeated = true)]
     public bool Chars { get; init; }
 
     [Argument("Input files.", Name = "file")]

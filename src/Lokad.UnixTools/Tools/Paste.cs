@@ -13,13 +13,13 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Merges corresponding or consecutive lines of files.")]
+[Arguments("Merges corresponding or consecutive lines of files.", AllowSingleDashLongOptions = false)]
 public partial record PasteArgs
 {
     [Argument("Reuse characters from the delimiter list.", Short = 'd', Long = "delimiters")]
     public string? Delimiters { get; init; }
 
-    [Argument("Paste one file at a time.", Short = 's', Long = "serial")]
+    [Argument("Paste one file at a time.", Short = 's', Long = "serial", AllowRepeated = true)]
     public bool Serial { get; init; }
 
     [Argument("Input files.", Name = "file")]

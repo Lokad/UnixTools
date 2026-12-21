@@ -11,13 +11,13 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Prints an integer sequence, one number per line.")]
+[Arguments("Prints an integer sequence, one number per line.", AllowSingleDashLongOptions = false)]
 public partial record SeqArgs
 {
-    [Argument("Pad numbers with zeroes to equal width.", Short = 'w', Long = "equal-width")]
+    [Argument("Pad numbers with zeroes to equal width.", Short = 'w', Long = "equal-width", AllowRepeated = true)]
     public bool EqualWidth { get; init; }
 
-    [Argument("Display help.", Long = "help")]
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
     public bool Help { get; init; }
 
     [Argument("LAST, FIRST LAST, or FIRST INCREMENT LAST; signed 64-bit decimal integers.", Name = "number")]

@@ -15,10 +15,10 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Copies standard input to standard output and files.")]
+[Arguments("Copies standard input to standard output and files.", AllowSingleDashLongOptions = false)]
 public partial record TeeArgs
 {
-    [Argument("Append instead of overwriting files.", Short = 'a', Long = "append")]
+    [Argument("Append instead of overwriting files.", Short = 'a', Long = "append", AllowRepeated = true)]
     public bool Append { get; init; }
 
     [Argument("Output files.", Name = "file")]

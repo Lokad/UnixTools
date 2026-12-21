@@ -17,20 +17,20 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Prints selected parts of input records.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues)]
+[Arguments("Prints selected parts of input records.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record CutArgs
 {
     [Argument("Select byte positions.", Short = 'b', Long = "bytes", ConsumeNextValueVerbatim = true)] public string? Bytes { get; init; }
     [Argument("Select character positions.", Short = 'c', Long = "characters", ConsumeNextValueVerbatim = true)] public string? Characters { get; init; }
     [Argument("Use DELIM instead of tab for field mode.", Short = 'd', Long = "delimiter", ConsumeNextValueVerbatim = true)] public string? Delimiter { get; init; }
     [Argument("Select fields.", Short = 'f', Long = "fields", ConsumeNextValueVerbatim = true)] public string? Fields { get; init; }
-    [Argument("Ignore byte splitting hints.", Short = 'n')] public bool NoSplit { get; init; }
-    [Argument("Suppress lines without field delimiters.", Short = 's', Long = "only-delimited")] public bool OnlyDelimited { get; init; }
-    [Argument("Select the complement of the range list.", Long = "complement")] public bool Complement { get; init; }
+    [Argument("Ignore byte splitting hints.", Short = 'n', AllowRepeated = true)] public bool NoSplit { get; init; }
+    [Argument("Suppress lines without field delimiters.", Short = 's', Long = "only-delimited", AllowRepeated = true)] public bool OnlyDelimited { get; init; }
+    [Argument("Select the complement of the range list.", Long = "complement", AllowRepeated = true)] public bool Complement { get; init; }
     [Argument("Use STRING as output delimiter.", Long = "output-delimiter", ConsumeNextValueVerbatim = true)] public string? OutputDelimiter { get; init; }
-    [Argument("Use NUL as the record delimiter.", Short = 'z', Long = "zero-terminated")] public bool ZeroTerminated { get; init; }
-    [Argument("Display help.", Long = "help")] public bool Help { get; init; }
-    [Argument("Display version.", Long = "version")] public bool Version { get; init; }
+    [Argument("Use NUL as the record delimiter.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)] public bool ZeroTerminated { get; init; }
+    [Argument("Display help.", Long = "help", AllowRepeated = true)] public bool Help { get; init; }
+    [Argument("Display version.", Long = "version", AllowRepeated = true)] public bool Version { get; init; }
     [Argument("Input files (use - for stdin).", Name = "file")] public RawShellPath[] Files { get; init; } = [];
 }
 

@@ -77,6 +77,9 @@
   physical lines across operands in six columns, gives `-b` precedence, and marks
   only real LF boundaries. Formatted output now uses bounded byte buffers even
   for unterminated lines.
+- Repeated switches work in `wc`, `cut`, `paste`, `nl`, `column`, `seq`, `tee`,
+  `tree`, `stat`, `cmp`, `comm` and `diff`. Added long count selectors for `wc`
+  and `uniq`, plus `cmp --quiet`.
 
 ## 0.2.0
 

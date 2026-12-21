@@ -15,13 +15,13 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Compares two files byte by byte.")]
+[Arguments("Compares two files byte by byte.", AllowSingleDashLongOptions = false)]
 public partial record CmpArgs
 {
-    [Argument("Suppress all normal output.", Short = 's', Long = "silent")]
+    [Argument("Suppress all normal output.", Short = 's', LongNames = new[] { "silent", "quiet" }, AllowRepeated = true)]
     public bool Silent { get; init; }
 
-    [Argument("List differing byte positions and octal values.", Short = 'l', Long = "verbose")]
+    [Argument("List differing byte positions and octal values.", Short = 'l', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
 
     [Argument("Input files.", Name = "file")]
@@ -35,9 +35,9 @@ public sealed class Cmp : IShellTool
         Usage: cmp [OPTION]... FILE1 FILE2
         Compare two files byte by byte.
 
-          -s, --silent   suppress all normal output
-          -l, --verbose  list differing byte positions (starting at 1) and octal values
-              --help     display this help and exit
+          -s, --silent, --quiet  suppress all normal output
+          -l, --verbose          list differing byte positions (starting at 1) and octal values
+              --help             display this help and exit
         """);
 
     private readonly IReadOnlyList<TextInputOperand> _operands;

@@ -16,31 +16,31 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Compares two text files line by line.")]
+[Arguments("Compares two text files line by line.", AllowSingleDashLongOptions = false)]
 public partial record DiffArgs
 {
-    [Argument("Emit a unified diff.", Short = 'u', Long = "unified")]
+    [Argument("Emit a unified diff.", Short = 'u', Long = "unified", AllowRepeated = true)]
     public bool Unified { get; init; }
 
     [Argument("Emit a unified diff with N context lines.", Short = 'U', Name = "N")]
     public int? Context { get; init; }
 
-    [Argument("Report only whether files differ.", Short = 'q', Long = "brief")]
+    [Argument("Report only whether files differ.", Short = 'q', Long = "brief", AllowRepeated = true)]
     public bool Brief { get; init; }
 
     [Argument("Use LABEL for an input name; repeat for the second input.", Short = 'L', Long = "label", Name = "LABEL")]
     public string[] Labels { get; init; } = [];
 
-    [Argument("Strip a carriage return immediately before each input newline.", Long = "strip-trailing-cr")]
+    [Argument("Strip a carriage return immediately before each input newline.", Long = "strip-trailing-cr", AllowRepeated = true)]
     public bool StripTrailingCr { get; init; }
 
-    [Argument("Ignore changes in the amount of whitespace.", Short = 'b', Long = "ignore-space-change")]
+    [Argument("Ignore changes in the amount of whitespace.", Short = 'b', Long = "ignore-space-change", AllowRepeated = true)]
     public bool IgnoreSpaceChange { get; init; }
 
-    [Argument("Ignore all whitespace within each line.", Short = 'w', Long = "ignore-all-space")]
+    [Argument("Ignore all whitespace within each line.", Short = 'w', Long = "ignore-all-space", AllowRepeated = true)]
     public bool IgnoreAllSpace { get; init; }
 
-    [Argument("Ignore whitespace at line ends.", Short = 'Z', Long = "ignore-trailing-space")]
+    [Argument("Ignore whitespace at line ends.", Short = 'Z', Long = "ignore-trailing-space", AllowRepeated = true)]
     public bool IgnoreTrailingSpace { get; init; }
 
     [Argument("Input files.", Name = "file")]

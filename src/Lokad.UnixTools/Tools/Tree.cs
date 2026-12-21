@@ -14,20 +14,20 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Displays directory tree.")]
+[Arguments("Displays directory tree.", AllowSingleDashLongOptions = false)]
 public partial record TreeArgs
 {
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
     [Argument("Max depth.", Short = 'L')] public int? MaxDepth { get; init; }
-    [Argument("Include hidden (dot) entries.", Short = 'a')] public bool IncludeDot { get; init; }
-    [Argument("Directories only.", Short = 'd')] public bool DirsOnly { get; init; }
-    [Argument("Full path.", Short = 'f')] public bool FullPath { get; init; }
+    [Argument("Include hidden (dot) entries.", Short = 'a', AllowRepeated = true)] public bool IncludeDot { get; init; }
+    [Argument("Directories only.", Short = 'd', AllowRepeated = true)] public bool DirsOnly { get; init; }
+    [Argument("Full path.", Short = 'f', AllowRepeated = true)] public bool FullPath { get; init; }
     [Argument("Ignore patterns (pipe-separated).", Short = 'I')] public string[] IgnorePatterns { get; init; } = [];
-    [Argument("Human-readable sizes.", Short = 'h')] public bool HumanSize { get; init; }
-    [Argument("Color (ignored).", Short = 'C')] public bool Color { get; init; }
-    [Argument("Directories first.", Long = "dirsfirst")] public bool DirsFirst { get; init; }
+    [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
+    [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
+    [Argument("Directories first.", Long = "dirsfirst", AllowRepeated = true)] public bool DirsFirst { get; init; }
     [Argument("Paths to list.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
 

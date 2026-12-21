@@ -16,13 +16,13 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Filters or counts adjacent duplicate lines.", AllowSingleDashLongOptions = false)]
 public partial record UniqArgs
 {
-    [Argument("Prefix each line with its count.", Short = 'c', AllowRepeated = true)]
+    [Argument("Prefix each line with its count.", Short = 'c', Long = "count", AllowRepeated = true)]
     public bool Count { get; init; }
-    [Argument("Print only duplicate lines.", Short = 'd', AllowRepeated = true)]
+    [Argument("Print only duplicate lines.", Short = 'd', Long = "repeated", AllowRepeated = true)]
     public bool OnlyDuplicates { get; init; }
-    [Argument("Print only unique lines.", Short = 'u', AllowRepeated = true)]
+    [Argument("Print only unique lines.", Short = 'u', Long = "unique", AllowRepeated = true)]
     public bool OnlyUnique { get; init; }
-    [Argument("Ignore ASCII case.", Short = 'i', AllowRepeated = true)]
+    [Argument("Ignore ASCII case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
     [Argument("Input files, or - for stdin.", Name = "file")]
     public IReadOnlyList<RawShellPath> Files { get; init; } = [];

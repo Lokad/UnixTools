@@ -13,7 +13,7 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Numbers lines in files.")]
+[Arguments("Numbers lines in files.", AllowSingleDashLongOptions = false)]
 public partial record NlArgs
 {
     [Argument("Body numbering style (a/t/n/p<regex>).", Short = 'b', Long = "body-numbering")] public string? Body { get; init; }
@@ -23,7 +23,7 @@ public partial record NlArgs
     [Argument("Line increment.", Short = 'i', Long = "line-increment")] public int? LineIncrement { get; init; }
     [Argument("Join blank lines count.", Short = 'l', Long = "join-blank-lines")] public int? JoinBlankLines { get; init; }
     [Argument("Number format (ln/rn/rz).", Short = 'n', Long = "number-format")] public string? NumberFormat { get; init; }
-    [Argument("No renumber.", Short = 'p', Long = "no-renumber")] public bool NoRenumber { get; init; }
+    [Argument("No renumber.", Short = 'p', Long = "no-renumber", AllowRepeated = true)] public bool NoRenumber { get; init; }
     [Argument("Number separator string.", Short = 's', Long = "number-separator")] public string? NumberSeparator { get; init; }
     [Argument("Starting line number.", Short = 'v', Long = "starting-line-number")] public int? StartingLineNumber { get; init; }
     [Argument("Number width.", Short = 'w', Long = "number-width")] public int? NumberWidth { get; init; }

@@ -14,15 +14,15 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Displays file status.")]
+[Arguments("Displays file status.", AllowSingleDashLongOptions = false)]
 public partial record StatArgs
 {
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
     [Argument("Format string.", Short = 'c', Long = "format")] public string? Format { get; init; }
-    [Argument("File-system mode (unsupported).", Short = 'f', Long = "file-system")] public bool FileSystem { get; init; }
-    [Argument("Terse output.", Short = 't', Long = "terse")] public bool Terse { get; init; }
+    [Argument("File-system mode (unsupported).", Short = 'f', Long = "file-system", AllowRepeated = true)] public bool FileSystem { get; init; }
+    [Argument("Terse output.", Short = 't', Long = "terse", AllowRepeated = true)] public bool Terse { get; init; }
     [Argument("Printf format string.", Long = "printf")] public string? Printf { get; init; }
     [Argument("Cached mode (accepted, ignored).", Long = "cached")] public string? Cached { get; init; }
     [Argument("Files to stat.", Name = "file")] public RawShellPath[] Files { get; init; } = [];

@@ -13,16 +13,16 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Compares two sorted files line by line.")]
+[Arguments("Compares two sorted files line by line.", AllowSingleDashLongOptions = false)]
 public partial record CommArgs
 {
-    [Argument("Suppress column 1.", Short = '1')]
+    [Argument("Suppress column 1.", Short = '1', AllowRepeated = true)]
     public bool SuppressFirst { get; init; }
 
-    [Argument("Suppress column 2.", Short = '2')]
+    [Argument("Suppress column 2.", Short = '2', AllowRepeated = true)]
     public bool SuppressSecond { get; init; }
 
-    [Argument("Suppress column 3.", Short = '3')]
+    [Argument("Suppress column 3.", Short = '3', AllowRepeated = true)]
     public bool SuppressCommon { get; init; }
 
     [Argument("Input files.", Name = "file")]

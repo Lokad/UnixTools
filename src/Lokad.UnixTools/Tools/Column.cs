@@ -17,10 +17,10 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Formats input into columns or an aligned table.")]
+[Arguments("Formats input into columns or an aligned table.", AllowSingleDashLongOptions = false)]
 public partial record ColumnArgs
 {
-    [Argument("Split fields and align them as a table.", Short = 't', Long = "table")]
+    [Argument("Split fields and align them as a table.", Short = 't', Long = "table", AllowRepeated = true)]
     public bool Table { get; init; }
 
     [Argument("Characters separating table fields.", Short = 's', Long = "separator")]
