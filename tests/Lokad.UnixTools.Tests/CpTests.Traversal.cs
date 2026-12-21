@@ -10,6 +10,46 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class CpTests
 {
     [Theory]
+    [InlineData(true, "cp: src: cannot preserve symbolic links\n")]
+    [InlineData(false, "cp: src/link: cannot preserve symbolic links\n")]
+    public async Task RecursiveCopyRejectsUnsupportedLinksBeforeCreatingTargets(bool rootLink, string expected)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(rootLink ? FilePathKind.SymbolicLink : FilePathKind.Directory));
+        if (!rootLink)
+            host.EnqueueDirectoryEntries([new("file", FilePathKind.File), new("link", FilePathKind.SymbolicLink)]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "-r", "src", "target")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(FileLinkFollowing.NoFollow, host.PathInfoRequests[1].LinkFollowing);
+        Assert.All(host.DirectoryListingRequests, path => Assert.Equal(FileLinkFollowing.NoFollow, path.LinkFollowing));
+        Assert.Equal(expected, Encoding.UTF8.GetString(Assert.Single(host.Appends).Content));
+        Assert.Empty(host.DirectoryCreationRequests);
+        Assert.Empty(host.CopyRequests);
+    }
+
+    [Fact]
+    public async Task RecursiveCopyKeepsNoFollowAtTheMutationBoundary()
+    {
+        var host = new TestOperationVisitor([])
+        {
+            DirectoryCreationOverride = _ => new DirectoryCreationResult.Created()
+        };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([new("sub", FilePathKind.Directory)]);
+        host.EnqueueDirectoryEntries([new("file", FilePathKind.File)]);
+        host.EnqueueCopyResult(null);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "-R", "src", "target")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.All(host.DirectoryListingRequests, path => Assert.Equal(FileLinkFollowing.NoFollow, path.LinkFollowing));
+        Assert.Equal(FileLinkFollowing.NoFollow, Assert.Single(host.CopyRequests).Source.LinkFollowing);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RecursiveCopyRejectsDifferentOrUnknownDirectoryIdentity(bool unknownIdentity)

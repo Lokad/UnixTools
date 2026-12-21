@@ -63,6 +63,8 @@ internal sealed class CopyOperations(
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
 
+    internal static OperationError UnsupportedLink => new("cannot preserve symbolic links\n");
+
     public void Dispose() => _memory.Dispose();
 
     /// <summary>Resolves implicit targets and checks required directories before any transfer.</summary>
@@ -222,9 +224,17 @@ internal sealed class CopyOperations(
         foreach (var entry in listing.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!entry.IsDot && !entry.HasValidName)
+            if (entry.IsDot)
+                continue;
+            if (!entry.HasValidName)
             {
                 await ReportPathErrorAsync(source, DirectoryEntry.InvalidName, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            if (entry.Kind == FilePathKind.SymbolicLink)
+            {
+                await ReportPathErrorAsync(source.Child(entry.Name, FileLinkFollowing.NoFollow), UnsupportedLink,
+                    cancellationToken).ConfigureAwait(false);
                 return false;
             }
         }
@@ -241,7 +251,8 @@ internal sealed class CopyOperations(
         {
             if (entry.IsDot)
                 continue;
-            var childSource = source.Child(entry.Name);
+            // The final component can change between listing and opening.
+            var childSource = source.Child(entry.Name, FileLinkFollowing.NoFollow);
             var childDestination = destination.Child(entry.Name);
             var copied = entry.IsDirectory
                 ? await CopyDirectoryAsync(childSource, childDestination, cancellationToken).ConfigureAwait(false)

@@ -102,7 +102,9 @@ public sealed class Cp : IShellTool
 
         for (var index = 0; index < _operands.Sources.Count; index++)
         {
-            var source = _operands.Sources[index];
+            var source = _args.Recursive
+                ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)
+                : _operands.Sources[index];
             try
             {
                 var result = await CopyPathAsync(source, _args.Paths[index])
@@ -138,6 +140,12 @@ public sealed class Cp : IShellTool
             var kind = await transfers.TryGetSourceKindAsync(source, cancellationToken).ConfigureAwait(false);
             if (kind == null)
                 return false;
+            if (kind == FilePathKind.SymbolicLink)
+            {
+                await transfers.ReportPathErrorAsync(source, CopyOperations.UnsupportedLink, cancellationToken)
+                    .ConfigureAwait(false);
+                return false;
+            }
 
             var target = destination;
             FilePathLookup? parentDirectory = null;

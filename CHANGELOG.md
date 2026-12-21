@@ -260,6 +260,8 @@
 - Report `mkdir -v` creations and `rm -v` removals. `rmdir -v` announces attempts and
   `--ignore-fail-on-non-empty` suppresses only a confirmed nonempty directory. Terminal
   verbose output stops further mutations.
+- `cp -r` rejects links it cannot preserve, including links found in a directory listing.
+  Recursive reads and copies keep the host's final-link check through the transfer.
 
 ## 0.2.0
 
