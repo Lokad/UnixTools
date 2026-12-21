@@ -14,17 +14,72 @@ namespace Lokad.UnixTools.Tools;
 
 internal enum TransferKind { Copy, Move }
 
+/// <summary>The destination may be inferred, explicitly a directory (-t), or the exact target (-T).</summary>
+internal enum TargetMode { Infer, Directory, Exact }
+
+internal readonly record struct TransferOperands(
+    IReadOnlyList<ResolvedPath> Sources, ResolvedPath Target, TargetMode Mode)
+{
+    internal static bool TryResolve(
+        IReadOnlyList<RawShellPath> paths, IReadOnlyList<RawShellPath> targets, bool exact, bool parents,
+        ShellPath currentDirectory, out TransferOperands operands, out string error)
+    {
+        operands = default;
+        if (targets.Count > 1)
+            error = "multiple target directories specified";
+        else if (targets.Count > 0 && exact)
+            error = "cannot combine --target-directory and --no-target-directory";
+        else if (paths.Count == 0)
+            error = "missing file operand";
+        else if (targets.Count == 0 && paths.Count == 1)
+            error = $"missing destination file operand after {paths[0].Raw}";
+        else if (exact && paths.Count > 2)
+            error = $"extra operand '{paths[2].Raw}'";
+        else if (parents && exact)
+            error = "with --parents, the destination must be a directory";
+        else
+        {
+            var sources = new ResolvedPath[targets.Count == 0 ? paths.Count - 1 : paths.Count];
+            for (var index = 0; index < sources.Length; index++)
+                sources[index] = PathResolution.ResolveReadArgument(paths[index].Raw, currentDirectory);
+            var target = targets.Count == 0 ? paths[^1] : targets[0];
+            var mode = exact ? TargetMode.Exact :
+                targets.Count > 0 || sources.Length > 1 || parents ? TargetMode.Directory : TargetMode.Infer;
+            operands = new TransferOperands(sources, PathResolution.ResolveReadArgument(target.Raw, currentDirectory), mode);
+            error = string.Empty;
+            return true;
+        }
+        return false;
+    }
+}
+
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
 internal sealed class CopyOperations(
-    IShellHost host, ShellDiagnosticWriter diagnostics, TransferKind operation, bool noClobber, int sourceCount)
+    IShellHost host, ShellDiagnosticWriter diagnostics, TransferKind operation, bool noClobber, TransferOperands operands)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
-    private readonly Dictionary<ShellPath, string>? _written = sourceCount > 1 ? new() : null;
+    private readonly Dictionary<ShellPath, string>? _written = operands.Sources.Count > 1 ? new() : null;
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
 
     public void Dispose() => _memory.Dispose();
+
+    /// <summary>Resolves implicit targets and checks required directories before any transfer.</summary>
+    public async Task<TargetMode?> ResolveTargetAsync(CancellationToken cancellationToken)
+    {
+        if (operands.Mode == TargetMode.Exact)
+            return TargetMode.Exact;
+        var kind = await TryGetPathKindAsync(operands.Target, cancellationToken).ConfigureAwait(false);
+        if (kind == null)
+            return null;
+        if (kind == FilePathKind.Directory)
+            return TargetMode.Directory;
+        if (operands.Mode == TargetMode.Infer)
+            return TargetMode.Exact;
+        await diagnostics.WriteAsync($"{_commandName}: target is not a directory\n", cancellationToken).ConfigureAwait(false);
+        return null;
+    }
 
     public async Task<FilePathKind?> TryGetSourceKindAsync(ResolvedPath source, CancellationToken cancellationToken)
     {
@@ -38,7 +93,7 @@ internal sealed class CopyOperations(
     }
 
     /// <summary>Returns null after reporting a lookup failure; Missing is a successful lookup.</summary>
-    public async Task<FilePathKind?> TryGetPathKindAsync(ResolvedPath path, CancellationToken cancellationToken)
+    private async Task<FilePathKind?> TryGetPathKindAsync(ResolvedPath path, CancellationToken cancellationToken)
     {
         var infos = await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
             .ConfigureAwait(false);
@@ -95,7 +150,8 @@ internal sealed class CopyOperations(
             var kind = await TryGetPathKindAsync(destination, cancellationToken).ConfigureAwait(false);
             if (kind == null)
                 return false;
-            if (kind == FilePathKind.File || (operation == TransferKind.Move && kind != FilePathKind.Missing))
+            if (kind == FilePathKind.File || (operation == TransferKind.Move || operands.Mode == TargetMode.Exact)
+                && kind != FilePathKind.Missing)
                 return true;
             // Preserve the command's known directory conflict; the host also protects late arrivals.
             if (kind == FilePathKind.Directory)

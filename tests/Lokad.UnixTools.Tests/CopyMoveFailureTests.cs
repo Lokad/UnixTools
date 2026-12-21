@@ -289,6 +289,93 @@ public sealed class CopyMoveFailureTests
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("cp", "-t dest a")]
+    [InlineData("mv", "a --target-directory=dest")]
+    [InlineData("cp", "-tdest -- a")]
+    [InlineData("mv", "-ntdest a")]
+    public async Task SingleSourceWithExplicitDirectoryIsTransferredOnce(string command, string operands)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "source");
+        host.AddDirectory("/dest");
+        var tool = CreateTool(command, operands.Split(' '));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("source", host.ReadFile("/dest/a"));
+        Assert.Equal(command == "cp", host.FileExists("/a"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("cp", "-T a dest", 1)]
+    [InlineData("mv", "--no-target-directory a dest", 1)]
+    [InlineData("cp", "-TnT a dest", 0)]
+    [InlineData("mv", "-Tn a dest", 0)]
+    public async Task ExactTargetNeverAppendsBasename(string command, string operands, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "source");
+        host.AddDirectory("/dest");
+        var tool = CreateTool(command, operands.Split(' '));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.False(host.FileExists("/dest/a"));
+        Assert.Equal("source", host.ReadFile("/a"));
+        Assert.Equal(status == 0, host.GetOutput(FileDescriptor.StdErr).Length == 0);
+    }
+
+    [Theory]
+    [InlineData("cp", "-t dest -tdest a")]
+    [InlineData("mv", "--target-directory=dest -t dest a")]
+    [InlineData("cp", "-T -t dest a")]
+    [InlineData("mv", "-t dest --no-target-directory a")]
+    [InlineData("cp", "--parents -T a dest")]
+    [InlineData("mv", "-T a b dest")]
+    [InlineData("cp", "-T a b dest")]
+    [InlineData("mv", "-t missing a")]
+    [InlineData("cp", "-t b a")]
+    public async Task InvalidTargetFormDoesNotMutateSourcesOrDestination(string command, string operands)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "first");
+        host.AddFile("/b", "second");
+        host.AddDirectory("/dest");
+        var tool = CreateTool(command, operands.Split(' '));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("first", host.ReadFile("/a"));
+        Assert.Equal("second", host.ReadFile("/b"));
+        Assert.False(host.FileExists("/dest/a"));
+        Assert.False(host.FileExists("/dest/b"));
+        Assert.False(host.FileExists("/missing"));
+    }
+
+    [Theory]
+    [InlineData("cp")]
+    [InlineData("mv")]
+    public async Task ExplicitTargetRetainsEarlierOperandWhenBasenamesCollide(string command)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/x/a", "first");
+        host.AddFile("/y/a", "second");
+        host.AddDirectory("/dest");
+        var tool = CreateTool(command, "-t", "dest", "x/a", "y/a");
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("first", host.ReadFile("/dest/a"));
+        Assert.Equal("second", host.ReadFile("/y/a"));
+    }
+
+    [Fact]
+    public async Task RecursiveExactTargetMergesAtSelectedDirectory()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/src/a", "source");
+        host.AddFile("/dest/b", "existing");
+        var tool = CreateTool("cp", "-rT", "src", "dest");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("source", host.ReadFile("/dest/a"));
+        Assert.Equal("existing", host.ReadFile("/dest/b"));
+        Assert.False(host.FileExists("/dest/src/a"));
+    }
+
     private static IShellTool CreateTool(string command, params string[] arguments)
     {
         var invocation = new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(),

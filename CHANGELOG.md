@@ -70,6 +70,9 @@
 - `rm` accepts `-d` / `--dir`, `--recursive` and repeated force flags. `-f`
   ignores a missing operand or an operand blocked by a non-directory. `rmdir -p`
   removes empty parents written in the operand, stopping at the first failure.
+- `cp` and `mv` support `-t` / `--target-directory` and `-T` /
+  `--no-target-directory`. Conflicting or repeated target directories fail before
+  transfer.
 
 ## 0.2.0
 
