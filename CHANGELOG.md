@@ -154,6 +154,8 @@
   admission. Standard output retains available records after partial reads.
 - `sort --files0-from` reads NUL-delimited input names, rejecting empty and malformed
   entries before opening any output.
+- `sort -m` merges presorted streams, applying the same key, stability and uniqueness rules.
+  Named output is staged under the host budget so it can safely replace an input.
 
 ## 0.2.0
 

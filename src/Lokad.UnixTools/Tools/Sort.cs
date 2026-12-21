@@ -32,6 +32,7 @@ public sealed partial class Sort : IShellTool
           -g, --general-numeric-sort      compare according to general numeric value
           -h, --human-numeric-sort        compare according to human-readable numeric value
           -i, --ignore-nonprinting        consider only printable characters
+          -m, --merge                     merge presorted inputs without reordering each input
           -M, --month-sort                compare month names
           -n, --numeric-sort              compare according to leading numeric value
           -o, --output=FILE               write to FILE after successful input
@@ -49,7 +50,7 @@ public sealed partial class Sort : IShellTool
         General numeric (-g) uses 64 significant bits and extended range, with overflow to infinity and underflow to zero.
         Random sort (-R) is not supported because Lokad.UnixTools execution is deterministic.
         """);
-    private enum SortMode { Order, Check, CheckQuiet }
+    private enum SortMode { Order, Merge, Check, CheckQuiet }
 
     private readonly SortMode _mode;
     private readonly ResolvedPath? _output;
@@ -166,7 +167,7 @@ public sealed partial class Sort : IShellTool
                     else if (!"diagnose-first"u8.StartsWith(value))
                         return new Error("sort: invalid check mode\n"u8.ToArray(), invocation, 1);
                 }
-                if (mode != SortMode.Order && mode != requested)
+                if (mode is SortMode.Check or SortMode.CheckQuiet && mode != requested)
                     return new Error("sort: options '-cC' are incompatible\n"u8.ToArray(), invocation, 2);
                 mode = requested;
                 continue;
@@ -236,6 +237,10 @@ public sealed partial class Sort : IShellTool
 
             switch (option)
             {
+                case (byte)'m':
+                    if (mode == SortMode.Order)
+                        mode = SortMode.Merge;
+                    break;
                 case (byte)'s': stable = true; break;
                 case (byte)'u': unique = true; break;
                 case (byte)'z': zeroTerminated = true; break;
@@ -264,7 +269,7 @@ public sealed partial class Sort : IShellTool
 
         if (filesFrom.HasValue && files.Count != 0)
             return new Error("sort: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 2);
-        if (mode != SortMode.Order && (files.Count > 1 || output.HasValue))
+        if (mode is SortMode.Check or SortMode.CheckQuiet && (files.Count > 1 || output.HasValue))
             return new Error("sort: checking requires one input and no output file\n"u8.ToArray(), invocation, 2);
         var paths = TextToolIO.ResolveOperands(files, invocation.CurrentDirectory);
         return new Sort(
@@ -283,6 +288,7 @@ public sealed partial class Sort : IShellTool
 
         static byte GetLongOption(ReadOnlySpan<byte> name)
         {
+            if (name.SequenceEqual("merge"u8)) return (byte)'m';
             if (name.SequenceEqual("check"u8)) return (byte)'c';
             if (name.SequenceEqual("output"u8)) return (byte)'o';
             if (name.SequenceEqual("stable"u8)) return (byte)'s';
@@ -480,6 +486,7 @@ public sealed partial class Sort : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var checking = _mode is SortMode.Check or SortMode.CheckQuiet;
         var paths = _paths;
         if (_filesFrom is { } source)
         {
@@ -489,7 +496,7 @@ public sealed partial class Sort : IShellTool
                 "sort", ReadListAsync, cancellationToken).ConfigureAwait(false);
             if (listed.ExitCode != 0 || !listed.OutputOpen || invalid)
                 return 2;
-            if (names.Count == 0 || _mode != SortMode.Order && names.Count > 1)
+            if (names.Count == 0 || checking && names.Count > 1)
             {
                 await diagnostics.WriteAsync(names.Count == 0 ? "sort: no input from file list\n"
                     : "sort: checking requires one input\n", cancellationToken).ConfigureAwait(false);
@@ -513,12 +520,21 @@ public sealed partial class Sort : IShellTool
 
         var keyReader = new KeyReader(_keys, _separator, memory, cancellationToken);
         var terminator = _zeroTerminated ? (byte)'\0' : (byte)'\n';
+        if (_mode == SortMode.Merge)
+        {
+            var status = await MergeAsync(host, paths, keyReader, terminator, lines, memory, cancellationToken)
+                .ConfigureAwait(false);
+            if (status != 0 || _output is not { } target)
+                return status;
+            return await WriteFileAsync(target).ConfigureAwait(false);
+        }
+
         var disorder = false;
         var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
-            "sort", _mode == SortMode.Order ? CollectAsync : CheckAsync, cancellationToken).ConfigureAwait(false);
-        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (_mode != SortMode.Order || _output.HasValue || _filesFrom.HasValue))
+            "sort", checking ? CheckAsync : CollectAsync, cancellationToken).ConfigureAwait(false);
+        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (checking || _output.HasValue || _filesFrom.HasValue))
             return 2;
-        if (_mode != SortMode.Order)
+        if (checking)
             return disorder ? 1 : 0;
 
         cancellationToken.ThrowIfCancellationRequested();

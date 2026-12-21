@@ -315,6 +315,45 @@ public sealed class SortReadErrorTests
         Assert.Equal("sort: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MergeRetainsOnlyPendingRecordsAndStopsOnOutputClosure(bool closeOutput)
+    {
+        var budget = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget, AppendRemainsOpen = !closeOutput };
+        var first = string.Concat(Enumerable.Range(0, 40_000).Select(i => $"{2 * i}\n"));
+        var second = string.Concat(Enumerable.Range(0, 40_000).Select(i => $"{2 * i + 1}\n"));
+        host.AddFile("/a", first);
+        host.AddFile("/b", second);
+
+        Assert.Equal(0, await Parse(["-mnu", "/a", "/b"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+        if (closeOutput)
+        {
+            Assert.Equal(1, host.AppendCallCount);
+            Assert.InRange(host.ReadBytesConsumed, 1, first.Length + second.Length - 1);
+        }
+        else
+            Assert.Equal(string.Concat(Enumerable.Range(0, 80_000).Select(i => $"{i}\n")), host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task MergeDefersNamedOutputUntilEveryInputCloses()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "x\n");
+        host.AddFile("/b", "y\n");
+        host.AfterDescriptorClose = _ => new OperationError("close failed\n");
+        Assert.Equal(2, await Parse(["-m", "-o", "/a", "/a", "/b"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("x\n", host.ReadFile("/a"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal("sort: /a: close failed\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
     private static Sort Parse(string[] arguments, FileDescriptor standardError) =>
         Assert.IsType<Sort>(Sort.TryParse(new CommandInvocation("sort",
             arguments.Select(ShellValue.FromText).ToArray(), ShellPath.Root, [],
