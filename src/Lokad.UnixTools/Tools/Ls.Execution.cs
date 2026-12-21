@@ -22,6 +22,8 @@ public sealed partial class Ls
         var status = 0;
         var showHeaders = _args.Recursive || _paths.Length > 1;
         var wroteOutput = false;
+        var followTraversal = _links == LinkMode.FollowAll && _args.Recursive && !_args.DirectoryAsEntry;
+        var groupDirectories = _args.DirectoriesFirst && _order != Order.None;
         try
         {
             // Files precede all directory listings. Only retain operand metadata while
@@ -33,7 +35,7 @@ public sealed partial class Ls
             var operands = new List<Operand>(_paths.Length);
             var request = _args.LongFormat || _order == Order.Size && (_paths.Length > 1 || _args.IncludeDot)
                 ? FilePathInfoRequest.MetadataWithExactSize
-                : _indicators == Indicators.Classify || _order == Order.Time && (_paths.Length > 1 || _args.IncludeDot)
+                : followTraversal || _indicators == Indicators.Classify || _order == Order.Time && (_paths.Length > 1 || _args.IncludeDot)
                     ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
             for (var start = 0; start < _paths.Length && output.IsOpen; start += batchSize)
             {
@@ -51,15 +53,21 @@ public sealed partial class Ls
                     if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
                     {
                         status = 2;
-                        var reason = result.Error?.MessageWithoutTerminator ?? "No such file or directory";
-                        var message = $"ls: cannot access {UnixPathFormatting.Quote(path.Display)}: {reason}\n";
-                        await diagnostics.WriteAsync(Utf8Text.Encode(message), output, cancellationToken).ConfigureAwait(false);
+                        await CannotAccessAsync(path, result.Error).ConfigureAwait(false);
                         continue;
                     }
                     operands.Add(new Operand(path, result.Info, start + index));
                 }
             }
 
+            if (_links == LinkMode.FollowRootDirectories || _links == LinkMode.Physical && groupDirectories)
+            {
+                await ResolveDirectoryLinksAsync(operands, _links == LinkMode.Physical ? FilePathInfoRequest.KindOnly : request,
+                    static operand => operand.Info.Kind == FilePathKind.SymbolicLink ? operand.Path.WithLinkFollowing(FileLinkFollowing.Follow) : null,
+                    (operand, target, info) => _links == LinkMode.Physical
+                        ? operand with { DirectoryLink = true }
+                        : new Operand(target, info, operand.Index)).ConfigureAwait(false);
+            }
             operands.SortWithCancellation(CompareOperands, cancellationToken);
             foreach (var operand in operands)
             {
@@ -90,28 +98,73 @@ public sealed partial class Ls
         }
         return status;
 
+        async ValueTask CannotAccessAsync(ResolvedPath path, OperationError? error)
+        {
+            var reason = error?.MessageWithoutTerminator ?? "No such file or directory";
+            var message = $"ls: cannot access {UnixPathFormatting.Quote(path.Display)}: {reason}\n";
+            await diagnostics.WriteAsync(Utf8Text.Encode(message), output, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Conditional dereference is best effort. A dangling link remains visible as
+        // a link, and grouping alone never changes the rendered kind or traversal.
+        async Task ResolveDirectoryLinksAsync<T>(List<T> entries, FilePathInfoRequest request,
+            Func<T, ResolvedPath?> targetOf, Func<T, ResolvedPath, FilePathInfo, T> directoryLink)
+        {
+            var batch = new List<(int Index, ResolvedPath Path)>();
+            for (var index = 0; index < entries.Count && output.IsOpen;)
+            {
+                while (index < entries.Count && batch.Count < 256)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (targetOf(entries[index]) is { } path)
+                        batch.Add((index, path));
+                    index++;
+                }
+                if (batch.Count == 0)
+                    break;
+                var results = await host.ResolvePathsAsync(batch.Select(item => item.Path.Lookup).ToArray(),
+                    request, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    if (results[i].Error != null || results[i].Info.Kind != FilePathKind.Directory)
+                        continue;
+                    var (entryIndex, path) = batch[i];
+                    entries[entryIndex] = directoryLink(entries[entryIndex], path, results[i].Info);
+                }
+                batch.Clear();
+            }
+        }
+
         async Task WriteDirectoriesAsync(Operand root)
         {
             var needsAllMetadata = _args.LongFormat || _order is Order.Size or Order.Time;
-            var needsMetadata = needsAllMetadata || _indicators == Indicators.Classify;
+            var needsMetadata = followTraversal || needsAllMetadata || _indicators == Indicators.Classify;
             var needsSize = _args.LongFormat || _order == Order.Size;
             // Path headers and stack capacity, including overlap during growth.
             const int PendingDirectoryOverheadBytes = 512;
             const int MaximumCapacityPerEntry = 4;
             using var pendingMemory = new MemoryCapacity(host.MemoryBudget, 0);
-            var pending = new Stack<(ResolvedPath Path, FileMetadata Metadata, long MemoryBytes)>();
-            pending.Push((root.Path, root.Metadata, 0)); // The caller already owns the operand.
+            var pending = new Stack<PendingDirectory>();
+            pending.Push(new PendingDirectory(root.Path, root.Metadata,
+                followTraversal ? DirectoryAncestor.Root(root.Info) : null, 0));
             var listed = new List<DirectoryEntryInfo>();
             while (output.IsOpen && pending.TryPop(out var next))
             {
-                await WriteDirectoryAsync(next.Path, next.Metadata).ConfigureAwait(false);
+                if (followTraversal && next.Ancestors == null)
+                {
+                    status = 2;
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("ls", next.Path.Display,
+                        new OperationError("not listing already-listed directory\n")), output, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                    await WriteDirectoryAsync(next.Path, next.Metadata, next.Ancestors).ConfigureAwait(false);
                 pendingMemory.Resize(pendingMemory.Bytes - next.MemoryBytes);
                 if (pending.Count < pending.EnsureCapacity(0) / MaximumCapacityPerEntry)
                     pending.TrimExcess();
                 pendingMemory.TrimExcess();
             }
 
-            async Task WriteDirectoryAsync(ResolvedPath directory, FileMetadata directoryMetadata)
+            async Task WriteDirectoryAsync(ResolvedPath directory, FileMetadata directoryMetadata, DirectoryAncestor? ancestors)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (showHeaders)
@@ -168,13 +221,23 @@ public sealed partial class Ls
                     var name = Utf8Text.Encode(entry.Name);
                     if (Ignored(name.Span, cancellationToken))
                         continue;
-                    if ((needsAllMetadata || _indicators == Indicators.Classify && entry.Kind == FilePathKind.File) &&
-                        (metadata == null || needsSize && !metadata.Value.Size.HasValue))
+                    var follow = _links == LinkMode.FollowAll && entry.Kind == FilePathKind.SymbolicLink &&
+                        (needsAllMetadata || _args.Recursive || _indicators != Indicators.None || groupDirectories);
+                    var requiresMetadata = needsAllMetadata || followTraversal && entry.IsDirectory ||
+                        _indicators == Indicators.Classify && entry.Kind == FilePathKind.File;
+                    if (follow || requiresMetadata && (metadata == null || needsSize && !metadata.Value.Size.HasValue))
                     {
                         var child = entry.IsDot
                             ? PathResolution.ResolveReadArgument(directory.Lookup.Path.TrimEnd('/') + "/" + entry.Name, ShellPath.Root)
-                            : directory.Child(entry.Name, FileLinkFollowing.NoFollow);
-                        metadataEntries.Add(new PendingEntry(entry, name, child, index));
+                            : directory.Child(entry.Name, follow ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow);
+                        if (follow && ancestors is { FollowedLinks: >= DirectoryAncestor.MaximumFollowedLinks })
+                        {
+                            status = Math.Max(status, 1);
+                            await CannotAccessAsync(child, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
+                            listed.Add(new DirectoryEntryInfo(entry, name, UnavailableMetadata, index));
+                            continue;
+                        }
+                        metadataEntries.Add(new PendingEntry(entry, name, child, index, follow));
                         if (metadataEntries.Count == 256)
                             await LoadMetadataAsync().ConfigureAwait(false);
                     }
@@ -184,6 +247,12 @@ public sealed partial class Ls
                 if (output.IsOpen && metadataEntries.Count > 0)
                     await LoadMetadataAsync().ConfigureAwait(false);
 
+                if (groupDirectories && _links != LinkMode.FollowAll)
+                {
+                    await ResolveDirectoryLinksAsync(listed, FilePathInfoRequest.KindOnly,
+                        item => item.Kind == FilePathKind.SymbolicLink ? directory.Child(item.Entry.Name) : null,
+                        static (item, _, _) => item with { DirectoryLink = true }).ConfigureAwait(false);
+                }
                 listed.SortWithCancellation(CompareEntries, cancellationToken);
 
                 foreach (var entry in listed)
@@ -191,7 +260,7 @@ public sealed partial class Ls
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!output.IsOpen)
                         break;
-                    await output.WriteAsync(FormatEntry(entry.DisplayName, entry.Entry.Kind, entry.Metadata))
+                    await output.WriteAsync(FormatEntry(entry.DisplayName, entry.Kind, entry.Metadata))
                         .ConfigureAwait(false);
                 }
                 // Publish this directory before loading any descendants.
@@ -204,12 +273,16 @@ public sealed partial class Ls
                     for (var index = listed.Count - 1; index >= 0; index--)
                     {
                         var entry = listed[index];
-                        if (entry.Entry.IsDirectory && !entry.Entry.IsDot)
+                        if (entry.Kind == FilePathKind.Directory && !entry.Entry.IsDot)
                         {
                             var bytes = PendingDirectoryOverheadBytes + directory.EstimateMemoryBytes(
                                 checked(Encoding.UTF8.GetByteCount(entry.Entry.Name) + 1));
                             pendingMemory.Grow(bytes);
-                            pending.Push((directory.Child(entry.Entry.Name), entry.Metadata, bytes));
+                            var policy = entry.Entry.Kind == FilePathKind.SymbolicLink
+                                ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
+                            var branch = ancestors?.Descend(entry.Entry, new FilePathInfo(entry.Kind, entry.Metadata));
+                            pending.Push(new PendingDirectory(directory.Child(entry.Entry.Name, policy),
+                                entry.Metadata, branch, bytes));
                         }
                     }
                 }
@@ -225,6 +298,13 @@ public sealed partial class Ls
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var entry = metadataEntries[i];
+                        if (entry.Follow && (results[i].Error != null || results[i].Info.Kind == FilePathKind.Missing))
+                        {
+                            status = Math.Max(status, 1);
+                            await CannotAccessAsync(entry.Path, results[i].Error).ConfigureAwait(false);
+                            listed.Add(new DirectoryEntryInfo(entry.Entry, entry.DisplayName, UnavailableMetadata, entry.Index));
+                            continue;
+                        }
                         if (results[i].Error is { } metadataError)
                         {
                             status = Math.Max(status, 1);
@@ -234,10 +314,11 @@ public sealed partial class Ls
                         }
                         var info = results[i].Info;
                         // Keep listed entries visible with zero/default metadata if they disappear.
-                        var metadata = info.Kind == FilePathKind.Missing
-                            ? new FileMetadata(0, default, FileAccessRights.None, null, null, null, null, null)
-                            : info.Metadata;
-                        listed.Add(new DirectoryEntryInfo(entry.Entry, entry.DisplayName, metadata, entry.Index));
+                        var metadata = info.Kind == FilePathKind.Missing ? UnavailableMetadata : info.Metadata;
+                        listed.Add(new DirectoryEntryInfo(entry.Entry, entry.DisplayName, metadata, entry.Index)
+                        {
+                            Kind = entry.Follow ? info.Kind : entry.Entry.Kind
+                        });
                     }
                     metadataEntries.Clear();
                 }
@@ -245,8 +326,15 @@ public sealed partial class Ls
         }
     }
 
+    private static FileMetadata UnavailableMetadata => new(0, default, FileAccessRights.None, null, null, null, null, null);
+
+    private readonly record struct PendingDirectory(ResolvedPath Path, FileMetadata Metadata,
+        DirectoryAncestor? Ancestors, long MemoryBytes);
+
     private readonly record struct Operand(ResolvedPath Path, FilePathInfo Info, int Index)
     {
+        public bool DirectoryLink { get; init; }
+        public bool GroupAsDirectory => DirectoryLink || Info.Kind == FilePathKind.Directory;
         public FileMetadata Metadata => Info.HasMetadata ? Info.Metadata : default;
     }
 
@@ -256,8 +344,8 @@ public sealed partial class Ls
             return left.Info.Kind == FilePathKind.Directory ? 1 : -1;
         return _order == Order.None
             ? left.Index.CompareTo(right.Index)
-            : Compare(left.Path.Display.Span, left.Info.Kind, left.Metadata,
-                right.Path.Display.Span, right.Info.Kind, right.Metadata);
+            : Compare(left.Path.Display.Span, left.GroupAsDirectory, left.Metadata,
+                right.Path.Display.Span, right.GroupAsDirectory, right.Metadata);
     }
 
     private bool Ignored(ReadOnlySpan<byte> name, CancellationToken token)
@@ -270,13 +358,13 @@ public sealed partial class Ls
 
     private int CompareEntries(DirectoryEntryInfo left, DirectoryEntryInfo right) => _order == Order.None
         ? left.Index.CompareTo(right.Index)
-        : Compare(left.DisplayName.Span, left.Entry.Kind, left.Metadata, right.DisplayName.Span, right.Entry.Kind, right.Metadata);
+        : Compare(left.DisplayName.Span, left.GroupAsDirectory, left.Metadata, right.DisplayName.Span, right.GroupAsDirectory, right.Metadata);
 
-    private int Compare(ReadOnlySpan<byte> left, FilePathKind leftKind, in FileMetadata leftMetadata,
-        ReadOnlySpan<byte> right, FilePathKind rightKind, in FileMetadata rightMetadata)
+    private int Compare(ReadOnlySpan<byte> left, bool leftDirectory, in FileMetadata leftMetadata,
+        ReadOnlySpan<byte> right, bool rightDirectory, in FileMetadata rightMetadata)
     {
-        if (_args.DirectoriesFirst && (leftKind == FilePathKind.Directory) != (rightKind == FilePathKind.Directory))
-            return leftKind == FilePathKind.Directory ? -1 : 1;
+        if (_args.DirectoriesFirst && leftDirectory != rightDirectory)
+            return leftDirectory ? -1 : 1;
         var result = _order switch
         {
             Order.Time => rightMetadata.ModifiedAt.CompareTo(leftMetadata.ModifiedAt),
@@ -385,8 +473,13 @@ public sealed partial class Ls
         DirectoryEntry Entry,
         ReadOnlyMemory<byte> DisplayName,
         FileMetadata Metadata,
-        int Index);
+        int Index)
+    {
+        public FilePathKind Kind { get; init; } = Entry.Kind;
+        public bool DirectoryLink { get; init; }
+        public bool GroupAsDirectory => DirectoryLink || Kind == FilePathKind.Directory;
+    }
 
     private readonly record struct PendingEntry(DirectoryEntry Entry, ReadOnlyMemory<byte> DisplayName,
-        ResolvedPath Path, int Index);
+        ResolvedPath Path, int Index, bool Follow);
 }

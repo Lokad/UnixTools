@@ -32,6 +32,12 @@ public partial record LsArgs
     [Argument("One entry per line (ignored).", Short = '1', AllowRepeated = true)] public bool OnePerLine { get; init; }
     [Argument("Recursive listing.", Short = 'R', Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Escape nongraphic characters.", Short = 'b', Long = "escape", AllowRepeated = true)] public bool EscapeNames { get; init; }
+    [Argument("Follow links at command-line operands.", Short = 'H', Long = "dereference-command-line", AllowRepeated = true)]
+    public bool FollowOperands { get; init; }
+    [Argument("Follow operand links to directories.", Long = "dereference-command-line-symlink-to-dir", AllowRepeated = true)]
+    public bool FollowDirectoryOperands { get; init; }
+    [Argument("Follow links for operands and entries.", Short = 'L', Long = "dereference", AllowRepeated = true)]
+    public bool FollowLinks { get; init; }
     [Argument("Sort by version.", Short = 'v', AllowRepeated = true)] public bool SortVersion { get; init; }
     [Argument("Sort by extension.", Short = 'X', AllowRepeated = true)] public bool SortExtension { get; init; }
     [Argument("Keep directory order.", Short = 'U', AllowRepeated = true)] public bool Unsorted { get; init; }
@@ -80,11 +86,19 @@ public sealed partial class Ls : IShellTool
     private readonly Order _order;
     private readonly Indicators _indicators;
     private readonly FileNamePattern[] _ignore;
+    private readonly LinkMode _links;
 
-    private Ls(CommandInvocation invocation, LsArgs args, LsTimeStyle? timeStyle, Order order, Indicators indicators)
+    private Ls(CommandInvocation invocation, LsArgs args, LsTimeStyle? timeStyle, Order order,
+        Indicators indicators, LinkMode links)
     {
-        _paths = args.Paths.Length == 0 ? [PathResolution.ResolveReadArgument(".", invocation.CurrentDirectory)]
-            : args.Paths.Select(p => PathResolution.ResolveReadArgument(p.Raw, invocation.CurrentDirectory)).ToArray();
+        _links = links;
+        var policy = links is LinkMode.FollowRoots or LinkMode.FollowAll
+            ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
+        _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
+
+        ResolvedPath Resolve(string value) =>
+            PathResolution.ResolveReadArgument(value, invocation.CurrentDirectory).WithLinkFollowing(policy);
+
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _args = args;
@@ -104,6 +118,7 @@ public sealed partial class Ls : IShellTool
 
         var order = Order.Name;
         var indicators = Indicators.None;
+        LinkMode? links = null;
         var includeDot = false;
         var escape = false;
         LsArgs args;
@@ -123,6 +138,8 @@ public sealed partial class Ls : IShellTool
                         {
                             switch (flag)
                             {
+                                case 'H': links = LinkMode.FollowRoots; break;
+                                case 'L': links = LinkMode.FollowAll; break;
                                 case 't': order = Order.Time; break;
                                 case 'S': order = Order.Size; break;
                                 case 'v': order = Order.Version; break;
@@ -140,6 +157,9 @@ public sealed partial class Ls : IShellTool
                     case LongArg flag:
                         switch (flag.Name)
                         {
+                            case "dereference": links = LinkMode.FollowAll; break;
+                            case "dereference-command-line": links = LinkMode.FollowRoots; break;
+                            case "dereference-command-line-symlink-to-dir": links = LinkMode.FollowRootDirectories; break;
                             case "all": includeDot = true; break;
                             case "almost-all": includeDot = false; break;
                             case "zero" or "literal": escape = false; break;
@@ -200,7 +220,9 @@ public sealed partial class Ls : IShellTool
         if (!TryParseTimeStyle(args.LongFormat ? args.TimeStyle : null, out var timeStyle, out var error))
             return new Error(Utf8Text.Encode(error), invocation, 2);
 
-        return new Ls(invocation, args, timeStyle, order, indicators);
+        links ??= args.DirectoryAsEntry || args.LongFormat || indicators == Indicators.Classify
+            ? LinkMode.Physical : LinkMode.FollowRootDirectories;
+        return new Ls(invocation, args, timeStyle, order, indicators, links.Value);
 
         Error Invalid(LongArgWithValue option) =>
             new(Utf8Text.Encode($"ls: invalid argument '{option.Value}' for '--{option.Name}'\n"), invocation, 1);

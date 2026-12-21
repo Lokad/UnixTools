@@ -7,6 +7,9 @@ namespace Lokad.UnixTools.Helpers;
 /// <summary>Track only the active branch so a sibling may revisit the same directory.</summary>
 internal sealed class DirectoryAncestor(DirectoryAncestor? parent, FileIdentity? identity, int followedLinks)
 {
+    // A finite fallback for hosts that cannot supply stable directory identities.
+    internal const int MaximumFollowedLinks = 40;
+
     private DirectoryAncestor? Parent { get; } = parent;
     private FileIdentity? Identity { get; } = identity;
     public int FollowedLinks { get; } = followedLinks;
@@ -29,7 +32,7 @@ internal sealed class DirectoryAncestor(DirectoryAncestor? parent, FileIdentity?
     {
         if (entry.IsDirectory && listed.HasValue)
             return FilePathResolutionResult.Success(new FilePathInfo(FilePathKind.Directory, listed.Value));
-        if (entry.Kind == FilePathKind.SymbolicLink && FollowedLinks >= 40)
+        if (entry.Kind == FilePathKind.SymbolicLink && FollowedLinks >= MaximumFollowedLinks)
             return FilePathResolutionResult.Failure(new OperationError("Too many levels of symbolic links\n"));
         return (await host.ResolvePathsAsync([child.Lookup], FilePathInfoRequest.Metadata,
             snapshots, token).ConfigureAwait(false))[0];

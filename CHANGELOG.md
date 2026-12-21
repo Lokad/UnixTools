@@ -251,6 +251,9 @@
 - Batch and sort explicit `ls` operands. Print file operands before directory listings,
   reserve memory for sorting and return status 2 for missing paths. Preserve repeated
   operand spellings and report failures in input order.
+- `ls -H` follows operand links and `-L` also follows entries when needed for display or
+  traversal. Check identities along the current branch, retaining repeated sibling visits.
+  The default opens directory links at operands except with `-d`, `-l` or `-F`.
 
 ## 0.2.0
 

@@ -125,6 +125,6 @@ public sealed partial class LsTests
 
         Assert.Equal(afterEntries ? new[] { 2, 2 } : [2], host.PathInfoBatches.Select(batch => batch.Count));
         Assert.Equal(new[] { "/root", "/zzz" }, host.PathInfoBatches[0].Select(path => path.Path));
-        Assert.Equal(afterEntries ? new[] { new FilePathLookup(new ShellPath("/root"), FileLinkFollowing.Follow) } : [], host.DirectoryListingRequests);
+        Assert.Equal(afterEntries ? new[] { new FilePathLookup(new ShellPath("/root"), FileLinkFollowing.NoFollow) } : [], host.DirectoryListingRequests);
     }
 }

@@ -252,7 +252,7 @@ public sealed partial class Find : IShellTool
         var followedLinks = ancestors?.FollowedLinks ?? 0;
         var followChild = logical && listed is { Kind: FilePathKind.SymbolicLink };
         // A host may omit identities. Bound link expansion even on such hosts.
-        if (followChild && ++followedLinks > 40)
+        if (followChild && ++followedLinks > DirectoryAncestor.MaximumFollowedLinks)
             return await ReportPathErrorAsync(diagnostics, output, path.Display,
                 new OperationError("Too many levels of symbolic links\n"), cancellationToken).ConfigureAwait(false);
 

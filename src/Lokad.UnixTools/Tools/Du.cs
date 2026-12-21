@@ -200,7 +200,7 @@ public sealed class Du : IShellTool
         {
             // Following a chain of directory links through hosts without identity
             // information still needs a finite bound.
-            if (followedLinks > 40)
+            if (followedLinks > DirectoryAncestor.MaximumFollowedLinks)
                 return await FailAsync(path, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
             var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.MetadataWithExactSize,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
