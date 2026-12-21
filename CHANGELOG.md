@@ -275,6 +275,8 @@
   Unknown input lengths use budgeted storage. Known sizes stream directly.
 - `split -n r/N` distributes records round-robin, with `r/K/N` streaming a single
   selection to stdout. Named output descriptors close even after interruption.
+- `tar` reports missing member requests with status 2 after listing or extracting
+  matching entries. Selection respects request order and literal path spelling.
 
 ## 0.2.0
 

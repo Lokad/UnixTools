@@ -34,7 +34,7 @@ public partial record TarArgs
 }
 
 /// <summary> A host-backed implementation of the common tar create, list, and extract modes. </summary>
-public sealed class Tar : IShellTool
+public sealed partial class Tar : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: tar [OPTION]... [FILE]...
@@ -160,8 +160,7 @@ public sealed class Tar : IShellTool
         return _mode switch
         {
             Mode.Create => await CreateAsync(host, cancellationToken).ConfigureAwait(false),
-            Mode.Extract => await ExtractAsync(host, cancellationToken).ConfigureAwait(false),
-            Mode.List => await ListAsync(host, cancellationToken).ConfigureAwait(false),
+            Mode.Extract or Mode.List => await ReadArchiveAsync(host, cancellationToken).ConfigureAwait(false),
             _ => 2
         };
     }
@@ -432,16 +431,7 @@ public sealed class Tar : IShellTool
         }
     }
 
-    private Task<int> ExtractAsync(IShellHost host, CancellationToken ct) =>
-        ReadArchiveAsync(host, ExtractArchiveAsync, ct);
-
-    private Task<int> ListAsync(IShellHost host, CancellationToken ct) =>
-        ReadArchiveAsync(host, ListArchiveAsync, ct);
-
-    private async Task<int> ReadArchiveAsync(
-        IShellHost host,
-        Func<IShellHost, TarMetadataReader, ShellDiagnosticWriter, CancellationToken, Task<int>> operation,
-        CancellationToken ct)
+    private async Task<int> ReadArchiveAsync(IShellHost host, CancellationToken ct)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var opened = _archive is { } archive
@@ -476,7 +466,7 @@ public sealed class Tar : IShellTool
                 var source = (Stream?)decompressed ?? input;
 
                 using var reader = new TarMetadataReader(source, host.MemoryBudget);
-                var result = await operation(host, reader, diagnostics, ct).ConfigureAwait(false);
+                var result = await ReadMembersAsync(host, reader, diagnostics, ct).ConfigureAwait(false);
                 input.ReadFailure.ThrowIfError();
                 completed = result == 0;
                 return result;
@@ -508,17 +498,24 @@ public sealed class Tar : IShellTool
         }
     }
 
-    private async Task<int> ListArchiveAsync(IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+    private async Task<int> ReadMembersAsync(
+        IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        TarEntry? entry;
-        while ((entry = await reader.GetNextEntryAsync(ct).ConfigureAwait(false)) is not null)
+        using var reservation = host.MemoryBudget.Reserve(_memberFilters.Count);
+        var matched = new bool[_memberFilters.Count];
+        while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
-            if (!ArchiveMemberPath.MatchesMember(entry.Name, _memberFilters))
+            if (!Selected(entry.Name))
                 continue;
-
+            if (_mode == Mode.Extract)
+            {
+                var status = await ExtractEntryAsync(host, entry, diagnostics, ct).ConfigureAwait(false);
+                if (status != 0)
+                    return status;
+                continue;
+            }
             if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
                 return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-
             var write = await host.WriteAsync(_stdOut, Utf8Text.Encode(entry.Name + "\n"), ct).ConfigureAwait(false);
             if (!write.CanAcceptMore)
             {
@@ -527,77 +524,102 @@ public sealed class Tar : IShellTool
             }
         }
 
-        return 0;
+        var missing = false;
+        for (var i = 0; i < matched.Length; i++)
+        {
+            if (matched[i])
+                continue;
+            missing = true;
+            await diagnostics.WriteAsync($"tar: {_memberFilters[i]}: Not found in archive\n", ct).ConfigureAwait(false);
+        }
+        if (!missing)
+            return 0;
+        await diagnostics.WriteAsync("tar: Exiting with failure status due to previous errors\n", ct).ConfigureAwait(false);
+        return 2;
+
+        bool Selected(string name)
+        {
+            if (matched.Length == 0)
+                return true;
+            var member = name.AsSpan().TrimEnd('/');
+            // GNU tar credits the first matching request, including for overlapping directories.
+            for (var i = 0; i < matched.Length; i++)
+            {
+                if ((i & 255) == 0)
+                    ct.ThrowIfCancellationRequested();
+                var filter = _memberFilters[i].AsSpan().TrimEnd('/');
+                if (member.SequenceEqual(filter) || member.Length > filter.Length && member[filter.Length] == '/'
+                    && member.StartsWith(filter, StringComparison.Ordinal))
+                {
+                    matched[i] = true;
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
-    private async Task<int> ExtractArchiveAsync(IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+    private async Task<int> ExtractEntryAsync(
+        IShellHost host, TarEntry entry, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        TarEntry? entry;
-        while ((entry = await reader.GetNextEntryAsync(ct).ConfigureAwait(false)) is not null)
+        if (!PathResolution.FitsPathLimits(_destination.Path, entry.Name))
+            return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+
+        var destination = ArchiveMemberPath.TryResolveMember(entry.Name, _destination);
+        if (destination is null)
+            return await ErrorAsync(diagnostics, $"tar: removing leading or embedded '..' from member name {entry.Name}\n", ct).ConfigureAwait(false);
+        if (entry.EntryType == TarEntryType.Directory)
         {
-            if (!ArchiveMemberPath.MatchesMember(entry.Name, _memberFilters))
-                continue;
-
-            if (!PathResolution.FitsPathLimits(_destination.Path, entry.Name))
-                return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-
-            var destination = ArchiveMemberPath.TryResolveMember(entry.Name, _destination);
-            if (destination is null)
-                return await ErrorAsync(diagnostics, $"tar: removing leading or embedded '..' from member name {entry.Name}\n", ct).ConfigureAwait(false);
-            if (entry.EntryType == TarEntryType.Directory)
+            var directoryError = await host.EnsureDirectoryAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
+            if (directoryError is { } error)
             {
-                var directoryError = await host.EnsureDirectoryAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
-                if (directoryError is { } error)
-                {
-                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), error), ct)
-                        .ConfigureAwait(false);
-                    return 1;
-                }
-                continue;
-            }
-
-            if (entry.EntryType != TarEntryType.RegularFile)
-                return await ErrorAsync(diagnostics, $"tar: unsupported member type for {entry.Name}\n", ct).ConfigureAwait(false);
-
-            if (destination.Parent is not { } parent)
-                return await ErrorAsync(diagnostics, $"tar: invalid member name {entry.Name}\n", ct).ConfigureAwait(false);
-
-            var parentDirectoryError = await host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
-            if (parentDirectoryError is { } parentError)
-            {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), parentError), ct)
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), error), ct)
                     .ConfigureAwait(false);
                 return 1;
             }
-
-            var data = entry.DataStream;
-            if (data is null && entry.Length != 0)
-                return await ErrorAsync(diagnostics, $"tar: missing data for {entry.Name}\n", ct).ConfigureAwait(false);
-
-            // TarReader represents empty regular files without a data stream.
-            OperationError? writeError;
-            try
-            {
-                writeError = await host.WriteFileAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), data ?? Stream.Null,
-                    FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
-            }
-            catch (ShellDescriptorWriteException exception)
-            {
-                writeError = exception.Error;
-            }
-            catch (ClosedPipeException)
-            {
-                ct.ThrowIfCancellationRequested();
-                writeError = new OperationError("Output closed before the file was written\n");
-            }
-            if (writeError is { } failure)
-            {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), failure), ct)
-                    .ConfigureAwait(false);
-                return 1;
-            }
+            return 0;
         }
 
+        if (entry.EntryType != TarEntryType.RegularFile)
+            return await ErrorAsync(diagnostics, $"tar: unsupported member type for {entry.Name}\n", ct).ConfigureAwait(false);
+
+        if (destination.Parent is not { } parent)
+            return await ErrorAsync(diagnostics, $"tar: invalid member name {entry.Name}\n", ct).ConfigureAwait(false);
+
+        var parentDirectoryError = await host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
+        if (parentDirectoryError is { } parentError)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), parentError), ct)
+                .ConfigureAwait(false);
+            return 1;
+        }
+
+        var data = entry.DataStream;
+        if (data is null && entry.Length != 0)
+            return await ErrorAsync(diagnostics, $"tar: missing data for {entry.Name}\n", ct).ConfigureAwait(false);
+
+        // TarReader represents empty regular files without a data stream.
+        OperationError? writeError;
+        try
+        {
+            writeError = await host.WriteFileAsync(new FilePathLookup(destination, FileLinkFollowing.Follow), data ?? Stream.Null,
+                FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+        }
+        catch (ShellDescriptorWriteException exception)
+        {
+            writeError = exception.Error;
+        }
+        catch (ClosedPipeException)
+        {
+            ct.ThrowIfCancellationRequested();
+            writeError = new OperationError("Output closed before the file was written\n");
+        }
+        if (writeError is { } failure)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", Utf8Text.Encode(entry.Name), failure), ct)
+                .ConfigureAwait(false);
+            return 1;
+        }
         return 0;
     }
 

@@ -88,7 +88,7 @@ public sealed class TarMetadataLimitTests
         var host = new MockFileSystem();
         host.AddFile("/archive.tar", bytes.ToArray());
         var command = Assert.IsType<Tar>(Tar.TryParse(ZipTestHelpers.Invocation(
-            "tar", "-tf", "/archive.tar", "unselected")));
+            "tar", "-tf", "/archive.tar")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Helpers;
 
@@ -38,25 +37,4 @@ internal static class ArchiveMemberPath
         var normalized = NormalizeMemberName(name);
         return normalized.Length == 0 ? destination : destination.TryDescendant(normalized);
     }
-
-    public static bool MatchesMember(string name, IReadOnlyList<string> filters)
-    {
-        if (filters.Count == 0)
-            return true;
-
-        var normalizedName = name.AsSpan().Trim('/');
-        foreach (var filter in filters)
-        {
-            if (MatchesNormalizedMember(normalizedName, filter.AsSpan().Trim('/')))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>Matches a literal member or directory prefix after the caller trims surrounding slashes.</summary>
-    public static bool MatchesNormalizedMember(ReadOnlySpan<char> name, ReadOnlySpan<char> filter) =>
-        !filter.IsEmpty && (name.SequenceEqual(filter)
-            || name.Length > filter.Length && name.StartsWith(filter, StringComparison.Ordinal)
-                && name[filter.Length] == '/');
 }

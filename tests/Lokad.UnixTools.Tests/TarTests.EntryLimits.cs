@@ -105,33 +105,29 @@ public sealed partial class TarTests
             : new GnuTarEntry(TarEntryType.RegularFile, name);
         var host = new MockFileSystem();
         host.AddFile("/archive.tar", await CreateArchiveAsync(Enumerable.Repeat(entry, 10_000).ToArray()));
-        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", "unselected")));
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", name)));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
-        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(10_000, host.GetOutput(FileDescriptor.StdOut).Count(c => c == '\n'));
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Theory]
-    [InlineData(9_999, 0)]
-    [InlineData(10_000, 0)]
-    public async Task Tar_GlobalPaxEntryCountsTowardLimit(int fileCount, int expectedStatus)
+    [Fact]
+    public async Task Tar_GlobalPaxMetadataDoesNotHideFollowingMembers()
     {
+        const int fileCount = 10_000;
         TarEntry[] entries = [
             new PaxGlobalExtendedAttributesTarEntry([new("comment", "global")]),
             ..Enumerable.Repeat<TarEntry>(new PaxTarEntry(TarEntryType.RegularFile, "empty"), fileCount)
         ];
         var host = new MockFileSystem();
         host.AddFile("/archive.tar", await CreateArchiveAsync(entries));
-        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", "unselected")));
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", "empty")));
 
-        Assert.Equal(expectedStatus, await command.ExecuteAsync(host, CancellationToken.None));
-        if (expectedStatus == 0)
-            Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
-        else
-            Assert.Contains("shared memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
-        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(string.Concat(Enumerable.Repeat("empty\n", fileCount)), host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -140,12 +136,12 @@ public sealed partial class TarTests
     {
         var host = new MockFileSystem();
         host.AddFile("/archive.tar", await CreateEntryCountArchiveAsync(10_000, false));
-        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", "unselected")));
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar", "entry9999")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
-        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("entry9999\nentry9999\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 
