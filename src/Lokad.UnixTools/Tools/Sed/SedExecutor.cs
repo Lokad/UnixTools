@@ -876,7 +876,7 @@ internal static class SedExecutor
         {
             var regex = command.Regex
                 ?? throw new InvalidOperationException("A sed substitution must have a compiled expression.");
-            var replacement = new SubstitutionOutput(line.Content, command.Replacement, command.Global, memoryBudget);
+            var replacement = new SubstitutionOutput(line.Content, command.Replacement, command.Flags, memoryBudget);
             try
             {
                 regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
@@ -909,7 +909,7 @@ internal static class SedExecutor
             case SedCommandKind.Substitute:
                 var substitution = ApplySubstitution();
                 context.Substituted |= substitution.Succeeded;
-                printSubstitution = substitution.Succeeded && command.PrintOnSubstitution;
+                printSubstitution = substitution.Succeeded && command.Flags.Print;
 
                 return substitution.Line;
             case SedCommandKind.Insert:
@@ -994,16 +994,25 @@ internal static class SedExecutor
     }
 
     private struct SubstitutionOutput(ReadOnlyMemory<byte> subject, ReadOnlyMemory<byte> replacement,
-        bool global, MemoryCapacity memory)
+        SubstitutionFlags flags, MemoryCapacity memory)
     {
         private const int MaximumInitialOutputBytes = 4096;
         private ByteMemoryBuilder? _output;
         private int _consumed;
+        private int _previousEnd;
+        private long _occurrences;
 
         public bool AppendMatch(ReadOnlySpan<UnixRegexCapture> captures)
         {
-            var output = _output ??= new ByteMemoryBuilder(Math.Min(subject.Length, MaximumInitialOutputBytes), memory);
             var match = captures[0];
+            // Adjacent empty matches do not count, even when skipping to occurrence N.
+            if (match.ByteLength == 0 && _occurrences > 0 && match.ByteIndex == _previousEnd)
+                return true;
+            _previousEnd = match.ByteIndex + match.ByteLength;
+            if (++_occurrences < flags.First)
+                return true;
+
+            var output = _output ??= new ByteMemoryBuilder(Math.Min(subject.Length, MaximumInitialOutputBytes), memory);
             output.Append(subject.Span[_consumed..match.ByteIndex]);
             var template = replacement.Span;
             while (!template.IsEmpty)
@@ -1029,8 +1038,8 @@ internal static class SedExecutor
                 template = template[(marker + 2)..];
             }
 
-            _consumed = match.ByteIndex + match.ByteLength;
-            return global;
+            _consumed = _previousEnd;
+            return flags.Global;
         }
 
         public bool TryFinish(out ReadOnlyMemory<byte> result)

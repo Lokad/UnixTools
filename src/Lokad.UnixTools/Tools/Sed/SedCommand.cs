@@ -32,6 +32,8 @@ internal readonly record struct SedSelector(
     bool Negated,
     int StateIndex);
 
+internal readonly record struct SubstitutionFlags(long First, bool Global, bool Print);
+
 internal readonly struct SedCommand
 {
     private SedCommand(
@@ -40,8 +42,7 @@ internal readonly struct SedCommand
         IUnixCompiledRegex? regex,
         ReadOnlyMemory<byte> replacement,
         ReadOnlyMemory<byte> text,
-        bool global,
-        bool printOnSubstitution,
+        SubstitutionFlags flags,
         int exitCode,
         int target,
         string label)
@@ -51,8 +52,7 @@ internal readonly struct SedCommand
         Regex = regex;
         Replacement = replacement;
         Text = text;
-        Global = global;
-        PrintOnSubstitution = printOnSubstitution;
+        Flags = flags;
         ExitCode = exitCode;
         Target = target;
         Label = label;
@@ -68,9 +68,7 @@ internal readonly struct SedCommand
 
     internal ReadOnlyMemory<byte> Text { get; }
 
-    internal bool Global { get; }
-
-    internal bool PrintOnSubstitution { get; }
+    internal SubstitutionFlags Flags { get; }
 
     internal int ExitCode { get; }
 
@@ -79,24 +77,24 @@ internal readonly struct SedCommand
     internal string Label { get; }
 
     internal SedCommand WithTarget(int target) =>
-        new(Kind, Selector, Regex, Replacement, Text, Global, PrintOnSubstitution, ExitCode, target, Label);
+        new(Kind, Selector, Regex, Replacement, Text, Flags, ExitCode, target, Label);
 
     internal static SedCommand Control(SedCommandKind kind, SedSelector selector, string label) =>
-        new(kind, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, false, false, 0, -1, label);
+        new(kind, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, default, 0, -1, label);
 
     internal static SedCommand Print(SedSelector selector)
     {
-        return new SedCommand(SedCommandKind.Print, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.Print, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, default, 0, -1, string.Empty);
     }
 
     internal static SedCommand Delete(SedSelector selector)
     {
-        return new SedCommand(SedCommandKind.Delete, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.Delete, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, default, 0, -1, string.Empty);
     }
 
     internal static SedCommand List(SedSelector selector)
     {
-        return new SedCommand(SedCommandKind.List, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.List, selector, null, ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty, default, 0, -1, string.Empty);
     }
 
     internal static SedCommand Quit(SedSelector selector, bool silent, int exitCode)
@@ -107,8 +105,7 @@ internal readonly struct SedCommand
             null,
             ReadOnlyMemory<byte>.Empty,
             ReadOnlyMemory<byte>.Empty,
-            false,
-            false,
+            default,
             exitCode, -1, string.Empty);
     }
 
@@ -116,8 +113,7 @@ internal readonly struct SedCommand
         SedSelector selector,
         IUnixCompiledRegex regex,
         ReadOnlyMemory<byte> replacement,
-        bool global,
-        bool printOnSubstitution)
+        SubstitutionFlags flags)
     {
         return new SedCommand(
             SedCommandKind.Substitute,
@@ -125,23 +121,22 @@ internal readonly struct SedCommand
             regex,
             replacement,
             ReadOnlyMemory<byte>.Empty,
-            global,
-            printOnSubstitution,
+            flags,
             0, -1, string.Empty);
     }
 
     internal static SedCommand Insert(SedSelector selector, ReadOnlyMemory<byte> text)
     {
-        return new SedCommand(SedCommandKind.Insert, selector, null, ReadOnlyMemory<byte>.Empty, text, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.Insert, selector, null, ReadOnlyMemory<byte>.Empty, text, default, 0, -1, string.Empty);
     }
 
     internal static SedCommand Append(SedSelector selector, ReadOnlyMemory<byte> text)
     {
-        return new SedCommand(SedCommandKind.Append, selector, null, ReadOnlyMemory<byte>.Empty, text, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.Append, selector, null, ReadOnlyMemory<byte>.Empty, text, default, 0, -1, string.Empty);
     }
 
     internal static SedCommand Change(SedSelector selector, ReadOnlyMemory<byte> text)
     {
-        return new SedCommand(SedCommandKind.Change, selector, null, ReadOnlyMemory<byte>.Empty, text, false, false, 0, -1, string.Empty);
+        return new SedCommand(SedCommandKind.Change, selector, null, ReadOnlyMemory<byte>.Empty, text, default, 0, -1, string.Empty);
     }
 }

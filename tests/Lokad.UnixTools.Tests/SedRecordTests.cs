@@ -25,6 +25,20 @@ public sealed class SedRecordTests
         CheckAsync("a\nb\na\nc\nd\ne\n", expected, "-n", script);
 
     [Theory]
+    [InlineData("s/a*/X/g", "a\nabb\naaa\naababc\n\n", "X\nXbXbX\nX\nXbXbXcX\nX\n")]
+    [InlineData("s/a*/X/2g", "a\nabb\naaa\naababc\n\n", "a\nabXbX\naaa\naabXbXcX\n\n")]
+    [InlineData("s/a*/X/2", "a\nabb\naaa\naababc\n\n", "a\nabXb\naaa\naabXbc\n\n")]
+    [InlineData("s/a/X/g2", "a\naaa\naa", "a\naXX\naX")]
+    [InlineData(@"s/\(a\)/[\1]/2", "aba\n", "ab[a]\n")]
+    [InlineData("s/a/X/2p;t;d", "a\naa\n", "aX\naX\n")]
+    public Task OccurrenceIsCountedPerPatternSpace(string script, string input, string expected) =>
+        CheckAsync(input, expected, script);
+
+    [Theory]
+    [InlineData("s/a/x/0")]
+    [InlineData("s/a/x/gg")]
+    [InlineData("s/a/x/pp")]
+    [InlineData("s/a/x/2g3")]
     [InlineData("0p")]
     [InlineData("0,3p")]
     [InlineData("2,+p")]

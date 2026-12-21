@@ -219,6 +219,8 @@
   allowing independent paths to the same directory.
 - Delay sed regex range endpoints until after the opening record, except for `0,/re/`.
   Support periodic addresses, relative endpoints and printing the current record number with `=`.
+- Count sed substitution occurrences per pattern space and support a numeric flag with `g`.
+  Skip an empty match immediately after a nonempty one.
 
 ## 0.2.0
 

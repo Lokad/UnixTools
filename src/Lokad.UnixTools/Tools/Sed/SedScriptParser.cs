@@ -710,12 +710,27 @@ internal static class SedScriptParser
             return false;
         }
 
-        var flags = script[index..];
-        var global = flags.Contains('g', StringComparison.Ordinal);
-        var printOnSubstitution = flags.Contains('p', StringComparison.Ordinal);
-        foreach (var flag in flags)
+        var global = false;
+        var print = false;
+        long first = 0;
+        while (index < script.Length)
         {
-            if (flag is not ('g' or 'p'))
+            var flag = script[index];
+            if (first == 0 && char.IsAsciiDigit(flag))
+            {
+                if (!TryReadNumber(script, ref index, out first) || first == 0)
+                {
+                    errorMessage = Utf8Text.Encode("sed: invalid substitution occurrence\n");
+                    return false;
+                }
+                continue;
+            }
+            index++;
+            if (flag == 'g' && !global)
+                global = true;
+            else if (flag == 'p' && !print)
+                print = true;
+            else if (!IsScriptWhitespace(flag))
             {
                 errorMessage = Encoding.Latin1.GetBytes($"sed: unsupported substitution flag: {flag}\n");
                 return false;
@@ -736,8 +751,7 @@ internal static class SedScriptParser
             selector,
             regex,
             Encoding.Latin1.GetBytes(normalizedReplacement),
-            global,
-            printOnSubstitution);
+            new SubstitutionFlags(first == 0 ? 1 : first, global, print));
         return true;
     }
 
