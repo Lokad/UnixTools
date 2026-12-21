@@ -40,7 +40,7 @@ public sealed partial class Rg
         using var outputMemory = budget.BeginTemporaryAllocation();
 
         var output = budget.GetOutput(host, _stdOut, cancellationToken);
-        if (_args.JsonOutput)
+        if (_args.FlatJson)
         {
             await output.WriteAsync(JsonBinaryPrefix).ConfigureAwait(false);
             await output.WriteJsonStringContentAsync(path.Display).ConfigureAwait(false);

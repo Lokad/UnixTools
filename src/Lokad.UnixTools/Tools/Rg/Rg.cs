@@ -94,7 +94,7 @@ public partial record RgArgs
     [Argument("List files without matches.", Long = "files-without-match", AllowRepeated = true)] public bool ListFilesWithoutMatch { get; init; }
     [Argument("Print zero counts.", Long = "include-zero", AllowRepeated = true)] public bool IncludeZero { get; init; }
     [Argument("Suppress zero counts.", Long = "no-include-zero", AllowRepeated = true)] public bool NoIncludeZero { get; init; }
-    [Argument("JSON output.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
+    [Argument("Write ripgrep JSON events.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
     [Argument("Use the original flat JSON record format.", Long = "json-flat", AllowRepeated = true)] public bool FlatJson { get; init; }
     [Argument("Disable JSON output.", Long = "no-json", AllowRepeated = true)] public bool NoJson { get; init; }
     [Argument("No ignore (accepted, ignored).", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
@@ -128,6 +128,7 @@ public sealed partial class Rg : IShellTool
     /// <summary> Gets the parsed arguments. </summary>
     private readonly RgArgs _args;
     private byte Terminator => _args.NullData ? (byte)0 : (byte)'\n';
+    private bool QuietSearch => _args.Quiet && !_args.JsonOutput;
     private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
     private readonly int _beforeContext;
     private readonly int _afterContext;
@@ -248,7 +249,8 @@ public sealed partial class Rg : IShellTool
             GlobCaseInsensitive = ignoreGlobCase,
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
-            JsonOutput = outputMode is OutputMode.Json or OutputMode.FlatJson,
+            JsonOutput = outputMode == OutputMode.Json,
+            NoLineNumber = showLineNumbers == false,
             FlatJson = outputMode == OutputMode.FlatJson,
             IncludeHidden = includeHidden,
             NoIgnore = args.NoIgnore || unrestrictedCount > 0,

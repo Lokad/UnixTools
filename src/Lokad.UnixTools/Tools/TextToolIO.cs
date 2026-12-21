@@ -943,6 +943,9 @@ internal sealed class ShellOutputBuffer : IDisposable
 
     public bool IsOpen => _isOpen;
 
+    /// <summary>Bytes successfully published through this buffer, excluding pending writes.</summary>
+    internal long BytesWritten { get; private set; }
+
     internal FileDescriptor Descriptor => _descriptor;
 
     /// <summary>Last write outcome, retaining the failure diagnostic for the command to interpret.</summary>
@@ -961,6 +964,8 @@ internal sealed class ShellOutputBuffer : IDisposable
 
             var result = await _host.WriteAsync(_descriptor, content, _cancellationToken)
                 .ConfigureAwait(false);
+            if (result.CanAcceptMore)
+                BytesWritten += content.Length;
             ObserveResult(result);
             return;
         }
@@ -1055,6 +1060,27 @@ internal sealed class ShellOutputBuffer : IDisposable
         }
     }
 
+    /// <summary>Base64 encodes directly into the output buffer, padding only the last chunk.</summary>
+    internal async ValueTask WriteBase64Async(ReadOnlyMemory<byte> value)
+    {
+        while (_isOpen && !value.IsEmpty)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            var length = Math.Min(value.Length, (TargetBufferSize - _bufferLength) / 4 * 3);
+            if (length == 0)
+            {
+                await FlushAsync().ConfigureAwait(false);
+                continue;
+            }
+            var status = Base64.EncodeToUtf8(value.Span[..length], _buffer.AsSpan(_bufferLength),
+                out var consumed, out var written);
+            if (status != OperationStatus.Done)
+                throw new InvalidOperationException($"Unexpected Base64 encoding status: {status}.");
+            _bufferLength += written;
+            value = value[consumed..];
+        }
+    }
+
     public async ValueTask WriteRepeatedByteAsync(byte value, int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
@@ -1103,6 +1129,8 @@ internal sealed class ShellOutputBuffer : IDisposable
                 _buffer.AsMemory(0, _bufferLength),
                 _cancellationToken)
             .ConfigureAwait(false);
+        if (result.CanAcceptMore)
+            BytesWritten += _bufferLength;
         ObserveResult(result);
         _bufferLength = 0;
     }

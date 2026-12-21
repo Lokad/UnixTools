@@ -210,6 +210,9 @@
   with -a.
 - Give the original rg JSON schema an explicit --json-flat option and allow
   --no-json to restore text output.
+- Change rg --json to emit begin, match, context, end and summary events. Report
+  byte offsets, submatches and statistics, with Base64 for malformed UTF-8. Use
+  --json-flat for the original schema.
 
 ## 0.2.0
 

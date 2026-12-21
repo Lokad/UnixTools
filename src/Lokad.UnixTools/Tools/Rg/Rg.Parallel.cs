@@ -43,7 +43,7 @@ public sealed partial class Rg
         IReadOnlyList<SearchInput> files,
         PatternSet patternSet,
         SearchBudget budget,
-        ContextGroups groups,
+        SearchOutput groups,
         bool hadError,
         CancellationToken cancellationToken)
     {
@@ -60,7 +60,7 @@ public sealed partial class Rg
         var nextPrefetch = 0;
         // Quiet searches have no ordered stdout. Try already-buffered input before
         // starting downloads; selected errors still survive a later match.
-        if (_args.Quiet)
+        if (QuietSearch)
         {
             foreach (var file in files)
             {
@@ -77,7 +77,7 @@ public sealed partial class Rg
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = files[index];
-            if (_args.Quiet && file.Snapshot?.IsBuffered == true)
+            if (QuietSearch && file.Snapshot?.IsBuffered == true)
                 continue;
             // Completed buffers occupy a slot until consumed. Matching/output stay
             // on this owner in discovery order while small downloads overlap.
@@ -105,7 +105,7 @@ public sealed partial class Rg
             anyMatch |= search.Matched;
             hadError |= search.HadError;
             output = search.Output;
-            if (!output.CanAcceptMore || _args.Quiet && anyMatch)
+            if (!output.CanAcceptMore || QuietSearch && anyMatch)
                 return new SearchOutcome(anyMatch, hadError, output);
         }
         return new SearchOutcome(anyMatch, hadError, output);
@@ -254,31 +254,43 @@ public sealed partial class Rg
         InputName path,
         PatternSet patternSet,
         SearchBudget budget,
-        ContextGroups groups,
+        SearchOutput groups,
         bool searchAsBinary,
         CancellationToken cancellationToken)
     {
         groups.BeginInput();
-        if (_args.Multiline || _args.Count || ListsFilesByMatch || _args.Quiet)
-            return await SearchCountOrMultilineAsync(host, diagnostics, reader, input, path, patternSet, budget,
-                groups, searchAsBinary, cancellationToken).ConfigureAwait(false);
-        using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary, input);
-        while (!search.Completed && !await reader.ReachedEof().ConfigureAwait(false))
+        groups.Events?.BeginSearch(path);
+        var outcome = _args.Multiline || _args.Count || ListsFilesByMatch || QuietSearch
+            ? await SearchCountOrMultilineAsync(host, diagnostics, reader, input, path, patternSet, budget,
+                groups, searchAsBinary, cancellationToken).ConfigureAwait(false)
+            : await SearchLinesAsync().ConfigureAwait(false);
+        if (outcome.Output.CanAcceptMore && groups.Events is { } events)
         {
-            if (SkipBinary(path, input.NulOffset))
-                break;
-            await search.ProcessAsync(reader.ReadRecord(), cancellationToken).ConfigureAwait(false);
+            var output = await events.EndSearchAsync(reader.BytesSearched, input.NulOffset, outcome.Matched).ConfigureAwait(false);
+            return outcome with { Output = output };
         }
-        if (!SkipBinary(path, input.NulOffset))
-            await search.FinishAsync(cancellationToken).ConfigureAwait(false);
-        diagnostics.Observe(_stdOut, search.Output);
-        if (input.ReadError is { } error)
+        return outcome;
+
+        async Task<SearchOutcome> SearchLinesAsync()
         {
-            var output = await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
-            if (!output.CanAcceptMore)
-                return new SearchOutcome(search.HasMatch, true, output);
+            using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary, input);
+            while (!search.Completed && !await reader.ReachedEof().ConfigureAwait(false))
+            {
+                if (SkipBinary(path, input.NulOffset))
+                    break;
+                await search.ProcessAsync(reader.ReadRecord(), cancellationToken).ConfigureAwait(false);
+            }
+            if (!SkipBinary(path, input.NulOffset))
+                await search.FinishAsync(cancellationToken).ConfigureAwait(false);
+            diagnostics.Observe(_stdOut, search.Output);
+            if (input.ReadError is { } error)
+            {
+                var output = await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
+                if (!output.CanAcceptMore)
+                    return new SearchOutcome(search.HasMatch, true, output);
+            }
+            return new SearchOutcome(search.HasMatch, input.HadReadError, search.Output);
         }
-        return new SearchOutcome(search.HasMatch, input.HadReadError, search.Output);
     }
 
     /// <summary>

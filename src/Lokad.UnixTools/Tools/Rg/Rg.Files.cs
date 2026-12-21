@@ -53,7 +53,7 @@ public sealed partial class Rg
                 if (IsStandardInput(paths[index]))
                 {
                     listed = true;
-                    if (_args.Quiet)
+                    if (QuietSearch)
                         return 0;
                     output = await WriteFileNameAsync(host, StandardInputName, budget, cancellationToken).ConfigureAwait(false);
                     index++;
@@ -66,7 +66,7 @@ public sealed partial class Rg
                 if (!await VisitInputsAsync(roots, WriteFilesAsync).ConfigureAwait(false))
                     break;
             }
-            if (_args.Quiet && listed)
+            if (QuietSearch && listed)
                 return 0;
             return output.IsError || hadError ? 2 : listed ? 0 : 1;
 
@@ -81,7 +81,7 @@ public sealed partial class Rg
                         continue;
                     }
                     listed = true;
-                    if (_args.Quiet)
+                    if (QuietSearch)
                         return false;
                     output = await WriteFileNameAsync(host, file.Path.Display, budget, cancellationToken).ConfigureAwait(false);
                     if (!output.CanAcceptMore)
@@ -101,7 +101,8 @@ public sealed partial class Rg
                 && (_stdIn != FileDescriptor.StdIn
                 || !await reader.ReachedEof().ConfigureAwait(false) || input.HadReadError);
             var anyMatch = false;
-            var groups = new ContextGroups();
+            var groups = new SearchOutput(_args.JsonOutput
+                ? new JsonEvents(_args, host, _stdOut, budget, cancellationToken) : null);
             var fileCount = 0;
 
             for (var pathIndex = 0; pathIndex < paths.Count;)
@@ -126,11 +127,13 @@ public sealed partial class Rg
                     break;
             }
 
+            if (output.CanAcceptMore && groups.Events is { } events)
+                output = await events.WriteSummaryAsync().ConfigureAwait(false);
             if (!output.CanAcceptMore)
                 return output.IsError || hadError ? 2 : 0;
             return hadError ? 2 : anyMatch ? 0 : 1;
 
-            bool CanContinue() => output.CanAcceptMore && !(_args.Quiet && anyMatch);
+            bool CanContinue() => output.CanAcceptMore && !(QuietSearch && anyMatch);
 
             void Accept(SearchOutcome search)
             {
@@ -294,7 +297,7 @@ public sealed partial class Rg
                         path,
                         depth: 0,
                         await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, ListingSnapshots,
-                            _args.Quiet || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
+                            QuietSearch || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
                             cancellationToken).ConfigureAwait(false),
                         async (filePath, snapshot) =>
                         {

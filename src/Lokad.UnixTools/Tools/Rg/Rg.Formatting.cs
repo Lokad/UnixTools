@@ -25,8 +25,9 @@ public sealed partial class Rg
 
     // Files are printed in discovery order. Delay the separator until the next
     // output line so inputs with no matches never create empty groups.
-    private sealed class ContextGroups
+    private sealed class SearchOutput(JsonEvents? events)
     {
+        public JsonEvents? Events { get; } = events;
         private bool _hasOutput;
         private int _previousLine;
 
@@ -54,7 +55,7 @@ public sealed partial class Rg
         IShellHost host,
         InputName path,
         LineInfo line,
-        ContextGroups groups,
+        SearchOutput groups,
         SearchBudget budget,
         CancellationToken cancellationToken)
     {
@@ -62,7 +63,7 @@ public sealed partial class Rg
         using var outputMemory = budget.BeginTemporaryAllocation();
 
         var output = budget.GetOutput(host, _stdOut, cancellationToken);
-        if (_args.JsonOutput)
+        if (_args.FlatJson)
         {
             await output.WriteAsync(JsonMatchPrefix).ConfigureAwait(false);
             await output.WriteJsonStringContentAsync(path.Display).ConfigureAwait(false);

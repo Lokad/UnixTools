@@ -66,6 +66,8 @@ By default, grep treats NULs in the current read window as binary data and suppr
 
 By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
 
+Use `rg --json` for ripgrep-style JSON Lines events. Each matching input has `begin` and `end` events around the `match` and `context` records. A final `summary` includes totals even when nothing matched. Paths, lines and submatches use `text` for UTF-8 or Base64 in `bytes` for malformed input. Offsets count bytes after decoding. Configured binary extensions still suppress payloads unless you use `-a`.
+
 Use `rg --json-flat` for the original UnixTools JSON format. It emits one flat object per output record with `type`, `path`, `line_number` and `line`, or a `binary_match` object with `path` and `nul_offset`. Line text includes a final LF and replaces malformed UTF-8.
 
 The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.

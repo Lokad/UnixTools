@@ -18,7 +18,7 @@ public sealed partial class Rg
         InputName path,
         PatternSet patterns,
         SearchBudget budget,
-        ContextGroups groups,
+        SearchOutput groups,
         bool searchAsBinary,
         CancellationToken cancellationToken)
     {
@@ -37,7 +37,7 @@ public sealed partial class Rg
                 return new SearchOutcome(_args.ListFilesWithoutMatch, false, DescriptorWriteResult.Open);
             if (input.NulOffset.HasValue)
             {
-                searchAsBinary = true;
+                searchAsBinary |= !_args.JsonOutput;
                 budget.Charge(content.Length);
                 var framed = content.ToArray();
                 framed.AsSpan().Replace((byte)0, (byte)'\n');
@@ -57,7 +57,7 @@ public sealed partial class Rg
             var line = reader.ReadRecord();
             budget.AddLine(line.Length);
             var occurrences = 1;
-            if (_args.OnlyMatching && !_args.InvertMatch && !_args.Quiet && !ListsFilesByMatch)
+            if (_args.OnlyMatching && !_args.InvertMatch && !QuietSearch && !ListsFilesByMatch)
             {
                 occurrences = patterns.CountMatches(line, cancellationToken);
                 if (occurrences == 0)
@@ -66,7 +66,7 @@ public sealed partial class Rg
             else if (!IsLineMatch(line, patterns, cancellationToken))
                 continue;
             matchingLines++;
-            if (_args.Quiet || ListsFilesByMatch)
+            if (QuietSearch || ListsFilesByMatch)
                 break;
             count += occurrences;
             if (_maxMatches > 0 && matchingLines >= _maxMatches)
@@ -87,7 +87,7 @@ public sealed partial class Rg
         {
             if (_args.ListFilesWithoutMatch)
                 matched = !matched;
-            if (_args.Quiet || !matched && !(_args.Count && _args.IncludeZero))
+            if (QuietSearch || _args.JsonOutput || !matched && !(_args.Count && _args.IncludeZero))
                 return new SearchOutcome(matched, false, DescriptorWriteResult.Open);
             DescriptorWriteResult output;
             if (ListsFilesByMatch)
@@ -114,7 +114,7 @@ public sealed partial class Rg
 
         async Task<SearchOutcome> SearchMultilineAsync(ReadOnlyMemory<byte> content)
         {
-            if (!_args.InvertMatch && (_args.Quiet || ListsFilesByMatch || searchAsBinary && !_args.Count))
+            if (!_args.InvertMatch && (QuietSearch || ListsFilesByMatch || searchAsBinary && !_args.Count))
             {
                 var matched = false;
                 patterns.VisitMatches(content, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, span =>
@@ -126,10 +126,10 @@ public sealed partial class Rg
             }
             // Match spans arrive in order. Count crossed delimiters instead of retaining
             // metadata for every input line, including lines before a late match.
-            var summary = _args.Quiet || ListsFilesByMatch || _args.Count || searchAsBinary;
-            var onlyMatching = _args.OnlyMatching && !_args.InvertMatch;
+            var summary = QuietSearch || ListsFilesByMatch || _args.Count || searchAsBinary;
+            var onlyMatching = _args.OnlyMatching && !_args.InvertMatch && !_args.JsonOutput;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
-            var recountMatches = selectMultilineMatches && (summary || onlyMatching);
+            var recountMatches = selectMultilineMatches && (summary || onlyMatching || _args.JsonOutput);
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
                 : MatchTraversal.Occurrences;
@@ -148,7 +148,7 @@ public sealed partial class Rg
             var limitLineCount = 0;
             var limitLineEnd = 0;
             var positiveLimitReached = false;
-            var selectedLimit = _args.Quiet || ListsFilesByMatch ? 1 : _maxMatches;
+            var selectedLimit = QuietSearch || ListsFilesByMatch ? 1 : _maxMatches;
             var matchStartLimit = _args.InvertMatch && selectedLimit > 0
                 ? LimitToFirstLines(selectedLimit)
                 : MatchStartLimit.Unbounded;
@@ -219,7 +219,7 @@ public sealed partial class Rg
             void AcceptOccurrence(MatchSpan span)
             {
                 acceptedCount++;
-                if (onlyMatching && !summary)
+                if ((onlyMatching || _args.JsonOutput) && !summary)
                 {
                     budget.Charge(32);
                     accepted.Add(span);
@@ -332,8 +332,42 @@ public sealed partial class Rg
                 if (isSelected)
                     selectedIndex++;
 
+                // Combine only lines joined by one match span into a single JSON
+                // event. Adjacent records with independent matches stay separate.
+                if (groups.Events is { } events)
+                {
+                    var first = occurrenceIndex;
+                    var firstLine = line;
+                    while (occurrenceIndex < accepted.Count)
+                    {
+                        var span = accepted[occurrenceIndex];
+                        if (span.Start >= end && !(span.Start == content.Length && end == content.Length))
+                            break;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        occurrenceIndex++;
+                        var matchEnd = span.Start + span.Length;
+                        if (matchEnd <= end)
+                            continue;
+                        var lastByte = matchEnd - 1;
+                        line += 1 + content.Span[end..lastByte].Count(Terminator);
+                        var next = content.Span[lastByte..].IndexOf(Terminator);
+                        end = next < 0 ? content.Length : lastByte + next + 1;
+                    }
+                    var before = selectedIndex < selected.Count && selected[selectedIndex].Line - firstLine <= _beforeContext;
+                    var after = selectedIndex > 0 && firstLine - selected[selectedIndex - 1].Line <= _afterContext;
+                    while (selectedIndex < selected.Count && selected[selectedIndex].Line <= line)
+                        selectedIndex++;
+                    if (isSelected || before || after)
+                    {
+                        var kind = isSelected ? LineKind.Matching : LineKind.Context;
+                        var record = new LineInfo(firstLine + 1, content[start..end], kind, start, null);
+                        using var cursor = RelativeMatches(first, occurrenceIndex, start).GetEnumerator();
+                        output = await events.WriteRecordAsync(record, cursor.MoveNext() ? cursor : null,
+                            line - firstLine + 1).ConfigureAwait(false);
+                    }
+                }
                 // Without context, -o needs only the occurrences, not a second list of line numbers.
-                if (onlyMatching && (isSelected || !HasContext))
+                else if (onlyMatching && (isSelected || !HasContext))
                 {
                     if (occurrenceIndex < accepted.Count && accepted[occurrenceIndex].Start <= end)
                         await WriteOccurrencesAsync(line + 1, start, end).ConfigureAwait(false);
@@ -352,6 +386,15 @@ public sealed partial class Rg
                 start = end;
             }
             return new SearchOutcome(hasMatch, false, output);
+
+            IEnumerable<MatchSpan> RelativeMatches(int first, int end, int offset)
+            {
+                for (var index = first; index < end; index++)
+                {
+                    var span = accepted[index];
+                    yield return span with { Start = span.Start - offset };
+                }
+            }
 
             async ValueTask WriteOccurrencesAsync(int lineNumber, int start, int end)
             {

@@ -67,10 +67,14 @@ public sealed partial class Rg
         private readonly CancellationToken _token;
         private readonly AsyncLineReader? _lines;
         private ReadOnlyMemory<byte>? _pending;
+        private ByteMemoryBuilder? _binaryRecord;
+        private readonly IMemoryBudget _memory;
+        public long BytesSearched { get; private set; }
 
         internal SearchRecords(EncodingLineReader input, RgArgs args, int batchSize,
             IMemoryBudget memory, CancellationToken token)
         {
+            _memory = memory;
             _input = input;
             input.DetectBinary = !args.Text && !args.NullData;
             _token = token;
@@ -99,15 +103,27 @@ public sealed partial class Rg
             {
                 if (nul + 1 < raw.Length)
                     _pending = raw[(nul + 1)..];
-                return raw[..nul];
+                _binaryRecord ??= new ByteMemoryBuilder(0, _memory);
+                _binaryRecord.Truncate(0);
+                raw = _binaryRecord.Append(raw[..nul]).Append((byte)'\n').ToMemory();
             }
+            BytesSearched += raw.Length;
             return raw;
         }
 
-        public ValueTask<ReadOnlyMemory<byte>> ReadToEndAsync() =>
-            (_lines ?? throw new InvalidOperationException("Expected multiline mode.")).ReadToEndAsync();
+        public async ValueTask<ReadOnlyMemory<byte>> ReadToEndAsync()
+        {
+            var lines = _lines ?? throw new InvalidOperationException("Expected multiline mode.");
+            var content = await lines.ReadToEndAsync().ConfigureAwait(false);
+            BytesSearched = content.Length;
+            return content;
+        }
 
-        public void Dispose() => _lines?.Dispose();
+        public void Dispose()
+        {
+            _binaryRecord?.Dispose();
+            _lines?.Dispose();
+        }
     }
 
     /// <summary>Decodes before framing, borrowing the source descriptor without closing it.</summary>

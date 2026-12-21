@@ -171,15 +171,10 @@ public sealed partial class Rg
             var seen = false;
             foreach (var span in spans)
             {
-                // A final empty match is only printed when it is the sole match,
-                // or the input included an LF removed for matching.
+                // A sole match at unterminated EOF selects the line but contributes
+                // no JSON submatch. The -o printer handles this special case.
                 if (span.Length == 0 && span.Start == content.Length && seen)
                     continue;
-                if (span.Length == 0 && span.Start == content.Length && !seen)
-                {
-                    yield return new MatchSpan(0, line.Length);
-                    yield break;
-                }
                 seen = true;
                 yield return span;
             }
