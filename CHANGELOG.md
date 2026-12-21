@@ -31,6 +31,9 @@
 - `gzip -t` and `gunzip --test` validate compressed data without creating
   files, removing inputs or printing decoded bytes. `GzipArguments.Test`
   exposes this mode to callers.
+- `iconv -o` opens regular inputs before truncating its destination. Missing
+  or inaccessible regular inputs and known aliases leave the output intact.
+  Live FIFOs open when their turn arrives.
 
 ## 0.2.0
 

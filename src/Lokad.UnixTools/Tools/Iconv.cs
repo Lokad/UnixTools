@@ -15,6 +15,7 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
@@ -191,6 +192,8 @@ public sealed class Iconv : IShellTool
         ExceptionDispatchInfo? cleanupFailure = null;
         OperationError? cleanupError = null;
         ByteReadResult readFailure = default;
+        FileDescriptor?[]? pendingInputs = null;
+        IMemoryReservation? preparation = null;
         try
         {
             try
@@ -198,12 +201,20 @@ public sealed class Iconv : IShellTool
                 await using var source = new ShellChunkReadStream(ReadFilesAsync(cancellationToken).GetAsyncEnumerator());
                 if (_output is { } outputFile)
                 {
-                    // Only named inputs rely on canonical paths for collision checks.
-                    var error = _inputs.Any(static input => input is not null)
-                        ? await PathResolution.CheckMutationParentAsync(host, outputFile.Lookup, outputFile.Absolute, cancellationToken)
-                            .ConfigureAwait(false)
-                        : null;
-                    error ??= await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate, cancellationToken).ConfigureAwait(false);
+                    if (_inputs.Any(static input => input.HasValue))
+                    {
+                        // Allow for per-operand lookups, captured versions and pending descriptors.
+                        if (!host.MemoryBudget.TryReserve(512L * _inputs.Count, out preparation))
+                        {
+                            await ReportAsync("shared memory budget exhausted").ConfigureAwait(false);
+                            return 1;
+                        }
+                        pendingInputs = new FileDescriptor?[_inputs.Count];
+                        if (!await PrepareInputsAsync(outputFile, pendingInputs).ConfigureAwait(false))
+                            return 1;
+                    }
+                    var error = await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate,
+                        cancellationToken).ConfigureAwait(false);
                     if (error != null)
                     {
                         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", outputFile.Display, error),
@@ -273,6 +284,16 @@ public sealed class Iconv : IShellTool
                 OperationError.FromException(exception)), cancellationToken).ConfigureAwait(false);
             return 1;
         }
+        finally
+        {
+            // Conversion takes ownership of one input at a time. Unclaimed opens
+            // remain here only after early termination, including cancellation.
+            if (pendingInputs != null)
+                foreach (var pending in pendingInputs)
+                    if (pending is { } descriptor)
+                        await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
+            preparation?.Dispose();
+        }
         if (discardedCharacters && reportDiscards)
             await ReportAsync("invalid or unrepresentable characters were discarded").ConfigureAwait(false);
         return hadError || diagnostics.Result.IsError || (discardedCharacters && reportDiscards) ? 1 : 0;
@@ -280,22 +301,87 @@ public sealed class Iconv : IShellTool
         async Task<int> ReportAsync(string message) => ((await diagnostics.WriteAsync(
             Utf8Text.Encode($"iconv: {message}\n"), cancellationToken).ConfigureAwait(false)).IsError ? 1 : 0);
 
+        async Task<bool> PrepareInputsAsync(ResolvedPath output, FileDescriptor?[] pending)
+        {
+            var parentError = await PathResolution.CheckMutationParentAsync(host, output.Lookup, output.Absolute,
+                cancellationToken).ConfigureAwait(false);
+            if (parentError is { } failure)
+                return await RejectAsync(output, failure).ConfigureAwait(false);
+
+            var target = (await host.ResolvePathsAsync([output.Lookup], FilePathInfoRequest.Metadata,
+                FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+            if (target.Error is { } error)
+                return await RejectAsync(output, error).ConfigureAwait(false);
+            var identity = target.Info.HasMetadata ? target.Info.Metadata.Identity : null;
+            var paths = new List<FilePathLookup>(_inputs.Count);
+            foreach (var input in _inputs)
+                if (input is { } path)
+                    paths.Add(path.Lookup);
+
+            // Bind each name to one version before opening the truncating writer.
+            // FIFO snapshots classify the operand without waiting for a producer.
+            var resolved = await host.ResolvePathsAsync(paths,
+                identity == null ? FilePathInfoRequest.KindOnly : FilePathInfoRequest.Metadata,
+                FileSnapshotRequest.Capture, cancellationToken).ConfigureAwait(false);
+            var next = 0;
+            for (var index = 0; index < _inputs.Count; index++)
+            {
+                if (_inputs[index] is not { } path)
+                    continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = resolved[next++];
+                if (result.Error is { } lookupError)
+                    return await RejectAsync(path, lookupError).ConfigureAwait(false);
+                if (identity != null && result.Info.HasMetadata && result.Info.Metadata.Identity == identity)
+                {
+                    await ReportAsync("output file must differ from input files").ConfigureAwait(false);
+                    return false;
+                }
+                if (result.Info.Kind == FilePathKind.Fifo && result.File is { IsFifo: true })
+                    continue;
+                if (result.File?.Snapshot is not { } snapshot)
+                    return await RejectAsync(path, result.File?.Error).ConfigureAwait(false);
+
+                var opened = await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, cancellationToken)
+                    .ConfigureAwait(false);
+                if (opened.FileDescriptor is not { } descriptor)
+                    return await RejectAsync(path, opened.Error).ConfigureAwait(false);
+                pending[index] = descriptor;
+            }
+            return true;
+
+            async Task<bool> RejectAsync(ResolvedPath path, OperationError? reason)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", path.Display, reason),
+                    cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+        }
+
         async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadFilesAsync([EnumeratorCancellation] CancellationToken cancel)
         {
             var bytes = new byte[BufferSize];
             var outputBytes = new byte[BufferSize];
-            foreach (var operand in _inputs)
+            for (var index = 0; index < _inputs.Count; index++)
             {
+                var operand = _inputs[index];
                 cancel.ThrowIfCancellationRequested();
                 if (_output == null && !diagnostics.CanWriteTo(_invocation.StdOut))
                     yield break;
                 var descriptor = _invocation.StdIn;
                 inputName = operand is { } named ? Utf8Text.Decode(named.Display) : "-";
                 inputDisplay = operand?.Display ?? ReadOnlyMemory<byte>.Empty;
-                if (operand is { } inputFile)
+                if (pendingInputs != null && pendingInputs[index] is { } prepared)
                 {
-                    var path = inputFile;
-                    var opened = await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false);
+                    pendingInputs[index] = null;
+                    descriptor = prepared;
+                }
+                else if (operand is { } path)
+                {
+                    // With named output the only unopened named operands are live FIFOs.
+                    var opened = pendingInputs == null
+                        ? await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false)
+                        : await host.OpenFifoAsync(path.Lookup, cancel).ConfigureAwait(false);
                     if (opened.FileDescriptor is not { } file)
                     {
                         hadError = true;

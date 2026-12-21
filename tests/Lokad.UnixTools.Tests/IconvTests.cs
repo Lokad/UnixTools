@@ -291,6 +291,142 @@ public sealed class IconvTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task NamedOutputWaitsForRegularInputsToOpen(bool middle, bool denied)
+    {
+        var host = new MockFileSystem
+        {
+            BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation")
+        };
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        host.AddFile("/out", "original");
+        if (denied)
+            host.AddReadOpenError("/bad", "Permission denied\n");
+        var tool = middle ? Tool("-o", "out", "a", "bad", "b") : Tool("-o", "out", "bad");
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("original", host.ReadFile("/out"));
+        Assert.Contains("bad", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Single(host.ResolutionBatches);
+    }
+
+    [Fact]
+    public async Task CancellationDuringPreparationLeavesDestinationAndClosesOpenedInputs()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var governor = new Hosting.Memory.MemoryGovernor(256 * 1024);
+        var host = new MockFileSystem
+        {
+            MemoryBudget = governor,
+            AfterReadOpen = path =>
+            {
+                if (path.Path == "/b")
+                    cancellation.Cancel();
+                return Task.CompletedTask;
+            }
+        };
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        host.AddFile("/out", "original");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Tool("-o", "out", "a", "b").ExecuteAsync(host, cancellation.Token));
+        Assert.Equal("original", host.ReadFile("/out"));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task InputAliasDoesNotTruncateSharedObject()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var file = new FilePathInfo(FilePathKind.File, new FileMetadata(4, DateTimeOffset.UnixEpoch,
+            FileAccessRights.Read | FileAccessRights.Write, null, null, null, null, new FileIdentity(host, 1)));
+        host.EnqueuePathInfo(file);
+        host.EnqueuePathInfo(file);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(1, await Tool("-o", "out", "input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(["/out", "/input"], host.PathInfoRequests.Select(r => r.Path));
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Equal("iconv: output file must differ from input files\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+    }
+
+    [Fact]
+    public async Task NamedOutputDoesNotOpenAnEarlierFifoWhenAnotherInputIsMissing()
+    {
+        var fifo = FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Fifo))
+            with { File = FileSnapshotResult.NotFile(FilePathKind.Fifo) };
+        var missing = FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Missing))
+            with { File = FileSnapshotResult.NotFile(FilePathKind.Missing) };
+        var host = new TestOperationVisitor([])
+        {
+            RecordAppends = true,
+            PathResolutions = [fifo, missing],
+            OpenFifoOverride = (_, _) => throw new InvalidOperationException("Unexpected FIFO open")
+        };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(1, await Tool("-o", "out", "fifo", "missing").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Equal("iconv: missing: No such file or directory\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+    }
+
+    [Fact]
+    public async Task DeferredFifoOpensAtItsTurnAfterStandardInput()
+    {
+        var fifo = FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Fifo))
+            with { File = FileSnapshotResult.NotFile(FilePathKind.Fifo) };
+        var inputRead = false;
+        var host = new TestOperationVisitor([])
+        {
+            RecordAppends = true,
+            PathResolutions = [fifo],
+            BeforeDescriptorRead = descriptor => inputRead |= descriptor == FileDescriptor.StdIn,
+            OpenFifoOverride = (_, _) =>
+            {
+                Assert.True(inputRead);
+                return Task.FromResult(FileOpenResult.Opened(new FileDescriptor(4), null));
+            }
+        };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("A"u8.ToArray(), ByteReadResult.Success(1, true));
+        host.EnqueueByteReadResult("B"u8.ToArray(), ByteReadResult.Success(1, true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptor();
+        host.EnqueueCloseDescriptor();
+
+        Assert.Equal(0, await Tool("-o", "out", "-", "fifo").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("AB"u8.ToArray(), host.Appends.SelectMany(a => a.Content).ToArray());
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(3)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task OutputOpenFailureClosesAllPreparedRegularInputs()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        host.AddDirectory("/out");
+
+        Assert.Equal(1, await Tool("-o", "out", "a", "-", "b").ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task RejectsOutputThatWouldOverwriteAnInput()
     {
