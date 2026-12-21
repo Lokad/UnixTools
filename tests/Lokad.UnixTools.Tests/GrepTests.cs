@@ -194,7 +194,7 @@ public partial class GrepTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("stdin:1:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("(standard input):1:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -727,7 +727,7 @@ public partial class GrepTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("stdin:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("(standard input):needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -757,7 +757,7 @@ public partial class GrepTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("stdin:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("(standard input):needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -817,7 +817,7 @@ public partial class GrepTests
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("stdin:1:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("(standard input):1:needle\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

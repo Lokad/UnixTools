@@ -162,6 +162,10 @@
   including trailing empty patterns. Short grep options keep a leading equals
   sign in their attached value. Both grep and rg accept -f - for borrowed
   standard input.
+- Grep now supports -L, -G, --silent, --label, --no-ignore-case, and explicit
+  stdin operands. It names stdin `(standard input)`. A later quiet match
+  overrides earlier file errors. Read failures accompanying the match still
+  report status 2.
 
 ## 0.2.0
 

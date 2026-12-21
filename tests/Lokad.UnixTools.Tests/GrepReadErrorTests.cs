@@ -12,7 +12,7 @@ public sealed class GrepReadErrorTests
     [Theory]
     [InlineData("-n", "1:x\n2:xx\n", false)]
     [InlineData("-q", "", true)]
-    [InlineData("-l", "stdin\n", false)]
+    [InlineData("-l", "(standard input)\n", false)]
     [InlineData("-m1", "x\n", true)]
     [InlineData("-c", "2\n", false)]
     [InlineData("-o", "x\nx\nx\n", true)]
@@ -27,7 +27,7 @@ public sealed class GrepReadErrorTests
         Assert.Equal(2, await Tool(option, "x").ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(expected, Output(host, FileDescriptor.StdOut));
-        Assert.Equal("grep: stdin: read error\n", Output(host, FileDescriptor.StdErr));
+        Assert.Equal("grep: (standard input): read error\n", Output(host, FileDescriptor.StdErr));
         Assert.Equal(FileDescriptor.StdErr, host.Appends[^1].Descriptor);
         Assert.Empty(host.ClosedDescriptors);
     }
@@ -46,7 +46,7 @@ public sealed class GrepReadErrorTests
 
         Assert.Equal(2, await Tool(silent ? ["-s", "x"] : ["x"]).ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("x\n", Output(host, FileDescriptor.StdOut));
-        Assert.Equal(silent ? "" : "grep: stdin: Bad file descriptor\n", Output(host, FileDescriptor.StdErr));
+        Assert.Equal(silent ? "" : "grep: (standard input): Bad file descriptor\n", Output(host, FileDescriptor.StdErr));
     }
 
     [Theory]

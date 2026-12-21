@@ -27,8 +27,8 @@ public sealed class GrepOutputTests
     [Theory]
     [InlineData("-c", "1\n", false)]
     [InlineData("-c", "1\n", true)]
-    [InlineData("-l", "stdin\n", false)]
-    [InlineData("-l", "stdin\n", true)]
+    [InlineData("-l", "(standard input)\n", false)]
+    [InlineData("-l", "(standard input)\n", true)]
     [InlineData("-o", "x\n", false)]
     [InlineData("-o", "x\n", true)]
     public async Task FinalWritesRetainOutputOutcome(string option, string expected, bool appendFailed)
@@ -146,7 +146,7 @@ public sealed class GrepOutputTests
         Assert.Equal(2, await Tool("-Hon", "x.*").ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(stopAt, host.Appends.Count);
-        Assert.Equal("stdin:1:", Utf8Text.Decode(host.Appends[0].Content));
+        Assert.Equal("(standard input):1:", Utf8Text.Decode(host.Appends[0].Content));
         if (stopAt >= 2)
             Assert.Equal(new string('x', 40_000), Utf8Text.Decode(host.Appends[1].Content));
         if (stopAt == 3)

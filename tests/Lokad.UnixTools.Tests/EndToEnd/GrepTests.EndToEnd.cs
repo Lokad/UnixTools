@@ -468,7 +468,7 @@ public sealed class GrepTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("grep -H needle", tree, standardInput);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("stdin:needle\n", result.StdOut);
+        Assert.Equal("(standard input):needle\n", result.StdOut);
     }
 
     [Fact]
@@ -493,7 +493,7 @@ public sealed class GrepTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("grep --with-filename needle", tree, standardInput);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("stdin:needle\n", result.StdOut);
+        Assert.Equal("(standard input):needle\n", result.StdOut);
     }
 
     [Fact]
@@ -544,7 +544,7 @@ public sealed class GrepTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("grep -nH needle", tree, standardInput);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("stdin:1:needle\n", result.StdOut);
+        Assert.Equal("(standard input):1:needle\n", result.StdOut);
     }
 
     [Fact]
