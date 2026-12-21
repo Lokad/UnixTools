@@ -11,6 +11,12 @@ public sealed class TextInputFailureTests
 {
     public static IEnumerable<object[]> Commands() => new[] { "cat", "wc", "nl", "uniq" }.Select(name => new object[] { name });
 
+    public static IEnumerable<object[]> MultipleInputs() =>
+        Commands().Where(row => (string)row[0] != "uniq");
+
+    public static IEnumerable<object[]> MultipleInputOutputStops() =>
+        OutputStops().Where(row => (string)row[0] != "uniq");
+
     public static IEnumerable<object[]> PartialReads()
     {
         foreach (var command in Commands())
@@ -53,7 +59,7 @@ public sealed class TextInputFailureTests
     }
 
     [Theory]
-    [MemberData(nameof(Commands))]
+    [MemberData(nameof(MultipleInputs))]
     public async Task ContinueAfterFailedInputAndCleanup(string command)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
@@ -72,7 +78,6 @@ public sealed class TextInputFailureTests
         {
             "wc" => "      2       2       4 ./bad\n      1       1       2 ./good\n      3       3       6 total\n",
             "nl" => "     1\ta\n     2\ta\n     3\tb\n",
-            "uniq" => "a\nb\n",
             _ => "a\na\nb\n"
         };
         Assert.Equal(expected, Output(host, FileDescriptor.StdOut));
@@ -81,7 +86,7 @@ public sealed class TextInputFailureTests
     }
 
     [Theory]
-    [MemberData(nameof(Commands))]
+    [MemberData(nameof(MultipleInputs))]
     public async Task StdinDashIsBorrowedAndDotDashRemainsAFile(string command)
     {
         var host = new MockFileSystem();
@@ -96,13 +101,12 @@ public sealed class TextInputFailureTests
             "nl" => "     1\tfile\n     2\tstdin\n",
             _ => "file\nstdin\n"
         };
-        // Multiple uniq operands are an existing platform extension, not GNU's output-file syntax.
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [MemberData(nameof(Commands))]
+    [MemberData(nameof(MultipleInputs))]
     public async Task OpenFailureRetainsCauseAndContinues(string command)
     {
         var host = new MockFileSystem();
@@ -135,7 +139,7 @@ public sealed class TextInputFailureTests
             host.EnqueueCloseDescriptor();
 
         Assert.Equal(failure ? 1 : 0,
-            await Parse(command, ["first", "never-open"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+            await Parse(command, command == "uniq" ? ["first"] : ["first", "never-open"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
         Assert.Single(host.Appends);
         Assert.Equal<FileDescriptor>([new(3)], host.ClosedDescriptors);
     }
@@ -193,7 +197,7 @@ public sealed class TextInputFailureTests
     [InlineData("-u", "a\na\n", "")]
     [InlineData("-d", "a\na\n", "a\n")]
     [InlineData("-u", "a\n", "a\n")]
-    [InlineData("-ci", "A\r\0\na\r\0\nb", "2 A\r\0\n1 b\n")]
+    [InlineData("-ci", "A\r\0\na\r\0\nb", "      2 A\r\0\n      1 b\n")]
     public async Task UniqRetainsFinalGroupsBeforeDiagnosingFailure(string option, string content, string expected)
     {
         var bytes = Encoding.UTF8.GetBytes(content);
@@ -247,7 +251,7 @@ public sealed class TextInputFailureTests
     }
 
     [Theory]
-    [MemberData(nameof(Commands))]
+    [MemberData(nameof(MultipleInputs))]
     public async Task RepeatedStdinRemainsBorrowedAfterFailures(string command)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
@@ -262,7 +266,7 @@ public sealed class TextInputFailureTests
     }
 
     [Theory]
-    [MemberData(nameof(OutputStops))]
+    [MemberData(nameof(MultipleInputOutputStops))]
     public async Task UnwritableDiagnosticPreservesLaterOutputAndFailedStatus(string command, bool failure)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };

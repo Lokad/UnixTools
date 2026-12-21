@@ -10,6 +10,7 @@ using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -24,41 +25,28 @@ public partial record UniqArgs
     public bool OnlyUnique { get; init; }
     [Argument("Ignore ASCII case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
-    [Argument("Input files, or - for stdin.", Name = "file")]
+    [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
+    public bool ZeroTerminated { get; init; }
+    [Argument("Optional input and output files, or - for the standard streams.", Name = "file")]
     public IReadOnlyList<RawShellPath> Files { get; init; } = [];
 }
 
 /// <summary>Filters or counts adjacent duplicate lines.</summary>
 public sealed class Uniq : IShellTool
 {
+    private readonly TextInputOperand _input;
+    private readonly ResolvedPath? _output;
+    private readonly CommandInvocation _invocation;
+    private readonly UniqArgs _args;
+    private readonly byte _terminator;
 
-    private readonly IReadOnlyList<TextInputOperand> _inputs;
-    private readonly FileDescriptor _stdIn;
-    private readonly FileDescriptor _stdOut;
-    private readonly FileDescriptor _stdErr;
-    private readonly bool _count;
-    private readonly bool _onlyDuplicates;
-    private readonly bool _onlyUnique;
-    private readonly bool _ignoreCase;
-
-    private Uniq(
-        IReadOnlyList<TextInputOperand> paths,
-        FileDescriptor stdIn,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr,
-        bool count,
-        bool onlyDuplicates,
-        bool onlyUnique,
-        bool ignoreCase)
+    private Uniq(TextInputOperand input, ResolvedPath? output, CommandInvocation invocation, UniqArgs args)
     {
-        _inputs = paths;
-        _stdIn = stdIn;
-        _stdOut = stdOut;
-        _stdErr = stdErr;
-        _count = count;
-        _onlyDuplicates = onlyDuplicates;
-        _onlyUnique = onlyUnique;
-        _ignoreCase = ignoreCase;
+        _input = input;
+        _output = output;
+        _invocation = invocation;
+        _args = args;
+        _terminator = args.ZeroTerminated ? (byte)0 : (byte)'\n';
     }
 
     /// <summary>
@@ -67,7 +55,7 @@ public sealed class Uniq : IShellTool
     /// </summary>
     /// <remarks>
     ///     If the invocation is a 'uniq' call but the arguments are invalid or the
-    ///     parsing fails, returns a tool that emits its errors on stderr and exits 2.
+    ///     parsing fails, returns a tool that emits its errors on stderr and exits 1.
     /// </remarks>
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
@@ -79,15 +67,17 @@ public sealed class Uniq : IShellTool
         try
         {
             if (!TextToolIO.TryTokenizeFlags<UniqArgs>(invocation, "uniq", out var arguments, out var error))
-                return new Error(error, invocation, 2);
+                return new Error(error, invocation, 1);
             var args = Parser.ParseTokenized<UniqArgs>(new TokenizedArguments(arguments));
-            return new Uniq(TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory),
-                invocation.StdIn, invocation.StdOut, invocation.StdErr,
-                args.Count, args.OnlyDuplicates, args.OnlyUnique, args.IgnoreCase);
+            if (args.Files.Count > 2)
+                return new Error(Utf8Text.Encode($"uniq: extra operand '{args.Files[2].Raw}'\n"), invocation, 1);
+            var paths = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
+            return new Uniq(paths.Count == 0 ? TextInputOperand.StandardInput : paths[0],
+                paths.Count < 2 ? null : paths[1].Path, invocation, args);
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"uniq: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"uniq: {ex.Message}\n"), invocation, 1);
         }
     }
 
@@ -96,19 +86,61 @@ public sealed class Uniq : IShellTool
     /// </summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        var result = await SequentialTextInputs.ProcessAsync(host, _inputs, _stdIn, _stdOut, _stdErr, "uniq",
-            ProcessAsync, cancellationToken).ConfigureAwait(false);
+        var diagnostics = new ShellDiagnosticWriter(host, _invocation.StdErr);
+        // Keep the implicit stdin label empty for read diagnostics.
+        TextInputOperand[] inputs = _args.Files.Count == 0 ? [] : [_input];
+        var result = await SequentialTextInputs.ProcessAsync(host, inputs, null, _invocation.StdIn,
+            _invocation.StdOut, diagnostics, "uniq", ProcessAsync, cancellationToken).ConfigureAwait(false);
         return result.ExitCode;
 
         async Task<TextInputProcessingResult> ProcessAsync(SequentialTextInput input)
         {
+            if (_output is not { } path)
+                return await FilterAsync(input, _invocation.StdOut).ConfigureAwait(false);
+
+            // The input is open before any truncation. For aliases, the host keeps the original
+            // input snapshot readable while the output descriptor receives the filtered version.
+            var opened = await host.OpenWritableFileAsync(path.Lookup, WritableFileOpenMode.WriteTruncate,
+                FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, cancellationToken).ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
+                return await ReportAsync(opened.Error ?? new OperationError("Cannot open file\n"), ByteReadResult.EndOfFile).ConfigureAwait(false);
+
+            var failed = true;
+            OperationError? closeError;
+            TextInputProcessingResult processed;
+            try
+            {
+                processed = await FilterAsync(input, descriptor).ConfigureAwait(false);
+                failed = processed.Read.IsError || processed.Output.IsError;
+            }
+            finally
+            {
+                closeError = await host.CloseOwnedDescriptorAsync(descriptor, failed).ConfigureAwait(false);
+            }
+
+            if (processed.Output.Error is { } writeError)
+                return await ReportAsync(writeError, processed.Read).ConfigureAwait(false);
+            if (closeError is { } error)
+                return await ReportAsync(error, processed.Read).ConfigureAwait(false);
+            return processed;
+
+            async Task<TextInputProcessingResult> ReportAsync(OperationError error, ByteReadResult read)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("uniq", path.Display, error),
+                    cancellationToken).ConfigureAwait(false);
+                return new TextInputProcessingResult(read, DescriptorWriteResult.Failure(error));
+            }
+        }
+
+        async Task<TextInputProcessingResult> FilterAsync(SequentialTextInput input, FileDescriptor destination)
+        {
             using var previous = new ByteMemoryBuilder(0, host.MemoryBudget);
             using var outputBuffer = new ByteMemoryBuilder(0, host.MemoryBudget);
-            var count = 0;
+            long count = 0;
             using var inputMemory = new MemoryCapacity(host.MemoryBudget, 0);
-            using var reader = new DelimitedRecordReader(host, input.Descriptor, (byte)'\n',
+            using var reader = new DelimitedRecordReader(host, input.Descriptor, _terminator,
                 DelimitedRecordStorage.Reusable, inputMemory.Grow,
-                keepBorrow: input.Descriptor != _stdOut && input.Descriptor != _stdErr, cancellationToken);
+                keepBorrow: input.Descriptor != destination && input.Descriptor != _invocation.StdErr, cancellationToken);
             while (await reader.ReadNextAsync().ConfigureAwait(false) is { } line)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -116,7 +148,7 @@ public sealed class Uniq : IShellTool
                 {
                     if (count != 0)
                     {
-                        var output = await EmitGroupAsync(host, previous.ToMemory(), count, outputBuffer, cancellationToken).ConfigureAwait(false);
+                        var output = await EmitGroupAsync().ConfigureAwait(false);
                         if (!output.CanAcceptMore)
                             return new TextInputProcessingResult(reader.ReadFailure, output);
                     }
@@ -133,36 +165,25 @@ public sealed class Uniq : IShellTool
             }
             // Completed groups remain useful even when the next input read failed.
             var finalOutput = count == 0 ? DescriptorWriteResult.Open
-                : await EmitGroupAsync(host, previous.ToMemory(), count, outputBuffer, cancellationToken).ConfigureAwait(false);
+                : await EmitGroupAsync().ConfigureAwait(false);
             return new TextInputProcessingResult(reader.ReadFailure, finalOutput);
-        }
-    }
 
-    private async Task<DescriptorWriteResult> EmitGroupAsync(
-        IShellHost host,
-        ReadOnlyMemory<byte> line,
-        int count,
-        ByteMemoryBuilder output,
-        CancellationToken cancellationToken)
-    {
-        if (_onlyDuplicates && count < 2)
-        {
-            return DescriptorWriteResult.Open;
-        }
+            ValueTask<DescriptorWriteResult> EmitGroupAsync()
+            {
+                if ((_args.OnlyDuplicates && count < 2) || (_args.OnlyUnique && count != 1))
+                    return ValueTask.FromResult(DescriptorWriteResult.Open);
 
-        if (_onlyUnique && count != 1)
-        {
-            return DescriptorWriteResult.Open;
+                outputBuffer.Truncate(0);
+                if (_args.Count)
+                {
+                    Span<byte> field = stackalloc byte[20];
+                    var length = NumberFormatting.WritePaddedNumber(count, 7, field);
+                    outputBuffer.Append(field[..length]).Append((byte)' ');
+                }
+                outputBuffer.Append(previous.ToMemory()).Append(_terminator);
+                return host.WriteAsync(destination, outputBuffer.ToMemory(), cancellationToken);
+            }
         }
-
-        var countBytes = _count ? NumberFormatting.FormatNumber(count) : ReadOnlyMemory<byte>.Empty;
-        output.Truncate(0);
-        if (_count)
-        {
-            output.Append(countBytes).Append((byte)' ');
-        }
-        output.Append(line).Append((byte)'\n');
-        return await host.WriteAsync(_stdOut, output.ToMemory(), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -172,7 +193,7 @@ public sealed class Uniq : IShellTool
     {
         var leftSpan = left.Span;
         var rightSpan = right.Span;
-        if (!_ignoreCase)
+        if (!_args.IgnoreCase)
         {
             return leftSpan.SequenceEqual(rightSpan);
         }
@@ -196,6 +217,6 @@ public sealed class Uniq : IShellTool
     /// <summary>
     /// Returns true when the invocation name refers to uniq.
     /// </summary>
-    private static bool IsUniqName(string name) => name is "uniq" || name.EndsWith("/uniq");
+    private static bool IsUniqName(string name) => name is "uniq" || name.EndsWith("/uniq", StringComparison.Ordinal);
 
 }

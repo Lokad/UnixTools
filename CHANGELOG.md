@@ -88,6 +88,8 @@
   counts before bytes and sizes fields from input lengths. Added `-L` and `--total` modes.
 - `wc --files0-from` reads NUL-delimited input names, including streaming lists and
   names beginning with a dash. Invalid names retain their list positions in diagnostics.
+- `uniq` now accepts one input and an optional output file, rejects extra operands, pads
+  `-c` counts to seven columns and supports NUL-delimited records with `-z`.
 
 ## 0.2.0
 

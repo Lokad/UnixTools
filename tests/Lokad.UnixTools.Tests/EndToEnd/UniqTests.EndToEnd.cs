@@ -19,7 +19,7 @@ public sealed class UniqTestsEndToEnd
 
         var result = await EndToEndHarness.RunScriptAsync("uniq -c /file.txt", tree);
 
-        Assert.Equal("2 a\n1 b\n", result.StdOut);
+        Assert.Equal("      2 a\n      1 b\n", result.StdOut);
     }
 
     [Fact]
