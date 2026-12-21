@@ -30,16 +30,22 @@ public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
         {
             var encoding = textMode == UnixRegexTextMode.Utf8 ? StrictUtf8 : Encoding.Latin1;
             var decoded = encoding.GetString(pattern);
+            bool alternatives;
             var translated = syntax == UnixRegexSyntax.Extended
-                ? PosixRegexDialect.TranslateEreToNet(decoded, gnuEscapes: false)
-                : PosixRegexDialect.TranslateBreToNet(decoded, gnuEscapes: false);
+                ? PosixRegexDialect.TranslateEreToNet(decoded, gnuEscapes: false, out alternatives)
+                : PosixRegexDialect.TranslateBreToNet(decoded, gnuEscapes: false, out alternatives);
+            // PCRE normally accepts the first successful alternative. A final
+            // callout lets VisitMatches explore the remaining alternatives at
+            // the same leftmost position without slicing away anchor context.
+            if (alternatives)
+                translated = "(?:" + translated + ")(?C)";
             var options = dotMatchesNewline ? PcreOptions.Singleline | PcreOptions.DollarEndOnly : PcreOptions.None;
             if (textMode == UnixRegexTextMode.Utf8)
                 options |= PcreOptions.MatchInvalidUtf;
             var regex = new PcreRegex8Bit(encoding.GetBytes(translated), encoding,
                 new PcreRegexSettings { NewLine = PcreNewLine.Lf, Options = options });
             cancellationToken.ThrowIfCancellationRequested();
-            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace);
+            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives, textMode);
             transferred = true;
             return true;
         }
@@ -59,7 +65,8 @@ public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
     private static bool IsMatchLimit(PcreMatchException exception) =>
         exception.ErrorCode is PcreErrorCode.MatchLimit or PcreErrorCode.DepthLimit or PcreErrorCode.HeapLimit;
 
-    private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace) : IUnixCompiledRegex
+    private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace,
+        bool alternatives, UnixRegexTextMode mode) : IUnixCompiledRegex
     {
         public bool IsMatch(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
@@ -83,18 +90,15 @@ public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
             Span<UnixRegexCapture> captures = stackalloc UnixRegexCapture[10];
             try
             {
+                if (alternatives)
+                {
+                    VisitAlternatives(subject.Span, ref state, visitor, cancellationToken);
+                    return;
+                }
                 foreach (var match in buffer.Matches(subject.Span))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    captures.Clear();
-                    captures[0] = new(true, match.Index, match.Length);
-                    var groupCount = Math.Min(captures.Length - 1, match.CaptureCount);
-                    for (var index = 1; index <= groupCount; index++)
-                    {
-                        var group = match[index];
-                        if (group.Success)
-                            captures[index] = new(true, group.Index, group.Length);
-                    }
+                    CopyCaptures(captures, match, match.Index, match.Length);
                     if (!visitor(captures, ref state))
                         break;
                 }
@@ -103,6 +107,62 @@ public sealed class PcreNetUnixRegexEngine : IUnixRegexEngine
             catch (PcreMatchException exception) when (IsMatchLimit(exception))
             {
                 throw new UnixRegexMatchLimitException();
+            }
+        }
+
+        private void VisitAlternatives<TState>(ReadOnlySpan<byte> subject, ref TState state,
+            UnixRegexMatchVisitor<TState> visitor, CancellationToken token)
+        {
+            var captures = new UnixRegexCapture[10];
+            var end = 0;
+            var length = subject.Length;
+            PcreRefCalloutFunc8Bit inspect = call =>
+            {
+                if (call.CurrentOffset > end)
+                {
+                    end = call.CurrentOffset;
+                    CopyCaptures(captures, call.Match, call.StartOffset, end - call.StartOffset);
+                }
+                // Refuse the candidate to force backtracking. The first candidate
+                // of a given length wins ties between different sets of captures.
+                return end == length || token.IsCancellationRequested ? PcreCalloutResult.Pass : PcreCalloutResult.Fail;
+            };
+            for (var offset = 0; offset <= length;)
+            {
+                var match = buffer.Match(subject, offset);
+                token.ThrowIfCancellationRequested();
+                if (!match.Success)
+                    break;
+                var start = match.Index;
+                end = start + match.Length;
+                CopyCaptures(captures, match, start, match.Length);
+                if (end < length)
+                    buffer.Match(subject, start, PcreMatchOptions.Anchored, inspect);
+                token.ThrowIfCancellationRequested();
+                if (!visitor(captures, ref state))
+                    break;
+                offset = end;
+                if (end == start)
+                {
+                    if (end == length)
+                        break;
+                    offset += mode == UnixRegexTextMode.Utf8 && Rune.DecodeFromUtf8(subject[end..], out _, out var size)
+                        == System.Buffers.OperationStatus.Done ? size : 1;
+                }
+            }
+            token.ThrowIfCancellationRequested();
+        }
+
+        private static void CopyCaptures(Span<UnixRegexCapture> captures, PcreRefMatch8Bit match, int start, int length)
+        {
+            captures.Clear();
+            captures[0] = new(true, start, length);
+            var groupCount = Math.Min(captures.Length - 1, match.CaptureCount);
+            for (var index = 1; index <= groupCount; index++)
+            {
+                var group = match[index];
+                if (group.Success)
+                    captures[index] = new(true, group.Index, group.Length);
             }
         }
 

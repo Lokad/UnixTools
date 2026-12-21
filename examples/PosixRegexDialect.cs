@@ -8,8 +8,12 @@ internal static class PosixRegexDialect
     /// <summary>
     /// Translates a GNU BRE pattern to a PCRE pattern.
     /// </summary>
-    internal static string TranslateBreToNet(string brePattern, bool gnuEscapes)
+    internal static string TranslateBreToNet(string brePattern, bool gnuEscapes) =>
+        TranslateBreToNet(brePattern, gnuEscapes, out _);
+
+    internal static string TranslateBreToNet(string brePattern, bool gnuEscapes, out bool alternatives)
     {
+        alternatives = false;
         var sb = new StringBuilder(brePattern.Length + brePattern.Length / 2);
         var openGroupCount = 0;
         var canQuantify = false;
@@ -86,6 +90,7 @@ internal static class PosixRegexDialect
                     continue;
                 }
 
+                alternatives |= next == '|';
                 // In BRE, a star after a zero-width assertion is a literal star.
                 canQuantify = !gnuEscapes || !IsGnuAssertion(next);
                 if (gnuEscapes && TranslateGnuEscape(next) is { } translated)
@@ -205,8 +210,12 @@ internal static class PosixRegexDialect
     /// <summary>
     /// Translates a GNU ERE pattern to a PCRE pattern.
     /// </summary>
-    internal static string TranslateEreToNet(string erePattern, bool gnuEscapes)
+    internal static string TranslateEreToNet(string erePattern, bool gnuEscapes) =>
+        TranslateEreToNet(erePattern, gnuEscapes, out _);
+
+    internal static string TranslateEreToNet(string erePattern, bool gnuEscapes, out bool alternatives)
     {
+        alternatives = false;
         var sb = new StringBuilder(erePattern.Length + erePattern.Length / 2);
         var openParenCount = 0;
         var i = 0;
@@ -295,6 +304,7 @@ internal static class PosixRegexDialect
                 continue;
             }
 
+            alternatives |= c == '|';
             sb.Append(c);
             i++;
         }

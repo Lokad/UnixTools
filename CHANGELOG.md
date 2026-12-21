@@ -221,6 +221,8 @@
   Support periodic addresses, relative endpoints and printing the current record number with `=`.
 - Count sed substitution occurrences per pattern space and support a numeric flag with `g`.
   Skip an empty match immediately after a nonempty one.
+- Make the sample PCRE.NET provider choose a longest alternative at the first matching
+  position and return its numbered captures. Equal-length ties keep PCRE order.
 
 ## 0.2.0
 

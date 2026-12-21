@@ -35,6 +35,13 @@ public sealed class SedRecordTests
         CheckAsync(input, expected, script);
 
     [Theory]
+    [InlineData("s/a|aa/X/g", "aaa\n", "XX\n")]
+    [InlineData(@"s/(a)|(aa)/[\1][\2]/g", "zaaa\n", "z[][aa][a][]\n")]
+    [InlineData("s/(|a)/X/g", "ab\n", "XbX\n")]
+    public Task ExtendedAlternativesUseLongestMatch(string script, string input, string expected) =>
+        CheckAsync(input, expected, "-E", script);
+
+    [Theory]
     [InlineData("s/a/x/0")]
     [InlineData("s/a/x/gg")]
     [InlineData("s/a/x/pp")]
