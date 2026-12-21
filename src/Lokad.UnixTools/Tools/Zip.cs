@@ -19,23 +19,28 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Creates ZIP archives.")]
+[Arguments("Creates or updates ZIP archives.", AllowSingleDashLongOptions = false)]
 public partial record ZipArgs
 {
     [Argument("Read newline-separated filenames from standard input.", Short = '@')]
     public bool NamesFromStdin { get; init; }
 
-    [Argument("Recurse into directories.", Short = 'r', Long = "recurse")]
+    [Argument("Recurse into directories.", Short = 'r', Long = "recurse", AllowRepeated = true)]
     public bool Recursive { get; init; }
 
     // Creation already runs quietly; accepting this option preserves error reporting.
-    [Argument("Suppress creation progress (the default).", Short = 'q', Long = "quiet")]
+    [Argument("Suppress creation progress (the default).", Short = 'q', Long = "quiet", AllowRepeated = true)]
     public bool Quiet { get; init; }
 
-    [Argument("Store files by basename, without directory entries.", Short = 'j', Long = "junk-paths")]
+    [Argument("Store files by basename, without directory entries.", Short = 'j', Long = "junk-paths", AllowRepeated = true)]
     public bool JunkPaths { get; init; }
 
-    [Argument("Compression level from 0 (store) to 9 (best).", Long = "compression-level")]
+    [Argument("Select compression level.", ShortNames = new[] { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' },
+        AllowRepeated = true)]
+    public bool NumericLevel { get; init; }
+
+    [Argument("Compression level from 0 (store) to 9 (best).", Long = "compression-level",
+        ConsumeNextValueVerbatim = true)]
     public int? CompressionLevel { get; init; }
 
     [Argument("Archive file.", Name = "archive")]
@@ -53,13 +58,14 @@ public sealed partial class Zip : IShellTool
 
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: zip [OPTION]... ARCHIVE [FILE]...
-        Creates ZIP archives.
+        Creates or updates ZIP archives.
 
           -r, --recurse                 recurse into directories
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
           -@                           read newline-separated filenames from standard input
-              --compression-level=LEVEL compression level from 0 (store) to 9 (best)
+          -0 ... -9, --compression-level=LEVEL
+                                         compression level from 0 (store) to 9 (best)
               --help                    display this help and exit
 
         Use - as ARCHIVE to write the archive to standard output.
@@ -114,11 +120,33 @@ public sealed partial class Zip : IShellTool
             return new TextToolHelp(options.DescribeArchiveHelp(HelpMessage), invocation.StdOut, failureExitCode: 1);
 
         ZipArgs args;
+        int? level = null;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<ZipArgs>(textArguments);
+            var tokens = TextToolIO.TokenizeArguments<ZipArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                // -0 selects the store method independently of later deflate levels.
+                if (token is ShortArgSet flags)
+                {
+                    foreach (var flag in flags.Options)
+                        if (char.IsAsciiDigit(flag) && level != 0)
+                            level = flag - '0';
+                }
+                else if (token is LongArgWithValue { Name: "compression-level" } option)
+                {
+                    if (!int.TryParse(option.Value, System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out var value) || value is < 0 or > 9)
+                        return Invalid(invocation, "zip: compression level must be between 0 and 9\n");
+                    if (level != 0)
+                        level = value;
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<ZipArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
@@ -127,8 +155,6 @@ public sealed partial class Zip : IShellTool
 
         if (args.ArchiveFile is null)
             return Invalid(invocation, "zip: missing archive operand\n");
-        if (args.CompressionLevel is < 0 or > 9)
-            return Invalid(invocation, "zip: compression level must be between 0 and 9\n");
 
         var paths = args.Paths.Select(path => PathResolution.ResolveArgument(path, invocation.CurrentDirectory)).ToArray();
         if (paths.Length == 0 && !args.NamesFromStdin)
@@ -137,10 +163,11 @@ public sealed partial class Zip : IShellTool
         ResolvedPath? archive = args.ArchiveFile == "-"
             ? null
             : PathResolution.ResolveArgument(args.ArchiveFile, invocation.CurrentDirectory);
-        var compressionLevel = args.CompressionLevel switch
+        var compressionLevel = level switch
         {
             0 => CompressionLevel.NoCompression,
             >= 1 and <= 5 => CompressionLevel.Fastest,
+            9 => CompressionLevel.SmallestSize,
             _ => CompressionLevel.Optimal
         };
 

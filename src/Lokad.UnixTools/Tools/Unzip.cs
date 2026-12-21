@@ -31,11 +31,14 @@ public partial record UnzipArgs
     public bool Pipe { get; init; }
 
     // Extraction already runs quietly and overwrites without prompting.
-    [Argument("Suppress extraction progress (the default).", Short = 'q')]
+    [Argument("Suppress extraction progress (the default).", Short = 'q', AllowRepeated = true)]
     public bool Quiet { get; init; }
 
     [Argument("Overwrite existing files without prompting (the default).", Short = 'o', AllowRepeated = true)]
     public bool Overwrite { get; init; }
+
+    [Argument("Skip existing files.", Short = 'n', AllowRepeated = true)]
+    public bool NeverOverwrite { get; init; }
 
     [Argument("Extract into this directory.", Short = 'd', Long = "directory", ConsumeNextValueVerbatim = true)]
     public string? Directory { get; init; }
@@ -60,7 +63,8 @@ public sealed class Unzip : IShellTool
           -Z1             list member names only, one per line
           -t, --test       test archive integrity
           -p, --pipe       write extracted data to standard output
-          -q               suppress extraction progress (the default)
+          -q               suppress progress, repeat to suppress the test summary
+          -n               skip existing files, including when -o is also specified
           -o               overwrite existing files without prompting (the default)
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
@@ -72,6 +76,10 @@ public sealed class Unzip : IShellTool
     private enum Mode { Extract, List, Test, Pipe }
 
     private readonly Mode _mode;
+    private enum Replacement { Overwrite, Skip, SkipWithWarning }
+
+    private readonly Replacement _replacement;
+    private readonly bool _testSummary;
     private readonly IReadOnlyList<string> _memberFilters;
     private readonly ResolvedPath? _archive;
     private readonly ResolvedPath _destination;
@@ -81,13 +89,17 @@ public sealed class Unzip : IShellTool
 
     private Unzip(
         Mode mode,
-        IReadOnlyList<string> memberFilters,
+        UnzipArgs args,
+        int quiet,
         ResolvedPath? archive,
         ResolvedPath destination,
         CommandInvocation invocation)
     {
         _mode = mode;
-        _memberFilters = memberFilters;
+        _replacement = !args.NeverOverwrite ? Replacement.Overwrite :
+            args.Overwrite ? Replacement.SkipWithWarning : Replacement.Skip;
+        _testSummary = mode == Mode.Test && quiet == 1;
+        _memberFilters = args.Paths;
         _archive = archive;
         _destination = destination;
         _stdIn = invocation.StdIn;
@@ -107,6 +119,7 @@ public sealed class Unzip : IShellTool
             return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 1);
 
         UnzipArgs args;
+        var quiet = 0;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -117,6 +130,8 @@ public sealed class Unzip : IShellTool
             var hasDestination = false;
             while (tokens.Shift() is { } token)
             {
+                if (token is ShortArgSet flags)
+                    quiet += flags.Options.Count(flag => flag == 'q');
                 if (token is ValueArg)
                     hasArchive = true;
                 if (token is ShortArgWithValue { Name: 'd' } or LongArgWithValue { Name: "directory" })
@@ -161,7 +176,7 @@ public sealed class Unzip : IShellTool
         if (selectedModes > 1)
             return Invalid(invocation, "unzip: conflicting operation options\n");
         var mode = args.List ? Mode.List : args.Test ? Mode.Test : args.Pipe ? Mode.Pipe : Mode.Extract;
-        return new Unzip(mode, args.Paths, archive, destination, invocation);
+        return new Unzip(mode, args, quiet, archive, destination, invocation);
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -188,6 +203,9 @@ public sealed class Unzip : IShellTool
         IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         var extract = _mode == Mode.Extract;
+        if (_replacement == Replacement.SkipWithWarning)
+            await diagnostics.WriteAsync("unzip: both -n and -o specified, ignoring -o\n", ct).ConfigureAwait(false);
+        var skip = _replacement != Replacement.Overwrite;
         if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
@@ -208,6 +226,7 @@ public sealed class Unzip : IShellTool
         var selection = new ZipMemberSelection(_memberFilters, [], ignoreCase: false, ct);
         var root = extract ? _destination.Absolute : ShellPath.Root;
         var status = 0;
+        var tested = 0;
         for (var index = 0; index < archive.Entries.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
@@ -237,11 +256,15 @@ public sealed class Unzip : IShellTool
                 if (!extract)
                 {
                     await CopyAsync(output).ConfigureAwait(false);
+                    if (!directory) tested++;
                     continue;
                 }
 
-                var writeError = await host.WriteFileContentAsync(new FilePathLookup(destination, FileLinkFollowing.Follow),
-                    CopyAsync, FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+                var lookup = new FilePathLookup(destination, skip ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+                var writeError = await host.WriteFileContentAsync(lookup, CopyAsync,
+                    skip ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
+                if (skip && writeError is { Kind: OperationErrorKind.AlreadyExists })
+                    continue;
                 if (writeError is { } failure)
                     return await ReportMemberErrorAsync(entry, failure).ConfigureAwait(false);
 
@@ -267,6 +290,15 @@ public sealed class Unzip : IShellTool
         }
         if (await selection.ReportMissingAsync("unzip", diagnostics, ct).ConfigureAwait(false) && status == 0)
             return 11;
+        if (_testSummary && status == 0)
+        {
+            var name = _archive is { } file ? Utf8Text.Decode(file.Display) : "-";
+            var message = _memberFilters.Count == 0
+                ? $"No errors detected in compressed data of {name}.\n"
+                : FormattableString.Invariant($"No errors detected in {name} for the {tested} file{(tested == 1 ? "" : "s")} tested.\n");
+            await using var summary = diagnostics.CreateOutputStream(_stdOut, ct);
+            await summary.WriteAsync(Utf8Text.Encode(message), ct).ConfigureAwait(false);
+        }
         return status;
 
         async Task<int> ReportMemberErrorAsync(ZipArchiveEntry entry, OperationError failure)

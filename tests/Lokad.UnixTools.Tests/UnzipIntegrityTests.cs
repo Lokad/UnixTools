@@ -9,6 +9,7 @@ public sealed class UnzipIntegrityTests
 {
     [Theory]
     [InlineData("-tq")]
+    [InlineData("-tqq")]
     [InlineData("-p")]
     [InlineData("-q")]
     public async Task CorruptStoredMemberDeliversItsBytesAndReportsBadCrc(string mode)
