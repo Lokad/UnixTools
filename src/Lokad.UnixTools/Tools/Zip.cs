@@ -337,28 +337,21 @@ public sealed partial class Zip : IShellTool
             var members = new ArchiveMemberSelector(paths, _currentDirectory, _recursive, _archive?.Absolute,
                 _junkPaths ? ArchiveMemberNaming.FileNamesOnly : ArchiveMemberNaming.PreservePaths);
 
-            if (_recursive)
-                return await FileTreeWalker.WalkAsync(
-                    host,
-                    paths,
-                    AddEntryAsync,
-                    (path, error) => ReportAsync($"zip: {path.Path}: {error.Message}", ct),
-                    FileSizeRequest.KnownOnly,
-                    ct).ConfigureAwait(false);
+            return await FileTreeWalker.WalkAsync(host, paths, VisitAsync, StopAsync, FileSizeRequest.KnownOnly, ct)
+                .ConfigureAwait(false);
 
-            foreach (var path in paths)
+            async Task<bool> StopAsync(ResolvedPath path, OperationError error)
             {
-                if (await FileTreeEntry.ResolveAsync(host, path, FileSizeRequest.KnownOnly, ct).ConfigureAwait(false) is not { } entry)
-                {
-                    await ReportAsync($"zip: {path.Absolute.Path}: Cannot stat\n", ct).ConfigureAwait(false);
-                    return false;
-                }
-
-                if (!await AddEntryAsync(path, entry).ConfigureAwait(false))
-                    return false;
+                await ReportAsync($"zip: {path.Absolute.Path}: {error.Message}", ct).ConfigureAwait(false);
+                return false;
             }
 
-            return true;
+            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry)
+            {
+                if (!await AddEntryAsync(root, entry).ConfigureAwait(false))
+                    return FileTreeVisit.Stop;
+                return _recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
+            }
 
             async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry)
             {

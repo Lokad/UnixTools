@@ -24,15 +24,42 @@ public sealed class FileTreeWalkerTests
             (_, entry) =>
             {
                 entries.Add((entry.IsDirectory ? "d:" : "f:") + entry.Path.Path);
-                return Task.FromResult(true);
+                return Task.FromResult(FileTreeVisit.Continue);
             },
-            (_, _) => Task.CompletedTask,
+            (_, _) => Task.FromResult(false),
             FileSizeRequest.KnownOnly,
             CancellationToken.None);
 
         Assert.True(walked);
         Assert.Equal(["d:/input", "d:/input/nested", "f:/input/nested/file.txt"], entries);
         Assert.Equal("/input", Assert.Single(Assert.Single(fs.ResolutionBatches)).Path);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DiscoveryFailurePolicyDoesNotAffectSubtreePruning(bool recover)
+    {
+        var fs = new MockFileSystem();
+        fs.AddFile("/input/child", "payload");
+        fs.AddFile("/after", "next");
+        var visits = new List<string>();
+        var paths = new[] { "/input", "/missing", "/after" }
+            .Select(path => PathResolution.ResolveArgument(path, ShellPath.Root)).ToArray();
+        fs.BeforeListDirectory = _ => throw new InvalidOperationException("unexpected traversal");
+        var walked = await FileTreeWalker.WalkAsync(fs, paths, (_, entry) =>
+        {
+            visits.Add(entry.Path.Path);
+            return Task.FromResult(FileTreeVisit.SkipChildren);
+        }, (path, error) =>
+        {
+            Assert.Equal("/missing", path.Absolute.Path);
+            Assert.Contains("Cannot stat", error.Message);
+            return Task.FromResult(recover);
+        }, FileSizeRequest.KnownOnly, CancellationToken.None);
+
+        Assert.Equal(recover, walked);
+        Assert.Equal(recover ? ["/input", "/after"] : new[] { "/input" }, visits);
     }
 
     [Theory]
@@ -51,10 +78,10 @@ public sealed class FileTreeWalkerTests
             {
                 entries.Add(entry.Path.Path);
                 if (entry.IsDirectory)
-                    return Task.FromResult(true);
+                    return Task.FromResult(FileTreeVisit.Continue);
                 if (cancel)
                     cancellation.Cancel();
-                return Task.FromResult(cancel);
+                return Task.FromResult(cancel ? FileTreeVisit.Continue : FileTreeVisit.Stop);
             }, (_, error) => throw new InvalidOperationException(error.Message), FileSizeRequest.KnownOnly, cancellation.Token);
 
         if (cancel)

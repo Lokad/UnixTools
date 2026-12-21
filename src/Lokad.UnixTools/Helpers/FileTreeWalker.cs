@@ -16,24 +16,9 @@ internal readonly record struct FileTreeEntry(
     FilePathLookup Lookup,
     bool IsDirectory,
     FileMetadata Metadata,
-    FileSnapshotResult Captured)
-{
-    /// <summary>Resolves an archive input, returning null for an absent path.</summary>
-    public static async Task<FileTreeEntry?> ResolveAsync(
-        IShellHost host, ResolvedPath path, FileSizeRequest sizeRequest, CancellationToken cancellationToken)
-    {
-        var result = (await host.ResolvePathsAsync([path.Lookup], sizeRequest == FileSizeRequest.Exact
-            ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata,
-            FileSnapshotRequest.Capture, cancellationToken).ConfigureAwait(false))[0];
-        if (result.Error is { } error)
-            throw new ShellPathInfoException(path.Lookup, error);
-        var info = result.Info;
-        if (info.Kind == FilePathKind.Missing)
-            return null;
-        return new FileTreeEntry(path.Absolute, path.Lookup, info.Kind == FilePathKind.Directory, info.Metadata,
-            result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
-    }
-}
+    FileSnapshotResult Captured);
+
+internal enum FileTreeVisit { Continue, SkipChildren, Stop }
 
 /// <summary> Walks virtual filesystem trees through <see cref="IShellHost"/> operations in pre-order. </summary>
 internal static class FileTreeWalker
@@ -41,8 +26,8 @@ internal static class FileTreeWalker
     public static async Task<bool> WalkAsync(
         IShellHost host,
         IReadOnlyList<ResolvedPath> roots,
-        Func<ResolvedPath, FileTreeEntry, Task<bool>> onEntry,
-        Func<ShellPath, OperationError, Task> onError,
+        Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
+        Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
         FileSizeRequest sizeRequest,
         CancellationToken cancellationToken)
     {
@@ -58,26 +43,32 @@ internal static class FileTreeWalker
         async Task<bool> WalkEntryAsync(ResolvedPath path, ResolvedPath root, FileTreeEntry? listed)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if ((listed ?? await FileTreeEntry.ResolveAsync(host, path, sizeRequest, cancellationToken).ConfigureAwait(false)) is not { } resolved)
+            if (listed is not { } resolved)
             {
-                await onError(path.Absolute, new OperationError("Cannot stat\n")).ConfigureAwait(false);
-                return false;
+                var request = sizeRequest == FileSizeRequest.Exact
+                    ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata;
+                var result = (await host.ResolvePathsAsync([path.Lookup], request, FileSnapshotRequest.Capture,
+                    cancellationToken).ConfigureAwait(false))[0];
+                if (result.Error is { } failure)
+                    return await continueAfterError(path, failure).ConfigureAwait(false);
+                var info = result.Info;
+                if (info.Kind == FilePathKind.Missing)
+                    return await continueAfterError(path, new OperationError("Cannot stat\n")).ConfigureAwait(false);
+                resolved = new FileTreeEntry(path.Absolute, path.Lookup, info.Kind == FilePathKind.Directory, info.Metadata,
+                    result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
             }
 
-            if (!await onEntry(root, resolved).ConfigureAwait(false))
+            var visit = await onEntry(root, resolved).ConfigureAwait(false);
+            if (visit == FileTreeVisit.Stop)
                 return false;
-
-            if (!resolved.IsDirectory)
+            if (visit == FileTreeVisit.SkipChildren || !resolved.IsDirectory)
                 return true;
 
             var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available, DirectorySnapshotRequest.CaptureAvailable,
                 path.Absolute == root.Absolute ? DirectoryAccessPattern.RecursiveTraversal : DirectoryAccessPattern.SingleDirectory,
                 cancellationToken).ConfigureAwait(false);
             if (listing.Error is { } error)
-            {
-                await onError(path.Absolute, error).ConfigureAwait(false);
-                return false;
-            }
+                return await continueAfterError(path, error).ConfigureAwait(false);
             for (var index = 0; index < listing.Entries.Count; index++)
             {
                 var entry = listing.Entries[index];
@@ -85,8 +76,9 @@ internal static class FileTreeWalker
                     continue;
                 if (!path.TryChild(entry.Name, out var child))
                 {
-                    await onError(path.Absolute, DirectoryEntry.InvalidName).ConfigureAwait(false);
-                    return false;
+                    if (!await continueAfterError(path, DirectoryEntry.InvalidName).ConfigureAwait(false))
+                        return false;
+                    continue;
                 }
                 FileTreeEntry? known = null;
                 if (listing.Metadata?[index] is { } metadata && (sizeRequest == FileSizeRequest.KnownOnly || metadata.Size.HasValue))

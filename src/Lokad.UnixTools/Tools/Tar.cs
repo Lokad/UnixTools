@@ -280,13 +280,17 @@ public sealed partial class Tar : IShellTool
                     var entriesCompleted = false;
                     try
                     {
-                        var walked = paths.Count == 0 || await FileTreeWalker.WalkAsync(
-                            host,
-                            paths,
-                            AddEntryAsync,
-                            (path, error) => ReportAsync($"tar: {path.Path}: {error.Message}", ct),
-                            FileSizeRequest.Exact,
-                            ct).ConfigureAwait(false);
+                        var walked = await FileTreeWalker.WalkAsync(host, paths, VisitAsync, StopAsync,
+                            FileSizeRequest.Exact, ct).ConfigureAwait(false);
+
+                        async Task<bool> StopAsync(ResolvedPath path, OperationError error)
+                        {
+                            await ReportAsync($"tar: {path.Absolute.Path}: {error.Message}", ct).ConfigureAwait(false);
+                            return false;
+                        }
+
+                        async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry) =>
+                            await AddEntryAsync(root, entry).ConfigureAwait(false) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
 
                         hadError = !walked;
                         if (!walked)
