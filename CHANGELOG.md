@@ -34,6 +34,8 @@
 - `iconv -o` opens regular inputs before truncating its destination. Missing
   or inaccessible regular inputs and known aliases leave the output intact.
   Live FIFOs open when their turn arrives.
+- `iconv` emits the valid prefix before a conversion failure. `-c` drops
+  invalid characters silently and exits 1 when anything was discarded.
 
 ## 0.2.0
 

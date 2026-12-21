@@ -35,7 +35,7 @@ public partial record IconvArgs
     [Argument("List supported encoding names.", Short = 'l', Long = "list")]
     public bool List { get; init; }
 
-    [Argument("Discard invalid or unrepresentable characters.", Short = 'c')]
+    [Argument("Discard invalid or unrepresentable characters.", Short = 'c', AllowRepeated = true)]
     public bool Discard { get; init; }
 
     [Argument("Accepted for GNU/Linux compatibility; has no effect.", Short = 's', Long = "silent")]
@@ -64,8 +64,7 @@ public partial record IconvArgs
 /// Explicit LE/BE names preserve BOM characters. Conversion state resets per file.
 /// Only //IGNORE is supported; transliteration and custom codecs are excluded.
 /// Character mappings and malformed-sequence classification follow the .NET codecs.
-/// Diagnostics and partial output on conversion failure can differ from GNU iconv:
-/// a .NET decoder/encoder may reject a whole buffered block before it is written.
+/// Strict conversion publishes the valid prefix before reporting a codec error.
 /// </remarks>
 public sealed class Iconv : IShellTool
 {
@@ -88,7 +87,7 @@ public sealed class Iconv : IShellTool
         "\n"u8 +
         "UTF-8 defaults; generic UTF-16/32 use BOMs and otherwise little endian.\n"u8 +
         "//IGNORE discards invalid/unrepresentable characters and exits 1 if any.\n"u8 +
-        "-c takes precedence and succeeds unless an input is entirely discarded.\n"u8 +
+        "-c continues silently and exits 1 if it discards any characters.\n"u8 +
         "Incomplete final sequences remain errors. //TRANSLIT is unsupported.\n"u8 +
         "Use --list for supported names. Locale settings are ignored.\n"u8 +
         "Conversion errors may omit the last buffered block from partial output.\n"u8 +
@@ -238,7 +237,7 @@ public sealed class Iconv : IShellTool
             readFailure.ThrowIfError();
             // An early stdout consumer is successful, so it cannot hide failed cleanup.
             // Real conversion, write and cancellation failures bypass this check and win.
-            if (!hadError && !(discardedCharacters && reportDiscards))
+            if (!hadError && !discardedCharacters)
             {
                 cleanupFailure?.Throw();
                 if (cleanupError is { } closeError)
@@ -296,7 +295,7 @@ public sealed class Iconv : IShellTool
         }
         if (discardedCharacters && reportDiscards)
             await ReportAsync("invalid or unrepresentable characters were discarded").ConfigureAwait(false);
-        return hadError || diagnostics.Result.IsError || (discardedCharacters && reportDiscards) ? 1 : 0;
+        return hadError || diagnostics.Result.IsError || discardedCharacters ? 1 : 0;
 
         async Task<int> ReportAsync(string message) => ((await diagnostics.WriteAsync(
             Utf8Text.Encode($"iconv: {message}\n"), cancellationToken).ConfigureAwait(false)).IsError ? 1 : 0);
@@ -411,20 +410,19 @@ public sealed class Iconv : IShellTool
                         offset = bomLength;
                     }
                     var discard = _args.Discard || _ignore;
-                    var discardedInFile = false;
-                    var wroteOutput = false;
-                    Action onDiscard = () => { discardedInFile = true; discardedCharacters = true; };
+                    void OnDiscard() => discardedCharacters = true;
                     from = (Encoding)from.Clone();
                     from.DecoderFallback = discard
-                        ? new DiscardDecoderFallback(onDiscard)
+                        ? new DiscardDecoderFallback(OnDiscard)
                         : DecoderFallback.ExceptionFallback;
                     to.EncoderFallback = discard
-                        ? new DiscardEncoderFallback(onDiscard)
+                        ? new DiscardEncoderFallback(OnDiscard)
                         : EncoderFallback.ExceptionFallback;
                     var decoder = from.GetDecoder();
                     var encoder = to.GetEncoder();
                     var characters = new char[from.GetMaxCharCount(BufferSize)];
                     var writeBom = _writeBom;
+                    var firstBlock = true;
                     while (true)
                     {
                         cancel.ThrowIfCancellationRequested();
@@ -432,17 +430,48 @@ public sealed class Iconv : IShellTool
                         // -c and //IGNORE do not hide a truncated final multibyte sequence.
                         if (eof)
                             decoder.Fallback = DecoderFallback.ExceptionFallback;
-                        var charCount = decoder.GetChars(bytes.AsSpan(offset, count - offset), characters, flush: eof);
+                        // Most blocks need a single pass. If a codec rejects a block,
+                        // retry just the prefix before its first invalid byte/character.
+                        // A negative index points into a previous, buffered sequence.
+                        ExceptionDispatchInfo? conversionFailure = null;
+                        int charCount;
+                        try
+                        {
+                            // GetChars can consume a buffered lead byte before throwing
+                            // on a later character. GetCharCount leaves that state intact.
+                            // UTF-8 can only complete a prior character on a continuation.
+                            if (!discard && !firstBlock && !eof && !from.IsSingleByte &&
+                                (from.CodePage != Encoding.UTF8.CodePage || (bytes[offset] & 0xc0) == 0x80))
+                                decoder.GetCharCount(bytes.AsSpan(offset, count - offset), flush: false);
+                            charCount = decoder.GetChars(bytes.AsSpan(offset, count - offset), characters, flush: eof);
+                        }
+                        catch (DecoderFallbackException error) when (error.Index > 0 && error.Index < count - offset)
+                        {
+                            hadError = true;
+                            conversionFailure = ExceptionDispatchInfo.Capture(error);
+                            charCount = decoder.GetChars(bytes.AsSpan(offset, error.Index), characters, flush: false);
+                        }
                         var charOffset = 0;
                         bool encoded;
                         do
                         {
-                            encoder.Convert(characters.AsSpan(charOffset, charCount - charOffset), outputBytes,
-                                flush: eof, out var charsUsed, out var bytesUsed, out encoded);
-                            charOffset += charsUsed;
+                            int bytesUsed;
+                            try
+                            {
+                                encoder.Convert(characters.AsSpan(charOffset, charCount - charOffset), outputBytes,
+                                    flush: eof, out var charsUsed, out bytesUsed, out encoded);
+                                charOffset += charsUsed;
+                            }
+                            catch (EncoderFallbackException error) when (error.Index > 0 && error.Index < charCount - charOffset)
+                            {
+                                hadError = true;
+                                conversionFailure = ExceptionDispatchInfo.Capture(error);
+                                charCount = charOffset + error.Index;
+                                encoded = false;
+                                continue;
+                            }
                             if (bytesUsed > 0)
                             {
-                                wroteOutput = true;
                                 if (writeBom)
                                 {
                                     writeBom = false;
@@ -451,13 +480,13 @@ public sealed class Iconv : IShellTool
                                 yield return outputBytes.AsMemory(0, bytesUsed);
                             }
                         } while (!encoded);
+                        conversionFailure?.Throw();
                         if (eof)
                             break;
+                        firstBlock = false;
                         offset = 0;
                         count = await input.ReadAsync(bytes, cancel).ConfigureAwait(false);
                     }
-                    // GNU iconv reports failure when -c discards an entire nonempty input.
-                    hadError |= discardedInFile && !wroteOutput;
                 }
                 finally
                 {

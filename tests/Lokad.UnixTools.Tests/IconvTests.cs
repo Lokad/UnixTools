@@ -102,19 +102,21 @@ public sealed class IconvTests
     }
 
     [Theory]
-    [InlineData("-c", "UTF-8", "61FF62", 0, "6162")]
-    [InlineData("-c", "ASCII", "61C3A962", 0, "6162")]
-    [InlineData("-c", "ASCII", "61F09F988062", 0, "6162")]
-    [InlineData("-s", "ASCII//IGNORE", "61C3A962", 1, "6162")]
-    [InlineData("-s", "UTF-8//IGNORE", "61FF62", 1, "6162")]
-    [InlineData("-c", "ASCII//IGNORE", "61C3A962", 0, "6162")]
-    [InlineData("-c", "ASCII//IGNORE", "C3A9", 1, "")]
-    [InlineData("-c", "ASCII", "C3A9", 1, "")]
-    [InlineData("-c", "UTF-8", "FF", 1, "")]
-    [InlineData("-c", "UTF-8", "61C3", 1, "61")]
-    [InlineData("-s", "UTF-8//IGNORE", "61C3", 1, "61")]
-    [InlineData("-s", "ASCII//IGNORE", "6162", 0, "6162")]
-    public async Task DiscardOptionsKeepTheirExitStatus(string option, string to, string input, int expectedCode, string expected)
+    [InlineData("-c", "UTF-8", "61FF62", 1, "6162", false)]
+    [InlineData("-cc", "ASCII", "C3A90A", 1, "0A", false)]
+    [InlineData("-c", "ASCII", "61C3A962", 1, "6162", false)]
+    [InlineData("-c", "ASCII", "61F09F988062", 1, "6162", false)]
+    [InlineData("-s", "ASCII//IGNORE", "61C3A962", 1, "6162", true)]
+    [InlineData("-s", "UTF-8//IGNORE", "61FF62", 1, "6162", true)]
+    [InlineData("-c", "ASCII//IGNORE", "61C3A962", 1, "6162", false)]
+    [InlineData("-c", "ASCII//IGNORE", "C3A9", 1, "", false)]
+    [InlineData("-c", "ASCII", "C3A9", 1, "", false)]
+    [InlineData("-c", "UTF-8", "FF", 1, "", false)]
+    [InlineData("-c", "UTF-8", "61C3", 1, "61", true)]
+    [InlineData("-s", "UTF-8//IGNORE", "61C3", 1, "61", true)]
+    [InlineData("-s", "ASCII//IGNORE", "6162", 0, "6162", false)]
+    public async Task DiscardOptionsKeepTheirExitStatus(
+        string option, string to, string input, int expectedCode, string expected, bool diagnostic)
     {
         var host = new MockFileSystem();
         host.SetStandardInputBytes(Convert.FromHexString(input));
@@ -123,17 +125,14 @@ public sealed class IconvTests
 
         Assert.Equal(expectedCode, code);
         Assert.Equal(Convert.FromHexString(expected), host.GetOutputBytes(FileDescriptor.StdOut));
-        if (expectedCode == 0 || (option == "-c" && expected.Length == 0))
-            Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
-        else
-            Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(diagnostic, host.GetOutput(FileDescriptor.StdErr).Length > 0);
     }
 
     [Theory]
     [InlineData("-s", "UTF-8//IGNORE", "61FF62", 1, "ab")]
     [InlineData("-s", "ASCII//IGNORE", "61C3A962", 1, "ab")]
-    [InlineData("-c", "UTF-8//IGNORE", "61FF62", 0, "abnext")]
-    [InlineData("-c", "ASCII//IGNORE", "61C3A962", 0, "abnext")]
+    [InlineData("-c", "UTF-8//IGNORE", "61FF62", 1, "abnext")]
+    [InlineData("-c", "ASCII//IGNORE", "61C3A962", 1, "abnext")]
     [InlineData("-c", "ASCII//IGNORE", "C3A9", 1, "next")]
     [InlineData("-s", "UTF-8//IGNORE", "6162", 0, "abnext")]
     public async Task DiscardOptionsControlWhetherLaterFilesAreRead(
@@ -155,9 +154,12 @@ public sealed class IconvTests
     }
 
     [Theory]
-    [InlineData("UTF-8", "61FF62")]
-    [InlineData("ASCII", "C3A9")]
-    public async Task ConversionIsStrictByDefault(string to, string input)
+    [InlineData("UTF-8", "4F4BFF0A", "4F4B")]
+    [InlineData("ASCII", "4F4BC3A962", "4F4B")]
+    [InlineData("ASCII", "4F4BF09F988062", "4F4B")]
+    [InlineData("ASCII", "C3A9", "")]
+    [InlineData("UTF-16LE", "61FF62", "6100")]
+    public async Task StrictConversionWritesOnlyTheValidPrefix(string to, string input, string expected)
     {
         var host = new MockFileSystem();
         host.AddFile("/in", Convert.FromHexString(input));
@@ -165,8 +167,58 @@ public sealed class IconvTests
         var code = await Tool("-t", to, "/in").ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(1, code);
+        Assert.Equal(Convert.FromHexString(expected), host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Contains("iconv: /in:", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("4F4BC3", "280A", "4F4B")]
+    [InlineData("4F4BC3", "A921FF0A", "4F4BC3A921")]
+    [InlineData("4F4BF09F", "988021FF0A", "4F4BF09F988021")]
+    [InlineData("4F4BF09F", "9880C3", "4F4BF09F9880")]
+    public async Task PrefixSurvivesACharacterSplitAcrossChunks(string first, string last, string expected)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult(Convert.FromHexString(first), ByteReadResult.Success(first.Length / 2, false));
+        host.EnqueueByteReadResult(Convert.FromHexString(last), ByteReadResult.Success(last.Length / 2, true));
+        for (var index = 0; index < 3; index++)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(1, await Tool("-f", "UTF-8").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Convert.FromHexString(expected), host.Appends.Where(a => a.Descriptor == FileDescriptor.StdOut)
+            .SelectMany(a => a.Content).ToArray());
+        Assert.Equal(FileDescriptor.StdErr, host.Appends[^1].Descriptor);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData("UTF-16", "FFFE410000DC4200")]
+    [InlineData("UTF-32", "0000FEFF000000410011000000000042")]
+    public async Task InvalidInputAfterBomReportsOnlyTheDecodedPrefix(string encoding, string input)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes(Convert.FromHexString(input));
+
+        Assert.Equal(1, await Tool("-f", encoding).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("A", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("invalid or incomplete", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task ConversionFailureKeepsEarlierOutputAndReleasesUnconsumedFiles()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/first", "good");
+        host.AddFile("/second", [.. "bad"u8, 0xff]);
+        host.AddFile("/last", "unread");
+        host.AddFile("/out", "original");
+
+        Assert.Equal(1, await Tool("-o", "out", "first", "second", "last").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("goodbad", host.ReadFile("/out"));
+        Assert.Equal(2, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Contains("second", host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Theory]
