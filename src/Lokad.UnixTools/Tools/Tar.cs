@@ -19,15 +19,16 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Archives files.")]
+[Arguments("Archives files.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record TarArgs
 {
-    [Argument("Create an archive.", Short = 'c', Long = "create")] public bool Create { get; init; }
-    [Argument("Extract an archive.", Short = 'x', Long = "extract")] public bool Extract { get; init; }
+    [Argument("Create an archive.", Short = 'c', Long = "create", AllowRepeated = true)] public bool Create { get; init; }
+    [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list")] public bool List { get; init; }
-    [Argument("Use gzip compression.", Short = 'z', Long = "gzip")] public bool Gzip { get; init; }
-    [Argument("Archive file.", Short = 'f', Long = "file")] public string? ArchiveFile { get; init; }
-    [Argument("Read paths to archive from FILE (or - for stdin).", Short = 'T', Long = "files-from")]
+    [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
+    [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
+    [Argument("Read paths to archive from FILE (or - for stdin).", Short = 'T', Long = "files-from", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] FilesFrom { get; init; } = [];
     [Argument("Files or archive members.", Name = "path")] public string[] Paths { get; init; } = [];
 }
@@ -108,7 +109,20 @@ public sealed class Tar : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<TarArgs>(textArguments);
+            var tokens = TextToolIO.TokenizeArguments<TarArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            var hasArchive = false;
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
+                {
+                    if (hasArchive)
+                        return Invalid(invocation, "tar: Multiple archive files require '-M' option\n");
+                    hasArchive = true;
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<TarArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {

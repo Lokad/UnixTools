@@ -17,26 +17,27 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Extracts or lists ZIP archives.")]
+[Arguments("Extracts or lists ZIP archives.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record UnzipArgs
 {
     [Argument("List an archive.", Short = 'l', Long = "list")]
     public bool List { get; init; }
 
-    [Argument("Test archive integrity.", Short = 't', Long = "test")]
+    [Argument("Test archive integrity.", Short = 't', Long = "test", AllowRepeated = true)]
     public bool Test { get; init; }
 
-    [Argument("Write extracted data to standard output.", Short = 'p', Long = "pipe")]
+    [Argument("Write extracted data to standard output.", Short = 'p', Long = "pipe", AllowRepeated = true)]
     public bool Pipe { get; init; }
 
     // Extraction already runs quietly and overwrites without prompting.
     [Argument("Suppress extraction progress (the default).", Short = 'q')]
     public bool Quiet { get; init; }
 
-    [Argument("Overwrite existing files without prompting (the default).", Short = 'o')]
+    [Argument("Overwrite existing files without prompting (the default).", Short = 'o', AllowRepeated = true)]
     public bool Overwrite { get; init; }
 
-    [Argument("Extract into this directory.", Short = 'd', Long = "directory")]
+    [Argument("Extract into this directory.", Short = 'd', Long = "directory", ConsumeNextValueVerbatim = true)]
     public string? Directory { get; init; }
 
     [Argument("Archive file.", Name = "archive")]
@@ -113,7 +114,26 @@ public sealed class Unzip : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<UnzipArgs>(textArguments);
+            var tokens = TextToolIO.TokenizeArguments<UnzipArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            var hasArchive = false;
+            var hasDestination = false;
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ValueArg)
+                    hasArchive = true;
+                if (token is ShortArgWithValue { Name: 'd' } or LongArgWithValue { Name: "directory" })
+                {
+                    // After ARCHIVE, Info-ZIP treats a second -d as a member pattern.
+                    // Refuse ambiguous destinations before creating any directories.
+                    if (hasDestination)
+                        return new Error("unzip: -d option used more than once\n"u8.ToArray(), invocation,
+                            hasArchive ? 11 : 10);
+                    hasDestination = true;
+                }
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<UnzipArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {

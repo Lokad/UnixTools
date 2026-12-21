@@ -15,6 +15,9 @@
   preserving existing backups.
 - `gzip`, `gunzip` and `Gzip.TryParseArguments` reject assigned values on
   flags such as `--best=bad` and `--keep=`. Invalid options exit with status 1.
+- `tar` rejects repeated archive names (`-f`) and `unzip` rejects repeated
+  destinations (`-d`) before writing, even when both names are identical.
+  This also rejects ambiguous `-d` arguments after the ZIP archive name.
 
 ## 0.2.0
 
