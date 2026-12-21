@@ -13,12 +13,12 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-/// <summary>Resolves canonical paths in a filesystem without symbolic links.</summary>
+/// <summary>Normalizes paths lexically. The host cannot return symbolic link targets.</summary>
 public sealed class Readlink : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = """
         Usage: readlink [OPTION]... FILE...
-        Print a symbolic link target or a canonical absolute path.
+        Print a lexically normalized absolute path.
 
           -f, --canonicalize           require existing directories before the final component
           -e, --canonicalize-existing  require every component to exist
@@ -30,9 +30,10 @@ public sealed class Readlink : IShellTool
               --help                  display this help and exit
               --version               display version information and exit
 
-        The virtual filesystem has no symbolic links; without -f, -e or -m,
-        operands produce no output and fail. Paths must remain within the root
-        and the filesystem's 4096-character and 64-component limits.
+        The host cannot return symbolic link targets. Without -f, -e or -m,
+        operands produce no output and fail. Canonicalization assumes there are
+        no symbolic links in the path. Paths must stay within the root and the
+        4096-character and 64-component limits.
 
         """u8.ToArray();
 

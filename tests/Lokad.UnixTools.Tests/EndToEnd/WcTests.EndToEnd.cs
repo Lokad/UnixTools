@@ -7,6 +7,22 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class WcTestsEndToEnd
 {
     [Fact]
+    public async Task ReadmePipelinePreservesNamesThroughSortingAndCounting()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/data/b.txt", "xy"),
+            ("/data/a file.txt", "abcd"),
+            ("/data/b.pdf", "skip")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "find ./data -type f -name '*.txt' -print0 | sort -z | wc -c --files0-from=-", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("4 ./data/a file.txt\n2 ./data/b.txt\n6 total\n"u8.ToArray(),
+            result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
+    }
+
+    [Fact]
     public async Task Wc_ByteCountsUseBlobMetadataAndRespectDevNull()
     {
         const long size = 3L * 1024 * 1024 * 1024;

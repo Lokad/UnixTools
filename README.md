@@ -13,7 +13,15 @@ Unix-style commands for .NET 10 and .NET 11 applications with host-controlled I/
 | Archives and compression | `gunzip`, `gzip`, `tar`, `unzip`, `zip`, `zipinfo` |
 | General utilities | `date`, `expr`, `seq`, `which`, `xargs` |
 
-Commands support subsets of their Unix counterparts. Text record processing uses LF. Hosts decide which commands to make available, including commands launched through `find -exec` and `xargs`.
+Commands support subsets of their Unix counterparts. Hosts decide which commands to make available, including commands launched through `find -exec` and `xargs`. See the [upgrade notes](CHANGELOG.md#upgrading-from-020) for changes that affect existing scripts.
+
+Text records use LF by default. For names containing spaces or shell metacharacters, keep NUL delimiters throughout a pipeline. For example, the following command counts bytes in matching files, including files with spaces in their names.
+
+```sh
+find ./data -type f -name '*.txt' -print0 | sort -z | wc -c --files0-from=-
+```
+
+In `grep`, `-z` changes the record delimiter and `-Z` terminates filenames with NUL. The corresponding `rg` options are `--null-data` and `--null`. Host path syntax still applies to every decoded name.
 
 ## Integration
 
@@ -47,9 +55,23 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## File operations
 
+`find` inspects links by default. Use `-H` to follow starting links or `-L` to follow links throughout the traversal. `find -size` counts 512-byte blocks rounded up by default. Use `-size +1024c` for files larger than 1,024 bytes. Include `{}` explicitly in `-exec` arguments and add `\n` to `-printf` formats when you want a line terminator.
+
+`readlink -f`, `-e` and `-m` normalize names lexically. Their results describe physical locations only on paths without symbolic links. The host cannot return link target text, so plain `readlink` fails. `du` reports apparent file lengths because allocation data is unavailable. The host controls permissions. `chmod +x` validates the request without changing permissions.
+
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
 `mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive copies reject symbolic links because the host cannot create them. A closed verbose output stops further mutations, preserving completed operations.
+
+## Archives and compression
+
+`gzip` and `gunzip` read stdin with no operands or an explicit `-`. Use `-c` for stdout, `-k` to keep the input or `-t` to test compressed data. Named output requires a regular input and an unoccupied destination. The built-in decoder requires complete members and rejects trailing data, including zero padding.
+
+`tar` detects gzip in named archives. Use `-z` for compressed stdin. Repeated `-C` options change the base directory for subsequent operands. The archive and list filenames remain relative to the caller’s working directory. File lists are literal, with `--null` selecting NUL as the delimiter for subsequent lists.
+
+`zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.
+
+ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. Use `unzip -n` or `tar --skip-old-files` to skip occupied destinations during extraction. A failed integrity check can occur after some bytes have reached the destination. Use `unzip -t` to verify an archive before extraction.
 
 ## Live FIFO inputs
 
@@ -123,7 +145,7 @@ var invocation = new CommandInvocation("sed", [ShellValue.FromText("s/old/new/g"
 await registry.Factories["sed"](invocation).ExecuteAsync(host, cancellationToken);
 ```
 
-The provider receives pattern and subject bytes. Capture coordinates are byte offsets and lengths in the original record. UnixTools owns command parsing, replacement assembly, and the lifetime of each compiled handle. The provider owns compiled storage and match limits.
+The provider receives pattern and subject bytes. Capture coordinates are byte offsets and lengths in the original record. UnixTools owns command parsing, replacement assembly, and the lifetime of each compiled handle. The provider owns compiled storage and match limits. For regex searches with `grep -bo`, the provider must return matched slices of the input record so the command can determine byte offsets unambiguously.
 
 For `sed` and `nl`, `WithRegexEngine(engine)` selects UTF-8 scalar matching. Use `WithRegexEngine(engine, UnixRegexTextMode.Bytes)` for byte-wise matching in the style of the C locale. The sample provider preserves malformed subject bytes as nonmatching input in UTF-8 mode. Adapters for engines with a valid-UTF-8 precondition must handle malformed input before calling the engine.
 
