@@ -137,7 +137,8 @@ public sealed class WcTests
         fileSystem.AddFile("/file.txt", "one two\nthree\n");
 
         var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal(" 2  3 14 /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -149,7 +150,8 @@ public sealed class WcTests
         fileSystem.AddFile("/file.txt", "a\nb\n");
 
         var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-l", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("2 /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -173,7 +175,8 @@ public sealed class WcTests
         fileSystem.AddFile("/file.txt", "ab\n");
 
         var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-m", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("3 /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

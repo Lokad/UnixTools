@@ -74,89 +74,6 @@ public sealed class FindTestsEndToEnd
     }
 
     [Fact]
-    public async Task Find_MaxDepthLimitsTraversal()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/docs/notes.txt", "notes")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 0", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_MinDepthSkipsRoot()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [
-                ("/docs/notes.txt", "notes"),
-                ("/readme.md", "readme")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs\n/docs/notes.txt\n/readme.md\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_TypeFileMatchesOnlyFiles()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [
-                ("/docs/notes.txt", "notes"),
-                ("/readme.md", "readme")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -type f", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/readme.md\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_TypeDirectoryMatchesDirectories()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/docs/notes.txt", "notes")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -type d", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_TypeSymlinkNeverMatches()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -type l", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_NameMatchesPattern()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/readme.md", "readme"),
-            ("/readme.txt", "readme")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name readme.md", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/readme.md\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Find_NameMatchesQuotedGlobPattern()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -299,17 +216,6 @@ public sealed class FindTestsEndToEnd
     }
 
     [Fact]
-    public async Task Find_INamesMatchCaseInsensitive()
-    {
-        var tree = EndToEndHarness.BuildTree([("/Readme.MD", "readme")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -iname readme.md", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/Readme.MD\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Find_INameMatchesQuotedGlobPattern()
     {
         var tree = EndToEndHarness.BuildTree([("/Readme.MD", "readme")]);
@@ -318,32 +224,6 @@ public sealed class FindTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/Readme.MD\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_PathMatchesPattern()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/docs/notes.txt", "notes")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -path /docs/notes.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs/notes.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_IPathMatchesCaseInsensitive()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/docs/Notes.TXT", "notes")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -ipath /DOCS/NOTES.TXT", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs/Notes.TXT\n", result.StdOut);
     }
 
     [Fact]
@@ -360,59 +240,6 @@ public sealed class FindTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/docs\n/readme.md\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Find_NotNegatesPredicate()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/readme.md", "readme")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -not -name readme.md", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_ExclamationNegatesPredicate()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/readme.md", "readme")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 ! -name readme.md", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/docs\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_PruneSkipsDescendants()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            "/skip"
-        ], [
-            ("/skip/inner.txt", "inner"),
-            ("/keep.txt", "keep")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -name skip -prune -print", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/skip\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_Print0UsesNullTerminators()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -name file.txt -print0", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/file.txt\0", result.StdOut);
     }
 
     [Fact]
@@ -472,40 +299,6 @@ public sealed class FindTestsEndToEnd
     }
 
     [Fact]
-    public async Task Find_MTimeMatchesByDays()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var tree = EndToEndHarness.BuildTree(
-            [],
-            [
-                ("/recent.txt", "r", now.AddHours(-2)),
-                ("/old.txt", "o", now.AddDays(-2))
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -mtime +1", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/old.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_MMinMatchesByMinutes()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var tree = EndToEndHarness.BuildTree(
-            [],
-            [
-                ("/recent.txt", "r", now.AddMinutes(-2)),
-                ("/old.txt", "o", now.AddMinutes(-90))
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -mindepth 1 -maxdepth 1 -mmin -10", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/recent.txt\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task RoundedSizeSelectionFeedsNulDelimitedArguments()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -520,40 +313,17 @@ public sealed class FindTestsEndToEnd
     }
 
     [Fact]
-    public async Task Find_EmptyMatchesEmptyFileAndDirectory()
+    public async Task Find_QuotedGlobAndNegationFeedLiteralNamesToXargs()
     {
-        var tree = EndToEndHarness.BuildTree(
-            ["/empty"],
-            [
-                ("/empty.txt", string.Empty),
-                ("/content.txt", "x")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find / -maxdepth 1 -empty", tree);
-
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/a file", "hi\n"),
+            ("/work/x.old", "bad\n"),
+            ("/work/sub/b", "bad\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && find . -maxdepth 1 -type f ! -name \"*.old\" -print0 | xargs -0 cat", tree);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/empty\n/empty.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Find_InvalidPredicateReturnsError()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find -unknown", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("find: unknown predicate: -unknown\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Find_SymlinkModeOptionIsAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cd /; find -L / -maxdepth 1", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/\n/file.txt\n", result.StdOut);
+        Assert.Equal("hi\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
     }
 }

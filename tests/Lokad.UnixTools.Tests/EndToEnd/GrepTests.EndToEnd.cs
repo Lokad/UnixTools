@@ -7,59 +7,6 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class GrepTestsEndToEnd
 {
     [Fact]
-    public async Task Grep_TryParse_ReturnsNullWhenNotGrep()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello world\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("cat /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("hello world\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_FindsMatchInFile()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello world\nbye\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep world /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("hello world\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_NoMatchReturnsOne()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep world /file.txt", tree);
-
-        Assert.Equal(1, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_QuietSuppressesOutputAndReturnsMatchStatus()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello world\nbye\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -q world /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-    }
-
-    [Fact]
     public async Task Grep_QuietWorksInPipeline()
     {
         await using var result = await EndToEndHarness.RunScriptAsync("echo hello world | grep -q world", EndToEndHarness.BuildTree([]));
@@ -81,203 +28,6 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_LineNumbersIncludeLineIndex()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "first\nsecond\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -n second /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:second\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_DuplicateLineNumberOptionsAreIdempotent()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "first\nsecond\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -n second -n /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:second\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LineNumberAfterPatternIsParsedAsOption()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "first\nsecond\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep second -n /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:second\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_DuplicateLongLineNumberOptionsAreIdempotent()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "first\nsecond\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync(
-            "grep --line-number second --line-number /file.txt",
-            tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:second\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ListFilesOnlyOutputsPath()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -l match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_IgnoreCaseMatches()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "Hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -i hello /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("Hello\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongIgnoreCaseMatches()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "Hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --ignore-case hello /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("Hello\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_WordMatchRequiresBoundaries()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "Sample.Text\nSample.TextX\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -w Sample.Text /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("Sample.Text\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_InvertMatchOutputsNonMatchingLines()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\nother\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -v match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("other\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongInvertMatchOutputsNonMatchingLines()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\nother\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --invert-match match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("other\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_FixedStringOptionAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\nbeta\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -F alpha /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("alpha\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ExtendedRegexpOptionAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\nbeta\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -E alpha /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("alpha\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ConflictingMatchersReturnTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -E -F alpha /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: conflicting matchers specified\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_IgnoreBinaryOptionAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -I alpha /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("alpha\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongFixedStringsOptionAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\nbeta\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --fixed-strings alpha /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("alpha\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Grep_FixedPatternFileSearchesSmallPatternFile()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -295,35 +45,6 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_MissingPatternFileReturnsTwoAndError()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/orders2025.tsv", "ord-002\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync(
-            "grep -F --file /missing-patterns.txt /orders2025.tsv",
-            tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal("grep: /missing-patterns.txt: No such file or directory\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_LongExtendedRegexpOptionAccepted()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "alpha\nbeta\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --extended-regexp alpha /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("alpha\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Grep_RecursiveTraversalIncludesFilenames()
     {
         var tree = EndToEndHarness.BuildTree(
@@ -338,89 +59,6 @@ public sealed class GrepTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("/dir/a.txt:hi\n", result.StdOut);
         Assert.Contains("/dir/sub/b.txt:hi\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_RecursiveLongFlagTraversesDirectory()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/dir", "/dir/sub"],
-            [
-                ("/dir/sub/file.txt", "hi\n")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --recursive hi /dir", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/dir/sub/file.txt:hi\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ShortRTraversesDirectory()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/dir", "/dir/sub"],
-            [
-                ("/dir/sub/file.txt", "hi\n")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -R hi /dir", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/dir/sub/file.txt:hi\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ExcludeDirectorySkipsMatches()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/dir", "/dir/sub"],
-            [
-                ("/dir/a.txt", "hi\n"),
-                ("/dir/sub/b.txt", "hi\n")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -r --exclude-dir=sub hi /dir", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/dir/a.txt:hi\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ExcludeDirLongFlagSkipsDirectory()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/dir", "/dir/skip"],
-            [
-                ("/dir/skip/file.txt", "hit\n")
-            ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --recursive --exclude-dir=skip hit /dir", tree);
-
-        Assert.Equal(1, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_MissingFileReturnsTwoAndError()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep needle /missing.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: /missing.txt: No such file or directory\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_DirectoryWithoutRecursiveReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree(["/dir"], []);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep needle /dir", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: /dir: Is a directory\n", result.StdErr);
     }
 
     [Fact]
@@ -460,82 +98,6 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_WithFilenameFlagPrefixesInputName()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-        var standardInput = Encoding.UTF8.GetBytes("needle\n");
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -H needle", tree, standardInput);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("(standard input):needle\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongLineNumberFlagEmitsLineNumbers()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "first\nsecond\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --line-number second /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:second\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongWithFilenamePrefixesInputName()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-        var standardInput = Encoding.UTF8.GetBytes("needle\n");
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --with-filename needle", tree, standardInput);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("(standard input):needle\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_LongFilesWithMatchesOutputsPathOnly()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --files-with-matches match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_MaxCountShortOptionLimitsMatchesPerFile()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match1\nmatch2\nmatch3\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -m 2 match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("match1\nmatch2\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_MaxCountLongOptionLimitsMatchesPerFile()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match1\nmatch2\nmatch3\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --max-count=1 match /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("match1\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Grep_GroupedShortOptionsAreApplied()
     {
         var tree = EndToEndHarness.BuildTree([]);
@@ -545,32 +107,6 @@ public sealed class GrepTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("(standard input):1:needle\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_DoubleDashStopsOptionParsing()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "-n\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -- -n /file.txt", tree);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("-n\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Grep_ExcludeFileSkipsMatch()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/skip.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --exclude=skip.txt match /skip.txt", tree);
-
-        Assert.Equal(1, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
     }
 
     [Fact]
@@ -636,19 +172,6 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_InvalidOptionReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -J match /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: unknown short option `-J`\n", result.StdErr);
-    }
-
-    [Fact]
     public async Task Grep_RecursiveNullFileListSkipsBinaryExtensionAndFiltersNames()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -698,32 +221,6 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_InvalidLongOptionReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --nope match /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: unknown option `--nope`\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_InvalidLongOptionWithValueReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "match\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --nope=value match /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: unknown option `--nope`\n", result.StdErr);
-    }
-
-    [Fact]
     public async Task Grep_QuotedInvalidCountStillFailsBeforeAValidOverride()
     {
         var tree = EndToEndHarness.BuildTree([]);
@@ -733,5 +230,44 @@ public sealed class GrepTestsEndToEnd
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Contains("two words", result.StdErr);
+    }
+
+    [Fact]
+    public async Task Grep_ExpandedPatternAndLeadingDashSurviveRedirection()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/a file", "no\ntwo words\n-dash\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && needle=\"two words\" && grep -nF -e \"$needle\" -e -dash -- \"a file\" > hits && cat hits", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2:two words\n3:-dash\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
+    }
+
+    [Fact]
+    public async Task Grep_PipedPatternsSelectFromAQuotedFile()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/a file", "red\nred\nblue\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && printf \"red\\n\" | grep -Ff - \"a file\" | uniq -c", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("      2 red\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
+    }
+
+    [Fact]
+    public async Task Grep_NoMatchStatusReachesTheFallbackBranch()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/a file", "red\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && grep -qF missing \"a file\" || printf \"status=%d\\n\" \"$?\"", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("status=1\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
     }
 }

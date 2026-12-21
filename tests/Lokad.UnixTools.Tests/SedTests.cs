@@ -50,7 +50,8 @@ public sealed partial class SedTests
         fileSystem.AddFile("/file.txt", "foo foo\n");
 
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "s/foo/bar/g", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("bar bar\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -178,7 +179,8 @@ public sealed partial class SedTests
         fileSystem.AddFile("/file.txt", "a\nb\nc\n");
 
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", "1,2p", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -675,7 +677,8 @@ public sealed partial class SedTests
         fileSystem.AddFile("/file.txt", "keep\nmatch this\nskip\n");
 
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", @"/match/p", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("match this\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -826,7 +829,8 @@ public sealed partial class SedTests
         fileSystem.AddFile("/file.txt", "a\nb\nstop\nc\n");
 
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", @"2,/stop/p", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("b\nstop\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -838,7 +842,8 @@ public sealed partial class SedTests
         fileSystem.AddFile("/file.txt", "a\nmark\nc\nd\n");
 
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", @"/mark/,3p", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("mark\nc\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

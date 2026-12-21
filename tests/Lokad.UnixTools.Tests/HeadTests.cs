@@ -90,7 +90,8 @@ public sealed partial class HeadTests
         fileSystem.AddFile("/file.txt", "a\nb\nc\n");
 
         var tool = Assert.IsType<Head>(Head.TryParse(BuildInvocation("head", "-n", "2", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -102,7 +103,8 @@ public sealed partial class HeadTests
         fileSystem.AddFile("/file.txt", "abcdef\n");
 
         var tool = Assert.IsType<Head>(Head.TryParse(BuildInvocation("head", "-c", "3", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("abc", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -126,7 +128,8 @@ public sealed partial class HeadTests
         fileSystem.AddFile("/file.txt", "a\nb\nc\n");
 
         var tool = Assert.IsType<Head>(Head.TryParse(BuildInvocation("head", "-1", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

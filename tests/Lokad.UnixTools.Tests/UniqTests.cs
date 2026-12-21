@@ -49,7 +49,8 @@ public sealed class UniqTests
         fileSystem.AddFile("/file.txt", "a\na\nb\n");
 
         var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -61,7 +62,8 @@ public sealed class UniqTests
         fileSystem.AddFile("/file.txt", "a\na\nb\n");
 
         var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", "-c", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("      2 a\n      1 b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -73,7 +75,8 @@ public sealed class UniqTests
         fileSystem.AddFile("/file.txt", "a\na\nb\n");
 
         var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", "-d", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -85,7 +88,8 @@ public sealed class UniqTests
         fileSystem.AddFile("/file.txt", "a\na\nb\n");
 
         var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", "-u", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -97,7 +101,8 @@ public sealed class UniqTests
         fileSystem.AddFile("/file.txt", "A\na\n");
 
         var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", "-i", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("A\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

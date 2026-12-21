@@ -20,7 +20,8 @@ public sealed partial class TailTests
         fileSystem.AddFile("/file.txt", "a\nb\nc\n");
 
         var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", "-n", "2", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("b\nc\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -32,7 +33,8 @@ public sealed partial class TailTests
         fileSystem.AddFile("/file.txt", "header\na\nb\nc\n");
 
         var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", "-n", "+2", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("a\nb\nc\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -44,7 +46,8 @@ public sealed partial class TailTests
         fileSystem.AddFile("/file.txt", "abcdef\n");
 
         var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", "-c", "3", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("ef\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

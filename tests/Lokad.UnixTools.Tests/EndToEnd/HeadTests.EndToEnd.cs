@@ -19,38 +19,6 @@ public sealed class HeadTestsEndToEnd
     }
 
     [Fact]
-    public async Task Head_LimitsLines()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("head -n 2 /file.txt", tree);
-
-        Assert.Equal("a\nb\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Head_LimitsBytes()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "abcdef\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("head -c 3 /file.txt", tree);
-
-        Assert.Equal("abc", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Head_LegacyNumericOptionLimitsLines()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("head -1 /file.txt", tree);
-
-        Assert.Equal("a\n", result.StdOut);
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
     public async Task Head_AttachedLineCountWorksInAPipeline()
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);

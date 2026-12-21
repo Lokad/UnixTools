@@ -220,42 +220,6 @@ public sealed class RgTestsEndToEnd
     }
 
     [Fact]
-    public async Task Rg_FindsMatch()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello\nworld\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg hello /file.txt", tree);
-
-        Assert.Equal("hello\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Rg_LineNumbers()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "a\nb\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -n b /file.txt", tree);
-
-        Assert.Equal("2:b\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Rg_NoLineNumber_ShortOption()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "a\nb\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -n -N b /file.txt", tree);
-
-        Assert.Equal("b\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Rg_FilePatternSearchesVirtualFile()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -268,35 +232,6 @@ public sealed class RgTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("foo\nbar\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Rg_FilePatternMissingFileReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "foo\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -f /missing-patterns.txt /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal("rg: /missing-patterns.txt: No such file or directory\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Rg_FilePatternMalformedRegexReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/patterns.txt", "(\n"),
-            ("/file.txt", "foo\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -f /patterns.txt /file.txt", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.StartsWith("rg: regex parse error: ", result.StdErr);
     }
 
     [Fact]
@@ -354,19 +289,6 @@ public sealed class RgTestsEndToEnd
     }
 
     [Fact]
-    public async Task Rg_GlobIncludeExcludes()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/a.txt", "hello\n"),
-            ("/b.log", "hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -g /a.txt hello /", tree);
-
-        Assert.Equal("/a.txt:hello\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Rg_GlobInclude_QuotedPatternIsLiteral()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -415,55 +337,6 @@ public sealed class RgTestsEndToEnd
     }
 
     [Fact]
-    public async Task Rg_HiddenFiles_ShortOption()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/.hidden.txt", "hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -. hello /", tree);
-
-        Assert.Equal("/.hidden.txt:hello\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Rg_FilesWithMatches()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg --files-with-matches hello /", tree);
-
-        Assert.Equal("/file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Rg_FilesWithMatches_ShortOption()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello\n"),
-            ("/other.txt", "bye\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg -l hello /", tree);
-
-        Assert.Equal("/file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Rg_ListFiles()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/file.txt", "hello\n")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("rg --files /", tree);
-
-        Assert.Equal("/file.txt\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Rg_DoubleQuotedIncompleteUnicodeEscape_MatchesLiteralText()
     {
         var tree = EndToEndHarness.BuildTree([
@@ -503,5 +376,34 @@ public sealed class RgTestsEndToEnd
 
         Assert.Equal("Saturday\nSunday\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
+    }
+
+    [Fact]
+    public async Task Rg_HiddenNamesFlowThroughNulSeparatedDispatch()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/.a file.txt", "no\nred\n"),
+            ("/work/b.md", "red\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && rg --files --hidden -0 -g \"*.txt\" | xargs -0 rg -nF -- red", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2:red\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
+    }
+
+    [Fact]
+    public async Task Rg_RegexFailureStatusSurvivesDiagnosticRedirection()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/broken", "(\n"),
+            ("/work/a file", "red\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && rg -f broken \"a file\" 2> error || printf \"status=%d\\n\" \"$?\"", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("status=2\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.NotEmpty(await EndToEndHarness.ReadFileAsync(result.Host, "/work/error"));
     }
 }

@@ -51,7 +51,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "hello\nworld\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "hello", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -63,7 +64,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "a\nb\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-n", "b", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("2:b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -87,7 +89,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "a\nb\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-n", "-N", "b", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("b\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -339,7 +342,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/b.log", "hello\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-g", "*.txt", "hello", "/")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("/a.txt:hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -371,7 +375,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/.hidden.txt", "hello\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-.", "hello", "/")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("/.hidden.txt:hello\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -383,7 +388,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "hello\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files-with-matches", "hello", "/")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("/file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -427,7 +433,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/other.txt", "bye\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-l", "hello", "/")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("/file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
@@ -439,7 +446,8 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "hello\n");
 
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "/")));
-        await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
 
         Assert.Equal("/file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }

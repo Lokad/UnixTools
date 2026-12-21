@@ -25,36 +25,6 @@ public sealed class WcTestsEndToEnd
         Assert.Equal($"{size} /large\n{size} /large\n         0 /empty\n         0 /dev/null\n{2 * size} total\n", result.StdOut);
     }
 
-    [Fact]
-    public async Task Wc_DefaultCounts()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "one two\nthree\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("wc /file.txt", tree);
-
-        Assert.Equal(" 2  3 14 /file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Wc_CountsLinesOnly()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("wc -l /file.txt", tree);
-
-        Assert.Equal("2 /file.txt\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Wc_CountsChars()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "ab\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("wc -m /file.txt", tree);
-
-        Assert.Equal("3 /file.txt\n", result.StdOut);
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

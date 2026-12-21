@@ -30,16 +30,6 @@ public sealed class SedTestsEndToEnd
     }
 
     [Fact]
-    public async Task Sed_SubstitutesGlobally()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "foo foo\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("sed 's/foo/bar/g' /file.txt", tree);
-
-        Assert.Equal("bar bar\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Sed_SubstitutionLimitUsesRedirectedStderr()
     {
         var script = string.Join(';', Enumerable.Repeat("s/.*/&&/", 25));
@@ -82,16 +72,6 @@ public sealed class SedTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("inserted  \none\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
-    }
-
-    [Fact]
-    public async Task Sed_PrintRangeWithSuppress()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nc\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '1,2p' /file.txt", tree);
-
-        Assert.Equal("a\nb\n", result.StdOut);
     }
 
     [Fact]
@@ -228,36 +208,6 @@ public sealed class SedTestsEndToEnd
     }
 
     [Fact]
-    public async Task Sed_PrintRegexAddress()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "keep\nmatch this\nskip\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '/match/p' /file.txt", tree);
-
-        Assert.Equal("match this\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sed_PrintMixedRangeFromLineToRegex()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nb\nstop\nc\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '2,/stop/p' /file.txt", tree);
-
-        Assert.Equal("b\nstop\n", result.StdOut);
-    }
-
-    [Fact]
-    public async Task Sed_PrintMixedRangeFromRegexToLine()
-    {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "a\nmark\nc\nd\n")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("sed -n '/mark/,3p' /file.txt", tree);
-
-        Assert.Equal("mark\nc\n", result.StdOut);
-    }
-
-    [Fact]
     public async Task Sed_DeleteMixedRangeFromLineToRegex()
     {
         var tree = EndToEndHarness.BuildTree([("/file.txt", "keep\nstart\nmiddle\nend\nkeep2\n")]);
@@ -374,5 +324,18 @@ public sealed class SedTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal("sed: /file.txt: Permission denied\n", result.StdErr);
         Assert.Equal("a\n", await EndToEndHarness.ReadFileAsync(result.Host, "/file.txt"));
+    }
+
+    [Fact]
+    public async Task Sed_PipesAnAddressedRangeFromRedirectedInput()
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/work/a file", "first\nsecond\nstop\nlast\n")
+        ]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "cd /work && sed -n -e \"2,/stop/p\" < \"a file\" | wc -l", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.Host.StandardError.Content.ToArray());
     }
 }
