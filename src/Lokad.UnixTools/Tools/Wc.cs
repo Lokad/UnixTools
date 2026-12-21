@@ -198,7 +198,7 @@ public sealed class Wc : IShellTool
             var named = new List<TextInputOperand>();
             inputs = named;
             using var reader = new NulPathReader(host, list, _stdOut, _stdErr, _currentDirectory,
-                diagnostics, "wc", cancellationToken);
+                diagnostics, "wc", NulPathPolicy.AllowStandardInputFromNamedList, cancellationToken);
             while (await reader.ReadNextAsync().ConfigureAwait(false) is { } operand)
             {
                 if (streaming)

@@ -507,7 +507,7 @@ public sealed partial class Sort : IShellTool
             async Task<TextInputProcessingResult> ReadListAsync(SequentialTextInput list)
             {
                 using var reader = new NulPathReader(host, list, _stdOut, _stdErr, _currentDirectory, diagnostics,
-                    "sort", cancellationToken) { RequireFiles = true };
+                    "sort", NulPathPolicy.RequireFilesAndStopOnError, cancellationToken);
                 while (await reader.ReadNextAsync().ConfigureAwait(false) is { } operand)
                 {
                     memory.Grow(256 + (operand.Path?.EstimateMemoryBytes(0) ?? 0));

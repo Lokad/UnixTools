@@ -27,6 +27,7 @@ public sealed partial class Find : IShellTool
 
         Filters:
           -maxdepth N, -mindepth N   limit depth; starting paths are at depth 0
+          -files0-from FILE         read literal NUL-delimited starting points, - for stdin
           -depth                    evaluate directories after their children
           -type f,d,b,c,p,s,l       match any listed type, e.g. -type f,d
           -true, -false             constant predicates
@@ -76,7 +77,11 @@ public sealed partial class Find : IShellTool
     private const string ExecPlaceholder = "{}";
 
     /// <summary> Gets the starting paths to traverse. </summary>
-    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private abstract record StartingPoints;
+    private sealed record Operands(IReadOnlyList<ResolvedPath> Paths) : StartingPoints;
+    private sealed record FileList(TextInputOperand Source, ShellPath Directory, FileDescriptor Input) : StartingPoints;
+
+    private readonly StartingPoints _roots;
     private readonly IReadOnlyList<ReferenceTerm> _references;
     /// <summary> Gets whether the expression contains an explicit action. </summary>
     private readonly bool _hasExplicitAction;
@@ -102,7 +107,7 @@ public sealed partial class Find : IShellTool
     private readonly LinkMode _linkMode;
 
     private Find(
-        IReadOnlyList<ResolvedPath> paths,
+        StartingPoints roots,
         IReadOnlyList<ReferenceTerm> references,
         ExpressionNode? expression,
         IReadOnlyList<ExecAction> execPlusActions,
@@ -116,7 +121,7 @@ public sealed partial class Find : IShellTool
         bool hasExplicitAction,
         FileSizeRequest sizeRequestBeforeMutation)
     {
-        _paths = paths;
+        _roots = roots;
         _references = references;
         _expression = expression;
         _execPlusActions = execPlusActions;
@@ -159,26 +164,41 @@ public sealed partial class Find : IShellTool
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
 
-            foreach (var operand in _paths)
+            if (_roots is FileList list)
+            {
+                var result = await SequentialTextInputs.ProcessAsync(host, [list.Source], null, list.Input, _stdOut,
+                    diagnostics, "find", ReadListAsync, cancellationToken).ConfigureAwait(false);
+                _hadError |= result.ExitCode != 0;
+
+                async Task<TextInputProcessingResult> ReadListAsync(SequentialTextInput input)
+                {
+                    using var reader = new NulPathReader(host, input, _stdOut, _stdErr, list.Directory, diagnostics,
+                        "find", NulPathPolicy.Literal, cancellationToken);
+                    while (await reader.ReadNextAsync().ConfigureAwait(false) is { Path: { } path })
+                    {
+                        if (list.Source.IsStandardInput)
+                            reader.ReleaseBorrow();
+                        if (!await VisitRootAsync(path).ConfigureAwait(false))
+                            break;
+                    }
+                    _hadError |= reader.HadInvalidPath;
+                    return new TextInputProcessingResult(reader.ReadFailure, output.Result);
+                }
+            }
+            else if (_roots is Operands operands)
+            {
+                foreach (var operand in operands.Paths)
+                    if (!await VisitRootAsync(operand).ConfigureAwait(false))
+                        break;
+            }
+
+            async Task<bool> VisitRootAsync(ResolvedPath operand)
             {
                 var root = operand.WithLinkFollowing(_linkMode == LinkMode.Physical
                     ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
-                var control = await TraversePathAsync(
-                        host,
-                        output,
-                        diagnostics,
-                        root,
-                        root,
-                        facts,
-                        0,
-                        listed: null,
-                        ancestors: null,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                if (control == TraversalControl.Quit)
-                {
-                    break;
-                }
+                var control = await TraversePathAsync(host, output, diagnostics, root, root, facts, 0,
+                    listed: null, ancestors: null, cancellationToken).ConfigureAwait(false);
+                return control != TraversalControl.Quit;
             }
 
             if (output.Result.IsError)
@@ -1285,6 +1305,7 @@ public sealed partial class Find : IShellTool
         private readonly CommandInvocation _invocation = invocation;
         /// <summary> Accumulates path arguments before predicates. </summary>
         private readonly List<ResolvedPath> _paths = [];
+        private TextInputOperand? _filesFrom;
         /// <summary> Accumulates predicate expression tokens. </summary>
         private readonly List<ExpressionToken> _expressionTokens = [];
         /// <summary> Accumulates batched exec actions to flush at the end. </summary>
@@ -1345,7 +1366,13 @@ public sealed partial class Find : IShellTool
 
                         if (_parsingPaths)
                         {
-                            _paths.Add(PathResolution.ResolveReadArgument(argument, _currentDirectory));
+                            if (!PathResolution.TryResolveReadArgument(argument, _currentDirectory, out var operand))
+                            {
+                                _errorCode = 1;
+                                _error = "find: invalid starting path\n"u8.ToArray();
+                                return BuildErrorTool();
+                            }
+                            _paths.Add(operand);
                             continue;
                         }
 
@@ -1415,14 +1442,26 @@ public sealed partial class Find : IShellTool
                 return BuildErrorTool();
             }
 
-            if (_paths.Count == 0)
+            StartingPoints roots;
+            if (_filesFrom is { } source)
             {
-                // An omitted operand uses the current directory; -exec still receives ".".
-                _paths.Add(new ResolvedPath(Utf8Text.Encode("."), _currentDirectory));
+                if (_paths.Count > 0)
+                {
+                    _errorCode = 1;
+                    _error = "find: file operands cannot be combined with -files0-from\n"u8.ToArray();
+                    return BuildErrorTool();
+                }
+                roots = new FileList(source, _currentDirectory, _invocation.StdIn);
+            }
+            else
+            {
+                if (_paths.Count == 0)
+                    _paths.Add(new ResolvedPath(Utf8Text.Encode("."), _currentDirectory));
+                roots = new Operands(_paths);
             }
 
             return new Find(
-                _paths,
+                roots,
                 _expressionTokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray(),
                 expression,
                 _execPlusActions,
@@ -1458,6 +1497,23 @@ public sealed partial class Find : IShellTool
                 case "maxdepth":
                 case "mindepth":
                     return ParseDepth(parser, value, hasValue, isMax: name == "maxdepth");
+                case "files0-from":
+                    if (!TryReadValue(parser, value, hasValue, out var file))
+                    {
+                        _errorCode = 1;
+                        return false;
+                    }
+                    if (file == "-")
+                        _filesFrom = TextInputOperand.StandardInput;
+                    else if (PathResolution.TryResolveReadArgument(file, _currentDirectory, out var source))
+                        _filesFrom = new TextInputOperand(source);
+                    else
+                    {
+                        _errorCode = 1;
+                        _error = "find: invalid file list path\n"u8.ToArray();
+                        return false;
+                    }
+                    return AddSimple(SimpleKind.True);
                 case "newer":
                 case "samefile":
                     if (!TryReadValue(parser, value, hasValue, out var raw)

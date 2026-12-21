@@ -237,6 +237,8 @@
   types. Apply negation to groups and reject assignments on flags before performing actions.
 - Add find access predicates, `-newer` and `-samefile`. A missing identity for `-samefile`
   is an error, including when the test is negated.
+- Stream NUL-delimited starting points with `find -files0-from`. In a list, `-` names
+  a literal file. A failed read cannot turn an incomplete name into a starting point.
 
 ## 0.2.0
 

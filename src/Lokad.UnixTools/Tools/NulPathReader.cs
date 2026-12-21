@@ -10,6 +10,14 @@ using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tools;
 
+/// <summary>Interpretation of a dash inside a list and handling of invalid records.</summary>
+internal enum NulPathPolicy
+{
+    Literal,
+    AllowStandardInputFromNamedList,
+    RequireFilesAndStopOnError
+}
+
 /// <summary>Reads literal names for --files0-from. The caller owns the list descriptor and any retained paths.</summary>
 internal sealed class NulPathReader : IDisposable
 {
@@ -21,10 +29,12 @@ internal sealed class NulPathReader : IDisposable
     private readonly string _source;
     private readonly FileDescriptor _output;
     private readonly CancellationToken _token;
+    private readonly NulPathPolicy _policy;
 
     public NulPathReader(IShellHost host, SequentialTextInput list, FileDescriptor output, FileDescriptor error,
-        ShellPath currentDirectory, ShellDiagnosticWriter diagnostics, string command, CancellationToken token)
+        ShellPath currentDirectory, ShellDiagnosticWriter diagnostics, string command, NulPathPolicy policy, CancellationToken token)
     {
+        _policy = policy;
         _currentDirectory = currentDirectory;
         _source = Utf8Text.Decode(list.DisplayName);
         _diagnostics = diagnostics;
@@ -36,9 +46,6 @@ internal sealed class NulPathReader : IDisposable
             _scratch.Grow, keepBorrow: list.Descriptor != output && list.Descriptor != error, token);
     }
 
-    /// <summary>Strict file lists reject stdin entries and stop at the first invalid name.</summary>
-    public bool RequireFiles { get; init; }
-
     public long RecordCount { get; private set; }
     public bool HadInvalidPath { get; private set; }
     public ByteReadResult ReadFailure => _reader.ReadFailure;
@@ -46,7 +53,7 @@ internal sealed class NulPathReader : IDisposable
     public async ValueTask<TextInputOperand?> ReadNextAsync()
     {
         const int maximumBytes = 3 * PathResolution.MaximumPathCharacters;
-        while (_diagnostics.CanWriteTo(_output) && !(RequireFiles && HadInvalidPath))
+        while (_diagnostics.CanWriteTo(_output) && !(_policy == NulPathPolicy.RequireFilesAndStopOnError && HadInvalidPath))
         {
             _token.ThrowIfCancellationRequested();
             if (RecordCount > 0)
@@ -63,9 +70,9 @@ internal sealed class NulPathReader : IDisposable
                 reason = "invalid zero-length file name";
             else if (!Utf8.IsValid(record.Content.Span))
                 reason = "invalid UTF-8 in file name";
-            else if (record.Content.Span.SequenceEqual("-"u8))
+            else if (_policy != NulPathPolicy.Literal && record.Content.Span.SequenceEqual("-"u8))
             {
-                if (!RequireFiles && _source != "-")
+                if (_policy == NulPathPolicy.AllowStandardInputFromNamedList && _source != "-")
                     return TextInputOperand.StandardInput;
                 HadInvalidPath = true;
                 await _diagnostics.WriteAsync(
@@ -89,6 +96,9 @@ internal sealed class NulPathReader : IDisposable
         }
         return null;
     }
+
+    /// <summary>Commit consumed records before a dispatched command can use the list descriptor.</summary>
+    public void ReleaseBorrow() => _reader.ReleaseBorrow();
 
     public void Dispose()
     {
