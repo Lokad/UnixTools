@@ -96,23 +96,23 @@ public static class EndToEndHarness
 
         var engine = new Engine();
         using var cts = new CancellationTokenSource(timeout);
-        var timedOut = false;
-        using var reg = cts.Token.Register(() => timedOut = true);
+        if (timeout == TimeSpan.Zero)
+            cts.Cancel();
         try
         {
             await engine.RunAsync(evaluation, host.ForBash(), cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            timedOut = true;
+            // The engine has unwound. A cooperative return after cancellation also counts.
         }
 
-        if (timedOut)
+        if (cts.IsCancellationRequested)
         {
             return new ExecutionResult(
                 124,
                 Decode(host.StandardOutput.Content),
-                $"End-to-end script exceeded timeout of {timeout.TotalSeconds:0.##} seconds.\n{scriptDescription}\n",
+                FormattableString.Invariant($"End-to-end script exceeded timeout of {timeout.TotalSeconds:0.##} seconds.\n{scriptDescription}\n"),
                 host);
         }
 
@@ -200,28 +200,30 @@ public static class EndToEndHarness
                == FilePathKind.File;
     }
 
-    public static async Task<string> ReadFileAsync(BasicShellHost host, string path)
+    public static async Task<string> ReadFileAsync(BasicShellHost host, string path) =>
+        Decode(await ReadFileBytesAsync(host, path).ConfigureAwait(false));
+
+    public static async Task<byte[]> ReadFileBytesAsync(BasicShellHost host, string path)
     {
         var descriptor = await host.FileTree.OpenFileAsync(path, FileOpenMode.Read, CancellationToken.None)
-            .ConfigureAwait(false);
-        if (descriptor == null)
+            .ConfigureAwait(false) ?? throw new InvalidOperationException($"Could not open '{path}'.");
+        try
         {
-            throw new InvalidOperationException("File not found.");
+            using var output = ByteMemoryBuilder.CreateUnaccounted(256);
+            var buffer = new byte[4096];
+            while (true)
+            {
+                var read = await descriptor.ReadBytes(buffer, CancellationToken.None).ConfigureAwait(false);
+                read.ThrowIfError();
+                output.Append(buffer.AsSpan(0, read.BytesRead));
+                if (read.ReachedEoF)
+                    return output.ToMemory().ToArray();
+            }
         }
-
-        var buffer = ByteMemoryBuilder.CreateUnaccounted(256);
-        while (true)
+        finally
         {
-            var result = await descriptor.ReadLine(CancellationToken.None).ConfigureAwait(false);
-            result.ThrowIfError();
-
-            buffer.Append(result.Content);
-            if (result.ReachedEoF)
-                break;
+            await descriptor.CloseOwnedAsync().ConfigureAwait(false);
         }
-
-        await descriptor.CloseAsync(CancellationToken.None).ConfigureAwait(false);
-        return Decode(buffer.ToMemory());
     }
 
     public readonly struct ExecutionResult
@@ -248,7 +250,7 @@ public static class EndToEndHarness
         return content.IsEmpty ? string.Empty : Encoding.UTF8.GetString(content.Span);
     }
 
-        private sealed class TreeBuilder
+    private sealed class TreeBuilder
     {
         private readonly MutableFolder _root = new(string.Empty, DateTimeOffset.UtcNow);
 

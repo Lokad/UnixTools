@@ -38,7 +38,10 @@ jobs:
       - name: Test Release
         # Run one framework at a time to limit contention during timed pipelines.
         # xUnit still runs test classes in parallel within each framework.
-        run: dotnet test Lokad.UnixTools.slnx -c Release --no-build --no-restore -p:TestTfmsInParallel=false --logger trx --results-directory TestResults
+        # A non-cooperative test must not stall the job until its overall timeout.
+        run: >-
+          dotnet test Lokad.UnixTools.slnx -c Release --no-build --no-restore -p:TestTfmsInParallel=false
+          --blame-hang-timeout 2min --blame-hang-dump-type none --logger trx --results-directory TestResults
       - name: Pack Release
         run: dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-build --no-restore --output artifacts/nuget/package-feed
       - name: Restore packed consumer

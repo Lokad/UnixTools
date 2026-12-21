@@ -1,8 +1,5 @@
-using Lokad.UnixTools.Files;
 using Lokad.ContentAddr.Memory;
-using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tree;
-using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests.EndToEnd;
@@ -83,9 +80,9 @@ public sealed class SplitTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
         Assert.Empty(result.StdOut);
-        Assert.Equal(input[..3], await ReadBytesAsync(result.Host, "/partaa"));
-        Assert.Equal(input[3..6], await ReadBytesAsync(result.Host, "/partab"));
-        Assert.Equal(input[6..], await ReadBytesAsync(result.Host, "/partac"));
+        Assert.Equal(input[..3], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partaa"));
+        Assert.Equal(input[3..6], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partab"));
+        Assert.Equal(input[6..], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partac"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/partad"));
     }
 
@@ -124,8 +121,8 @@ public sealed class SplitTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.Equal(new byte[1], await ReadBytesAsync(result.Host, previous));
-        Assert.Equal(new byte[1], await ReadBytesAsync(result.Host, next));
+        Assert.Equal(new byte[1], await EndToEndHarness.ReadFileBytesAsync(result.Host, previous));
+        Assert.Equal(new byte[1], await EndToEndHarness.ReadFileBytesAsync(result.Host, next));
         Assert.True(string.CompareOrdinal(previous, next) < 0);
     }
 
@@ -241,7 +238,7 @@ public sealed class SplitTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("split: output file limit of 676 exceeded\n", result.StdErr);
-        Assert.Equal(new byte[1], await ReadBytesAsync(result.Host, "/pzaaz"));
+        Assert.Equal(new byte[1], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/pzaaz"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/pzaba"));
     }
 
@@ -281,7 +278,7 @@ public sealed class SplitTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(input, await ReadBytesAsync(result.Host, "/partaa"));
+        Assert.Equal(input, await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partaa"));
     }
 
     [Theory]
@@ -307,8 +304,8 @@ public sealed class SplitTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
-        Assert.Equal(input[..4], await ReadBytesAsync(result.Host, "/partaa"));
-        Assert.Equal(input[4..], await ReadBytesAsync(result.Host, "/partab"));
+        Assert.Equal(input[..4], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partaa"));
+        Assert.Equal(input[4..], await EndToEndHarness.ReadFileBytesAsync(result.Host, "/partab"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/partac"));
     }
 
@@ -346,25 +343,5 @@ public sealed class SplitTestsEndToEnd
         Assert.Equal(first, await EndToEndHarness.ReadFileAsync(result.Host, "/xaa"));
         Assert.Equal("tail", await EndToEndHarness.ReadFileAsync(result.Host, "/xab"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/xac"));
-    }
-
-    private static async Task<byte[]> ReadBytesAsync(BasicShellHost host, string path)
-    {
-        var descriptor = await host.FileTree.OpenFileAsync(path, FileOpenMode.Read, CancellationToken.None)
-            .ConfigureAwait(false);
-        Assert.NotNull(descriptor);
-
-        var output = ByteMemoryBuilder.CreateUnaccounted(256);
-        var buffer = new byte[3];
-        while (true)
-        {
-            var read = await descriptor.ReadBytes(buffer, CancellationToken.None).ConfigureAwait(false);
-            output.Append(buffer.AsSpan(0, read.BytesRead));
-            if (read.ReachedEoF)
-                break;
-        }
-
-        await descriptor.CloseAsync(CancellationToken.None).ConfigureAwait(false);
-        return output.ToMemory().ToArray();
     }
 }

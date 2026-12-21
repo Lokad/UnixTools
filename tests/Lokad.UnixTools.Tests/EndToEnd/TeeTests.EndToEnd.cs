@@ -1,8 +1,3 @@
-using Lokad.UnixTools.Files;
-using Lokad.UnixTools.Helpers;
-using Lokad.UnixTools.Hosting.Files;
-using Lokad.UnixTools.Hosting.Helpers;
-
 namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class TeeTestsEndToEnd
@@ -29,28 +24,8 @@ public sealed class TeeTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(input, await ReadBytesAsync(result.Host, "/copy"));
-        Assert.Equal(input, await ReadBytesAsync(result.Host, "/mirror"));
-
-        static async Task<byte[]> ReadBytesAsync(BasicShellHost host, string path)
-        {
-            var descriptor = await host.FileTree.OpenFileAsync(path, FileOpenMode.Read, CancellationToken.None)
-                .ConfigureAwait(false);
-            Assert.NotNull(descriptor);
-
-            var output = ByteMemoryBuilder.CreateUnaccounted(256);
-            var buffer = new byte[3];
-            while (true)
-            {
-                var read = await descriptor.ReadBytes(buffer, CancellationToken.None).ConfigureAwait(false);
-                output.Append(buffer.AsSpan(0, read.BytesRead));
-                if (read.ReachedEoF)
-                    break;
-            }
-
-            await descriptor.CloseAsync(CancellationToken.None).ConfigureAwait(false);
-            return output.ToMemory().ToArray();
-        }
+        Assert.Equal(input, await EndToEndHarness.ReadFileBytesAsync(result.Host, "/copy"));
+        Assert.Equal(input, await EndToEndHarness.ReadFileBytesAsync(result.Host, "/mirror"));
     }
 
     [Fact]
