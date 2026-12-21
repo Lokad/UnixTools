@@ -241,6 +241,9 @@
   a literal file. A failed read cannot turn an incomplete name into a starting point.
 - Match `find` filename predicates by UTF-8 character, including backslash escapes,
   case-insensitive ranges and POSIX character classes.
+- `tree` now prints branches, operand spellings and totals. Missing paths are reported on
+  stdout with status 2. Add `-i`, `--noreport`, `-s`, `-N`, repeated `-P` file filters and
+  path patterns in `-I` and `-P`. Handle attached depth values and reject invalid levels.
 
 ## 0.2.0
 

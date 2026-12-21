@@ -169,7 +169,7 @@ public static class ByteGlobMatcher
                 tokenBuffer,
                 ref tokenCount,
                 rangeBuffer,
-                ref rangeCount);
+                ref rangeCount, Syntax.Standard);
             return MatchesComponent(
                 tokenBuffer[..tokenCount],
                 tokenStart: 0,
@@ -183,14 +183,22 @@ public static class ByteGlobMatcher
     /// <summary>Parses a pattern once for repeated matching.</summary>
     public static ByteGlobPattern Compile(
         ReadOnlyMemory<byte> pattern,
-        ByteGlobSeparatorMode separatorMode)
+        ByteGlobSeparatorMode separatorMode) => Compile(pattern, separatorMode, Syntax.Standard);
+
+    internal static ByteGlobPattern CompileTree(ReadOnlyMemory<byte> pattern) =>
+        Compile(pattern, ByteGlobSeparatorMode.RequireGlobStar, Syntax.Tree);
+
+    private enum Syntax { Standard, Tree }
+
+    private static ByteGlobPattern Compile(
+        ReadOnlyMemory<byte> pattern, ByteGlobSeparatorMode separatorMode, Syntax syntax)
     {
         var source = pattern.Span;
         if (source.Length <= MaximumStackPatternBytes)
         {
             Span<ByteGlobToken> tokens = stackalloc ByteGlobToken[source.Length];
             Span<ByteGlobRange> ranges = stackalloc ByteGlobRange[source.Length];
-            return CompilePattern(source, tokens, ranges, separatorMode);
+            return CompilePattern(source, tokens, ranges, separatorMode, syntax);
         }
 
         var rentedTokens = ArrayPool<ByteGlobToken>.Shared.Rent(source.Length);
@@ -203,7 +211,7 @@ public static class ByteGlobMatcher
                     source,
                     rentedTokens.AsSpan(0, source.Length),
                     rentedRanges.AsSpan(0, source.Length),
-                    separatorMode);
+                    separatorMode, syntax);
             }
             finally
             {
@@ -219,7 +227,7 @@ public static class ByteGlobMatcher
             ReadOnlySpan<byte> source,
             scoped Span<ByteGlobToken> tokenBuffer,
             scoped Span<ByteGlobRange> rangeBuffer,
-            ByteGlobSeparatorMode separatorMode)
+            ByteGlobSeparatorMode separatorMode, Syntax syntax)
         {
             var tokenCount = 0;
             var rangeCount = 0;
@@ -230,7 +238,7 @@ public static class ByteGlobMatcher
                     tokenBuffer,
                     ref tokenCount,
                     rangeBuffer,
-                    ref rangeCount);
+                    ref rangeCount, syntax);
                 return new ByteGlobPattern(
                     tokenBuffer[..tokenCount],
                     rangeBuffer[..rangeCount],
@@ -263,7 +271,7 @@ public static class ByteGlobMatcher
                     tokenBuffer,
                     ref tokenCount,
                     rangeBuffer,
-                    ref rangeCount);
+                    ref rangeCount, syntax);
                 segments[segmentIndex++] = new ByteGlobSegment(
                     tokenStart,
                     tokenCount - tokenStart,
@@ -290,7 +298,7 @@ public static class ByteGlobMatcher
         scoped Span<ByteGlobToken> tokens,
         ref int tokenCount,
         scoped Span<ByteGlobRange> ranges,
-        ref int rangeCount)
+        ref int rangeCount, Syntax syntax)
     {
         for (var position = 0; position < sequence.Length; position++)
         {
@@ -328,7 +336,7 @@ public static class ByteGlobMatcher
                         sequence,
                         ref bracketPosition,
                         ranges,
-                        ref rangeCount,
+                        ref rangeCount, syntax,
                         out var negated))
                 {
                     tokens[tokenCount++] = new ByteGlobToken(
@@ -342,7 +350,16 @@ public static class ByteGlobMatcher
                 }
 
                 rangeCount = bracketRangeStart;
+                if (syntax == Syntax.Tree)
+                {
+                    // tree accepts the remainder when it encounters an unterminated bracket.
+                    tokens[tokenCount++] = new ByteGlobToken(ByteGlobTokenKind.Star, 0, 0, 0, false);
+                    break;
+                }
             }
+
+            if (syntax == Syntax.Tree && value == (byte)'\\')
+                value = position + 1 < sequence.Length ? sequence[++position] : (byte)0;
 
             tokens[tokenCount++] = new ByteGlobToken(
                 ByteGlobTokenKind.Literal,
@@ -357,7 +374,7 @@ public static class ByteGlobMatcher
         ReadOnlySpan<byte> sequence,
         ref int position,
         scoped Span<ByteGlobRange> ranges,
-        ref int rangeCount,
+        ref int rangeCount, Syntax syntax,
         out bool negated)
     {
         position++;
@@ -367,7 +384,8 @@ public static class ByteGlobMatcher
             return false;
         }
 
-        negated = sequence[position] is (byte)'!' or (byte)'^';
+        negated = sequence[position] == (byte)'^' ||
+            syntax == Syntax.Standard && sequence[position] == (byte)'!';
         if (negated)
             position++;
 

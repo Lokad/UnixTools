@@ -74,7 +74,7 @@ public sealed class IncompleteListingTests
     [Theory]
     [InlineData("find /src -name *.txt", "/src/one.txt\n")]
     [InlineData("ls /src", "one.txt\n")]
-    [InlineData("tree /src", "src\n  one.txt\n")]
+    [InlineData("tree /src", "/src\n└── one.txt\n\n1 directory, 1 file\n")]
     [InlineData("grep -rF hit /src", "/src/one.txt:hit\n")]
     [InlineData("rg -F hit /src", "/src/one.txt:hit\n")]
     [InlineData("rg --files /src", "/src/one.txt\n")]

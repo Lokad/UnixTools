@@ -25,79 +25,117 @@ public sealed class TreeTests
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-h", "/")));
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-h", "--noreport", "/")));
 
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
         Assert.Equal(2, host.Appends.Count);
-        Assert.Equal("0 /\n"u8.ToArray(), host.Appends[0].Content);
-        Assert.Equal("  0 gone\n"u8.ToArray(), host.Appends[1].Content);
+        Assert.Equal("[   0]  /\n"u8.ToArray(), host.Appends[0].Content);
+        Assert.Equal("└── [   0]  gone\n"u8.ToArray(), host.Appends[1].Content);
         Assert.All(host.Appends, append => Assert.Equal(FileDescriptor.StdOut, append.Descriptor));
     }
 
-    [Fact]
-    public async Task Tree_ListsHierarchy()
+    [Theory]
+    [InlineData("/\n├── docs\n│\u00a0\u00a0 └── readme.txt\n└── top\n\n2 directories, 2 files\n")]
+    [InlineData("/\n├── docs\n└── top\n\n2 directories, 1 file\n", "-L2", "-L", "1")]
+    [InlineData("/\n└── docs\n\n2 directories\n", "-d")]
+    [InlineData("/\n└── /docs\n    └── /docs/readme.txt\n", "-f", "-P", "*.txt", "--noreport")]
+    [InlineData("/\n\n0 directories, 0 files\n", "-I", "docs", "-I", "top")]
+    [InlineData("/\ntop\n", "-ii", "-I", "*/", "--noreport", "--noreport")]
+    public async Task CountsOnlyVisibleEntries(string expected, params string[] options)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddDirectory("/docs");
-        fileSystem.AddFile("/docs/readme.txt", "readme");
+        var host = new MockFileSystem();
+        host.AddFile("/docs/readme.txt", "readme");
+        host.AddFile("/top", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", [.. options, "/"])));
 
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "/")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
 
-        Assert.Equal("/\n  docs\n    readme.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+    [Theory]
+    [InlineData("?", "1\na\n")]
+    [InlineData("a\\", "")]
+    [InlineData("a|", ".x\n1\na\nab\né\n")]
+    [InlineData("[!a]", "a\n")]
+    [InlineData("[^1]", "a\n")]
+    [InlineData("[[:alpha:]]", "")]
+    [InlineData("a[", "a\nab\n")]
+    [InlineData("\\a", "a\n")]
+    [InlineData("[0-9]|é", "1\né\n")]
+    [InlineData(".x", ".x\n")]
+    [InlineData("d/a*", "a\nab\n")]
+    [InlineData("d/*/a", "")]
+    public async Task BytePatternsMatchEntriesWithoutCrossingSeparators(string pattern, string expected)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { ".x", "1", "a", "ab", "é" })
+            host.AddFile("/d/" + name, "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "-ia", "--noreport", "-P", pattern, "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d\n" + expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-i", "d\né¢a\\205b\n")]
+    [InlineData("-iN", "d\né¢a\u0085b\n")]
+    public async Task ControlCharactersAreQuotedOnlyForDisplay(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/é¢a\u0085b", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", flags, "--noreport", "-P", "é¢*", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
-    public async Task Tree_LimitsDepth()
+    public async Task MatchesFilePatternsAtAnyDepthAndPrunesExcludedDirectories()
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddDirectory("/docs");
-        fileSystem.AddFile("/docs/readme.txt", "readme");
+        var host = new MockFileSystem();
+        host.AddFile("/d/a/keep", "");
+        host.AddFile("/d/a/sub/keep", "");
+        host.AddFile("/d/other", "");
+        host.AddFile("/d/skip/keep", "");
+        host.AddFile("/d/no", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree",
+            "-if", "-P", "a/**/keep", "-P", "other", "-I", "skip/", "-I", "other/", "d/")));
 
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-L", "1", "/")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("/\n  docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d\nd/a\nd/a/keep\nd/a/sub\nd/a/sub/keep\nd/other\n\n3 directories, 3 files\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(3, host.DirectoryListingBatches.Count);
     }
 
-    [Fact]
-    public async Task Tree_DirectoriesOnly()
+    [Theory]
+    [InlineData("-L0")]
+    [InlineData("-L-1")]
+    [InlineData("-Lbad")]
+    public async Task RejectsInvalidLevelEvenBeforeValidRepeat(string level)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddDirectory("/docs");
-        fileSystem.AddFile("/docs/readme.txt", "readme");
+        var host = new MockFileSystem();
+        var tool = Assert.IsAssignableFrom<IShellTool>(ShellTreeTool.TryParse(BuildInvocation("tree", level, "-L1")));
 
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-d", "/")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("/\n  docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.PathInfoBatches);
     }
 
-    [Fact]
-    public async Task Tree_FullPath()
+    [Theory]
+    [InlineData("-ih", "[   0]  d\n[1.1K]  file\n")]
+    [InlineData("-is", "[          0]  d\n[       1111]  file\n")]
+    public async Task FormatsSizesInInvariantUnits(string option, string expected)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddDirectory("/docs");
-        fileSystem.AddFile("/docs/readme.txt", "readme");
+        var host = new MockFileSystem();
+        host.AddFile("/d/file", new string('x', 1111));
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", option, "--noreport", "d")));
 
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-f", "/")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("/\n  /docs\n    /docs/readme.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Tree_IgnoresPatterns()
-    {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddDirectory("/docs");
-        fileSystem.AddFile("/docs/readme.txt", "readme");
-
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-I", "docs", "/")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("/\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
     }
 }

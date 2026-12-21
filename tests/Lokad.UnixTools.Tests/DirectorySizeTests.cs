@@ -25,8 +25,8 @@ public sealed class DirectorySizeTests
         Assert.Equal(0, await CreateTool(command, "/root").ExecuteAsync(host, CancellationToken.None));
 
         var files = string.Concat(Enumerable.Range(0, 520).Select(index => command == "du"
-            ? $"1\t/root/f{index:000}\n" : $"  1 f{index:000}\n"));
-        Assert.Equal(command == "du" ? files + "520\t/root\n" : "0 root\n" + files,
+            ? $"1\t/root/f{index:000}\n" : $"[   1]  f{index:000}\n"));
+        Assert.Equal(command == "du" ? files + "520\t/root\n" : "[   0]  /root\n" + files,
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(available ? new[] { 1 } : [1, 256, 256, 8],
             host.PathInfoBatches.Select(batch => batch.Paths.Count));
@@ -60,7 +60,7 @@ public sealed class DirectorySizeTests
         Assert.All(fallback, path => Assert.Equal(FileLinkFollowing.NoFollow, path.LinkFollowing));
         Assert.Equal(command == "du"
             ? "7\t/root/zready\n3\t/root/alink\n5\t/root/bunknown\n2\t/root/cmissing\n0\t/root/dgone\n0\t/root/ezero\n17\t/root\n"
-            : "0 root\n  3 alink\n  5 bunknown\n  2 cmissing\n  0 dgone\n  0 ezero\n  7 zready\n",
+            : "[   0]  /root\n[   3]  alink\n[   5]  bunknown\n[   2]  cmissing\n[   0]  dgone\n[   0]  ezero\n[   7]  zready\n",
             string.Concat(host.Appends.Select(append => Utf8Text.Decode(append.Content))));
     }
 
@@ -121,13 +121,14 @@ public sealed class DirectorySizeTests
         var host = new MockFileSystem { IncludeListingMetadata = false };
         host.AddFile("/root/.hidden", "hidden");
         host.AddFile("/root/ignored", "ignored");
+        host.AddFile("/root/skipped", "skipped");
         host.AddFile("/root/a", "a");
         host.AddFile("/root/z/inside", "inside");
 
-        Assert.Equal(0, await CreateTool("tree", "--dirsfirst", "-L", "1", "-I", "ignored", "/root")
+        Assert.Equal(0, await CreateTool("tree", "--dirsfirst", "-L", "1", "-P", "a|ignored", "-I", "ignored", "/root")
             .ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("0 root\n  0 z\n  1 a\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("[   0]  /root\n[   0]  z\n[   1]  a\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(new[] { "/root", "/root/z", "/root/a" },
             host.PathInfoBatches.SelectMany(batch => batch.Paths).Select(path => path.Path));
         Assert.Single(host.DirectoryListingBatches);
@@ -147,7 +148,7 @@ public sealed class DirectorySizeTests
                 throw new PermissionDeniedException("denied");
         };
         var invocation = new CommandInvocation(command,
-            new[] { command == "du" ? "-a" : "-h", "/root" }.Select(ShellValue.FromText).ToArray(),
+            (command == "du" ? new[] { "-a", "/root" } : ["-ih", "--noreport", "/root"]).Select(ShellValue.FromText).ToArray(),
             ShellPath.Root, [], null, FileDescriptor.StdOut, FileDescriptor.StdOut);
         var tool = Assert.IsAssignableFrom<IShellTool>(command == "du" ? Du.TryParse(invocation) : Tools.Tree.TryParse(invocation));
 
@@ -155,7 +156,7 @@ public sealed class DirectorySizeTests
 
         Assert.Equal(command == "du"
             ? "1\t/root/a\ndu: /root/bad: denied\n1\t/root/z\n"
-            : "0 root\n  1 a\ntree: /root/bad: denied\n  1 z\n", host.GetOutput(FileDescriptor.StdOut));
+            : "[   0]  /root\n[   1]  a\ntree: /root/bad: denied\n[   1]  z\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]
@@ -199,13 +200,13 @@ public sealed class DirectorySizeTests
 
         Assert.Equal(FilePathInfoRequest.KindOnly, Assert.Single(host.PathInfoBatches).Request);
         Assert.All(host.DirectoryMetadataRequests, request => Assert.Equal(DirectoryMetadataRequest.None, request));
-        Assert.Equal(directoriesOnly ? "root\n  z\n" : "root\n  a\n  z\n    inside\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(directoriesOnly ? "/root\n└── z\n\n2 directories\n" : "/root\n├── a\n└── z\n    └── inside\n\n2 directories, 2 files\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
     private static IShellTool CreateTool(string command, params string[] arguments)
     {
         var invocation = new CommandInvocation(command,
-            new[] { command == "du" ? "-a" : "-h" }.Concat(arguments).Select(ShellValue.FromText).ToArray(),
+            (command == "du" ? new[] { "-a" } : ["-ih", "--noreport"]).Concat(arguments).Select(ShellValue.FromText).ToArray(),
             ShellPath.Root, [], null, null, null);
         return Assert.IsAssignableFrom<IShellTool>(command == "du" ? Du.TryParse(invocation) : Tools.Tree.TryParse(invocation));
     }
