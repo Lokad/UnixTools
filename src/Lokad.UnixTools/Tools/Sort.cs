@@ -537,21 +537,7 @@ public sealed partial class Sort : IShellTool
         if (checking)
             return disorder ? 1 : 0;
 
-        cancellationToken.ThrowIfCancellationRequested();
-        try
-        {
-            lines.Sort((left, right) =>
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return CompareEntries(left, right);
-            });
-        }
-        catch (InvalidOperationException exception) when (exception.InnerException is OperationCanceledException cancelled)
-        {
-            // List.Sort wraps an exception thrown by the comparer.
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cancelled);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
+        lines.SortWithCancellation(CompareEntries, cancellationToken);
         if (_output is { } path)
             return await WriteFileAsync(path).ConfigureAwait(false);
 

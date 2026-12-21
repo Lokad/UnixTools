@@ -351,7 +351,7 @@ public sealed class Ls : IShellTool
                 if (output.IsOpen && metadataEntries.Count > 0)
                     await LoadMetadataAsync().ConfigureAwait(false);
 
-                listed.Sort(CompareEntries);
+                listed.SortWithCancellation(CompareEntries, cancellationToken);
                 if (_args.Reverse)
                     listed.Reverse();
 

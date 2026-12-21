@@ -262,7 +262,7 @@ public sealed class Tree : IShellTool
             listed.Add(new TreeEntry(entryName, entry.IsDirectory, index));
         }
 
-        listed.Sort(_args.DirsFirst ? CompareDirectoriesFirst : CompareEntries);
+        listed.SortWithCancellation(_args.DirsFirst ? CompareDirectoriesFirst : CompareEntries, cancellationToken);
         var order = _args.HumanSize ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
         IReadOnlyDictionary<int, FilePathResolutionResult> sizes = new Dictionary<int, FilePathResolutionResult>();
 
