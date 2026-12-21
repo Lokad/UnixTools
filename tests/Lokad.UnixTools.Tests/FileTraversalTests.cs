@@ -17,7 +17,7 @@ public sealed class FileTraversalTests
         host.EnqueueDirectoryResult(DirectoryListingResult.Failure(failure));
         var files = new List<string>();
         var errors = new List<(string Path, OperationError Error)>();
-        var traversal = new FileTraversal([], [], [], recursive: true);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Recurse);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/root", ShellPath.Root), (path, _) =>
         {
@@ -41,7 +41,7 @@ public sealed class FileTraversalTests
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
         host.EnqueueDirectoryEntries([new DirectoryEntry("hit", FilePathKind.File), new DirectoryEntry("later", FilePathKind.Directory)]);
         var files = new List<string>();
-        var traversal = new FileTraversal([], [], [], recursive: true);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Recurse);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/root", ShellPath.Root), (path, _) =>
         {
@@ -61,7 +61,7 @@ public sealed class FileTraversalTests
         host.EnqueueDirectoryEntries([new DirectoryEntry("nested", FilePathKind.Directory), new DirectoryEntry("later", FilePathKind.File)]);
         host.EnqueueDirectoryEntries([new DirectoryEntry("hit", FilePathKind.File), new DirectoryEntry("later", FilePathKind.File)]);
         var files = new List<string>();
-        var traversal = new FileTraversal([], [], [], recursive: true);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Recurse);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/root", ShellPath.Root), (path, _) =>
         {
@@ -83,7 +83,9 @@ public sealed class FileTraversalTests
             new DirectoryEntry("skip.txt", FilePathKind.File), new DirectoryEntry("plain.bin", FilePathKind.File)]);
         host.EnqueueDirectoryEntries([new DirectoryEntry("keep.txt", FilePathKind.File), new DirectoryEntry("skip.txt", FilePathKind.File)]);
         var files = new List<string>();
-        var traversal = new FileTraversal(["*.txt"], ["excluded"], ["skip.*"], recursive: true);
+        var traversal = new FileTraversal(
+            [new("*.txt"u8.ToArray(), Include: true), new("skip.*"u8.ToArray(), Include: false)],
+            ["excluded"], FileTraversal.DirectoryMode.Recurse);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/root", ShellPath.Root), (path, _) =>
         {
@@ -103,7 +105,7 @@ public sealed class FileTraversalTests
         var host = new TestOperationVisitor([]);
         host.EnqueuePathInfo(new FilePathInfo(kind, default));
         var errors = new List<(string Path, string Message)>();
-        var traversal = new FileTraversal([], [], [], recursive: false);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Read);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/root", ShellPath.Root),
             (_, _) => throw new InvalidOperationException("No file should be visited."),
@@ -124,7 +126,7 @@ public sealed class FileTraversalTests
     {
         var host = new TestOperationVisitor([]);
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
-        var traversal = new FileTraversal([], [], [], recursive: false);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Read);
 
         var completed = await traversal.TraverseAsync(host, PathResolution.ResolveArgument("/file", ShellPath.Root),
             (_, _) => Task.FromResult(keepGoing), null, static () => Task.FromResult(true), CancellationToken.None);
@@ -138,7 +140,7 @@ public sealed class FileTraversalTests
         var host = new TestOperationVisitor([]);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        var traversal = new FileTraversal([], [], [], recursive: true);
+        var traversal = new FileTraversal([], [], FileTraversal.DirectoryMode.Recurse);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => traversal.TraverseAsync(
             host, PathResolution.ResolveArgument("/root", ShellPath.Root), (_, _) => Task.FromResult(true), null, static () => Task.FromResult(true), cancellation.Token));

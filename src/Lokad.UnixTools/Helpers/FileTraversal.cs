@@ -17,35 +17,13 @@ namespace Lokad.UnixTools.Helpers;
 /// This helper delegates directory enumeration and path classification to operations
 /// exposed by the host, as required by AGENTS.md.
 /// </remarks>
-internal sealed class FileTraversal
+internal sealed class FileTraversal(
+    IReadOnlyList<FileTraversal.Rule> rules,
+    IReadOnlyList<string> excludedDirectories,
+    FileTraversal.DirectoryMode directories)
 {
-    /// <summary> Stores file name patterns to include during traversal. </summary>
-    private readonly IReadOnlyList<string> _includedFiles;
-    /// <summary> Stores directory names to skip during traversal. </summary>
-    private readonly IReadOnlyList<string> _excludedDirectories;
-    /// <summary> Stores file names to skip during traversal. </summary>
-    private readonly IReadOnlyList<string> _excludedFiles;
-    /// <summary> Stores whether traversal should recurse into subdirectories. </summary>
-    private readonly bool _recursive;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="FileTraversal"/> class.
-    /// </summary>
-    /// <param name="includedFiles">File name patterns to include.</param>
-    /// <param name="excludedDirectories">Directory names to skip.</param>
-    /// <param name="excludedFiles">File names to skip.</param>
-    /// <param name="recursive">Whether to traverse directories recursively.</param>
-    public FileTraversal(
-        IReadOnlyList<string> includedFiles,
-        IReadOnlyList<string> excludedDirectories,
-        IReadOnlyList<string> excludedFiles,
-        bool recursive)
-    {
-        _includedFiles = includedFiles;
-        _excludedDirectories = excludedDirectories;
-        _excludedFiles = excludedFiles;
-        _recursive = recursive;
-    }
+    internal enum DirectoryMode { Read, Recurse, Skip }
+    internal readonly record struct Rule(ReadOnlyMemory<byte> Pattern, bool Include);
 
     /// <summary>
     /// Traverses a path and invokes a callback for each discovered regular file or explicit FIFO.
@@ -93,12 +71,14 @@ internal sealed class FileTraversal
         if (kind == FilePathKind.Directory && IsExcludedDirectory(name))
             return true;
 
-        if (kind == FilePathKind.File && ShouldSkipFile(name))
+        if (kind == FilePathKind.File && ShouldSkipFile(path.Display.Span, cancellationToken))
             return true;
 
         if (kind == FilePathKind.Directory)
         {
-            if (!_recursive)
+            if (directories == DirectoryMode.Skip)
+                return true;
+            if (directories == DirectoryMode.Read)
             {
                 return await ReportErrorAsync(path, new OperationError("Is a directory\n"), onError).ConfigureAwait(false);
             }
@@ -164,7 +144,7 @@ internal sealed class FileTraversal
                 continue;
             }
 
-            if (entry.Kind != FilePathKind.File || ShouldSkipFile(entry.Name))
+            if (entry.Kind != FilePathKind.File || rules.Count > 0 && ShouldSkipFile(Utf8Text.Encode(entry.Name).Span, cancellationToken))
                 continue;
 
             var filePath = path.Child(entry.Name);
@@ -191,14 +171,31 @@ internal sealed class FileTraversal
     /// Returns true when the directory name is in the excluded list.
     /// </summary>
     private bool IsExcludedDirectory(string name) =>
-        _excludedDirectories.Any(pattern => TextGlobMatcher.IsMatch(pattern.AsSpan(), name.AsSpan()));
+        excludedDirectories.Any(pattern => TextGlobMatcher.IsMatch(pattern.AsSpan(), name.AsSpan()));
 
-    /// <summary>
-    /// Returns true when the file name is in the excluded list.
-    /// </summary>
-    private bool ShouldSkipFile(string name) =>
-        _excludedFiles.Any(pattern => TextGlobMatcher.IsMatch(pattern.AsSpan(), name.AsSpan()))
-        || (_includedFiles.Count > 0
-            && !_includedFiles.Any(pattern => TextGlobMatcher.IsMatch(pattern.AsSpan(), name.AsSpan())));
-
+    // Explicit operands also match path suffixes. Recursive entries only supply their basename.
+    // The last matching rule wins. An initial inclusion means unmatched names are excluded.
+    private bool ShouldSkipFile(ReadOnlySpan<byte> name, CancellationToken cancellationToken)
+    {
+        if (rules.Count == 0)
+            return false;
+        var work = long.MaxValue;
+        for (var index = rules.Count - 1; index >= 0; index--)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rule = rules[index];
+            var suffix = name;
+            while (true)
+            {
+                if (TextGlobMatcher.MatchUtf8(rule.Pattern.Span, default, suffix, true, ref work,
+                        cancellationToken, out _) == GlobMatchResult.Match)
+                    return !rule.Include;
+                var slash = suffix.IndexOf((byte)'/');
+                if (slash < 0)
+                    break;
+                suffix = suffix[(slash + 1)..];
+            }
+        }
+        return rules[0].Include;
+    }
 }

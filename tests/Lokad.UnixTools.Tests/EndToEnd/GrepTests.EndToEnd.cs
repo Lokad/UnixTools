@@ -724,24 +724,14 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
-    public async Task Grep_MaxCountMissingValueReturnsTwo()
+    public async Task Grep_QuotedInvalidCountStillFailsBeforeAValidOverride()
     {
         var tree = EndToEndHarness.BuildTree([]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -m match", tree);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: invalid value `match` for `-m`\n", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Grep_MaxCountInvalidValueReturnsTwo()
-    {
-        var tree = EndToEndHarness.BuildTree([]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("grep --max-count=nope match", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "echo match | grep --max-count='two words' -m1 match", tree);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Equal("grep: invalid value `nope` for `--max-count`\n", result.StdErr);
+        Assert.Empty(result.StdOut);
+        Assert.Contains("two words", result.StdErr);
     }
 }

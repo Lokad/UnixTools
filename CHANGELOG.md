@@ -166,6 +166,9 @@
   stdin operands. It names stdin `(standard input)`. A later quiet match
   overrides earlier file errors. Read failures accompanying the match still
   report status 2.
+- Grep applies ordered --include, --exclude and --exclude-from rules, supports -d
+  directory modes, and searches the current directory when recursive mode has no
+  operands. Validate each context and match count before search.
 
 ## 0.2.0
 

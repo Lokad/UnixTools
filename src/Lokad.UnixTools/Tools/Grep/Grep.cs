@@ -49,6 +49,8 @@ public partial record GrepArgs
     [Argument("Suppress file access error messages.", Short = 's', Long = "no-messages", AllowRepeated = true)] public bool SuppressMessages { get; init; }
     [Argument("Max match count.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
     [Argument("Exclude directories matching pattern.", Long = "exclude-dir", ConsumeNextValueVerbatim = true)] public string[] ExcludeDirs { get; init; } = [];
+    [Argument("How to handle directories.", Short = 'd', Long = "directories", ConsumeNextValueVerbatim = true)] public string? Directories { get; init; }
+    [Argument("Read exclusion patterns.", Long = "exclude-from", ConsumeNextValueVerbatim = true)] public string[] ExcludeFrom { get; init; } = [];
     [Argument("Exclude files matching pattern.", Long = "exclude", ConsumeNextValueVerbatim = true)] public string[] ExcludeFiles { get; init; } = [];
     [Argument("Include files matching pattern.", Long = "include", ConsumeNextValueVerbatim = true)] public string[] IncludeFiles { get; init; } = [];
     [Argument("Pattern via flag.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string? PatternFlag { get; init; }
@@ -102,6 +104,8 @@ public sealed partial class Grep : IShellTool
         new('L', "files-without-match", GrepBooleanOptions.ListWithoutMatch, false, GrepBinaryMode.Default),
         new('\0', "label", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
         new('\0', "silent", GrepBooleanOptions.Quiet, false, GrepBinaryMode.Default),
+        new('d', "directories", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
+        new('\0', "exclude-from", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
         new('A', "after-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
         new('B', "before-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
         new('C', "context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
@@ -170,6 +174,10 @@ public sealed partial class Grep : IShellTool
         + "  -r, -R, --recursive           search directories recursively\n"
         + "  -I                            ignore binary files\n"
         + "      --binary-files=TYPE       TYPE may be without-match\n"
+        + "  -d, --directories=ACTION      read, skip or recurse into directories\n"
+        + "      --exclude-from=FILE       read one file exclusion glob per line\n"
+        + "      --exclude=GLOB            skip matching files\n"
+        + "      --exclude-dir=GLOB        skip matching directories\n"
         + "      --include=GLOB            search only files matching GLOB\n"
         + "  -l, --files-with-matches      print matching file names only\n"
         + "  -Z, --null                    terminate printed file names with NUL\n"
@@ -183,12 +191,8 @@ public sealed partial class Grep : IShellTool
     private readonly IReadOnlyList<SearchPatternFile> _patternFiles;
     /// <summary> Stores the input paths to search. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
-    /// <summary> Stores file name patterns included in traversal. </summary>
-    private readonly IReadOnlyList<string> _includedFiles;
-    /// <summary> Stores directory name patterns excluded from traversal. </summary>
-    private readonly IReadOnlyList<string> _excludedDirectories;
-    /// <summary> Stores file names excluded from traversal. </summary>
-    private readonly IReadOnlyList<string> _excludedFiles;
+    private readonly IReadOnlyList<FilterSource> _filters;
+    private readonly FileTraversal.DirectoryMode _directories;
     /// <summary> Gets the stdin descriptor used for input. </summary>
     private readonly FileDescriptor _stdIn;
     /// <summary> Gets the stdout descriptor used for output. </summary>
@@ -205,9 +209,8 @@ public sealed partial class Grep : IShellTool
         IReadOnlyList<ReadOnlyMemory<byte>> inlinePatterns,
         IReadOnlyList<SearchPatternFile> patternFiles,
         IReadOnlyList<ResolvedPath> paths,
-        IReadOnlyList<string> includedFiles,
-        IReadOnlyList<string> excludedDirectories,
-        IReadOnlyList<string> excludedFiles,
+        IReadOnlyList<FilterSource> filters,
+        FileTraversal.DirectoryMode directories,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
@@ -218,9 +221,8 @@ public sealed partial class Grep : IShellTool
         _inlinePatterns = inlinePatterns;
         _patternFiles = patternFiles;
         _paths = paths;
-        _includedFiles = includedFiles;
-        _excludedDirectories = excludedDirectories;
-        _excludedFiles = excludedFiles;
+        _filters = filters;
+        _directories = directories;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
@@ -244,6 +246,8 @@ public sealed partial class Grep : IShellTool
 
         var inlinePatterns = new List<ReadOnlyMemory<byte>>();
         var patternFiles = new List<SearchPatternFile>();
+        var filters = new List<FilterSource>();
+        var directories = FileTraversal.DirectoryMode.Read;
         var currentDirectory = invocation.CurrentDirectory;
         NormalizedGrepArguments normalizedArguments;
         GrepArgs args;
@@ -257,6 +261,9 @@ public sealed partial class Grep : IShellTool
             var classified = new List<ITokenizedArguments>();
             while (tokens.Shift() is { } token)
             {
+                if (token is LongArg { Name: "recursive" }
+                    || token is ShortArgSet flags && (flags.Options.Contains('r') || flags.Options.Contains('R')))
+                    directories = FileTraversal.DirectoryMode.Recurse;
                 var value = token switch
                 {
                     ShortArgWithValue option => option.Value,
@@ -270,6 +277,34 @@ public sealed partial class Grep : IShellTool
                     else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
                         patternFiles.Add(new SearchPatternFile(
                             PathResolution.ResolveReadArgument(value, currentDirectory), inlinePatterns.Count));
+                    else if (token is LongArgWithValue { Name: "include" or "exclude" } filter)
+                        filters.Add(new InlineFilter(new FileTraversal.Rule(Utf8Text.Encode(value), filter.Name == "include")));
+                    else if (token is LongArgWithValue { Name: "exclude-from" })
+                        filters.Add(new ExclusionFile(PathResolution.ResolveReadArgument(value, currentDirectory)));
+                    else if (token is ShortArgWithValue { Name: 'd' } or LongArgWithValue { Name: "directories" })
+                    {
+                        switch (value)
+                        {
+                            case "skip": directories = FileTraversal.DirectoryMode.Skip; break;
+                            case "recurse": directories = FileTraversal.DirectoryMode.Recurse; break;
+                            case "read": directories = FileTraversal.DirectoryMode.Read; break;
+                            default: return new Error("grep: invalid argument for --directories\n"u8.ToArray(), invocation, 2);
+                        }
+                    }
+                    else if (token is ShortArgWithValue { Name: 'A' or 'B' or 'C' }
+                        or LongArgWithValue { Name: "after-context" or "before-context" or "context" }
+                        or ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" })
+                    {
+                        if (!int.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign,
+                                System.Globalization.CultureInfo.InvariantCulture, out var length))
+                        {
+                            var flag = token is ShortArgWithValue shortOption
+                                ? "-" + shortOption.Name : "--" + ((LongArgWithValue)token).Name;
+                            return new Error(Utf8Text.Encode($"grep: invalid value `{value}` for `{flag}`\n"), invocation, 2);
+                        }
+                        if (length < 0 && token is not (ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" }))
+                            return new Error("grep: context length must be non-negative\n"u8.ToArray(), invocation, 2);
+                    }
                 }
                 classified.Add(token);
             }
@@ -289,11 +324,6 @@ public sealed partial class Grep : IShellTool
             return new Error(Utf8Text.Encode("grep: conflicting matchers specified\n"), invocation, 2);
         }
 
-        if (args.AfterContext < 0 || args.BeforeContext < 0 || args.Context < 0)
-        {
-            return new Error(Utf8Text.Encode("grep: context length must be non-negative\n"), invocation, 2);
-        }
-
         if (args.BinaryFiles is { } binaryFiles
             && !string.Equals(binaryFiles, "without-match", StringComparison.Ordinal))
         {
@@ -308,8 +338,7 @@ public sealed partial class Grep : IShellTool
                 [],
                 [],
                 [],
-                [],
-                [],
+                directories,
                 invocation.StdIn,
                 invocation.StdOut,
                 invocation.StdErr,
@@ -331,13 +360,19 @@ public sealed partial class Grep : IShellTool
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
             .ToList();
 
+        if (resolvedPaths.Count == 0 && directories == FileTraversal.DirectoryMode.Recurse)
+        {
+            var root = PathResolution.ResolveReadArgument(".", currentDirectory);
+            resolvedPaths.Add(new ResolvedPath(ReadOnlyMemory<byte>.Empty, root.Absolute, root.Lookup));
+        }
         args = args with
         {
+            Recursive = directories == FileTraversal.DirectoryMode.Recurse,
             ShowFilename = normalizedArguments.FilenameMode switch
             {
                 FilenameMode.Show => true,
                 FilenameMode.Hide => false,
-                _ => resolvedPaths.Count > 1 || resolvedPaths.Count > 0 && args.Recursive
+                _ => resolvedPaths.Count > 1
             },
             ListFilesOnly = args.ListFilesOnly || args.ListWithoutMatch,
             ListWithoutMatch = normalizedArguments.ListWithoutMatch && !args.Quiet,
@@ -352,9 +387,8 @@ public sealed partial class Grep : IShellTool
             inlinePatterns,
             patternFiles,
             resolvedPaths,
-            args.IncludeFiles,
-            args.ExcludeDirs,
-            args.ExcludeFiles,
+            filters,
+            directories,
             invocation.StdIn, invocation.StdOut, invocation.StdErr,
             args);
 
@@ -600,7 +634,8 @@ public sealed partial class Grep : IShellTool
 
                 var duplicate = (seenBooleanOptions & option) != 0;
                 seenBooleanOptions |= option;
-                return duplicate;
+                // Each -r can supersede an intervening -d, so retain every occurrence.
+                return duplicate && option != GrepBooleanOptions.Recursive;
             }
 
             bool TryNormalizeLongOption(
@@ -769,9 +804,14 @@ public sealed partial class Grep : IShellTool
         }
 
         using var patternMemory = host.MemoryBudget.CreateScope();
+        FileTraversal traversal;
         (PatternSet PatternSet, int ExitCode) patternSetLoad;
         try
         {
+            var rules = await LoadFiltersAsync(host, diagnostics, patternMemory, cancellationToken).ConfigureAwait(false);
+            if (rules is null)
+                return 2;
+            traversal = new FileTraversal(rules, _args.ExcludeDirs, _directories);
             patternSetLoad = await LoadPatternSetAsync().ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException)
@@ -792,12 +832,6 @@ public sealed partial class Grep : IShellTool
 
         var anyMatch = false;
         var anyError = false;
-        var traversal = new FileTraversal(
-            _includedFiles,
-            _excludedDirectories,
-            _excludedFiles,
-            _args.Recursive);
-
         var output = DescriptorWriteResult.Open;
         var includeFilename = _args.ShowFilename;
         var pendingFiles = new Queue<(int Index, ResolvedPath Path)>();
@@ -1028,6 +1062,8 @@ public sealed partial class Grep : IShellTool
             ResolvedPath filePath, FileSnapshotResult? captured, FileOpenResult? prepared, bool allowFifo)
         {
             var displayPath = filePath.Display;
+            var showName = includeFilename || _args.Recursive && !_args.NoFilename
+                && _paths.Count == 1 && filePath.Lookup.Path != _paths[0].Lookup.Path;
             if (_args.IgnoreBinary && _options.IsSearchBinary(filePath.Absolute.Path))
             {
                 if (_args.ListWithoutMatch)
@@ -1037,7 +1073,7 @@ public sealed partial class Grep : IShellTool
                 {
                     var output = await host.WriteAsync(
                             _stdOut,
-                            FormatCountLine(displayPath, 0, includeFilename),
+                            FormatCountLine(displayPath, 0, showName),
                             cancellationToken)
                         .ConfigureAwait(false);
                     return new SearchResult(false, false, output);
@@ -1068,7 +1104,7 @@ public sealed partial class Grep : IShellTool
                         diagnostics,
                         displayPath,
                         openedDescriptor,
-                        includeFilename,
+                        showName,
                         patternSet,
                         cancellationToken)
                     .ConfigureAwait(false);
