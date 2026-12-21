@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,18 +14,18 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Concatenates files to stdout.")]
+[Arguments("Concatenates files to stdout.", AllowSingleDashLongOptions = false)]
 public partial record CatArgs
 {
-    [Argument("Number all lines.", Short = 'n')] public bool NumberLines { get; private init; }
-    [Argument("Number non-blank lines.", Short = 'b')] public bool NumberNonBlank { get; private init; }
-    [Argument("Show non-printing characters.", Short = 'v')] public bool V { get; init; }
-    [Argument("Show line endings as $.", Short = 'E')] public bool E { get; init; }
-    [Argument("Show tabs as ^I.", Short = 'T')] public bool T { get; init; }
-    [Argument("Squeeze blank lines.", Short = 's')] public bool SqueezeBlank { get; private init; }
-    [Argument("Equiv -vE.", Short = 'e')] public bool LowerE { get; private init; }
-    [Argument("Equiv -vT.", Short = 't')] public bool LowerT { get; private init; }
-    [Argument("Equiv -vET.", Short = 'A')] public bool A { get; private init; }
+    [Argument("Number all lines.", Short = 'n', Long = "number", AllowRepeated = true)] public bool NumberLines { get; private init; }
+    [Argument("Number non-blank lines.", Short = 'b', Long = "number-nonblank", AllowRepeated = true)] public bool NumberNonBlank { get; private init; }
+    [Argument("Show non-printing characters.", Short = 'v', Long = "show-nonprinting", AllowRepeated = true)] public bool V { get; init; }
+    [Argument("Show line endings as $.", Short = 'E', Long = "show-ends", AllowRepeated = true)] public bool E { get; init; }
+    [Argument("Show tabs as ^I.", Short = 'T', Long = "show-tabs", AllowRepeated = true)] public bool T { get; init; }
+    [Argument("Squeeze blank lines.", Short = 's', Long = "squeeze-blank", AllowRepeated = true)] public bool SqueezeBlank { get; private init; }
+    [Argument("Equiv -vE.", Short = 'e', AllowRepeated = true)] public bool LowerE { get; private init; }
+    [Argument("Equiv -vT.", Short = 't', AllowRepeated = true)] public bool LowerT { get; private init; }
+    [Argument("Equiv -vET.", Short = 'A', Long = "show-all", AllowRepeated = true)] public bool A { get; private init; }
     [Argument("Input files.", Name = "file")] public RawShellPath[] Files { get; private init; } = [];
 }
 
@@ -76,9 +77,9 @@ public sealed class Cat : IShellTool
         CatArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
-                return new Error(decodeError, invocation, 2);
-            args = Parser.Parse<CatArgs>(textArguments);
+            if (!TextToolIO.TryTokenizeFlags<CatArgs>(invocation, "cat", out var tokens, out var error))
+                return new Error(error, invocation, 1);
+            args = Parser.ParseTokenized<CatArgs>(new TokenizedArguments(tokens));
         }
         catch (ParseException ex)
         {
@@ -102,113 +103,140 @@ public sealed class Cat : IShellTool
     /// </summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        var state = new CatState();
-        byte[] buffer = [];
-        using var formatted = new ByteMemoryBuilder(0, host.MemoryBudget);
-        using var readMemory = new MemoryCapacity(host.MemoryBudget, 0);
+        var plain = _args is { NumberLines: false, NumberNonBlank: false, SqueezeBlank: false, V: false, T: false, E: false };
+        byte[] buffer = [], formatted = [];
+        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        // Operand boundaries do not end a line. Only -E without -v needs one
+        // byte of lookahead to distinguish CRLF from an ordinary CR.
+        var atStart = true;
+        var previousBlank = false;
+        var pendingCr = false;
+        long lineNumber = 0;
         var result = await SequentialTextInputs.ProcessAsync(host, _inputs, _stdIn, _stdOut, _stdErr, "cat",
             ProcessAsync, cancellationToken).ConfigureAwait(false);
+        if (result.OutputOpen && pendingCr &&
+            (await host.WriteAsync(_stdOut, "\r"u8.ToArray(), cancellationToken).ConfigureAwait(false)).IsError)
+            return 1;
         return result.ExitCode;
 
         async Task<TextInputProcessingResult> ProcessAsync(SequentialTextInput input)
         {
-            if (_args is { NumberLines: false, NumberNonBlank: false, SqueezeBlank: false, V: false, T: false, E: false })
+            if (buffer.Length == 0)
             {
-                // Plain cat needs no record framing; reuse bounded storage across all operands.
-                if (buffer.Length == 0)
-                {
-                    readMemory.Resize(ReadBufferSize);
-                    buffer = new byte[ReadBufferSize];
-                }
-                while (true)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var read = await host.ReadBytesAsync(input.Descriptor, buffer, cancellationToken).ConfigureAwait(false);
-                    var appended = read.BytesRead == 0 ? DescriptorWriteResult.Open
-                        : await host.WriteAsync(_stdOut, buffer.AsMemory(0, read.BytesRead), cancellationToken).ConfigureAwait(false);
-                    if (read.IsError || read.ReachedEoF || !appended.CanAcceptMore)
-                        return new TextInputProcessingResult(read, appended);
-                }
+                memory.Resize(plain ? ReadBufferSize : 2 * ReadBufferSize);
+                buffer = new byte[ReadBufferSize];
+                if (!plain)
+                    formatted = new byte[ReadBufferSize];
             }
-
-            using var inputMemory = new MemoryCapacity(host.MemoryBudget, 0);
-            using var reader = new DelimitedRecordReader(host, input.Descriptor, (byte)'\n',
-                DelimitedRecordStorage.Reusable, inputMemory.Grow,
-                keepBorrow: input.Descriptor != _stdOut && input.Descriptor != _stdErr, cancellationToken);
-            var output = DescriptorWriteResult.Open;
-            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } line)
+            while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var isBlank = line.Content.IsEmpty;
-                if (_args.SqueezeBlank && isBlank && state.PreviousBlank)
-                    continue;
-                state.PreviousBlank = isBlank;
-                output = await host.WriteAsync(_stdOut, FormatLine(line, isBlank), cancellationToken).ConfigureAwait(false);
-                inputMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
-                if (!output.CanAcceptMore)
-                    break;
+                var read = await host.ReadBytesAsync(input.Descriptor, buffer, cancellationToken).ConfigureAwait(false);
+                var output = DescriptorWriteResult.Open;
+                if (plain && read.BytesRead > 0)
+                    output = await host.WriteAsync(_stdOut, buffer.AsMemory(0, read.BytesRead), cancellationToken).ConfigureAwait(false);
+                else if (!plain)
+                {
+                    var offset = 0;
+                    while (offset < read.BytesRead && output.CanAcceptMore)
+                    {
+                        var length = Format(buffer.AsSpan(0, read.BytesRead), ref offset, formatted);
+                        if (length > 0)
+                            output = await host.WriteAsync(_stdOut, formatted.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                    }
+                    if (read.IsError && output.CanAcceptMore && pendingCr)
+                    {
+                        pendingCr = false;
+                        output = await host.WriteAsync(_stdOut, "\r"u8.ToArray(), cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                if (read.IsError || read.ReachedEoF || !output.CanAcceptMore)
+                    return new TextInputProcessingResult(read, output);
             }
-            return new TextInputProcessingResult(reader.ReadFailure, output);
         }
 
-        ReadOnlyMemory<byte> FormatLine(DelimitedRecord input, bool isBlank)
+        int Format(ReadOnlySpan<byte> content, ref int offset, Span<byte> destination)
         {
-            var needsNumber = _args.NumberLines || (_args.NumberNonBlank && !isBlank);
-            var needsVisible = _args.V || _args.T || _args.E;
-            if (!needsNumber && !needsVisible && !input.HasTerminator)
-                return input.Content;
-
-            var number = needsNumber ? NumberFormatting.FormatNumber(++state.LineNumber) : ReadOnlyMemory<byte>.Empty;
-            var prefixLength = needsNumber ? number.Length + 1 : 0; // Number followed by a tab.
-            var suffixLength = _args.E ? 1 : 0; // End-of-line marker; LF is admitted separately.
-            var buffer = formatted;
-            buffer.Truncate(0);
-            if (needsNumber)
-                buffer.Append(number).Append((byte)'\t');
-            if (!needsVisible)
+            var count = 0;
+            // Enough room for a pending CR, 20 digits, tab, and an M-^X escape.
+            while (offset < content.Length && destination.Length - count >= 27)
             {
-                buffer.Append(input.Content);
-                if (input.HasTerminator)
-                    buffer.Append((byte)'\n');
-                return buffer.ToMemory();
-            }
-
-            foreach (var value in input.Content.Span)
-            {
-                if (value == (byte)'\t')
+                if ((offset & 4095) == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+                var value = content[offset++];
+                var newline = value == '\n';
+                if (pendingCr)
                 {
-                    if (_args.T)
-                        buffer.Append("^I"u8);
+                    pendingCr = false;
+                    if (newline)
+                    {
+                        destination[count++] = (byte)'^';
+                        destination[count++] = (byte)'M';
+                    }
                     else
-                        buffer.Append(value);
+                        destination[count++] = (byte)'\r';
                 }
-                else if (_args.V && (value is < 32 or 127))
-                {
-                    buffer.Append((byte)'^');
-                    buffer.Append(value == 127 ? (byte)'?' : (byte)(value + 64));
-                }
-                else
-                    buffer.Append(value);
-            }
 
-            if (_args.E)
-                buffer.Append((byte)'$');
-            if (input.HasTerminator)
-                buffer.Append((byte)'\n');
-            return buffer.ToMemory();
+                if (atStart)
+                {
+                    if (newline && previousBlank && _args.SqueezeBlank)
+                        continue;
+                    previousBlank = newline;
+                    if (_args.NumberNonBlank ? !newline : _args.NumberLines)
+                        count += WriteNumber(++lineNumber, destination[count..]);
+                }
+                atStart = newline;
+                if (newline)
+                {
+                    if (_args.E)
+                        destination[count++] = (byte)'$';
+                    destination[count++] = value;
+                    continue;
+                }
+                if (value == '\r' && _args.E && !_args.V)
+                {
+                    pendingCr = true;
+                    continue;
+                }
+                if (value == '\t' && !_args.T)
+                {
+                    destination[count++] = value;
+                    continue;
+                }
+
+                if (_args.V && value >= 128)
+                {
+                    destination[count++] = (byte)'M';
+                    destination[count++] = (byte)'-';
+                    value -= 128;
+                }
+                if ((_args.V && (value is < 32 or 127)) || (_args.T && value == '\t'))
+                {
+                    destination[count++] = (byte)'^';
+                    value = value == 127 ? (byte)'?' : (byte)(value + 64);
+                }
+                destination[count++] = value;
+            }
+            return count;
         }
+    }
+
+    internal static int WriteNumber(long number, Span<byte> destination)
+    {
+        if (!Utf8Formatter.TryFormat(number, destination, out var length))
+            throw new ArgumentException("Expected space for a line number.", nameof(destination));
+        if (length < 6)
+        {
+            destination[..length].CopyTo(destination[(6 - length)..]);
+            destination[..(6 - length)].Fill((byte)' ');
+            length = 6;
+        }
+        destination[length] = (byte)'\t';
+        return length + 1;
     }
 
     /// <summary>
     /// Returns true when the invocation name refers to cat.
     /// </summary>
     private static bool IsCatName(string name) => name is "cat" || name.EndsWith("/cat");
-
-    /// <summary> Tracks numbering and blank-line state across processed inputs. </summary>
-    private sealed class CatState
-    {
-        public int LineNumber { get; set; }
-
-        public bool PreviousBlank { get; set; }
-    }
 }

@@ -20,7 +20,7 @@ public sealed class CatTestsEndToEnd
 
         var result = await EndToEndHarness.RunScriptAsync("cat -n /file.txt", tree);
 
-        Assert.Equal("1\ta\n2\tb\n", result.StdOut);
+        Assert.Equal("     1\ta\n     2\tb\n", result.StdOut);
     }
 
     [Fact]
@@ -30,7 +30,7 @@ public sealed class CatTestsEndToEnd
 
         var result = await EndToEndHarness.RunScriptAsync("cat -b /file.txt", tree);
 
-        Assert.Equal("1\ta\n\n2\tb\n", result.StdOut);
+        Assert.Equal("     1\ta\n\n     2\tb\n", result.StdOut);
     }
 
     [Fact]

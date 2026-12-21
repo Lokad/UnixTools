@@ -73,6 +73,10 @@
 - `cp` and `mv` support `-t` / `--target-directory` and `-T` /
   `--no-target-directory`. Conflicting or repeated target directories fail before
   transfer.
+- `cat` accepts the GNU long formatting options and repeated flags. It numbers
+  physical lines across operands in six columns, gives `-b` precedence, and marks
+  only real LF boundaries. Formatted output now uses bounded byte buffers even
+  for unterminated lines.
 
 ## 0.2.0
 

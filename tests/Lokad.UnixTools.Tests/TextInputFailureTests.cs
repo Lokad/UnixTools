@@ -209,7 +209,7 @@ public sealed class TextInputFailureTests
     }
 
     [Theory]
-    [InlineData("cat", "-n", "a\n", "b\n", "1\ta\n2\tb\n")]
+    [InlineData("cat", "-n", "a\n", "b\n", "     1\ta\n     2\tb\n")]
     [InlineData("cat", "-s", "a\n\n", "\nb\n", "a\n\nb\n")]
     [InlineData("nl", "-ha", "\\:\\:\\:\na\n", "b\n", "\n     1\ta\n     2\tb\n")]
     public async Task FormattingStateSurvivesFailedOperand(string command, string option, string first, string last, string expected)

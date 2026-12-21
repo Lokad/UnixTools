@@ -27,76 +27,78 @@ public sealed class CatTests
         Assert.Equal("hello\nworld\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
-    [Fact]
-    public async Task Cat_NumberLines()
+    [Theory]
+    [InlineData("-nn --number", "     1\tab\n     2\t\n     3\tz")]
+    [InlineData("-nb", "     1\tab\n\n     2\tz")]
+    [InlineData("--number-nonblank -n", "     1\tab\n\n     2\tz")]
+    [InlineData("--show-ends -E", "ab$\n$\nz")]
+    public async Task FormattingTreatsAdjacentOperandsAsOneStream(string flags, string expected)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\nb\n");
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a");
+        host.AddFile("/b", "b\n\nz");
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", [..flags.Split(' '), "a", "b"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
 
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-n", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("1\ta\n2\tb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+    [Theory]
+    [InlineData("-A --show-all")]
+    [InlineData("--show-tabs --show-ends --show-nonprinting")]
+    [InlineData("-te")]
+    [InlineData("-vet")]
+    public async Task VisibleBytesPreserveHighBitAndControlDistinctions(string flags)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([9, 127, 128, 137, 255, 13, 10, 0]);
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", flags.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("^I^?M-^@M-^IM-^?^M$\n^@", host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
-    public async Task Cat_NumberNonBlank()
+    public async Task CrLfSplitAcrossReadAndOperandBoundariesLeavesFinalCrUntouched()
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\n\nb\n");
-
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-b", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("1\ta\n\n2\tb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        var host = new MockFileSystem();
+        var prefix = new string('x', 64 * 1024 - 1);
+        host.AddFile("/first", prefix + "\r\nend\r");
+        host.AddFile("/second", "\n\r");
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-E", "first", "second")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(prefix + "^M$\nend^M$\n\r", host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
-    public async Task Cat_SqueezesBlankLines()
+    public void NumberingExpandsBeyondInt32()
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\n\n\nb\n");
-
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-s", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a\n\nb\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Span<byte> buffer = stackalloc byte[24];
+        var length = Cat.WriteNumber((long)int.MaxValue + 1, buffer);
+        Assert.True(buffer[..length].SequenceEqual("2147483648\t"u8));
     }
 
     [Fact]
-    public async Task Cat_ShowsNonPrinting()
+    public async Task SqueezeUsesPhysicalLinesAcrossBoundariesAndRespectsEndOfOptions()
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\tb\n");
-
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-A", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a^Ib$\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        var host = new MockFileSystem();
+        host.AddFile("/a", "first");
+        host.AddFile("/--number", "\n\n\nlast");
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation(
+            "cat", "-ss", "--squeeze-blank", "a", "--", "--number")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("first\n\nlast", host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
-    public async Task Cat_GroupedVisibleOptionsAreAccepted()
+    public async Task NumberingLargeUnterminatedInputUsesFixedBuffers()
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\tb\n");
-
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-te", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a^Ib$\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Cat_GroupedVisibleOptionsWithVAreAccepted()
-    {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/file.txt", "a\tb\n");
-
-        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-vet", "/file.txt")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("a^Ib$\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        var memory = new Hosting.Memory.MemoryGovernor(128 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        var line = new string('x', 1024 * 1024);
+        host.AddFile("/long", line);
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", "-nE", "long")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("     1\t" + line, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Fact]
