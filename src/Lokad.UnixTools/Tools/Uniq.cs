@@ -320,30 +320,10 @@ public sealed class Uniq : IShellTool
     /// <summary>
     /// Determines whether two lines should be considered equal for uniq output.
     /// </summary>
-    private bool Matches(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right)
-    {
-        var leftSpan = left.Span;
-        var rightSpan = right.Span;
-        if (!_args.IgnoreCase)
-        {
-            return leftSpan.SequenceEqual(rightSpan);
-        }
-
-        if (leftSpan.Length != rightSpan.Length)
-        {
-            return false;
-        }
-
-        for (var index = 0; index < leftSpan.Length; index++)
-        {
-            if (AsciiByte.ToLowerAscii(leftSpan[index]) != AsciiByte.ToLowerAscii(rightSpan[index]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private bool Matches(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) =>
+        left.Length == right.Length && (_args.IgnoreCase
+            ? ByteMemoryComparer.CompareAsciiIgnoreCase(left.Span, right.Span) == 0
+            : left.Span.SequenceEqual(right.Span));
 
     /// <summary>
     /// Returns true when the invocation name refers to uniq.

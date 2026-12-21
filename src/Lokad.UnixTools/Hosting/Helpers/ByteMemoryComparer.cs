@@ -22,6 +22,17 @@ public sealed class ByteMemoryComparer :
         return hash.ToHashCode();
     }
 
+    internal static int CompareAsciiIgnoreCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        for (var index = 0; index < Math.Min(left.Length, right.Length); index++)
+        {
+            var difference = AsciiByte.ToLowerAscii(left[index]) - AsciiByte.ToLowerAscii(right[index]);
+            if (difference != 0)
+                return difference;
+        }
+        return left.Length.CompareTo(right.Length);
+    }
+
     public static int Compare(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
         => left.SequenceCompareTo(right);
 }

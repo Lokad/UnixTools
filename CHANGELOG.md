@@ -102,6 +102,9 @@
 - `join` checks repeated key and separator options for agreement and accepts `-j`, `-v`,
   `-e`, `--header`, `-o auto` and `-z`. Unpaired-only output skips duplicate match groups
   without retaining their cross product.
+- `join` checks the selected key, skips headers in order comparisons and accepts `-i`,
+  `--check-order` and `--nocheck-order`. Strict checks admit both matching groups against
+  the memory budget before publishing a pair.
 
 ## 0.2.0
 

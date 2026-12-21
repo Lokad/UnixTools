@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Lokad.Cli;
 using Lokad.UnixTools.Hosting.Helpers;
 
@@ -8,7 +7,7 @@ namespace Lokad.UnixTools.Tools;
 internal enum OrderCheck { Automatic, Always, Never }
 
 /// <summary>Tracks the previous key in each retained input stream of a two-way merge.</summary>
-internal sealed class MergeOrder(OrderCheck check)
+internal sealed class MergeOrder(OrderCheck check, bool ignoreCase)
 {
     private readonly ReadOnlyMemory<byte>[] _previous = new ReadOnlyMemory<byte>[2];
     private readonly bool[] _reported = new bool[2];
@@ -25,7 +24,7 @@ internal sealed class MergeOrder(OrderCheck check)
         var previous = _previous[index];
         _previous[index] = key;
         if ((check == OrderCheck.Automatic && !SawUnpaired)
-            || ByteMemoryComparer.Compare(previous.Span, key.Span) <= 0)
+            || Compare(previous, key) <= 0)
             return false;
         _reported[index] = true;
         _previous[index] = default;
@@ -34,23 +33,15 @@ internal sealed class MergeOrder(OrderCheck check)
 
     public void Release(int index) => _previous[index] = default;
 
+    public int Compare(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) => ignoreCase
+        ? ByteMemoryComparer.CompareAsciiIgnoreCase(left.Span, right.Span)
+        : ByteMemoryComparer.Compare(left.Span, right.Span);
+
     /// <summary>Retain the last explicit policy, respecting option values and the end-of-options marker.</summary>
-    public static TokenizedArguments Tokenize<TArgs>(IReadOnlyList<string> text, out OrderCheck order)
-        where TArgs : ICliParsed<TArgs>
+    public static OrderCheck Select(OrderCheck current, ITokenizedArguments token) => token switch
     {
-        var tokens = TextToolIO.TokenizeArguments<TArgs>(text);
-        var arguments = new List<ITokenizedArguments>(text.Count);
-        order = OrderCheck.Automatic;
-        while (tokens.Shift() is { } token)
-        {
-            order = token switch
-            {
-                LongArg { Name: "check-order" } => OrderCheck.Always,
-                LongArg { Name: "nocheck-order" } => OrderCheck.Never,
-                _ => order
-            };
-            arguments.Add(token);
-        }
-        return new TokenizedArguments(arguments);
-    }
+        LongArg { Name: "check-order" } => OrderCheck.Always,
+        LongArg { Name: "nocheck-order" } => OrderCheck.Never,
+        _ => current
+    };
 }

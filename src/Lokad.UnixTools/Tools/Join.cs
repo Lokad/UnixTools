@@ -48,6 +48,15 @@ public partial record JoinArgs
     [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
     public bool ZeroTerminated { get; init; }
 
+    [Argument("Ignore ASCII case in the selected key.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
+    public bool IgnoreCase { get; init; }
+
+    [Argument("Stop on the first out-of-order key.", Long = "check-order", AllowRepeated = true)]
+    public bool CheckOrder { get; init; }
+
+    [Argument("Skip input order checks.", Long = "nocheck-order", AllowRepeated = true)]
+    public bool NoCheckOrder { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -72,6 +81,9 @@ public sealed class Join : IShellTool
           -e TEXT   replace empty output fields
           -v FILENO select unpaired lines from file 1 or 2 and suppress matched lines
           -z, --zero-terminated  end records with NUL instead of newline
+          -i, --ignore-case  fold ASCII case when comparing keys
+              --check-order  stop at the first unsorted record
+              --nocheck-order  skip input order checks
               --header  join the first lines as headers
           -a FILENO include unpaired lines from file 1 or 2
               --help  display this help and exit
@@ -112,6 +124,7 @@ public sealed class Join : IShellTool
         JoinArgs args;
         int? first = null, second = null;
         string? separatorText = null;
+        var order = OrderCheck.Automatic;
         try
         {
             if (!invocation.TryGetTextArguments(out var text, out var error))
@@ -134,6 +147,7 @@ public sealed class Join : IShellTool
                         return Invalid("incompatible tabs");
                     separatorText = tab.Value;
                 }
+                order = MergeOrder.Select(order, token);
                 arguments.Add(token);
             }
             args = Parser.ParseTokenized<JoinArgs>(new TokenizedArguments(arguments));
@@ -219,6 +233,8 @@ public sealed class Join : IShellTool
             includeSecond,
             args.OnlyUnpaired.Length == 0,
             args.Header,
+            order,
+            args.IgnoreCase,
             automatic && outputFields.Count == 0,
             Utf8Text.Encode(replacement),
             args.ZeroTerminated ? (byte)0 : (byte)'\n',
@@ -311,6 +327,9 @@ public sealed class Join : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var retainingGroup = false;
+        var order = new MergeOrder(_options.Order, _options.IgnoreCase);
+        var lineNumbers = new long[2];
+        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         using var recordMemory = new MemoryCapacity(host.MemoryBudget, 0);
         using var projectionMemory = new MemoryCapacity(host.MemoryBudget, 0);
@@ -349,7 +368,7 @@ public sealed class Join : IShellTool
         {
             failed = true;
             await output.FlushAsync().ConfigureAwait(false);
-            await new ShellDiagnosticWriter(host, _stdErr).WriteAsync(
+            await diagnostics.WriteAsync(
                 Utf8Text.Encode(exception.Message), output, cancellationToken).ConfigureAwait(false);
             return 1;
         }
@@ -367,7 +386,7 @@ public sealed class Join : IShellTool
         }
         if (closeFailure is { } closed)
         {
-            await new ShellDiagnosticWriter(host, _stdErr).WriteAsync(
+            await diagnostics.WriteAsync(
                 ShellToolErrors.FormatPathError("join", closed.Input.DisplayName, closed.Error), output, cancellationToken).ConfigureAwait(false);
             return 1;
         }
@@ -381,8 +400,8 @@ public sealed class Join : IShellTool
                 selectedFields = new ReadOnlyMemory<byte>[selectedFieldCount];
             }
 
-            var left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
-            var right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+            var left = await ReadRecordAsync(0).ConfigureAwait(false);
+            var right = await ReadRecordAsync(1).ConfigureAwait(false);
             if (_options.Automatic)
             {
                 leftWidth = CountFields(left);
@@ -392,18 +411,18 @@ public sealed class Join : IShellTool
             {
                 await WriteRecordAsync(left, right, null, null).ConfigureAwait(false);
                 if (output.IsOpen && left != null)
-                    left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                    left = await ReadRecordAsync(0).ConfigureAwait(false);
                 if (output.IsOpen && right != null)
-                    right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+                    right = await ReadRecordAsync(1).ConfigureAwait(false);
             }
-            while (output.IsOpen && (left != null || right != null))
+            while (output.IsOpen && !order.ShouldStop && (left != null || right != null))
             {
                 if (left == null)
                 {
                     if (_options.IncludeSecondUnpaired)
                         await WriteRecordAsync(null, right, null, null).ConfigureAwait(false);
 
-                    right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+                    right = await ReadRecordAsync(1).ConfigureAwait(false);
                     continue;
                 }
 
@@ -412,17 +431,18 @@ public sealed class Join : IShellTool
                     if (_options.IncludeFirstUnpaired)
                         await WriteRecordAsync(left, null, null, null).ConfigureAwait(false);
 
-                    left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                    left = await ReadRecordAsync(0).ConfigureAwait(false);
                     continue;
                 }
 
-                var comparison = ByteMemoryComparer.Compare(left.Value.Key.Span, right.Value.Key.Span);
+                var comparison = order.Compare(left.Value.Key, right.Value.Key);
+                order.SawUnpaired |= comparison != 0;
                 if (comparison < 0)
                 {
                     if (_options.IncludeFirstUnpaired)
                         await WriteRecordAsync(left, null, null, null).ConfigureAwait(false);
 
-                    left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                    left = await ReadRecordAsync(0).ConfigureAwait(false);
                     continue;
                 }
 
@@ -431,7 +451,7 @@ public sealed class Join : IShellTool
                     if (_options.IncludeSecondUnpaired)
                         await WriteRecordAsync(null, right, null, null).ConfigureAwait(false);
 
-                    right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
+                    right = await ReadRecordAsync(1).ConfigureAwait(false);
                     continue;
                 }
 
@@ -441,20 +461,47 @@ public sealed class Join : IShellTool
                     var matchedKey = left.Value.Key;
                     do
                     {
-                        left = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
-                    } while (left is { } l && l.Key.Span.SequenceEqual(matchedKey.Span));
+                        left = await ReadRecordAsync(0).ConfigureAwait(false);
+                    } while (left is { } l && order.Compare(l.Key, matchedKey) == 0);
                     do
                     {
-                        right = await ReadRecordAsync(inputs[1], _options.SecondField).ConfigureAwait(false);
-                    } while (right is { } r && r.Key.Span.SequenceEqual(matchedKey.Span));
+                        right = await ReadRecordAsync(1).ConfigureAwait(false);
+                    } while (right is { } r && order.Compare(r.Key, matchedKey) == 0);
+                    continue;
+                }
+
+                if (_options.Order == OrderCheck.Always)
+                {
+                    // GNU validates the keys immediately following both equal-key runs before
+                    // publishing any pair of that group. Only strict mode needs both runs retained.
+                    memory.Resize(0);
+                    retainingGroup = true;
+                    var first = await ReadCheckedGroupAsync(0, left.Value).ConfigureAwait(false);
+                    if (order.ShouldStop)
+                        break;
+                    var second = await ReadCheckedGroupAsync(1, right.Value).ConfigureAwait(false);
+                    retainingGroup = false;
+                    if (order.ShouldStop)
+                        break;
+                    for (var i = 0; i < first.Count && output.IsOpen; i++)
+                    {
+                        var selected = SelectLeftFields(first[i]);
+                        for (var j = 0; j < second.Count && output.IsOpen; j++)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            await WriteRecordAsync(first[i], second[j], selected, null).ConfigureAwait(false);
+                        }
+                    }
+                    left = first.NextRecord;
+                    right = second.NextRecord;
                     continue;
                 }
 
                 var currentLeft = left.Value;
                 var groupKey = currentLeft.Key;
-                var nextLeft = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                var nextLeft = await ReadRecordAsync(0).ConfigureAwait(false);
                 var hasMultipleLeftRecords = nextLeft is { } candidate
-                    && ByteMemoryComparer.Compare(groupKey.Span, candidate.Key.Span) == 0;
+                    && order.Compare(groupKey, candidate.Key) == 0;
                 var firstRight = right.Value;
                 var currentRight = firstRight;
                 List<JoinedRecord>? additionalRightRecords = null;
@@ -488,12 +535,12 @@ public sealed class Join : IShellTool
                         if (!output.IsOpen)
                             break;
 
-                        var followingRight = await ReadRecordAsync(inputs[1], _options.SecondField)
+                        var followingRight = await ReadRecordAsync(1)
                             .ConfigureAwait(false);
                         if (followingRight is not { } rightRecord)
                             break;
 
-                        if (ByteMemoryComparer.Compare(groupKey.Span, rightRecord.Key.Span) != 0)
+                        if (order.Compare(groupKey, rightRecord.Key) != 0)
                         {
                             nextRight = rightRecord;
                             break;
@@ -525,7 +572,7 @@ public sealed class Join : IShellTool
                     rightGroup = new JoinGroup(firstRight, additionalRightRecords, nextRight);
                     while (output.IsOpen
                            && nextLeft is { } followingLeft
-                           && ByteMemoryComparer.Compare(groupKey.Span, followingLeft.Key.Span) == 0)
+                           && order.Compare(groupKey, followingLeft.Key) == 0)
                     {
                         leftCache = SelectLeftFields(followingLeft);
 
@@ -550,7 +597,7 @@ public sealed class Join : IShellTool
                         if (!output.IsOpen)
                             break;
 
-                        nextLeft = await ReadRecordAsync(inputs[0], _options.FirstField).ConfigureAwait(false);
+                        nextLeft = await ReadRecordAsync(0).ConfigureAwait(false);
                     }
                 }
                 finally
@@ -608,9 +655,29 @@ public sealed class Join : IShellTool
             }
 
             await output.FlushAsync().ConfigureAwait(false);
-            var readFailed = await TextToolIO.ReportRecordReadFailuresAsync(
-                host, inputs, _stdOut, output.Result, _stdErr, "join", cancellationToken).ConfigureAwait(false);
-            return output.Result.IsError || readFailed ? 1 : 0;
+            diagnostics.Observe(_stdOut, output.Result);
+            var readFailed = TextToolIO.HasReadFailure(inputs);
+            if (readFailed && diagnostics.Result.CanAcceptMore)
+                await TextToolIO.ReportRecordReadFailuresAsync(host, inputs, _stdErr, "join", cancellationToken)
+                    .ConfigureAwait(false);
+            if (!readFailed && order.HasError && !order.ShouldStop)
+                await diagnostics.WriteAsync("join: input is not in sorted order\n", cancellationToken).ConfigureAwait(false);
+            return output.Result.IsError || readFailed || order.HasError ? 1 : 0;
+        }
+
+        async ValueTask<JoinGroup> ReadCheckedGroupAsync(int index, JoinedRecord first)
+        {
+            ReserveExistingRecord(first);
+            List<JoinedRecord>? rest = null;
+            while (true)
+            {
+                var next = await ReadRecordAsync(index).ConfigureAwait(false);
+                if (next is not { } row || order.Compare(first.Key, row.Key) != 0)
+                    return new JoinGroup(first, rest, next);
+                ReserveGroupMemory(RetainedRecordOverheadBytes);
+                rest ??= [];
+                rest.Add(row);
+            }
         }
 
         void ReserveRecordMemory(long bytes)
@@ -630,8 +697,12 @@ public sealed class Join : IShellTool
         void ReserveExistingRecord(JoinedRecord record) =>
             ReserveGroupMemory(DelimitedRecordReader.GetRetainedMemoryBytes(record.Content));
 
-        async ValueTask<JoinedRecord?> ReadRecordAsync(TextInput input, int keyField)
+        async ValueTask<JoinedRecord?> ReadRecordAsync(int index)
         {
+            if (!output.IsOpen || order.ShouldStop)
+                return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            var input = inputs[index];
             const int InputCount = 2;
             const long RecordWorkspaceBytesPerByte = 4;
             // Two current records can overlap a new read. Keep a conservative allowance
@@ -641,7 +712,25 @@ public sealed class Join : IShellTool
             var record = await input.ReadRecordAsync().ConfigureAwait(false);
             largestStreamingRecordBytes = Math.Max(largestStreamingRecordBytes,
                 RecordWorkspaceBytesPerByte * (record?.Content.Length ?? 0));
-            return record is { } value ? ParseRecord(value, keyField) : null;
+            if (record is not { } value)
+            {
+                order.Release(index);
+                return null;
+            }
+            var key = GetField(value.Content, _options.Separator, index == 0 ? _options.FirstField : _options.SecondField);
+            var lineNumber = ++lineNumbers[index];
+            if ((!_options.Header || lineNumber > 1) && order.IsFirstDisorder(index, key))
+            {
+                var name = Utf8Text.Decode(input.DisplayName);
+                await diagnostics.WriteAsync(Utf8Text.Encode($"join: {name}:{lineNumber}: is not sorted: "),
+                    output, cancellationToken).ConfigureAwait(false);
+                var nul = value.Content.Span.IndexOf((byte)0);
+                await diagnostics.WriteAsync(nul < 0 ? value.Content : value.Content[..nul], cancellationToken).ConfigureAwait(false);
+                await diagnostics.WriteAsync("\n", cancellationToken).ConfigureAwait(false);
+                if (order.ShouldStop)
+                    return null;
+            }
+            return new JoinedRecord(value.Content, key);
         }
 
         SelectedFieldCache? SelectLeftFields(JoinedRecord record)
@@ -656,12 +745,6 @@ public sealed class Join : IShellTool
                 selectedFields,
                 destinationOffset: 0);
             return new SelectedFieldCache(selectedFields, Offset: 0);
-        }
-
-        JoinedRecord ParseRecord(DelimitedRecord record, int keyField)
-        {
-            var key = GetField(record.Content, _options.Separator, keyField);
-            return new JoinedRecord(record.Content, key);
         }
 
         int CountFields(JoinedRecord? record)
@@ -877,6 +960,8 @@ public sealed class Join : IShellTool
         bool IncludeSecondUnpaired,
         bool PrintPairs,
         bool Header,
+        OrderCheck Order,
+        bool IgnoreCase,
         bool Automatic,
         ReadOnlyMemory<byte> EmptyField,
         byte Terminator,

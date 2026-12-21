@@ -3,6 +3,53 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class JoinTestsEndToEnd
 {
     [Theory]
+    [InlineData("bad good", "KEY,H,H\na,a,z\nc,b,z\n", true)]
+    [InlineData("--check-order bad good", "KEY,H,H\na,a,z\n", false)]
+    [InlineData("--nocheck-order --check-order good bad", "KEY,H,H\na,z,a\n", false)]
+    public async Task OrderDiagnosticsUseSelectedKeyAndPhysicalLineNumber(string arguments, string expected, bool summary)
+    {
+        var tree = EndToEndHarness.BuildTree([
+            ("/bad", "H,KEY\na,a\nb,c\nc,b\n"),
+            ("/good", "H,KEY\nz,a\nz,b\nz,c\n")
+        ]);
+        var result = await EndToEndHarness.RunScriptAsync($"join -t, --header -j2 {arguments}", tree);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Equal("join: bad:4: is not sorted: c,b\n"
+            + (summary ? "join: input is not in sorted order\n" : ""), result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("bad bad", "b,0,0\nb,0,1\nb,1,0\nb,1,1\na,2,2\n", "")]
+    [InlineData("--check-order --nocheck-order bad good", "b,0,0\nb,1,0\n", "")]
+    [InlineData("--check-order bad good", "", "join: bad:3: is not sorted: a,2\n")]
+    [InlineData("--check-order good bad", "", "join: bad:3: is not sorted: a,2\n")]
+    public async Task OnlyStrictModeChecksBothCompleteGroupsBeforeEmittingPairs(string arguments, string expected, string diagnostic)
+    {
+        var tree = EndToEndHarness.BuildTree([("/bad", "b,0\nb,1\na,2\n"), ("/good", "b,0\nc,2\n")]);
+        var result = await EndToEndHarness.RunScriptAsync($"join -t, {arguments}", tree);
+
+        Assert.Equal(diagnostic == "" ? 0 : 1, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Equal(diagnostic, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-ii", "A,L1,R1\nA,L1,R2\na,L2,R1\na,L2,R2\nB,L3,R3\n")]
+    [InlineData("--ignore-case --check-order", "A,L1,R1\nA,L1,R2\na,L2,R1\na,L2,R2\nB,L3,R3\n")]
+    [InlineData("--ignore-case -v1 -v2", "")]
+    public async Task CaseFoldingIsSharedByMatchingGroupingAndOrderChecks(string options, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", "A,L1\na,L2\nB,L3\n"), ("/r", "a,R1\nA,R2\nb,R3\n")]);
+        var result = await EndToEndHarness.RunScriptAsync($"join -t, {options} l r", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-t, -t, --header --header -j1 -11 -2 1 -o 0,1.2,2.2", "id,L,R\na,A,n\nb,,\n")]
     [InlineData("-t, --header -o 0 -o 0 -a2 -a1 -a2", "id,id\na,a\nb,b\nc,c\nx,x\n")]
     [InlineData("-t, --header -v1", "id,L,S,R\nx,X\n")]

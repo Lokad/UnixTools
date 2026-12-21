@@ -103,12 +103,19 @@ public sealed class Comm : IShellTool
         }
 
         CommArgs args;
-        OrderCheck order;
+        var order = OrderCheck.Automatic;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
-            args = Parser.ParseTokenized<CommArgs>(MergeOrder.Tokenize<CommArgs>(textArguments, out order));
+            var tokens = TextToolIO.TokenizeArguments<CommArgs>(textArguments);
+            var arguments = new List<ITokenizedArguments>(textArguments.Count);
+            while (tokens.Shift() is { } token)
+            {
+                order = MergeOrder.Select(order, token);
+                arguments.Add(token);
+            }
+            args = Parser.ParseTokenized<CommArgs>(new TokenizedArguments(arguments));
         }
         catch (ParseException ex)
         {
@@ -134,7 +141,7 @@ public sealed class Comm : IShellTool
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var retainedRecordBytes = new long[2];
         var counts = new long[3];
-        var order = new MergeOrder(_order);
+        var order = new MergeOrder(_order, ignoreCase: false);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
@@ -187,7 +194,7 @@ public sealed class Comm : IShellTool
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var comparison = !left.HasValue ? 1 : !right.HasValue ? -1
-                    : ByteMemoryComparer.Compare(left.Value.Content.Span, right.Value.Content.Span);
+                    : order.Compare(left.Value.Content, right.Value.Content);
                 var column = comparison < 0 ? CommColumn.First : comparison > 0 ? CommColumn.Second : CommColumn.Common;
                 order.SawUnpaired |= column != CommColumn.Common;
                 counts[(int)column]++;
