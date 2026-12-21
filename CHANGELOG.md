@@ -138,6 +138,8 @@
   Host argument limits still apply independently.
 - `tee` accepts `-p` and each GNU `--output-error` mode. Explicit `warn` and `exit` treat
   downstream closure as a broken pipe. The host default continues writing to other outputs.
+- `cmp` supports independent byte skips, bounded comparisons, implicit stdin and `-b` byte
+  display. Repeated skips take the maximum on each side and repeated limits take the minimum.
 
 ## 0.2.0
 

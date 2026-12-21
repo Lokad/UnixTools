@@ -1,6 +1,4 @@
 using System;
-using System.Buffers.Text;
-using System.Linq;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +13,7 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Compares two files byte by byte.", AllowSingleDashLongOptions = false)]
+[Arguments("Compares two files byte by byte.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record CmpArgs
 {
     [Argument("Suppress all normal output.", Short = 's', LongNames = new[] { "silent", "quiet" }, AllowRepeated = true)]
@@ -23,6 +21,15 @@ public partial record CmpArgs
 
     [Argument("List differing byte positions and octal values.", Short = 'l', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
+
+    [Argument("Print differing byte values.", Short = 'b', Long = "print-bytes", AllowRepeated = true)]
+    public bool PrintBytes { get; init; }
+
+    [Argument("Compare at most this many bytes.", Short = 'n', Long = "bytes", ConsumeNextValueVerbatim = true)]
+    public string[] Limits { get; init; } = [];
+
+    [Argument("Skip N or LEFT:RIGHT bytes before comparison.", Short = 'i', Long = "ignore-initial", ConsumeNextValueVerbatim = true)]
+    public string[] Skips { get; init; } = [];
 
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
@@ -32,9 +39,12 @@ public partial record CmpArgs
 public sealed class Cmp : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
-        Usage: cmp [OPTION]... FILE1 FILE2
+        Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
         Compare two files byte by byte.
 
+          -b, --print-bytes      show the differing bytes
+          -i, --ignore-initial=N skip N bytes in both files, or use LEFT:RIGHT
+          -n, --bytes=N          compare at most N bytes
           -s, --silent, --quiet  suppress all normal output
           -l, --verbose          list differing byte positions (starting at 1) and octal values
               --help             display this help and exit
@@ -46,21 +56,25 @@ public sealed class Cmp : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly bool _silent;
     private readonly bool _verbose;
+    private readonly bool _printBytes;
+    private readonly ByteComparisonRange _range;
 
     private Cmp(
         IReadOnlyList<TextInputOperand> operands,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        bool silent,
-        bool verbose)
+        CmpArgs options,
+        ByteComparisonRange range)
     {
         _operands = operands;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
-        _silent = silent;
-        _verbose = verbose;
+        _silent = options.Silent;
+        _verbose = options.Verbose;
+        _printBytes = options.PrintBytes;
+        _range = range;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -92,19 +106,48 @@ public sealed class Cmp : IShellTool
             return new Error(Utf8Text.Encode("cmp: options -l and -s are incompatible\n"), invocation, 2);
         }
 
-        if (args.Files.Length != 2)
+        if (args.Files.Length is < 1 or > 4)
+            return new Error("cmp: expected one or two file operands and up to two offsets\n"u8.ToArray(), invocation, 2);
+
+        var limit = long.MaxValue;
+        var left = 0L;
+        var right = 0L;
+        foreach (var value in args.Limits)
         {
-            return new Error(Utf8Text.Encode("cmp: expected exactly two file operands\n"), invocation, 2);
+            if (!ScaledCount.TryParseComparisonSize(value, out var length))
+                return Invalid("--bytes", value);
+            limit = Math.Min(limit, length);
+        }
+        foreach (var value in args.Skips)
+        {
+            var separator = value.IndexOf(':');
+            var first = separator < 0 ? value.AsSpan() : value.AsSpan(0, separator);
+            if (!ScaledCount.TryParseComparisonSize(first, out var skipLeft))
+                return Invalid("--ignore-initial", value);
+            var skipRight = skipLeft;
+            if (separator >= 0 && !ScaledCount.TryParseComparisonSize(value.AsSpan(separator + 1), out skipRight))
+                return Invalid("--ignore-initial", value);
+            left = Math.Max(left, skipLeft);
+            right = Math.Max(right, skipRight);
+        }
+        for (var index = 2; index < args.Files.Length; index++)
+        {
+            var value = args.Files[index].Raw;
+            if (!ScaledCount.TryParseComparisonSize(value, out var skip))
+                return Invalid("skip", value);
+            if (index == 2)
+                left = Math.Max(left, skip);
+            else
+                right = Math.Max(right, skip);
         }
 
-        var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
-        return new Cmp(
-            operands,
-            invocation.StdIn,
-            invocation.StdOut,
-            invocation.StdErr,
-            args.Silent,
-            args.Verbose);
+        var operands = TextToolIO.ResolveOperands(
+            [args.Files[0], args.Files.Length == 1 ? RawShellPath.Parse("-") : args.Files[1]], invocation.CurrentDirectory);
+        return new Cmp(operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args,
+            new ByteComparisonRange(left, right, limit));
+
+        Error Invalid(string option, string value) =>
+            new(Utf8Text.Encode($"cmp: invalid {option} value '{value}'\n"), invocation, 2);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -157,7 +200,7 @@ public sealed class Cmp : IShellTool
         {
             var comparison = _verbose
                 ? await CompareAndListAsync().ConfigureAwait(false)
-                : await TextToolIO.CompareBytesAsync(inputs[0], inputs[1], host.MemoryBudget).ConfigureAwait(false);
+                : await TextToolIO.CompareBytesAsync(inputs[0], inputs[1], host.MemoryBudget, _range).ConfigureAwait(false);
             failed = comparison.ReadError != null || comparison.Output.IsError;
             diagnostics.Observe(_stdOut, comparison.Output);
             if (comparison.ReadError is { } failure)
@@ -182,9 +225,16 @@ public sealed class Cmp : IShellTool
                     if (_verbose)
                         return 1;
 
+                    var detail = "";
+                    if (_printBytes && comparison.FirstDifference is { } pair)
+                    {
+                        var bytes = new byte[18];
+                        var length = WritePair(bytes, pair.Left, pair.Right);
+                        detail = " is" + Utf8Text.Decode(bytes.AsMemory(0, length));
+                    }
                     var message =
                         $"{Utf8Text.Decode(inputs[0].DisplayName)} {Utf8Text.Decode(inputs[1].DisplayName)} " +
-                        $"differ: byte {comparison.ByteOffset + 1}, line {comparison.LineNumber}\n";
+                        $"differ: byte {comparison.ByteOffset + 1}, line {comparison.LineNumber}{detail}\n";
                     var appended = await host.WriteAsync(
                             _stdOut,
                             Utf8Text.Encode(message),
@@ -202,9 +252,11 @@ public sealed class Cmp : IShellTool
                     var endOfFileInput = comparison.Kind == ByteComparisonKind.LeftEndOfFile
                         ? inputs[0]
                         : inputs[1];
-                    var lineSuffix = _verbose ? string.Empty : $", in line {comparison.LineNumber}";
-                    var message = $"cmp: EOF on {Utf8Text.Decode(endOfFileInput.DisplayName)} " +
-                                  $"after byte {comparison.ByteOffset}{lineSuffix}\n";
+                    var suffix = comparison.ByteOffset == 0 ? "which is empty"
+                        : _verbose ? $"after byte {comparison.ByteOffset}"
+                        : comparison.EndsWithNewline ? $"after byte {comparison.ByteOffset}, line {comparison.LineNumber - 1}"
+                        : $"after byte {comparison.ByteOffset}, in line {comparison.LineNumber}";
+                    var message = $"cmp: EOF on {Utf8Text.Decode(endOfFileInput.DisplayName)} {suffix}\n";
                     var appended = await host.WriteAsync(
                             _stdErr,
                             Utf8Text.Encode(message),
@@ -225,9 +277,15 @@ public sealed class Cmp : IShellTool
         async ValueTask<ByteComparisonResult> CompareAndListAsync()
         {
             using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-            // A positive Int64 position (19 digits), two space-prefixed octal bytes (4 each), and LF.
-            var row = new byte[19 + 4 + 4 + 1];
-            return await TextToolIO.CompareAllBytesAsync(inputs[0], inputs[1], host.MemoryBudget, WriteDifferencesAsync)
+            // The shorter known remainder bounds the largest printable position.
+            var last = _range.Limit;
+            if (inputs[0].ReadSize is { } left)
+                last = Math.Min(last, left - _range.SkipLeft);
+            if (inputs[1].ReadSize is { } right)
+                last = Math.Min(last, right - _range.SkipRight);
+            var width = last == long.MaxValue ? 1 : NumberFormatting.FormatNumber(Math.Max(0, last)).Length;
+            var row = new byte[19 + 2 * 9 + 1]; // position, two octal/visible bytes and LF
+            return await TextToolIO.CompareAllBytesAsync(inputs[0], inputs[1], host.MemoryBudget, _range, WriteDifferencesAsync)
                 .ConfigureAwait(false);
 
             async ValueTask<DescriptorWriteResult> WriteDifferencesAsync(
@@ -240,12 +298,10 @@ public sealed class Cmp : IShellTool
                     if (leftByte == rightByte)
                         continue;
 
-                    if (!Utf8Formatter.TryFormat(byteOffset + index + 1, row, out var length))
-                        throw new InvalidOperationException("The cmp output row could not format a byte position.");
-                    WriteOctalByte(leftByte, row.AsSpan(length, 4));
-                    WriteOctalByte(rightByte, row.AsSpan(length + 4, 4));
-                    row[length + 8] = (byte)'\n';
-                    await output.WriteAsync(row.AsMemory(0, length + 9)).ConfigureAwait(false);
+                    var length = NumberFormatting.WritePaddedNumber(byteOffset + index + 1, width, row);
+                    length += WritePair(row.AsSpan(length), leftByte, rightByte);
+                    row[length++] = (byte)'\n';
+                    await output.WriteAsync(row.AsMemory(0, length)).ConfigureAwait(false);
                 }
 
                 // Publish differences before another read, so a closed consumer stops input work.
@@ -253,13 +309,38 @@ public sealed class Cmp : IShellTool
                 return output.Result;
             }
 
-            static void WriteOctalByte(byte value, Span<byte> destination)
+        }
+
+        int WritePair(Span<byte> destination, byte left, byte right)
+        {
+            WriteOctalByte(left, destination);
+            var offset = 4;
+            if (_printBytes)
             {
-                destination[0] = (byte)' ';
-                destination[1] = value >= 64 ? (byte)('0' + (value >> 6)) : (byte)' ';
-                destination[2] = value >= 8 ? (byte)('0' + ((value >> 3) & 7)) : (byte)' ';
-                destination[3] = (byte)('0' + (value & 7));
+                destination[offset++] = (byte)' ';
+                offset += ByteDisplay.WriteVisible(left, destination[offset..]);
+                if (_verbose)
+                {
+                    destination[offset..9].Fill((byte)' ');
+                    offset = 9;
+                }
             }
+            WriteOctalByte(right, destination[offset..]);
+            offset += 4;
+            if (_printBytes)
+            {
+                destination[offset++] = (byte)' ';
+                offset += ByteDisplay.WriteVisible(right, destination[offset..]);
+            }
+            return offset;
+        }
+
+        static void WriteOctalByte(byte value, Span<byte> destination)
+        {
+            destination[0] = (byte)' ';
+            destination[1] = value >= 64 ? (byte)('0' + (value >> 6)) : (byte)' ';
+            destination[2] = value >= 8 ? (byte)('0' + ((value >> 3) & 7)) : (byte)' ';
+            destination[3] = (byte)('0' + (value & 7));
         }
     }
 }

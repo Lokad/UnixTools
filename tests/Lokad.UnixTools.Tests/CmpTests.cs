@@ -13,6 +13,82 @@ namespace Lokad.UnixTools.Tests;
 public sealed class CmpTests
 {
     [Theory]
+    [InlineData("-n0 -n1", 0, "")]
+    [InlineData("-n1 --bytes=0", 0, "")]
+    [InlineData("-i1 -i0", 1, "/a /b differ: byte 11, line 2\n")]
+    [InlineData("-i1 --ignore-initial=0:0 -n10", 0, "")]
+    [InlineData("-i0x2 --bytes=011", 0, "")]
+    [InlineData("-i1:0 -i0:1 -n0b1010", 0, "")]
+    [InlineData("-i2 -n1K", 1, "/a /b differ: byte 10, line 1\n")]
+    [InlineData("-l -n4", 1, "1 141 142\n")]
+    [InlineData("-l -n10", 1, " 1 141 142\n")]
+    [InlineData("-l -i3", 1, "9  71 130\n")]
+    [InlineData("-lb", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
+    public async Task RepeatedLimitsIntersectAndPositionsStartAfterSkips(string options, int code, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "a\n0123456789"), ("/b", "b\n012345678X")]);
+        var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /a /b", tree);
+        Assert.Equal(code, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("cmp /a /b 2 1")]
+    [InlineData("cmp -i2:1 /a /b")]
+    [InlineData("cmp -i2:0 /a /b 0 1")]
+    [InlineData("cmp -i2:1 /a")]
+    public async Task SeparateOffsetsAndImplicitStdin(string command)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "xybody"), ("/b", "zbody")]);
+        var result = await EndToEndHarness.RunScriptAsync(command, tree, "zbody"u8.ToArray());
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-n08 -n1")]
+    [InlineData("-n-1")]
+    [InlineData("-n1b")]
+    [InlineData("-i:2")]
+    [InlineData("-i1:")]
+    [InlineData("-i1:2:3")]
+    public async Task InvalidRangesFailBeforeOpeningInputs(string options)
+    {
+        var result = await EndToEndHarness.RunScriptAsync("cmp " + options + " /missing /other", EndToEndHarness.BuildTree([]));
+        Assert.Equal(2, result.ExitCode);
+        Assert.DoesNotContain("missing", result.StdErr);
+        Assert.Contains("invalid", result.StdErr);
+        Assert.Empty(result.StdOut);
+    }
+
+    [Fact]
+    public async Task PrintBytesShowsMetaAndControlNotation()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/left", [255]);
+        host.AddFile("/right", [0]);
+        var tool = Assert.IsType<Cmp>(Cmp.TryParse(new CommandInvocation("cmp",
+            new[] { "--print-bytes", "/left", "/right" }.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], null, null, null)));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("/left /right differ: byte 1, line 1 is 377 M-^?   0 ^@\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData(0, "xybody")]
+    [InlineData(1, "ody")]
+    public async Task LimitDoesNotConsumeTheRestOfStdin(int limit, string remainder)
+    {
+        var result = await EndToEndHarness.RunScriptAsync(
+            $"cmp -n{limit} -i2:0 - /a && cat", EndToEndHarness.BuildTree([("/a", "body")]), "xybody"u8.ToArray());
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(remainder, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-l")]
     [InlineData("--verbose")]
     public async Task Verbose_ListsBytePositionsAndOctalValues(string option)
@@ -34,7 +110,7 @@ public sealed class CmpTests
     [Theory]
     [InlineData("", "", 0, "", "")]
     [InlineData("same", "same", 0, "", "")]
-    [InlineData("", "a", 1, "", "cmp: EOF on /left after byte 0\n")]
+    [InlineData("", "a", 1, "", "cmp: EOF on /left which is empty\n")]
     [InlineData("a\nb", "a\n", 1, "", "cmp: EOF on /right after byte 2\n")]
     [InlineData("ax", "abc", 1, "2 170 142\n", "cmp: EOF on /left after byte 2\n")]
     public async Task Verbose_PreservesEqualityAndReportsShorterInput(
@@ -88,7 +164,7 @@ public sealed class CmpTests
 
         // Shell pipelines preserve cmp's status 1 for different inputs.
         Assert.Equal(1, result.ExitCode);
-        Assert.Equal("1 141 142\n2 141 142\n3 141 142\n", result.StdOut);
+        Assert.Equal("     1 141 142\n     2 141 142\n     3 141 142\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }
 
@@ -103,7 +179,7 @@ public sealed class CmpTests
         var exitCode = await CreateVerboseTool().ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(1, exitCode);
-        Assert.StartsWith("1 141 142\n2 141 142\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.StartsWith("     1 141 142\n     2 141 142\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.EndsWith("262144 141 142\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.InRange(host.AppendCallCount, 2, 100);
         Assert.Equal(0, host.OpenFileCount);

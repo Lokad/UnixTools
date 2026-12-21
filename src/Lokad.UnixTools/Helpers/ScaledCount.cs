@@ -1,4 +1,5 @@
 using System;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
 
@@ -7,7 +8,14 @@ internal static class ScaledCount
 {
     // Slice limits beyond the host's maximum length still select all or none.
     // Split must represent the actual chunk boundary and rejects overflow.
-    public static bool TryParse(ReadOnlySpan<char> text, bool saturate, out long count)
+    public static bool TryParse(ReadOnlySpan<char> text, bool saturate, out long count) =>
+        TryParse(text, saturate, diffutils: false, out count);
+
+    /// <summary>Diffutils recognizes base prefixes and has a narrower set of units.</summary>
+    public static bool TryParseComparisonSize(ReadOnlySpan<char> text, out long count) =>
+        TryParse(text, saturate: true, diffutils: true, out count);
+
+    private static bool TryParse(ReadOnlySpan<char> text, bool saturate, bool diffutils, out long count)
     {
         count = 0;
         var originalLength = text.Length;
@@ -16,18 +24,28 @@ internal static class ScaledCount
             return false;
 
         var start = text[0] == '+' ? 1 : 0;
-        var index = start;
-        while (index < text.Length && char.IsAsciiDigit(text[index]))
+        var radix = 10;
+        if (diffutils && start < text.Length && text[start] == '0')
         {
-            var digit = text[index++] - '0';
-            if (count > (long.MaxValue - digit) / 10)
+            radix = 8;
+            if (start + 1 < text.Length && text[start + 1] is 'x' or 'X' or 'b' or 'B')
+            {
+                radix = text[start + 1] is 'x' or 'X' ? 16 : 2;
+                start += 2;
+            }
+        }
+        var index = start;
+        while (index < text.Length && ShellEscapeDecoder.TryDigitValue(text[index], radix, out var digit))
+        {
+            index++;
+            if (count > (long.MaxValue - digit) / radix)
             {
                 if (!saturate)
                     return false;
                 count = long.MaxValue;
             }
             else
-                count = count * 10 + digit;
+                count = count * radix + digit;
         }
         if (index == start)
         {
@@ -39,6 +57,8 @@ internal static class ScaledCount
             return true;
 
         var unit = text[index++];
+        if (diffutils && unit is 'b' or 'm' or 'R' or 'Q')
+            return false;
         var exponent = "KMGTPEZYRQ".IndexOf(unit switch { 'k' => 'K', 'm' => 'M', _ => unit }) + 1;
         var factor = 1024;
         if (unit == 'b' && index == text.Length)

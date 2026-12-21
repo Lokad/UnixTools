@@ -11,6 +11,22 @@ public sealed class FifoInputTests
     private static readonly FilePathResolutionResult Fifo = FilePathResolutionResult.Success(
         FilePathInfo.FromKind(FilePathKind.Fifo)) with { File = FileSnapshotResult.NotFile(FilePathKind.Fifo) };
 
+    [Fact]
+    public async Task CmpStopsAtItsLimitWithoutWaitingForEofOnEitherStream()
+    {
+        var host = new TestOperationVisitor([])
+        {
+            PathResolutions = [Fifo],
+            OpenFifoOverride = (_, _) => Task.FromResult(FileOpenResult.Opened(Stream, readSize: null))
+        };
+        var firstByte = ByteReadResult.Success(1, reachedEoF: false);
+        host.EnqueueByteReadResult("a"u8.ToArray(), firstByte);
+        host.EnqueueByteReadResult("a"u8.ToArray(), firstByte);
+        host.EnqueueCloseDescriptor();
+        Assert.Equal(0, await RunAsync(host, "cmp -n1 /stream -", CancellationToken.None));
+        Assert.Equal(Stream, Assert.Single(host.ClosedDescriptors));
+    }
+
     [Theory]
     [InlineData("cat", "hit\nmiss\n")]
     [InlineData("grep -F hit", "hit\n")]

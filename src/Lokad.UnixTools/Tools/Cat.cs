@@ -203,18 +203,10 @@ public sealed class Cat : IShellTool
                     continue;
                 }
 
-                if (_args.V && value >= 128)
-                {
-                    destination[count++] = (byte)'M';
-                    destination[count++] = (byte)'-';
-                    value -= 128;
-                }
-                if ((_args.V && (value is < 32 or 127)) || (_args.T && value == '\t'))
-                {
-                    destination[count++] = (byte)'^';
-                    value = value == 127 ? (byte)'?' : (byte)(value + 64);
-                }
-                destination[count++] = value;
+                if (_args.V || (_args.T && value == '\t'))
+                    count += ByteDisplay.WriteVisible(value, destination[count..]);
+                else
+                    destination[count++] = value;
             }
             return count;
         }

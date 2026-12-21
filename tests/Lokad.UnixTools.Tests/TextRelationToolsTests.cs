@@ -346,7 +346,7 @@ public sealed class TextRelationToolsTests
             ? DescriptorWriteResult.Failure(new OperationError("output error\n"))
             : DescriptorWriteResult.Closed;
 
-        var result = await TextToolIO.CompareAllBytesAsync(left, right, host.MemoryBudget, (_, _, _) => ValueTask.FromResult(output));
+        var result = await TextToolIO.CompareAllBytesAsync(left, right, host.MemoryBudget, ByteComparisonRange.Entire, (_, _, _) => ValueTask.FromResult(output));
 
         Assert.Equal(ByteComparisonKind.Different, result.Kind);
         Assert.Null(result.ReadError);

@@ -148,7 +148,16 @@ internal readonly record struct ByteComparisonResult(
     long ByteOffset,
     long LineNumber,
     TextInputFailure? ReadError,
-    DescriptorWriteResult Output);
+    DescriptorWriteResult Output)
+{
+    internal (byte Left, byte Right)? FirstDifference { get; init; }
+    internal bool EndsWithNewline { get; init; }
+}
+
+internal readonly record struct ByteComparisonRange(long SkipLeft, long SkipRight, long Limit)
+{
+    public static ByteComparisonRange Entire => new(0, 0, long.MaxValue);
+}
 
 /// <summary>Shared input and byte-formatting helpers for Unix text-relation tools.</summary>
 internal static class TextToolIO
@@ -434,7 +443,7 @@ internal static class TextToolIO
                     reserveRecordMemory,
                     terminator,
                     keepBorrow: openedDescriptor != standardOutput && openedDescriptor != standardError,
-                    cancellationToken));
+                    cancellationToken) { ReadSize = openedFile.ReadSize });
             }
 
             return inputs;
@@ -561,11 +570,12 @@ internal static class TextToolIO
             ? ValueTask.FromResult(HasReadFailure(inputs))
             : ReportRecordReadFailuresAsync(host, inputs, standardError, commandName, cancellationToken);
 
-    public static ValueTask<ByteComparisonResult> CompareBytesAsync(TextInput left, TextInput right, IMemoryBudget memoryBudget) =>
-        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.FirstDifferencePosition, reportDifferences: null);
+    public static ValueTask<ByteComparisonResult> CompareBytesAsync(
+        TextInput left, TextInput right, IMemoryBudget memoryBudget, ByteComparisonRange range) =>
+        CompareBytesCoreAsync(left, right, memoryBudget, range, ByteComparisonMode.FirstDifferencePosition, reportDifferences: null);
 
     public static ValueTask<ByteComparisonResult> CompareByteEqualityAsync(TextInput left, TextInput right, IMemoryBudget memoryBudget) =>
-        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.EqualityOnly, reportDifferences: null);
+        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonRange.Entire, ByteComparisonMode.EqualityOnly, reportDifferences: null);
 
     /// <summary>
     /// Reports unequal blocks at their zero-based byte offsets. Block memory is borrowed until
@@ -575,19 +585,25 @@ internal static class TextToolIO
         TextInput left,
         TextInput right,
         IMemoryBudget memoryBudget,
+        ByteComparisonRange range,
         Func<long, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>> reportDifferences) =>
-        CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonMode.AllDifferences, reportDifferences);
+        CompareBytesCoreAsync(left, right, memoryBudget, range, ByteComparisonMode.AllDifferences, reportDifferences);
 
     private static async ValueTask<ByteComparisonResult> CompareBytesCoreAsync(
         TextInput left,
         TextInput right,
         IMemoryBudget memoryBudget,
+        ByteComparisonRange range,
         ByteComparisonMode mode,
         Func<long, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>>? reportDifferences)
     {
-        using var memory = memoryBudget.Reserve(2L * ByteComparisonBufferSize);
-        var leftBuffer = new byte[ByteComparisonBufferSize];
-        var rightBuffer = new byte[ByteComparisonBufferSize];
+        if (range.Limit == 0)
+            return new ByteComparisonResult(ByteComparisonKind.Equal, 0, 1, null, DescriptorWriteResult.Open);
+        var capacity = (int)Math.Min(ByteComparisonBufferSize, Math.Max(range.Limit, Math.Max(range.SkipLeft, range.SkipRight)));
+        using var memory = memoryBudget.Reserve(2L * capacity);
+        var leftBuffer = new byte[capacity];
+        var rightBuffer = new byte[capacity];
+        var endsWithNewline = false;
         long byteOffset = 0;
         long lineNumber = 1;
         var leftLength = 0;
@@ -599,9 +615,15 @@ internal static class TextToolIO
         var hasDifferences = false;
         while (true)
         {
+            var request = (int)Math.Min(capacity, range.Limit - byteOffset);
+            if (request == 0)
+                return new ByteComparisonResult(hasDifferences ? ByteComparisonKind.Different : ByteComparisonKind.Equal,
+                    byteOffset, lineNumber, null, DescriptorWriteResult.Open);
+
             if (leftIndex >= leftLength && !leftReachedEnd)
             {
-                var result = await left.ReadBytesAsync(leftBuffer).ConfigureAwait(false);
+                var result = await ReadBlockAsync(left, leftBuffer, request, byteOffset == 0 ? range.SkipLeft : 0)
+                    .ConfigureAwait(false);
                 if (result.Error is { } error)
                 {
                     return new ByteComparisonResult(
@@ -619,7 +641,8 @@ internal static class TextToolIO
 
             if (rightIndex >= rightLength && !rightReachedEnd)
             {
-                var result = await right.ReadBytesAsync(rightBuffer).ConfigureAwait(false);
+                var result = await ReadBlockAsync(right, rightBuffer, request, byteOffset == 0 ? range.SkipRight : 0)
+                    .ConfigureAwait(false);
                 if (result.Error is { } error)
                 {
                     return new ByteComparisonResult(
@@ -651,7 +674,7 @@ internal static class TextToolIO
                     byteOffset,
                     lineNumber,
                     ReadError: null,
-                    DescriptorWriteResult.Open);
+                    DescriptorWriteResult.Open) { EndsWithNewline = endsWithNewline };
             }
 
             var commonLength = Math.Min(
@@ -689,35 +712,40 @@ internal static class TextToolIO
                         if (leftBlock.Span[index] == rightBlock.Span[index])
                             continue;
 
-                        CountNewlines(leftBlock.Span[..index], ref lineNumber);
+                        lineNumber += leftBlock.Span[..index].Count((byte)'\n');
                         return new ByteComparisonResult(
                             ByteComparisonKind.Different,
                             byteOffset + index,
                             lineNumber,
                             ReadError: null,
-                            DescriptorWriteResult.Open);
+                            DescriptorWriteResult.Open) { FirstDifference = (leftBlock.Span[index], rightBlock.Span[index]) };
                     }
                 }
             }
 
             if (mode == ByteComparisonMode.FirstDifferencePosition)
-                CountNewlines(leftBlock.Span, ref lineNumber);
+            {
+                lineNumber += leftBlock.Span.Count((byte)'\n');
+                endsWithNewline = leftBlock.Span[^1] == '\n';
+            }
             byteOffset += commonLength;
             leftIndex += commonLength;
             rightIndex += commonLength;
         }
 
-        static void CountNewlines(ReadOnlySpan<byte> content, ref long lineNumber)
+        static async ValueTask<ByteReadResult> ReadBlockAsync(TextInput input, byte[] buffer, int request, long skip)
         {
-            while (!content.IsEmpty)
+            while (skip > 0)
             {
-                var newlineIndex = content.IndexOf((byte)'\n');
-                if (newlineIndex < 0)
-                    return;
-
-                lineNumber++;
-                content = content[(newlineIndex + 1)..];
+                var skipped = await input.ReadBytesAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, skip)))
+                    .ConfigureAwait(false);
+                if (skipped.IsError)
+                    return skipped;
+                if (skipped.ReachedEoF)
+                    return ByteReadResult.EndOfFile;
+                skip -= skipped.BytesRead;
             }
+            return await input.ReadBytesAsync(buffer.AsMemory(0, request)).ConfigureAwait(false);
         }
     }
 
@@ -1085,6 +1113,9 @@ internal sealed class TextInput : IDisposable
     public ReadOnlyMemory<byte> DisplayName { get; }
 
     public bool OwnsDescriptor { get; }
+
+    /// <summary>Size supplied by the open, if known without additional I/O.</summary>
+    public long? ReadSize { get; init; }
 
     /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
     public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure ?? default;
