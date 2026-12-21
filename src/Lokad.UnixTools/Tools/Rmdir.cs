@@ -44,7 +44,7 @@ public sealed class Rmdir : IShellTool
 
         try
         {
-            if (!TextToolIO.TryTokenizeFlags<RmdirArgs>(invocation, "rmdir", ignoreLongOptionValues: false, out var classified, out var decodeError))
+            if (!TextToolIO.TryTokenizeFlags<RmdirArgs>(invocation, "rmdir", out var classified, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = new TokenizedArguments(classified);
             if (Parser.IsHelpRequested<RmdirArgs>(tokens))

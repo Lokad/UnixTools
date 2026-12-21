@@ -78,7 +78,7 @@ public sealed class Uniq : IShellTool
 
         try
         {
-            if (!TextToolIO.TryTokenizeFlags<UniqArgs>(invocation, "uniq", ignoreLongOptionValues: false, out var arguments, out var error))
+            if (!TextToolIO.TryTokenizeFlags<UniqArgs>(invocation, "uniq", out var arguments, out var error))
                 return new Error(error, invocation, 2);
             var args = Parser.ParseTokenized<UniqArgs>(new TokenizedArguments(arguments));
             return new Uniq(TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory),

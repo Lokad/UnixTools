@@ -13,6 +13,8 @@
   Missing starting paths now report an error and set a failing exit status.
 - A bare `sed -i` clears the suffix selected by an earlier in-place option,
   preserving existing backups.
+- `gzip`, `gunzip` and `Gzip.TryParseArguments` reject assigned values on
+  flags such as `--best=bad` and `--keep=`. Invalid options exit with status 1.
 
 ## 0.2.0
 

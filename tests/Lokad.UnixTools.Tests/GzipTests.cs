@@ -253,56 +253,58 @@ public sealed partial class GzipTests
     }
 
     [Fact]
-    public void Gzip_IgnoresUndecodableAssignedFlagValues()
+    public void Gzip_RejectsUndecodableAssignedFlagValues()
     {
         byte[] bytes = [.. "--keep="u8, 0xff];
-        var assigned = ShellValue.FromBytes(bytes);
-        var invocation = new CommandInvocation("gzip", [assigned, ShellValue.FromText("-c")],
+        var invocation = new CommandInvocation("gzip", [ShellValue.FromBytes(bytes), ShellValue.FromText("-c")],
             ShellPath.Root, [], null, null, null);
 
-        Assert.True(Gzip.TryParseArguments(invocation, false, out var parsed, out var error));
-        Assert.True(error.IsEmpty);
-        Assert.True(parsed.KeepOriginal);
-        Assert.True(parsed.Stdout);
+        Assert.False(Gzip.TryParseArguments(invocation, false, out _, out var error));
+        Assert.Equal("gzip: invalid option -- --keep\n"u8.ToArray(), error.ToArray());
     }
 
     [Theory]
-    [InlineData("--decompress=ignored")]
-    [InlineData("--uncompress=ignored")]
-    public void Gzip_LongFlagAssignmentsRetainTheirExistingMeaning(string decompress)
+    [InlineData("gzip", "--best=bad")]
+    [InlineData("gzip", "--keep=")]
+    [InlineData("gzip", "--stdout=ignored")]
+    [InlineData("gzip", "--fast=ignored")]
+    [InlineData("gzip", "-Z")]
+    [InlineData("gzip", "--unknown-option")]
+    [InlineData("gunzip", "--decompress=bad")]
+    [InlineData("gunzip", "--uncompress=")]
+    public async Task Gzip_InvalidFlagsAreRejectedBeforeOpeningInput(string command, string flag)
     {
-        Assert.True(Gzip.TryParseArguments(BuildInvocation("gzip", decompress, "--keep=ignored",
-            "--stdout=ignored", "--fast=ignored", "--best=ignored"), false, out var parsed, out var error));
+        var decompress = command == "gunzip";
+        var path = decompress ? "/a.gz" : "/a";
+        var data = decompress ? CompressBytes("hi"u8.ToArray()) : "hi"u8.ToArray();
+        var host = new MockFileSystem();
+        host.AddFile(path, data);
+        var invocation = BuildInvocation(command, flag, path);
 
-        Assert.Empty(error.ToArray());
-        Assert.True(parsed.Decompress);
-        Assert.True(parsed.KeepOriginal);
-        Assert.True(parsed.Stdout);
-        Assert.Equal(System.IO.Compression.CompressionLevel.Optimal, parsed.CompressionLevel);
+        Assert.False(Gzip.TryParseArguments(invocation, decompress, out _, out var error));
+        Assert.False(error.IsEmpty);
+        var tool = Assert.IsType<Error>(Gzip.TryParse(invocation));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("invalid option", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(data, host.ReadFileBytes(path));
+        Assert.False(host.FileExists(decompress ? "/a" : "/a.gz"));
+        Assert.Equal(0, host.ReadCallCount);
     }
 
-    [Fact]
-    public async Task Gzip_InvalidOption_ReturnsError()
+    [Theory]
+    [InlineData("-19", "--fast", CompressionLevel.Fastest)]
+    [InlineData("--fast", "-19", CompressionLevel.Optimal)]
+    [InlineData("--best", "-91", CompressionLevel.Fastest)]
+    public void Gzip_LastLevelWinsAndDoubleDashPreservesAssignments(string first, string second, CompressionLevel level)
     {
-        var fs = new MockFileSystem();
+        var invocation = BuildInvocation("gzip", first, second, "--", "--keep=bad");
+        Assert.True(Gzip.TryParseArguments(invocation, false, out var parsed, out var error));
 
-        var tool = Assert.IsType<Error>(Gzip.TryParse(BuildInvocation("gzip", "-Z")));
-        var exitCode = await tool.ExecuteAsync(fs, CancellationToken.None);
-
-        Assert.Equal(2, exitCode);
-        Assert.Contains("invalid option", fs.GetOutput(FileDescriptor.StdErr));
-    }
-
-    [Fact]
-    public async Task Gzip_InvalidLongOption_ReturnsError()
-    {
-        var fs = new MockFileSystem();
-
-        var tool = Assert.IsType<Error>(Gzip.TryParse(BuildInvocation("gzip", "--unknown-option")));
-        var exitCode = await tool.ExecuteAsync(fs, CancellationToken.None);
-
-        Assert.Equal(2, exitCode);
-        Assert.Contains("invalid option", fs.GetOutput(FileDescriptor.StdErr));
+        Assert.True(error.IsEmpty);
+        Assert.Equal(level, parsed.CompressionLevel);
+        Assert.False(parsed.KeepOriginal);
+        Assert.Equal("--keep=bad", Assert.Single(parsed.Paths));
     }
 
     [Fact]

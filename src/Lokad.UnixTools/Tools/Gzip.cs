@@ -93,7 +93,7 @@ public sealed class Gzip : IShellTool
     /// </summary>
     /// <remarks>
     ///     If the invocation is a 'gzip'/'gunzip' call but the arguments are invalid,
-    ///     returns a tool that emits its errors on stderr and exits 2.
+    ///     returns a tool that emits its errors on stderr and exits 1.
     /// </remarks>
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
@@ -103,7 +103,7 @@ public sealed class Gzip : IShellTool
             return null;
 
         if (!TryParseArguments(invocation, isGunzip, out var parsed, out var error))
-            return new Error(error, invocation, 2);
+            return new Error(error, invocation, 1);
 
         var paths = parsed.Paths
             .Select(path => PathResolution.ResolveReadArgument(path, invocation.CurrentDirectory))
@@ -131,7 +131,7 @@ public sealed class Gzip : IShellTool
         out ReadOnlyMemory<byte> error)
     {
         parsed = default;
-        if (!TextToolIO.TryTokenizeFlags<GzipArgs>(invocation, "gzip", ignoreLongOptionValues: true, out var tokens, out error))
+        if (!TextToolIO.TryTokenizeFlags<GzipArgs>(invocation, "gzip", out var tokens, out error))
             return false;
         try
         {

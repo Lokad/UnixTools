@@ -224,33 +224,31 @@ internal static class TextToolIO
     }
 
     /// <summary>Tokenizes an ASCII flag-only schema, retaining legacy byte-valued errors.</summary>
-    /// <remarks>gzip ignores assigned long flag values; other callers reject them.</remarks>
-    public static bool TryTokenizeFlags<TArgs>(CommandInvocation invocation, string commandName, bool ignoreLongOptionValues,
+    public static bool TryTokenizeFlags<TArgs>(CommandInvocation invocation, string commandName,
         out IReadOnlyList<ITokenizedArguments> arguments, out ReadOnlyMemory<byte> error)
         where TArgs : ICliParsed<TArgs>
     {
         arguments = [];
         error = ReadOnlyMemory<byte>.Empty;
 
-        // Keep malformed UTF-8 on the legacy error path, without decoding or
-        // charging the same operands twice.
+        // Reject assignments even if the value is empty or non-UTF-8. Preserve
+        // raw diagnostics and the first error in argument order.
         var parsingOptions = true;
         foreach (var value in invocation.Arguments)
         {
-            if (System.Text.Unicode.Utf8.IsValid(Normalize(value, ref parsingOptions).Bytes.Span))
-                continue;
-            error = FindFlagError();
-            return false;
+            var bytes = value.Bytes.Span;
+            if (bytes.SequenceEqual("--"u8))
+                parsingOptions = false;
+            if (!System.Text.Unicode.Utf8.IsValid(bytes)
+                || (parsingOptions && bytes.StartsWith("--"u8) && bytes.Contains((byte)'=')))
+            {
+                error = FindFlagError();
+                return false;
+            }
         }
 
-        var decoded = new List<string>(invocation.Arguments.Count);
-        parsingOptions = true;
-        foreach (var value in invocation.Arguments)
-        {
-            if (!invocation.TryDecodeArgument(Normalize(value, ref parsingOptions), out var text, out error))
-                return false;
-            decoded.Add(text);
-        }
+        if (!invocation.TryGetTextArguments(out var decoded, out error))
+            return false;
 
         try
         {
@@ -276,21 +274,6 @@ internal static class TextToolIO
             return false;
         }
 
-        ShellValue Normalize(ShellValue value, ref bool options)
-        {
-            var bytes = value.Bytes;
-            if (bytes.Span.SequenceEqual("--"u8))
-                options = false;
-            if (options && ignoreLongOptionValues && bytes.Span.StartsWith("--"u8))
-            {
-                var equals = bytes.Span.IndexOf((byte)'=');
-                // An empty option name must not become the "--" terminator.
-                if (equals > 2)
-                    return ShellValue.FromBytes(bytes[..equals]);
-            }
-            return value;
-        }
-
         ReadOnlyMemory<byte> FindFlagError()
         {
             var knownShort = new HashSet<byte>();
@@ -310,8 +293,8 @@ internal static class TextToolIO
 
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
                 var valid = shortOption ? knownShort.Contains(item.ShortName)
-                    : (!item.HasValue || ignoreLongOptionValues) && knownLong.Contains(item.LongName);
-                if (!valid && (!item.HasValue || ignoreLongOptionValues))
+                    : !item.HasValue && knownLong.Contains(item.LongName);
+                if (!valid && !item.HasValue)
                 {
                     if (!invocation.TryChargeArgumentCopies(shortOption ? 2 : item.LongName.Bytes.Length * 2L + 3, out var copyError))
                         return copyError;
