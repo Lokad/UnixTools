@@ -239,6 +239,8 @@
   is an error, including when the test is negated.
 - Stream NUL-delimited starting points with `find -files0-from`. In a list, `-` names
   a literal file. A failed read cannot turn an incomplete name into a starting point.
+- Match `find` filename predicates by UTF-8 character, including backslash escapes,
+  case-insensitive ranges and POSIX character classes.
 
 ## 0.2.0
 

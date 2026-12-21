@@ -71,6 +71,40 @@ public sealed class FindVisitTests
     }
 
     [Theory]
+    [InlineData("-name", "[[:alpha:]]", "x", true)]
+    [InlineData("-name", "[[:alpha:]]", "é", true)]
+    [InlineData("-name", "[![:digit:]]", "4", false)]
+    [InlineData("-name", "[a-c[:digit:]]", "4", true)]
+    [InlineData("-name", "[[:space:]]", " ", true)]
+    [InlineData("-name", "[[:punct:]]", ".", true)]
+    [InlineData("-name", "[a", "[a", true)]
+    [InlineData("-name", "[[]", "[", true)]
+    [InlineData("-name", "[a-c]", "[", false)]
+    [InlineData("-name", @"\*", "*", true)]
+    [InlineData("-name", @"\?", "a", false)]
+    [InlineData("-name", @"[a\-c]", "b", false)]
+    [InlineData("-name", "?", "é", true)]
+    [InlineData("-iname", "[A-Z]", "x", true)]
+    [InlineData("-iname", "[[:upper:]]", "x", false)]
+    [InlineData("-iname", "é", "É", true)]
+    [InlineData("-path", "*/?", "é", true)]
+    [InlineData("-path", "d*b", "ab", true)]
+    public async Task FileNameGlobsUseUtf8AndRespectQuotedMetacharacters(
+        string option, string pattern, string name, bool match)
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/d");
+        if (name != ".")
+            host.AddFile("/d/" + name, "");
+        var path = "d/" + name;
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", path, "-maxdepth", "0", option, pattern)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(match ? path + "\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-empty")]
     [InlineData("-empty", "-o", "-empty")]
     [InlineData("-empty", "-o", "-type", "d")]

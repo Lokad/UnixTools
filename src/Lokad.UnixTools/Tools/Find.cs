@@ -647,144 +647,6 @@ public sealed partial class Find : IShellTool
     private static bool IsFindName(string name) =>
         name is "find" || name.EndsWith("/find");
 
-    /// <summary>
-    /// Matches a glob-style pattern against text with optional case folding.
-    /// </summary>
-    private static bool IsMatch(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> text, bool ignoreCase)
-    {
-        var p = 0;
-        var t = 0;
-        var star = -1;
-        var match = 0;
-
-        while (t < text.Length)
-        {
-            if (p < pattern.Length)
-            {
-                var patternByte = pattern[p];
-                if (patternByte == (byte)'?'
-                    || EqualsByte(patternByte, text[t], ignoreCase))
-                {
-                    p++;
-                    t++;
-                    continue;
-                }
-            }
-
-            if (p < pattern.Length && pattern[p] == (byte)'*')
-            {
-                star = p++;
-                match = t;
-                continue;
-            }
-
-            if (p < pattern.Length && pattern[p] == (byte)'[')
-            {
-                if (TryMatchBracket(pattern, ref p, text[t], ignoreCase))
-                {
-                    t++;
-                    continue;
-                }
-            }
-
-            if (star >= 0)
-            {
-                p = star + 1;
-                t = ++match;
-                continue;
-            }
-
-            return false;
-        }
-
-        while (p < pattern.Length && pattern[p] == (byte)'*')
-        {
-            p++;
-        }
-
-        return p == pattern.Length;
-    }
-
-    /// <summary>
-    /// Parses and matches a bracket expression, advancing the pattern position on success.
-    /// </summary>
-    private static bool TryMatchBracket(ReadOnlySpan<byte> pattern, ref int position, byte value, bool ignoreCase)
-    {
-        var start = position;
-        position++;
-        if (position >= pattern.Length)
-        {
-            position = start;
-            return false;
-        }
-
-        var negate = false;
-        if (pattern[position] == (byte)'!' || pattern[position] == (byte)'^')
-        {
-            negate = true;
-            position++;
-        }
-
-        var matched = false;
-        for (; position < pattern.Length && pattern[position] != (byte)']'; position++)
-        {
-            var current = pattern[position];
-            if (position + 2 < pattern.Length && pattern[position + 1] == (byte)'-' && pattern[position + 2] != (byte)']')
-            {
-                var startRange = current;
-                var endRange = pattern[position + 2];
-                if (IsInRange(value, startRange, endRange, ignoreCase))
-                {
-                    matched = true;
-                }
-
-                position += 2;
-                continue;
-            }
-
-            if (EqualsByte(current, value, ignoreCase))
-            {
-                matched = true;
-            }
-        }
-
-        if (position >= pattern.Length || pattern[position] != (byte)']')
-        {
-            position = start;
-            return false;
-        }
-
-        position++;
-        return negate ? !matched : matched;
-    }
-
-    /// <summary>
-    /// Returns true when a byte falls within a range with optional case folding.
-    /// </summary>
-    private static bool IsInRange(byte value, byte start, byte end, bool ignoreCase)
-    {
-        if (!ignoreCase)
-            return value >= start && value <= end;
-
-        var lowerValue = AsciiByte.ToLowerAscii(value);
-        var lowerStart = AsciiByte.ToLowerAscii(start);
-        var lowerEnd = AsciiByte.ToLowerAscii(end);
-        return lowerValue >= lowerStart && lowerValue <= lowerEnd;
-    }
-
-    /// <summary>
-    /// Compares two bytes with optional ASCII case folding.
-    /// </summary>
-    private static bool EqualsByte(byte left, byte right, bool ignoreCase)
-    {
-        if (!ignoreCase)
-        {
-            return left == right;
-        }
-
-        return AsciiByte.ToLowerAscii(left) == AsciiByte.ToLowerAscii(right);
-    }
-
     /// <summary> Holds state for evaluating a find predicate expression. </summary>
     private sealed class EvaluationContext(
         IShellHost host,
@@ -868,8 +730,8 @@ public sealed partial class Find : IShellTool
                     AccessTerm access => await HasAccessAsync(access.Required).ConfigureAwait(false),
                     ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
                     TypeTerm type => type.Kinds.Contains(context.Kind),
-                    PatternTerm pattern => IsMatch(pattern.Pattern.Span,
-                        pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, pattern.IgnoreCase),
+                    PatternTerm pattern => pattern.Pattern.IsMatch(
+                        pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, context.CancellationToken),
                     TimeTerm time => await MatchesTimeAsync(context.Host, context.VisitCache, time,
                         context.CancellationToken).ConfigureAwait(false),
                     SizeTerm size => await MatchesSizeAsync(context.Host, context.VisitCache, size,
@@ -1277,7 +1139,7 @@ public sealed partial class Find : IShellTool
     }
 
     private sealed record SimpleTerm(SimpleKind Kind) : Term;
-    private sealed record PatternTerm(PatternSubject Subject, ReadOnlyMemory<byte> Pattern, bool IgnoreCase) : Term;
+    private sealed record PatternTerm(PatternSubject Subject, FileNamePattern Pattern) : Term;
     private sealed record AccessTerm(FileAccessRights Required) : Term;
     private enum ReferenceTest { Newer, SameFile }
     private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
@@ -1684,7 +1546,9 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new PatternTerm(subject, Utf8Text.Encode(text), ignoreCase));
+            if (!_invocation.TryChargeArgumentCopies(Encoding.UTF8.GetByteCount(text) * (text.Contains('\\') ? 2L : 1L), out _error))
+                return false;
+            AddTerm(new PatternTerm(subject, new FileNamePattern(text, ignoreCase)));
             return true;
         }
 

@@ -39,6 +39,14 @@ public static class TextGlobMatcher
         Match(new GlobInput(pattern), in mask, new GlobInput(text), true,
             ref remainingSteps, cancellationToken, out _);
 
+    internal static bool MatchFileName(ReadOnlySpan<byte> pattern, in GlobMaskSpan mask, ReadOnlySpan<byte> text,
+        bool ignoreCase, CancellationToken token)
+    {
+        var work = long.MaxValue;
+        return Match(new GlobInput(pattern, ignoreCase), in mask, new GlobInput(text), true,
+            ref work, token, out _) == GlobMatchResult.Match;
+    }
+
     private static GlobMatchResult Match(
         GlobInput pattern, in GlobMaskSpan mask, GlobInput text, bool requireEnd,
         ref long remainingSteps, CancellationToken cancellationToken, out int length)
@@ -78,7 +86,7 @@ public static class TextGlobMatcher
             if (p < pattern.Length && mask[p] == GlobMask.Active && pattern[p] == '[')
             {
                 var bracketEnd = p;
-                if (TryMatchBracket(pattern, in mask, ref bracketEnd, text[t], ref remainingSteps))
+                if (TryMatchBracket(pattern, in mask, ref bracketEnd, text[t], ref remainingSteps, cancellationToken))
                 {
                     p = bracketEnd;
                     t += text.Width(t);
@@ -92,7 +100,7 @@ public static class TextGlobMatcher
                 }
             }
 
-            if (p < pattern.Length && pattern[p] == text[t])
+            if (p < pattern.Length && pattern.Equal(pattern[p], text[t]))
             {
                 p += pattern.Width(p);
                 t += text.Width(t);
@@ -130,7 +138,8 @@ public static class TextGlobMatcher
         }
 
         // A valid but nonmatching class must not fall back to matching its opening bracket literally.
-        static bool TryMatchBracket(GlobInput pattern, in GlobMaskSpan mask, ref int position, int value, ref long remainingSteps)
+        static bool TryMatchBracket(GlobInput pattern, in GlobMaskSpan mask, ref int position, int value,
+            ref long remainingSteps, CancellationToken token)
         {
             var start = position;
             position++;
@@ -155,14 +164,19 @@ public static class TextGlobMatcher
             {
                 if (--remainingSteps < 0)
                     return false;
+                token.ThrowIfCancellationRequested();
                 var current = pattern[position];
+                if (current == '[' && mask[position] == GlobMask.Active &&
+                    pattern.TryReadClass(ref position, value, out var inClass))
+                {
+                    matched |= inClass;
+                    continue;
+                }
                 var next = position + pattern.Width(position);
                 if (next + 1 < pattern.Length && pattern[next] == '-' && mask[next] == GlobMask.Active
                     && (pattern[next + 1] != ']' || mask[next + 1] != GlobMask.Active))
                 {
-                    var startRange = current;
-                    var endRange = pattern[next + 1];
-                    if (value >= startRange && value <= endRange)
+                    if (pattern.InRange(value, current, pattern[next + 1]))
                     {
                         matched = true;
                     }
@@ -171,7 +185,7 @@ public static class TextGlobMatcher
                     continue;
                 }
 
-                if (current == value)
+                if (pattern.Equal(current, value))
                 {
                     matched = true;
                 }
@@ -195,6 +209,8 @@ public static class TextGlobMatcher
         private readonly ReadOnlySpan<char> _text;
         private readonly ReadOnlySpan<byte> _bytes;
         private readonly bool _utf8;
+        private readonly bool _fileName;
+        private readonly bool _ignoreCase;
 
         public GlobInput(ReadOnlySpan<char> text)
         {
@@ -208,6 +224,58 @@ public static class TextGlobMatcher
             _bytes = bytes;
             _text = default;
             _utf8 = true;
+        }
+
+        public GlobInput(ReadOnlySpan<byte> bytes, bool ignoreCase) : this(bytes)
+        {
+            _fileName = true;
+            _ignoreCase = ignoreCase;
+        }
+
+        public bool Equal(int left, int right) => left == right || _ignoreCase && Fold(left) == Fold(right);
+
+        public bool InRange(int value, int start, int end) => _ignoreCase
+            ? Fold(value) >= Fold(start) && Fold(value) <= Fold(end)
+            : value >= start && value <= end;
+
+        private static int Fold(int value) => value < 128 ? AsciiByte.ToLowerAscii((byte)value)
+            : Rune.IsValid(value) ? Rune.ToLowerInvariant(new Rune(value)).Value : value;
+
+        // Only the filename dialect treats POSIX classes as bracket members.
+        // Case folding applies to literals and ranges, never to class membership.
+        public bool TryReadClass(ref int index, int value, out bool matches)
+        {
+            matches = false;
+            if (!_fileName || !_bytes[index..].StartsWith("[:"u8))
+                return false;
+            var suffix = _bytes[(index + 2)..];
+            var end = suffix[..Math.Min(10, suffix.Length)].IndexOf(":]"u8);
+            if (end < 0)
+                return false;
+            var name = suffix[..end];
+            index += 4 + end;
+            if (Rune.IsValid(value))
+                matches = InClass(name, new Rune(value));
+            return true;
+        }
+
+        private static bool InClass(ReadOnlySpan<byte> name, Rune rune)
+        {
+            var value = rune.Value;
+            if (name.SequenceEqual("digit"u8)) return value is >= '0' and <= '9';
+            if (name.SequenceEqual("xdigit"u8)) return value < 128 && char.IsAsciiHexDigit((char)value);
+            if (name.SequenceEqual("lower"u8)) return Rune.IsLower(rune);
+            if (name.SequenceEqual("upper"u8)) return Rune.IsUpper(rune);
+            if (name.SequenceEqual("alpha"u8)) return Rune.IsLetter(rune) || value > 127 && Rune.IsDigit(rune);
+            if (name.SequenceEqual("alnum"u8)) return Rune.IsLetterOrDigit(rune);
+            if (name.SequenceEqual("cntrl"u8)) return Rune.IsControl(rune);
+            var space = Rune.IsWhiteSpace(rune) && value is not (0x85 or 0xa0 or 0x2007 or 0x202f);
+            if (name.SequenceEqual("space"u8)) return space;
+            if (name.SequenceEqual("blank"u8)) return space && value is not ('\n' or '\r' or '\v' or '\f' or 0x2028 or 0x2029);
+            var printable = !Rune.IsControl(rune) && value is not (0x2028 or 0x2029);
+            if (name.SequenceEqual("print"u8)) return printable;
+            if (name.SequenceEqual("graph"u8)) return printable && !space;
+            return name.SequenceEqual("punct"u8) && printable && !space && !Rune.IsLetterOrDigit(rune);
         }
 
         public int Length => _utf8 ? _bytes.Length : _text.Length;
