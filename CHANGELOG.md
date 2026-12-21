@@ -172,6 +172,8 @@
 - Grep supports -z record boundaries, -b byte offsets and custom context
   separators. Regex -bo requires the provider to return slices of the input
   record. The example provider does so.
+- Grep detects NULs within input windows, accepts all --binary-files modes and
+  suppresses malformed UTF-8 output outside text mode. Use -a for raw output.
 
 ## 0.2.0
 

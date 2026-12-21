@@ -62,6 +62,8 @@ var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 
 Both fixed strings and the example regex provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
 
+By default, grep treats NULs in the current read window as binary data and suppresses malformed UTF-8 output. Use `-a` for byte-preserving text or `-z` to use NUL as a record delimiter. Output from earlier windows can precede a binary match diagnostic.
+
 By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
 
 The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.

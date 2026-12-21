@@ -37,7 +37,7 @@ public sealed class GrepCompatibilityTests
     }
 
     [Fact]
-    public async Task Grep_IgnoreBinaryDoesNotInspectFileContent()
+    public async Task Grep_IgnoreBinaryInspectsFilesWithUnclassifiedExtensions()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/content.src", "needle\0binary\n");
@@ -49,8 +49,9 @@ public sealed class GrepCompatibilityTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(0, exitCode);
-        Assert.Equal("/content.src\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(1, exitCode);
+        Assert.Empty(fileSystem.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(fileSystem.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Theory]

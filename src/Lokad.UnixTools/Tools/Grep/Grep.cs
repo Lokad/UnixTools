@@ -106,48 +106,48 @@ public sealed partial class Grep : IShellTool
     // so this is the single local source for value boundaries, aliases, and idempotent booleans.
     private static readonly GrepOptionMetadata[] OptionMetadata =
     [
-        new('z', "null-data", GrepBooleanOptions.NullData, false, GrepBinaryMode.Default),
-        new('b', "byte-offset", GrepBooleanOptions.ByteOffset, false, GrepBinaryMode.Default),
-        new('\0', "group-separator", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('\0', "no-group-separator", GrepBooleanOptions.NoGroupSeparator, false, GrepBinaryMode.Default),
-        new('G', "basic-regexp", GrepBooleanOptions.UseBasicRegex, false, GrepBinaryMode.Default),
-        new('\0', "no-ignore-case", GrepBooleanOptions.MatchCase, false, GrepBinaryMode.Default),
-        new('L', "files-without-match", GrepBooleanOptions.ListWithoutMatch, false, GrepBinaryMode.Default),
-        new('\0', "label", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('\0', "silent", GrepBooleanOptions.Quiet, false, GrepBinaryMode.Default),
-        new('d', "directories", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('\0', "exclude-from", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('A', "after-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('B', "before-context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('C', "context", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('\0', "binary-files", GrepBooleanOptions.None, true, GrepBinaryMode.WithoutMatch),
-        new('c', "count", GrepBooleanOptions.CountOnly, false, GrepBinaryMode.Default),
-        new('\0', "exclude", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('\0', "exclude-dir", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('E', "extended-regexp", GrepBooleanOptions.UseExtendedRegex, false, GrepBinaryMode.Default),
-        new('f', "file", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('l', "files-with-matches", GrepBooleanOptions.ListFilesOnly, false, GrepBinaryMode.Default),
-        new('F', "fixed-strings", GrepBooleanOptions.UseFixedStrings, false, GrepBinaryMode.Default),
-        new('\0', "help", GrepBooleanOptions.Help, false, GrepBinaryMode.Default),
-        new('i', "ignore-case", GrepBooleanOptions.IgnoreCase, false, GrepBinaryMode.Default),
-        new('I', "", GrepBooleanOptions.IgnoreBinary, false, GrepBinaryMode.WithoutMatch),
-        new('\0', "include", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('v', "invert-match", GrepBooleanOptions.InvertMatch, false, GrepBinaryMode.Default),
-        new('n', "line-number", GrepBooleanOptions.ShowLineNumbers, false, GrepBinaryMode.Default),
-        new('x', "line-regexp", GrepBooleanOptions.WholeLine, false, GrepBinaryMode.Default),
-        new('m', "max-count", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('h', "no-filename", GrepBooleanOptions.NoFilename, false, GrepBinaryMode.Default),
-        new('s', "no-messages", GrepBooleanOptions.SuppressMessages, false, GrepBinaryMode.Default),
-        new('Z', "null", GrepBooleanOptions.NullAfterFilename, false, GrepBinaryMode.Default),
-        new('o', "only-matching", GrepBooleanOptions.OnlyMatching, false, GrepBinaryMode.Default),
-        new('P', "perl-regexp", GrepBooleanOptions.UsePerlRegex, false, GrepBinaryMode.Default),
-        new('q', "quiet", GrepBooleanOptions.Quiet, false, GrepBinaryMode.Default),
-        new('r', "recursive", GrepBooleanOptions.Recursive, false, GrepBinaryMode.Default),
-        new('R', "", GrepBooleanOptions.Recursive, false, GrepBinaryMode.Default),
-        new('e', "regexp", GrepBooleanOptions.None, true, GrepBinaryMode.Default),
-        new('a', "text", GrepBooleanOptions.Text, false, GrepBinaryMode.Text),
-        new('H', "with-filename", GrepBooleanOptions.ShowFilename, false, GrepBinaryMode.Default),
-        new('w', "word-regexp", GrepBooleanOptions.WordMatch, false, GrepBinaryMode.Default)
+        new('z', "null-data", GrepBooleanOptions.NullData, false),
+        new('b', "byte-offset", GrepBooleanOptions.ByteOffset, false),
+        new('\0', "group-separator", GrepBooleanOptions.None, true),
+        new('\0', "no-group-separator", GrepBooleanOptions.NoGroupSeparator, false),
+        new('G', "basic-regexp", GrepBooleanOptions.UseBasicRegex, false),
+        new('\0', "no-ignore-case", GrepBooleanOptions.MatchCase, false),
+        new('L', "files-without-match", GrepBooleanOptions.ListWithoutMatch, false),
+        new('\0', "label", GrepBooleanOptions.None, true),
+        new('\0', "silent", GrepBooleanOptions.Quiet, false),
+        new('d', "directories", GrepBooleanOptions.None, true),
+        new('\0', "exclude-from", GrepBooleanOptions.None, true),
+        new('A', "after-context", GrepBooleanOptions.None, true),
+        new('B', "before-context", GrepBooleanOptions.None, true),
+        new('C', "context", GrepBooleanOptions.None, true),
+        new('\0', "binary-files", GrepBooleanOptions.None, true),
+        new('c', "count", GrepBooleanOptions.CountOnly, false),
+        new('\0', "exclude", GrepBooleanOptions.None, true),
+        new('\0', "exclude-dir", GrepBooleanOptions.None, true),
+        new('E', "extended-regexp", GrepBooleanOptions.UseExtendedRegex, false),
+        new('f', "file", GrepBooleanOptions.None, true),
+        new('l', "files-with-matches", GrepBooleanOptions.ListFilesOnly, false),
+        new('F', "fixed-strings", GrepBooleanOptions.UseFixedStrings, false),
+        new('\0', "help", GrepBooleanOptions.Help, false),
+        new('i', "ignore-case", GrepBooleanOptions.IgnoreCase, false),
+        new('I', "", GrepBooleanOptions.IgnoreBinary, false),
+        new('\0', "include", GrepBooleanOptions.None, true),
+        new('v', "invert-match", GrepBooleanOptions.InvertMatch, false),
+        new('n', "line-number", GrepBooleanOptions.ShowLineNumbers, false),
+        new('x', "line-regexp", GrepBooleanOptions.WholeLine, false),
+        new('m', "max-count", GrepBooleanOptions.None, true),
+        new('h', "no-filename", GrepBooleanOptions.NoFilename, false),
+        new('s', "no-messages", GrepBooleanOptions.SuppressMessages, false),
+        new('Z', "null", GrepBooleanOptions.NullAfterFilename, false),
+        new('o', "only-matching", GrepBooleanOptions.OnlyMatching, false),
+        new('P', "perl-regexp", GrepBooleanOptions.UsePerlRegex, false),
+        new('q', "quiet", GrepBooleanOptions.Quiet, false),
+        new('r', "recursive", GrepBooleanOptions.Recursive, false),
+        new('R', "", GrepBooleanOptions.Recursive, false),
+        new('e', "regexp", GrepBooleanOptions.None, true),
+        new('a', "text", GrepBooleanOptions.Text, false),
+        new('H', "with-filename", GrepBooleanOptions.ShowFilename, false),
+        new('w', "word-regexp", GrepBooleanOptions.WordMatch, false)
     ];
 
     private const int InitialContextLineCapacity = 256;
@@ -184,7 +184,7 @@ public sealed partial class Grep : IShellTool
         + "  -C, --context=NUM             print NUM lines before and after matches\n"
         + "  -r, -R, --recursive           search directories recursively\n"
         + "  -I                            ignore binary files\n"
-        + "      --binary-files=TYPE       TYPE may be without-match\n"
+        + "      --binary-files=TYPE       TYPE is binary, text or without-match\n"
         + "  -d, --directories=ACTION      read, skip or recurse into directories\n"
         + "      --exclude-from=FILE       read one file exclusion glob per line\n"
         + "      --exclude=GLOB            skip matching files\n"
@@ -267,6 +267,7 @@ public sealed partial class Grep : IShellTool
         var filters = new List<FilterSource>();
         var directories = FileTraversal.DirectoryMode.Read;
         string? groupSeparator = "--";
+        var binaryMode = GrepBinaryMode.Default;
         var currentDirectory = invocation.CurrentDirectory;
         NormalizedGrepArguments normalizedArguments;
         GrepArgs args;
@@ -287,6 +288,26 @@ public sealed partial class Grep : IShellTool
                     groupSeparator = null;
                 if (token is LongArgWithValue { Name: "group-separator" } separator)
                     groupSeparator = separator.Value;
+                if (token is ShortArgSet binaryFlags)
+                {
+                    foreach (var flag in binaryFlags.Options)
+                    {
+                        if (flag == 'a') binaryMode = GrepBinaryMode.Text;
+                        if (flag == 'I') binaryMode = GrepBinaryMode.WithoutMatch;
+                    }
+                }
+                else if (token is LongArg { Name: "text" })
+                    binaryMode = GrepBinaryMode.Text;
+                else if (token is LongArgWithValue { Name: "binary-files" } binary)
+                {
+                    switch (binary.Value)
+                    {
+                        case "text": binaryMode = GrepBinaryMode.Text; break;
+                        case "binary": binaryMode = GrepBinaryMode.Default; break;
+                        case "without-match": binaryMode = GrepBinaryMode.WithoutMatch; break;
+                        default: return new Error("grep: unknown binary-files type\n"u8.ToArray(), invocation, 2);
+                    }
+                }
                 var value = token switch
                 {
                     ShortArgWithValue option => option.Value,
@@ -347,12 +368,6 @@ public sealed partial class Grep : IShellTool
             return new Error(Utf8Text.Encode("grep: conflicting matchers specified\n"), invocation, 2);
         }
 
-        if (args.BinaryFiles is { } binaryFiles
-            && !string.Equals(binaryFiles, "without-match", StringComparison.Ordinal))
-        {
-            return new Error(Utf8Text.Encode($"grep: unknown binary-files type '{binaryFiles}'\n"), invocation, 2);
-        }
-
         if (args.Help)
         {
             return new Grep(
@@ -401,7 +416,8 @@ public sealed partial class Grep : IShellTool
             ListFilesOnly = args.ListFilesOnly || args.ListWithoutMatch,
             ListWithoutMatch = normalizedArguments.ListWithoutMatch && !args.Quiet,
             IgnoreCase = normalizedArguments.IgnoreCase,
-            IgnoreBinary = normalizedArguments.BinaryMode == GrepBinaryMode.WithoutMatch,
+            IgnoreBinary = binaryMode == GrepBinaryMode.WithoutMatch,
+            Text = binaryMode == GrepBinaryMode.Text,
             BeforeContext = args.BeforeContext ?? args.Context,
             AfterContext = args.AfterContext ?? args.Context
         };
@@ -435,7 +451,6 @@ public sealed partial class Grep : IShellTool
             var seenBooleanOptions = GrepBooleanOptions.None;
             var parseOptions = true;
             var nextArgumentIsOptionValue = false;
-            var binaryMode = GrepBinaryMode.Default;
             var filenameMode = FilenameMode.Default;
             var listWithoutMatch = false;
             var ignoreCase = false;
@@ -491,7 +506,6 @@ public sealed partial class Grep : IShellTool
                 var rebuilt = default(ByteMemoryBuilder);
                 var attachedSeparateValue = false;
                 var precedingBooleanOptions = seenBooleanOptions;
-                var precedingBinaryMode = binaryMode;
                 var precedingFilenameMode = filenameMode;
                 var precedingListMode = listWithoutMatch;
                 var precedingIgnoreCase = ignoreCase;
@@ -504,7 +518,6 @@ public sealed partial class Grep : IShellTool
                     {
                         // The prefix belongs to the long name, not to separate boolean flags.
                         seenBooleanOptions = precedingBooleanOptions;
-                        binaryMode = precedingBinaryMode;
                         filenameMode = precedingFilenameMode;
                         listWithoutMatch = precedingListMode;
                         ignoreCase = precedingIgnoreCase;
@@ -526,12 +539,6 @@ public sealed partial class Grep : IShellTool
                         error = Utf8Text.Encode(ErrorPatternLimit);
                         return false;
                     }
-                    if (optionMetadata?.BinaryMode is { } shortBinaryMode
-                        && shortBinaryMode != GrepBinaryMode.Default)
-                    {
-                        binaryMode = shortBinaryMode;
-                    }
-
                     var booleanOption = optionMetadata?.BooleanOption ?? GrepBooleanOptions.None;
                     if (booleanOption != GrepBooleanOptions.None)
                     {
@@ -627,7 +634,7 @@ public sealed partial class Grep : IShellTool
             {
                 if (!invocation.TryGetTextArguments(out var textArguments, out error))
                     return false;
-                result = new NormalizedGrepArguments(textArguments, binaryMode, filenameMode, listWithoutMatch, ignoreCase);
+                result = new NormalizedGrepArguments(textArguments, filenameMode, listWithoutMatch, ignoreCase);
                 return true;
             }
 
@@ -640,7 +647,7 @@ public sealed partial class Grep : IShellTool
                     return false;
                 decoded.Add(argument.Prefix.Length == 0 ? text : argument.Prefix + text);
             }
-            result = new NormalizedGrepArguments(decoded, binaryMode, filenameMode, listWithoutMatch, ignoreCase);
+            result = new NormalizedGrepArguments(decoded, filenameMode, listWithoutMatch, ignoreCase);
             error = ReadOnlyMemory<byte>.Empty;
             return true;
 
@@ -659,7 +666,8 @@ public sealed partial class Grep : IShellTool
                 var duplicate = (seenBooleanOptions & option) != 0;
                 seenBooleanOptions |= option;
                 // Retain switches that can supersede an intervening value option.
-                return duplicate && option is not (GrepBooleanOptions.Recursive or GrepBooleanOptions.NoGroupSeparator);
+                return duplicate && option is not (GrepBooleanOptions.Recursive or GrepBooleanOptions.NoGroupSeparator
+                    or GrepBooleanOptions.IgnoreBinary or GrepBooleanOptions.Text);
             }
 
             bool TryNormalizeLongOption(
@@ -673,23 +681,12 @@ public sealed partial class Grep : IShellTool
                     if (booleanOption != GrepBooleanOptions.None)
                     {
                         var isDuplicate = RecordBooleanOption(booleanOption);
-                        if (metadata?.BinaryMode is { } booleanBinaryMode
-                            && booleanBinaryMode != GrepBinaryMode.Default)
-                        {
-                            binaryMode = booleanBinaryMode;
-                        }
-
                         if (isDuplicate)
                         {
                             StartNormalization(argumentIndex);
                             return true;
                         }
                     }
-                }
-
-                if (metadata is { TakesValue: true, BinaryMode: not GrepBinaryMode.Default } valueMetadata)
-                {
-                    binaryMode = valueMetadata.BinaryMode;
                 }
 
                 var argument = arguments[argumentIndex];
@@ -1194,6 +1191,7 @@ public sealed partial class Grep : IShellTool
         long lineNumber = 1;
         long byteOffset = 0;
         var matched = false;
+        var binaryMatch = false;
         long matchCount = 0;
         using var onlyMatchOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
         using var formattedOutput = new ByteMemoryBuilder(0, host.MemoryBudget);
@@ -1202,8 +1200,19 @@ public sealed partial class Grep : IShellTool
             host, descriptor, _recordEnd.Span[0], DelimitedRecordStorage.Reusable,
             ReserveContextReadMemory, keepBorrow: true, cancellationToken)
         {
-            BorrowBeforeAllocating = true
+            BorrowBeforeAllocating = true,
+            SplitAtNul = !_args.Text && !_args.NullData
         };
+
+        // In the UTF-8 locale grep checks the bytes it would print, not unmatched
+        // records or bytes outside a selected -o span.
+        bool Printable(ReadOnlyMemory<byte> bytes)
+        {
+            if (_args.Text || System.Text.Unicode.Utf8.IsValid(bytes.Span))
+                return true;
+            binaryMatch |= !_args.IgnoreBinary;
+            return false;
+        }
 
         async ValueTask<bool> TryWriteAsync(ReadOnlyMemory<byte> output)
         {
@@ -1254,6 +1263,8 @@ public sealed partial class Grep : IShellTool
 
         async Task<bool> WriteContextLineAsync(LineInfo line, bool isMatch)
         {
+            if (!Printable(line.Content))
+                return true;
             if (!_contextGroupSeparator.IsEmpty && hasOutputGroup && line.LineNumber > lastOutputLine + 1)
             {
                 if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
@@ -1284,6 +1295,8 @@ public sealed partial class Grep : IShellTool
 
             while (cursor.TryGetNext(out var onlyMatch))
             {
+                if (!Printable(onlyMatch))
+                    continue;
                 var matchOffset = byteOffset;
                 if (_args.ByteOffset)
                 {
@@ -1389,6 +1402,11 @@ public sealed partial class Grep : IShellTool
 
                     return true;
                 }
+                else if (!_args.CountOnly && reader.HasNul)
+                {
+                    binaryMatch = true;
+                    return true;
+                }
                 else if (emitContextLines)
                 {
                     if (beforeLines is { } bufferedLines)
@@ -1425,7 +1443,7 @@ public sealed partial class Grep : IShellTool
                             lineNumber + (long)afterContext);
                     }
                 }
-                else if (!_args.CountOnly && !_args.OnlyMatching)
+                else if (!_args.CountOnly && !_args.OnlyMatching && Printable(line))
                 {
                     await TryWriteAsync(FormatOutputLine(name, new LineInfo(lineNumber, byteOffset, line), includeFilename, (byte)':', formattedOutput))
                         .ConfigureAwait(false);
@@ -1459,6 +1477,8 @@ public sealed partial class Grep : IShellTool
 
         while (_args.MaxMatches != 0 && await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
         {
+            if (_args.IgnoreBinary && reader.HasNul)
+                break;
             if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
                 break;
 
@@ -1478,6 +1498,14 @@ public sealed partial class Grep : IShellTool
             await TryWriteAsync(FormatCountLine(name, matchCount, includeFilename)).ConfigureAwait(false);
         }
 
+        if (binaryMatch && outputResult.CanAcceptMore)
+        {
+            reader.ReleaseBorrow();
+            var diagnostic = await diagnostics.WriteAsync(
+                $"grep: {Utf8Text.Decode(name)}: binary file matches\n", cancellationToken).ConfigureAwait(false);
+            if (diagnostic.IsError || _stdErr == _stdOut)
+                outputResult = diagnostic;
+        }
         var readFailure = reader.ReadFailure;
         if (readFailure.Error is { } readError && !outputResult.IsError
             && (_stdErr != _stdOut || outputResult.CanAcceptMore))
@@ -1584,7 +1612,6 @@ public sealed partial class Grep : IShellTool
 
     private readonly record struct NormalizedGrepArguments(
         IReadOnlyList<string> Arguments,
-        GrepBinaryMode BinaryMode,
         FilenameMode FilenameMode,
         bool ListWithoutMatch,
         bool IgnoreCase);
@@ -1595,8 +1622,7 @@ public sealed partial class Grep : IShellTool
         char ShortName,
         string LongName,
         GrepBooleanOptions BooleanOption,
-        bool TakesValue,
-        GrepBinaryMode BinaryMode);
+        bool TakesValue);
 
     private enum GrepBinaryMode
     {

@@ -34,6 +34,10 @@ public sealed class DelimitedRecordReader : IDisposable
         return Math.Max(RawReadBufferSize, SplitRecordCapacityFactor * content.Length) + RecordBufferOverheadBytes;
     }
 
+    /// <summary>Also split at NUL and flag the first input window containing one.</summary>
+    internal bool SplitAtNul { get; init; }
+    internal bool HasNul { get; private set; }
+
     // A streaming consumer can let the host acquire its first input window
     // before reserving space for the copy, even when both share one budget.
     internal bool BorrowBeforeAllocating { get; init; }
@@ -67,6 +71,7 @@ public sealed class DelimitedRecordReader : IDisposable
     private DescriptorReadBuffer _borrow;
     private bool _hasBorrow;
     private int _borrowOffset;
+    private int _nulChecked;
 
     /// <param name="reserveMemory">
     /// Reserves a conservative allocation allowance before allocating buffers, throwing when
@@ -136,6 +141,13 @@ public sealed class DelimitedRecordReader : IDisposable
                             .ConfigureAwait(false);
                         _hasBorrow = true;
                     }
+                    if (SplitAtNul && !HasNul && _borrow.Content.Length > _nulChecked)
+                    {
+                        // Releasing before an aliased write can expose the same suffix
+                        // on the next borrow. Only probe the newly offered bytes.
+                        HasNul = _borrow.Content.Span[_nulChecked..].Contains((byte)0);
+                        _nulChecked = _borrow.Content.Length;
+                    }
                     if (needsBuffer && BorrowBeforeAllocating)
                         AllocateReadBuffer();
                     var destination = _readBuffer.AsMemory(_bufferWriteOffset, available);
@@ -144,7 +156,7 @@ public sealed class DelimitedRecordReader : IDisposable
                         _readFailure = _borrow.Result;
                     if (TryReadBufferedRecord(maximumContentBytes, out var buffered))
                         return buffered;
-                    var terminatorOffset = bytes.Span.IndexOf(_terminator);
+                    var terminatorOffset = FindTerminator(bytes.Span);
                     var consumed = terminatorOffset < 0 ? bytes.Length : terminatorOffset + 1;
                     bytes[..consumed].CopyTo(destination);
                     if (_storage == DelimitedRecordStorage.Retained)
@@ -228,11 +240,22 @@ public sealed class DelimitedRecordReader : IDisposable
     {
         if (!_hasBorrow)
             return;
+        _nulChecked = Math.Max(0, _nulChecked - _borrowOffset);
         _borrow.Consume(_borrowOffset);
         _borrow.Dispose();
         _borrow = default;
         _hasBorrow = false;
         _borrowOffset = 0;
+    }
+
+    private int FindTerminator(ReadOnlySpan<byte> content)
+    {
+        if (!SplitAtNul)
+            return content.IndexOf(_terminator);
+        var end = content.IndexOfAny(_terminator, (byte)0);
+        if (end >= 0 && content[end] == 0)
+            HasNul = true;
+        return end;
     }
 
     private bool TryReadBufferedRecord(int maximumContentBytes, out DelimitedRecord record)
@@ -241,7 +264,7 @@ public sealed class DelimitedRecordReader : IDisposable
         if (!_hasBorrow || _splitRecord != null || _oversized || _readBuffer is not { } destination)
             return false;
         var bytes = _borrow.Content[_borrowOffset..];
-        var terminatorOffset = bytes.Span.IndexOf(_terminator);
+        var terminatorOffset = FindTerminator(bytes.Span);
         if (terminatorOffset < 0)
             return false;
         var consumed = terminatorOffset + 1;
