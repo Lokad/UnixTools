@@ -60,9 +60,7 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 
     private ResolvedPath Append(string name, ShellPath absolute, FileLinkFollowing linkFollowing)
     {
-        var display = Utf8Text.Decode(Display);
-        var childDisplay = display.Length == 0 || display[^1] == '/' ? display + name : display + "/" + name;
-        return new ResolvedPath(Utf8Text.Encode(childDisplay), absolute,
+        return new ResolvedPath(Utf8Text.AppendPath(Display.Span, name), absolute,
             new FilePathLookup(RawShellPath.Parse(Lookup.Path.TrimEnd('/') + "/" + name),
                 ShellPath.Root, linkFollowing));
     }

@@ -230,7 +230,7 @@ public sealed class Du : IShellTool
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = entries[index];
                 if (!entry.IsDot && (!entry.HasValidName ||
-                    !Excluded(directory.Child(entry.Name, FileLinkFollowing.NoFollow).Display.Span)))
+                    !Excluded(Utf8Text.AppendPath(directory.Display.Span, entry.Name).Span)))
                     indices[count++] = index;
             }
             return new ArraySegment<int>(indices, 0, count);

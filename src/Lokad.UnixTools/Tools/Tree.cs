@@ -196,7 +196,7 @@ public sealed class Tree : IShellTool
                     continue;
 
                 var name = Utf8Text.Encode(entry.Name);
-                var full = _matchPaths ? path.Child(entry.Name, FileLinkFollowing.NoFollow).Display : default;
+                var full = _matchPaths ? Utf8Text.AppendPath(path.Display.Span, entry.Name) : default;
                 if (Matches(_exclude, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
                     !entry.IsDirectory && _include.Length > 0 &&
                     !Matches(_include, false, name.Span, full.Span, cancellationToken))

@@ -28,6 +28,19 @@ public static class Utf8Text
         return string.IsNullOrEmpty(text) ? ReadOnlyMemory<byte>.Empty : StrictUtf8.GetBytes(text);
     }
 
+    /// <summary>Appends a validated suffix without decoding and re-encoding the parent spelling.</summary>
+    internal static ReadOnlyMemory<byte> AppendPath(ReadOnlySpan<byte> parent, string suffix)
+    {
+        var separator = !parent.IsEmpty && parent[^1] != '/';
+        var offset = parent.Length + (separator ? 1 : 0);
+        var result = new byte[checked(offset + StrictUtf8.GetByteCount(suffix))];
+        parent.CopyTo(result);
+        if (separator)
+            result[parent.Length] = (byte)'/';
+        StrictUtf8.GetBytes(suffix, result.AsSpan(offset));
+        return result;
+    }
+
     public static ReadOnlyMemory<byte> EncodeLine(string text)
     {
         if (string.IsNullOrEmpty(text))

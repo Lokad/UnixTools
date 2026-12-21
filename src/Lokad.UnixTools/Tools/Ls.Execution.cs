@@ -1,4 +1,3 @@
-using System.Text;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
@@ -276,7 +275,7 @@ public sealed partial class Ls
                         if (entry.Kind == FilePathKind.Directory && !entry.Entry.IsDot)
                         {
                             var bytes = PendingDirectoryOverheadBytes + directory.EstimateMemoryBytes(
-                                checked(Encoding.UTF8.GetByteCount(entry.Entry.Name) + 1));
+                                checked(entry.DisplayName.Length + 1));
                             pendingMemory.Grow(bytes);
                             var policy = entry.Entry.Kind == FilePathKind.SymbolicLink
                                 ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
