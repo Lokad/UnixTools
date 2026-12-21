@@ -178,6 +178,39 @@ public sealed class DiffMemoryTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("diff")]
+    [InlineData("diff -i")]
+    public async Task BinaryComparisonReusesProbesAndAvoidsRetainingLines(string command)
+    {
+        var host = new MockFileSystem();
+        var data = new byte[1024 * 1024];
+        data.AsSpan().Fill((byte)'\n');
+        data[1] = 0;
+        host.AddFile("/left", data);
+        host.AddFile("/right", "a");
+        var tool = CreateTool(command, ["/left", "/right"], FileDescriptor.StdOut, FileDescriptor.StdErr);
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("Binary files /left and /right differ\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(2, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task CaseFoldingKeepsMalformedBytesDistinct()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/left", new byte[] { 0xff, (byte)'A', 10 });
+        host.AddFile("/right", new byte[] { 0xfe, (byte)'a', 10 });
+        var tool = CreateTool("diff -i", ["/left", "/right"], FileDescriptor.StdOut, FileDescriptor.StdErr);
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal<byte>([.. "1c1\n< "u8, 0xff, .. "A\n---\n> "u8, 0xfe, .. "a\n"u8],
+            host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Sdiff_SharedStandardInputKeepsStreaming()
     {

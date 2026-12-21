@@ -27,8 +27,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Theory]
     [InlineData("-U0")]
     [InlineData("-U 0")]
-    [InlineData("-u -U0")]
-    [InlineData("-U0 -u")]
+    [InlineData("--unified=0")]
     public async Task Diff_ZeroContextOmitsEqualLines(string options)
     {
         var tree = EndToEndHarness.BuildTree([
@@ -44,6 +43,10 @@ public sealed class TextRelationToolsTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("-U1 -U0", "@@ -4,3 +4,3 @@\n d\n-old\n+new\n e\n")]
+    [InlineData("-U0 --unified=1", "@@ -4,3 +4,3 @@\n d\n-old\n+new\n e\n")]
+    [InlineData("-u -U0", "@@ -2,7 +2,7 @@\n b\n c\n d\n-old\n+new\n e\n f\n g\n")]
+    [InlineData("-U0 -u", "@@ -2,7 +2,7 @@\n b\n c\n d\n-old\n+new\n e\n f\n g\n")]
     [InlineData("-U1", "@@ -4,3 +4,3 @@\n d\n-old\n+new\n e\n")]
     [InlineData("-U 1", "@@ -4,3 +4,3 @@\n d\n-old\n+new\n e\n")]
     [InlineData("-u", "@@ -2,7 +2,7 @@\n b\n c\n d\n-old\n+new\n e\n f\n g\n")]
@@ -95,6 +98,8 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-U")]
     [InlineData("-U nope")]
     [InlineData("-U-1")]
+    [InlineData("-U-1 -U0")]
+    [InlineData("--unified=bad -U0")]
     [InlineData("-U=-1")]
     [InlineData("-U 1.5")]
     [InlineData("-U2147483648")]

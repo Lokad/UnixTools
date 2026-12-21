@@ -140,6 +140,8 @@
   downstream closure as a broken pipe. The host default continues writing to other outputs.
 - `cmp` supports independent byte skips, bounded comparisons, implicit stdin and `-b` byte
   display. Repeated skips take the maximum on each side and repeated limits take the minimum.
+- `diff` recognizes binary inputs, accepts `-a`, `-s`, `-i`, `-B` and `--unified=N`, and
+  keeps the largest requested context across repeated options.
 
 ## 0.2.0
 

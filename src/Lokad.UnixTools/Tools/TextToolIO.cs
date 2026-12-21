@@ -28,13 +28,14 @@ internal enum TextWhitespaceComparison
     IgnoreAll
 }
 
-/// <summary>Compares byte-oriented text records without decoding or copying their contents.</summary>
+/// <summary>Compares text records in place. Only case-insensitive comparisons decode UTF-8.</summary>
 internal sealed class DelimitedRecordEqualityComparer(
     TextWhitespaceComparison whitespaceComparison,
-    bool stripTrailingCr) : IEqualityComparer<DelimitedRecord>
+    bool stripTrailingCr,
+    bool ignoreCase) : IEqualityComparer<DelimitedRecord>
 {
     public static DelimitedRecordEqualityComparer Instance { get; } =
-        new(TextWhitespaceComparison.Exact, stripTrailingCr: false);
+        new(TextWhitespaceComparison.Exact, stripTrailingCr: false, ignoreCase: false);
 
     public bool Equals(DelimitedRecord left, DelimitedRecord right)
     {
@@ -46,18 +47,18 @@ internal sealed class DelimitedRecordEqualityComparer(
 
         var leftContent = GetComparisonContent(left);
         var rightContent = GetComparisonContent(right);
-        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
+        if (!ignoreCase && whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
             return leftContent.SequenceEqual(rightContent);
 
         var leftIndex = 0;
         var rightIndex = 0;
         while (true)
         {
-            var leftByte = ReadComparisonByte(leftContent, ref leftIndex);
-            var rightByte = ReadComparisonByte(rightContent, ref rightIndex);
-            if (leftByte != rightByte)
+            var leftValue = ReadComparisonValue(leftContent, ref leftIndex);
+            var rightValue = ReadComparisonValue(rightContent, ref rightIndex);
+            if (leftValue != rightValue)
                 return false;
-            if (leftByte < 0)
+            if (leftValue < 0)
                 return true;
         }
     }
@@ -68,7 +69,7 @@ internal sealed class DelimitedRecordEqualityComparer(
         var content = GetComparisonContent(record);
         if (whitespaceComparison == TextWhitespaceComparison.Exact)
             hash.Add(record.HasTerminator);
-        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
+        if (!ignoreCase && whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
         {
             hash.AddBytes(content);
         }
@@ -76,8 +77,8 @@ internal sealed class DelimitedRecordEqualityComparer(
         {
             var index = 0;
             int value;
-            while ((value = ReadComparisonByte(content, ref index)) >= 0)
-                hash.Add((byte)value);
+            while ((value = ReadComparisonValue(content, ref index)) >= 0)
+                hash.Add(value);
         }
         return hash.ToHashCode();
     }
@@ -100,13 +101,23 @@ internal sealed class DelimitedRecordEqualityComparer(
         return content;
     }
 
-    private int ReadComparisonByte(ReadOnlySpan<byte> content, ref int index)
+    public bool IsBlank(DelimitedRecord record) => GetComparisonContent(record).IsEmpty;
+
+    private int ReadComparisonValue(ReadOnlySpan<byte> content, ref int index)
     {
         while (index < content.Length)
         {
             var value = content[index++];
-            if (!AsciiByte.IsPosixWhitespace(value))
-                return value;
+            if (ignoreCase && value >= 0x80)
+            {
+                if (Rune.DecodeFromUtf8(content[(index - 1)..], out var rune, out var length) != OperationStatus.Done)
+                    return 0x110000 + value; // Malformed bytes are distinct from every scalar.
+                index += length - 1;
+                return Rune.ToLowerInvariant(rune).Value;
+            }
+            if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing
+                || !AsciiByte.IsPosixWhitespace(value))
+                return ignoreCase ? AsciiByte.ToLowerAscii(value) : value;
             if (whitespaceComparison == TextWhitespaceComparison.IgnoreAll)
                 continue;
 
@@ -116,6 +127,13 @@ internal sealed class DelimitedRecordEqualityComparer(
         }
         return -1;
     }
+}
+
+internal enum ComparisonMessage
+{
+    Identical,
+    Different,
+    BinaryDifference
 }
 
 /// <summary>Controls whether an input-opening failure is written to standard error.</summary>
@@ -573,6 +591,21 @@ internal static class TextToolIO
     public static ValueTask<ByteComparisonResult> CompareBytesAsync(
         TextInput left, TextInput right, IMemoryBudget memoryBudget, ByteComparisonRange range) =>
         CompareBytesCoreAsync(left, right, memoryBudget, range, ByteComparisonMode.FirstDifferencePosition, reportDifferences: null);
+
+    public static async ValueTask<int> ReportComparisonAsync(
+        IShellHost host, FileDescriptor standardOutput, ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right,
+        ComparisonMessage message, CancellationToken cancellationToken)
+    {
+        var equal = message == ComparisonMessage.Identical;
+        using var output = new ShellOutputBuffer(host, standardOutput, cancellationToken);
+        await output.WriteAsync(message == ComparisonMessage.BinaryDifference ? "Binary files "u8.ToArray() : "Files "u8.ToArray()).ConfigureAwait(false);
+        await output.WriteAsync(left).ConfigureAwait(false);
+        await output.WriteAsync(" and "u8.ToArray()).ConfigureAwait(false);
+        await output.WriteAsync(right).ConfigureAwait(false);
+        await output.WriteAsync(equal ? " are identical\n"u8.ToArray() : " differ\n"u8.ToArray()).ConfigureAwait(false);
+        await output.FlushAsync().ConfigureAwait(false);
+        return output.Result.IsError ? 2 : equal ? 0 : 1;
+    }
 
     public static ValueTask<ByteComparisonResult> CompareByteEqualityAsync(TextInput left, TextInput right, IMemoryBudget memoryBudget) =>
         CompareBytesCoreAsync(left, right, memoryBudget, ByteComparisonRange.Entire, ByteComparisonMode.EqualityOnly, reportDifferences: null);
@@ -1087,6 +1120,7 @@ internal sealed class TextInput : IDisposable
     private readonly bool _keepBorrow;
     private readonly CancellationToken _cancellationToken;
     private DelimitedRecordReader? _recordReader;
+    private DescriptorReadBuffer? _prefix;
 
     public TextInput(
         FileDescriptor descriptor,
@@ -1120,6 +1154,15 @@ internal sealed class TextInput : IDisposable
     /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
     public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure ?? default;
 
+    /// <summary>Probe the first block once. The next record or raw read takes ownership of that same block.</summary>
+    public async ValueTask<bool> StartsWithBinaryDataAsync()
+    {
+        _prefix ??= await _host.ReadAsync(Descriptor, DescriptorReadRequest.UpTo(DelimitedRecordReader.RawReadBufferSize),
+            _cancellationToken).ConfigureAwait(false);
+        var bytes = _prefix.Value.Content;
+        return bytes.Span[..Math.Min(bytes.Length, 4096)].Contains((byte)0);
+    }
+
     public ValueTask<DelimitedRecord?> ReadRecordAsync()
     {
         _recordReader ??= new DelimitedRecordReader(
@@ -1129,15 +1172,33 @@ internal sealed class TextInput : IDisposable
             DelimitedRecordStorage.Retained,
             _reserveRecordMemory,
             _keepBorrow,
-            _cancellationToken);
+            _cancellationToken) { InitialBorrow = _prefix };
+        _prefix = null;
         return _recordReader.ReadNextAsync();
     }
 
     public ValueTask<ByteReadResult> ReadBytesAsync(Memory<byte> buffer)
     {
+        if (_prefix is { } prefix)
+        {
+            _prefix = null;
+            using (prefix)
+            {
+                var count = Math.Min(prefix.Content.Length, buffer.Length);
+                prefix.Content[..count].CopyTo(buffer);
+                prefix.Consume(count);
+                return ValueTask.FromResult(count == prefix.Content.Length
+                    ? prefix.Result
+                    : ByteReadResult.Success(count, reachedEoF: false));
+            }
+        }
         _recordReader?.ReleaseBorrow();
         return _host.ReadBytesAsync(Descriptor, buffer, _cancellationToken);
     }
 
-    public void Dispose() => _recordReader?.Dispose();
+    public void Dispose()
+    {
+        _prefix?.Dispose();
+        _recordReader?.Dispose();
+    }
 }

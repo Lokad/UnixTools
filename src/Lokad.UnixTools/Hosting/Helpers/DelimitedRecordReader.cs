@@ -38,6 +38,18 @@ public sealed class DelimitedRecordReader : IDisposable
     // before reserving space for the copy, even when both share one budget.
     internal bool BorrowBeforeAllocating { get; init; }
 
+    /// <summary>Takes ownership of a probe of at most RawReadBufferSize bytes from the same descriptor.</summary>
+    internal DescriptorReadBuffer? InitialBorrow
+    {
+        init
+        {
+            if (value is not { } borrow)
+                return;
+            _borrow = borrow;
+            _hasBorrow = true;
+        }
+    }
+
     private readonly IShellHost _host;
     private readonly FileDescriptor _inputDescriptor;
     private readonly byte _terminator;

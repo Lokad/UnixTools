@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
@@ -27,6 +28,18 @@ public partial record DiffArgs
 
     [Argument("Report only whether files differ.", Short = 'q', Long = "brief", AllowRepeated = true)]
     public bool Brief { get; init; }
+
+    [Argument("Treat binary inputs as text.", Short = 'a', Long = "text", AllowRepeated = true)]
+    public bool Text { get; init; }
+
+    [Argument("Report identical files.", Short = 's', Long = "report-identical-files", AllowRepeated = true)]
+    public bool ReportIdentical { get; init; }
+
+    [Argument("Ignore differences in case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
+    public bool IgnoreCase { get; init; }
+
+    [Argument("Ignore changes consisting only of blank lines.", Short = 'B', Long = "ignore-blank-lines", AllowRepeated = true)]
+    public bool IgnoreBlankLines { get; init; }
 
     [Argument("Use LABEL for an input name; repeat for the second input.", Short = 'L', Long = "label", Name = "LABEL")]
     public string[] Labels { get; init; } = [];
@@ -72,9 +85,13 @@ public sealed class Diff : IShellTool
         Usage: diff [OPTION]... FILES
         Compare two files line by line.
 
-          -u, --unified  output a unified diff with 3 context lines
+          -u, --unified[=N]  output a unified diff with N context lines (default 3)
           -U N, -UN     output a unified diff with N context lines (N >= 0)
           -q, --brief    report only when files differ
+          -a, --text                 treat binary inputs as text
+          -s, --report-identical-files  report identical files
+          -i, --ignore-case          ignore differences in case
+          -B, --ignore-blank-lines   ignore changes consisting only of blank lines
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
               --strip-trailing-cr     strip a carriage return before each input newline
           -b, --ignore-space-change   ignore changes in the amount of whitespace
@@ -115,6 +132,7 @@ public sealed class Diff : IShellTool
             return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
         }
 
+        int? requestedContext = null;
         DiffArgs args;
         try
         {
@@ -127,10 +145,8 @@ public sealed class Diff : IShellTool
             return new Error(Utf8Text.Encode($"diff: {ex.Message}\n"), invocation, 2);
         }
 
-        if (args.Context < 0)
-        {
-            return new Error(Utf8Text.Encode("diff: context length must be non-negative\n"), invocation, 2);
-        }
+        if (args.Unified)
+            requestedContext = Math.Max(3, requestedContext ?? 0);
 
         if (args.Labels.Length > 2)
             return new Error(Utf8Text.Encode("diff: too many file label options\n"), invocation, 2);
@@ -146,7 +162,7 @@ public sealed class Diff : IShellTool
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr,
-            args with { Unified = args.Unified || args.Context.HasValue });
+            args with { Unified = requestedContext.HasValue, Context = requestedContext });
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
         bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
@@ -214,10 +230,33 @@ public sealed class Diff : IShellTool
                 {
                     if (!invocation.TryDecodeArgument(item.LongName, out var name, out error))
                         return false;
-                    tokens.Add(hasValue ? new LongArgWithValue(name, value) : new LongArg(name));
+                    if (hasValue && name == "unified")
+                        tokens.Add(new ShortArgWithValue('U', value));
+                    else
+                        tokens.Add(hasValue ? new LongArgWithValue(name, value) : new LongArg(name));
                 }
             }
             FlushShortOptions();
+
+            // diffutils keeps the largest context requested by any occurrence.
+            for (var index = 0; index < tokens.Count; index++)
+            {
+                var raw = tokens[index] switch
+                {
+                    ShortArgWithValue { Name: 'U' } option => option.Value,
+                    ShortArgSet flags when flags.Options.Contains('U') && index + 1 < tokens.Count
+                        && tokens[index + 1] is ValueArg next => next.Value,
+                    _ => null
+                };
+                if (raw == null)
+                    continue;
+                if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+                {
+                    error = Utf8Text.Encode("diff: invalid context length\n");
+                    return false;
+                }
+                requestedContext = Math.Max(requestedContext ?? 0, length);
+            }
             return true;
 
             void FlushShortOptions()
@@ -232,14 +271,15 @@ public sealed class Diff : IShellTool
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        var binary = false;
         if (TextToolIO.ReferToSameStandardInput(_operands))
-            return 0;
+            return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
 
         var whitespaceComparison = _args.IgnoreAllSpace ? TextWhitespaceComparison.IgnoreAll
             : _args.IgnoreSpaceChange ? TextWhitespaceComparison.IgnoreChange
             : _args.IgnoreTrailingSpace ? TextWhitespaceComparison.IgnoreTrailing
             : TextWhitespaceComparison.Exact;
-        var comparer = new DelimitedRecordEqualityComparer(whitespaceComparison, _args.StripTrailingCr);
+        var comparer = new DelimitedRecordEqualityComparer(whitespaceComparison, _args.StripTrailingCr, _args.IgnoreCase);
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
@@ -259,43 +299,6 @@ public sealed class Diff : IShellTool
 
         var failed = false;
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        if (_args.Brief && whitespaceComparison == TextWhitespaceComparison.Exact && !_args.StripTrailingCr)
-        {
-            ByteComparisonResult comparison;
-            TextInputFailure? briefCloseFailure = null;
-            try
-            {
-                comparison = await TextToolIO.CompareByteEqualityAsync(inputs[0], inputs[1], host.MemoryBudget).ConfigureAwait(false);
-                failed = comparison.ReadError != null;
-                if (comparison.ReadError is { } failure)
-                {
-                    await ShellToolErrors.WritePathErrorAsync(
-                            host, _stdErr, "diff", failure.Input.DisplayName, failure.Error, cancellationToken)
-                        .ConfigureAwait(false);
-                    return 2;
-                }
-            }
-            catch
-            {
-                failed = true;
-                throw;
-            }
-            finally
-            {
-                briefCloseFailure = await TextToolIO.CloseInputsAsync(host, inputs, operationFailed: failed).ConfigureAwait(false);
-            }
-            if (briefCloseFailure is { } briefClosed)
-            {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("diff", briefClosed.Input.DisplayName, briefClosed.Error), cancellationToken).ConfigureAwait(false);
-                return 2;
-            }
-
-            if (comparison.Kind == ByteComparisonKind.Equal)
-                return 0;
-
-            return await ReportBriefDifferenceAsync().ConfigureAwait(false);
-        }
-
         var contextCount = !_args.Brief && _args.Unified ? _args.Context ?? 3 : 0;
         List<DelimitedRecord> original = [];
         List<DelimitedRecord> current = [];
@@ -305,7 +308,28 @@ public sealed class Diff : IShellTool
         int? earlyExitCode;
         try
         {
-            earlyExitCode = await ReadInputsAsync().ConfigureAwait(false);
+            var compareBytes = _args.Brief && whitespaceComparison == TextWhitespaceComparison.Exact
+                && !_args.StripTrailingCr && !_args.IgnoreCase && !_args.IgnoreBlankLines;
+            if (!compareBytes && !_args.Text)
+                binary = await inputs[0].StartsWithBinaryDataAsync().ConfigureAwait(false)
+                    || await inputs[1].StartsWithBinaryDataAsync().ConfigureAwait(false);
+
+            if (compareBytes || binary)
+            {
+                var comparison = await TextToolIO.CompareByteEqualityAsync(inputs[0], inputs[1], host.MemoryBudget)
+                    .ConfigureAwait(false);
+                if (comparison.ReadError is { } failure)
+                {
+                    failed = true;
+                    await ShellToolErrors.WritePathErrorAsync(
+                        host, _stdErr, "diff", failure.Input.DisplayName, failure.Error, cancellationToken)
+                        .ConfigureAwait(false);
+                    return 2;
+                }
+                earlyExitCode = comparison.Kind == ByteComparisonKind.Equal ? 0 : 1;
+            }
+            else
+                earlyExitCode = await ReadInputsAsync().ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException exception)
         {
@@ -330,7 +354,7 @@ public sealed class Diff : IShellTool
         }
 
         if (earlyExitCode is { } exitCode)
-            return exitCode;
+            return exitCode == 2 ? 2 : await ReportComparisonAsync(exitCode == 0).ConfigureAwait(false);
 
         async Task<int?> ReadInputsAsync()
         {
@@ -376,10 +400,9 @@ public sealed class Diff : IShellTool
                 return await TextToolIO.ReportRecordReadFailuresAsync(
                     host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2 : 0;
 
-            if (_args.Brief)
+            if (_args.Brief && !_args.IgnoreBlankLines)
                 return await TextToolIO.ReportRecordReadFailuresAsync(
-                    host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2
-                    : await ReportBriefDifferenceAsync().ConfigureAwait(false);
+                    host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2 : 1;
 
             var retainedContextCount = retainedContext.Count;
             originalOffset = commonPrefixCount - retainedContextCount;
@@ -407,6 +430,11 @@ public sealed class Diff : IShellTool
             current,
             comparer,
             cancellationToken);
+
+        if (IgnoreChanges(0, operations.Count))
+            return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
+        if (_args.Brief)
+            return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
 
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         if (_args.Unified)
@@ -437,20 +465,30 @@ public sealed class Diff : IShellTool
         return output.Result.IsError ? 2 : 1;
 
         ReadOnlyMemory<byte> DisplayName(int index) =>
-            index < _args.Labels.Length ? Utf8Text.Encode(_args.Labels[index]) : inputs[index].DisplayName;
+            index < _args.Labels.Length ? Utf8Text.Encode(_args.Labels[index])
+                : _operands[index].Path?.Display ?? Utf8Text.Encode("-");
 
-        async Task<int> ReportBriefDifferenceAsync()
+        async ValueTask<int> ReportComparisonAsync(bool equal)
         {
-            var message = $"Files {Utf8Text.Decode(DisplayName(0))} and " +
-                          $"{Utf8Text.Decode(DisplayName(1))} differ\n";
-            var appended = await host.WriteAsync(
-                    _stdOut,
-                    Utf8Text.Encode(message),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            diagnostics.Observe(_stdOut, appended);
-            failed |= appended.IsError;
-            return appended.IsError ? 2 : 1;
+            if (equal && !_args.ReportIdentical)
+                return 0;
+            var message = equal ? ComparisonMessage.Identical
+                : binary && !_args.Brief ? ComparisonMessage.BinaryDifference : ComparisonMessage.Different;
+            return await TextToolIO.ReportComparisonAsync(host, _stdOut, DisplayName(0), DisplayName(1), message,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        bool IgnoreChanges(int start, int end)
+        {
+            if (!_args.IgnoreBlankLines)
+                return false;
+            for (var index = start; index < end; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (operations[index].Kind != SequenceDiffKind.Equal && !comparer.IsBlank(operations[index].Value))
+                    return false;
+            }
+            return true;
         }
 
         static long GetContextMemoryBytes(DelimitedRecord record) =>
@@ -486,6 +524,9 @@ public sealed class Diff : IShellTool
                     cancellationToken.ThrowIfCancellationRequested();
                     index++;
                 }
+
+                if (IgnoreChanges(hunkStart, index))
+                    continue;
 
                 var deletedCount = 0;
                 var insertedCount = 0;
@@ -620,6 +661,9 @@ public sealed class Diff : IShellTool
                     break;
 
                 var end = range.Start + range.Length;
+                if (IgnoreChanges(range.Start, end))
+                    continue;
+
                 await output.WriteAsync(UnifiedHunkOriginalPrefix).ConfigureAwait(false);
                 await WriteRangeAsync(range.OriginalStart + originalOffset, range.OriginalCount)
                     .ConfigureAwait(false);
