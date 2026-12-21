@@ -14,19 +14,19 @@ internal static class DirectorySizeBatch
 {
     public static async Task<IReadOnlyDictionary<int, FilePathResolutionResult>> ResolveAsync(
         IShellHost host, ResolvedPath directory, DirectoryListingResult listing,
-        IReadOnlyList<int> order, int start, CancellationToken cancellationToken)
+        IReadOnlyList<int>? order, int start, bool followLinks, CancellationToken cancellationToken)
     {
         var indices = new List<int>();
         var paths = new List<FilePathLookup>();
-        var end = start + Math.Min(256, order.Count - start);
+        var end = start + Math.Min(256, (order?.Count ?? listing.Entries.Count) - start);
         for (var offset = start; offset < end; offset++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var index = order[offset];
+            var index = order?[offset] ?? offset;
             var entry = listing.Entries[index];
             // Visit a subtree before resolving sizes of its following siblings.
             // A directory requiring its own size is resolved alone.
-            if (offset != start && entry.IsDirectory)
+            if (offset != start && (entry.IsDirectory || followLinks && entry.Kind == FilePathKind.SymbolicLink))
                 break;
             if (listing.Metadata?[index]?.Size == null && directory.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var child))
             {

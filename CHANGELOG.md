@@ -62,6 +62,8 @@
   now accept one segment. Use `ShellPath.TryDescendant` for nested relative
   paths. Traversals skip dot entries, report unrepresentable names and protect
   parents from deletion after incomplete walks.
+- `du` counts known file identities once, leaves unidentified files independent
+  and applies the last of `-H`, `-L` and `-P` when traversing links.
 
 ## 0.2.0
 

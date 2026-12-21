@@ -281,7 +281,7 @@ public sealed class Tree : IShellTool
                 {
                     if (!sizes.TryGetValue(entry.ListingIndex, out var result))
                     {
-                        sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, index, cancellationToken)
+                        sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, index, followLinks: false, cancellationToken)
                             .ConfigureAwait(false);
                         result = sizes[entry.ListingIndex];
                     }

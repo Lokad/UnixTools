@@ -10,6 +10,7 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
@@ -26,9 +27,11 @@ public partial record DuArgs
     [Argument("Show grand total.", Short = 'c', Long = "total", AllowRepeated = true)] public bool Total { get; init; }
     [Argument("Max depth.", Short = 'd', Long = "max-depth", ConsumeNextValueVerbatim = true)] public int? MaxDepth { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
-    [Argument("Follow symlinks on command line.", Short = 'H', AllowRepeated = true)] public bool FollowCommandLineSymlinks { get; init; }
+    [Argument("Follow symlinks on command line.", Short = 'H', Long = "dereference-args", AllowRepeated = true)] public bool FollowCommandLineSymlinks { get; init; }
     [Argument("Use kibibytes.", Short = 'k', AllowRepeated = true)] public bool Kibibytes { get; init; }
-    [Argument("Follow all symlinks.", Short = 'L', AllowRepeated = true)] public bool FollowAllSymlinks { get; init; }
+    [Argument("Follow all symlinks.", Short = 'L', Long = "dereference", AllowRepeated = true)] public bool FollowAllSymlinks { get; init; }
+    [Argument("Inspect links themselves (default).", Short = 'P', Long = "no-dereference", AllowRepeated = true)]
+    public bool Physical { get; init; }
     [Argument("Summary only.", Short = 's', Long = "summarize", AllowRepeated = true)] public bool Summary { get; init; }
     [Argument("One filesystem only.", Short = 'x', AllowRepeated = true)] public bool OneFileSystem { get; init; }
     [Argument("Use SI units.", Long = "si", AllowRepeated = true)] public bool Si { get; init; }
@@ -47,21 +50,21 @@ public sealed class Du : IShellTool
     private readonly Units _units;
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
-    private readonly ResolvedPath _defaultPath;
+    private readonly LinkMode _links;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly DuArgs _args;
 
     private Du(
         IReadOnlyList<ResolvedPath> paths,
-        ResolvedPath defaultPath,
+        LinkMode links,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DuArgs args,
         Units units)
     {
         _paths = paths;
-        _defaultPath = defaultPath;
+        _links = links;
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
@@ -75,6 +78,7 @@ public sealed class Du : IShellTool
 
         DuArgs args;
         Units? units = null;
+        var links = LinkMode.Physical;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -88,14 +92,26 @@ public sealed class Du : IShellTool
                 if (token is ShortArgSet flags)
                 {
                     foreach (var flag in flags.Options)
+                    {
+                        links = flag switch
+                        {
+                            'H' => LinkMode.FollowRoots, 'L' => LinkMode.FollowAll, 'P' => LinkMode.Physical,
+                            _ => links
+                        };
                         units = flag switch
                         {
                             'b' => Units.Bytes, 'k' => Units.Kibibytes, 'h' => Units.Human,
                             _ => units
                         };
+                    }
                 }
                 else if (token is LongArg option)
                 {
+                    links = option.Name switch
+                    {
+                        "dereference-args" => LinkMode.FollowRoots, "dereference" => LinkMode.FollowAll,
+                        "no-dereference" => LinkMode.Physical, _ => links
+                    };
                     units = option.Name switch
                     {
                         "bytes" => Units.Bytes, "si" => Units.Si, "human-readable" => Units.Human,
@@ -126,15 +142,16 @@ public sealed class Du : IShellTool
             return new Error(Utf8Text.Encode($"du: summarizing conflicts with --max-depth={args.MaxDepth}\n"), invocation, 1);
 
         var currentDirectory = invocation.CurrentDirectory;
-        var defaultPath = PathResolution.ResolveReadArgument(".", currentDirectory);
         var paths = args.Paths
             .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
+        if (paths.Count == 0)
+            paths.Add(PathResolution.ResolveReadArgument(".", currentDirectory));
 
         // Preserve the established byte default. Explicit --apparent-size, like GNU du,
         // uses 1 KiB blocks in the absence of a unit option.
         units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
-        return new Du(paths, defaultPath, invocation.StdOut, invocation.StdErr, args, units.Value);
+        return new Du(paths, links, invocation.StdOut, invocation.StdErr, args, units.Value);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -145,177 +162,144 @@ public sealed class Du : IShellTool
         if (_args.Summary && _args.MaxDepth == 0)
             await diagnostics.WriteAsync("du: warning: summarizing is the same as using --max-depth=0\n", cancellationToken)
                 .ConfigureAwait(false);
+        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var counted = new HashSet<FileIdentity>();
         var hadError = false;
         long grandTotal = 0;
-        var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
-
-        for (var index = 0; index < paths.Count && output.IsOpen; index++)
+        try
         {
-            var (success, totalSize) = await ProcessPathAsync(host, output, diagnostics, paths[index], cancellationToken).ConfigureAwait(false);
-            if (!success)
+            foreach (var operand in _paths)
             {
-                hadError = true;
-                continue;
+                if (!output.IsOpen)
+                    break;
+                var path = operand.WithLinkFollowing(_links == LinkMode.Physical
+                    ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+                var (success, size) = await ResolveAndVisitAsync(path, 0, 0).ConfigureAwait(false);
+                hadError |= !success;
+                if (success && _args.Total)
+                {
+                    if (size > long.MaxValue - grandTotal)
+                    {
+                        await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
+                        return 1;
+                    }
+                    grandTotal += size;
+                }
             }
-
-            grandTotal += totalSize;
         }
-
-        if (_args.Total && output.IsOpen)
+        catch (MemoryBudgetExceededException)
         {
-            await WriteLineAsync(output, grandTotal, Utf8Text.Encode("total")).ConfigureAwait(false);
+            await diagnostics.WriteAsync("du: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
+            return 1;
+        }
+        if (_args.Total && output.IsOpen)
+            await WriteLineAsync(output, grandTotal, "total"u8.ToArray()).ConfigureAwait(false);
+        return hadError || output.Result.IsError ? 1 : 0;
+
+        async Task<(bool Success, long Size)> ResolveAndVisitAsync(ResolvedPath path, int depth, int followedLinks)
+        {
+            // Following a chain of directory links through hosts without identity
+            // information still needs a finite bound.
+            if (followedLinks > 40)
+                return await FailAsync(path, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
+            var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.MetadataWithExactSize,
+                FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+            if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
+                return await FailAsync(path, result.Error).ConfigureAwait(false);
+            return await VisitAsync(path, result.Info.Kind, result.Info.Metadata, depth, followedLinks).ConfigureAwait(false);
         }
 
-        return hadError || output.Result.IsError ? 1 : 0;
-    }
-
-    private async Task<(bool Success, long TotalSize)> ProcessPathAsync(
-        IShellHost host,
-        ShellOutputBuffer output,
-        ShellDiagnosticWriter diagnostics,
-        ResolvedPath path,
-        CancellationToken cancellationToken)
-    {
-        var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.MetadataWithExactSize,
-            FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
-        if (result.Error is { } error)
+        async Task<(bool Success, long Size)> FailAsync(ResolvedPath path, OperationError? error)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", path.Display, error), output, cancellationToken)
                 .ConfigureAwait(false);
             return (false, 0);
         }
-        var pathInfo = result.Info;
-        if (pathInfo.Kind == FilePathKind.Missing)
+
+        async Task<(bool Success, long Size)> VisitAsync(
+            ResolvedPath path, FilePathKind kind, FileMetadata? metadata, int depth, int followedLinks)
         {
-            await diagnostics.WriteAsync(FormatPathError(path.Display), output, cancellationToken).ConfigureAwait(false);
-            return (false, 0);
-        }
-
-        if (pathInfo.Kind != FilePathKind.Directory)
-        {
-            var size = pathInfo.Metadata.GetRequiredSize();
-            await WriteLineAsync(output, size, path.Display).ConfigureAwait(false);
-            return (true, size);
-        }
-
-        var (success, totalSize) = await WalkDirectoryAsync(
-            host,
-            output,
-            diagnostics,
-            path,
-            0,
-            emitDirectory: !_args.Summary && !HasExplicitMaxDepth(),
-            cancellationToken).ConfigureAwait(false);
-
-        if (success && (_args.Summary || HasExplicitMaxDepth()))
-        {
-            await WriteLineAsync(output, totalSize, path.Display).ConfigureAwait(false);
-        }
-
-        return (success, totalSize);
-    }
-
-    private async Task<(bool Success, long TotalSize)> WalkDirectoryAsync(
-        IShellHost host,
-        ShellOutputBuffer output,
-        ShellDiagnosticWriter diagnostics,
-        ResolvedPath path,
-        int depth,
-        bool emitDirectory,
-        CancellationToken cancellationToken)
-    {
-        var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available,
-            DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
-        if (listing.Error is { } error)
-        {
-            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", path.Display, error), output, cancellationToken).ConfigureAwait(false);
-            return (false, 0);
-        }
-        long totalSize = 0;
-        var success = true;
-
-        var order = Enumerable.Range(0, listing.Entries.Count)
-            .Where(index => !listing.Entries[index].IsDot).ToArray();
-        IReadOnlyDictionary<int, FilePathResolutionResult> sizes = new Dictionary<int, FilePathResolutionResult>();
-        for (var offset = 0; offset < order.Length; offset++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!output.IsOpen)
-                break;
-
-            var index = order[offset];
-            var entry = listing.Entries[index];
-            if (!path.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var childPath))
+            if (metadata?.Identity is { } identity)
             {
-                success = false;
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", path.Display, DirectoryEntry.InvalidName),
-                    output, cancellationToken).ConfigureAwait(false);
-                continue;
+                if (counted.Contains(identity))
+                    return (true, 0);
+                // Retain the host's immutable identity and allow for hash table growth.
+                memory.Grow(160);
+                counted.Add(identity);
             }
 
-            if (entry.IsDirectory)
+            var directory = kind == FilePathKind.Directory;
+            long total = 0;
+            if (directory)
             {
-                var (childSuccess, childTotal) = await WalkDirectoryAsync(
-                    host,
-                    output,
-                    diagnostics,
-                    childPath,
-                    depth + 1,
-                    emitDirectory: ShouldEmitDirectory(depth + 1),
-                    cancellationToken).ConfigureAwait(false);
-                totalSize += childTotal;
-                success &= childSuccess;
-                continue;
-            }
-
-            var size = listing.Metadata?[index]?.Size;
-            if (size == null)
-            {
-                if (!sizes.TryGetValue(index, out var result))
+                var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available,
+                    DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
+                if (listing.Error is { } error)
+                    return await FailAsync(path, error).ConfigureAwait(false);
+                var success = true;
+                IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;
+                for (var index = 0; index < listing.Entries.Count && output.IsOpen; index++)
                 {
-                    sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, offset, cancellationToken)
-                        .ConfigureAwait(false);
-                    result = sizes[index];
-                }
-                if (result.Error is { } metadataError)
-                {
-                    success = false;
-                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("du", childPath.Display, metadataError), output, cancellationToken)
-                        .ConfigureAwait(false);
-                    continue;
-                }
-                size = result.Info.Kind == FilePathKind.Missing ? 0 : result.Info.Metadata.GetRequiredSize();
-            }
-            totalSize += size.Value;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var entry = listing.Entries[index];
+                    if (entry.IsDot)
+                        continue;
+                    var follow = _links == LinkMode.FollowAll && entry.Kind == FilePathKind.SymbolicLink;
+                    if (!path.TryChild(entry.Name, follow ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow, out var child))
+                    {
+                        await FailAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
+                        success = false;
+                        continue;
+                    }
 
-            if (_args.All && ShouldEmitAtDepth(depth + 1))
+                    (bool Success, long Size) result;
+                    if (follow)
+                    {
+                        result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + 1).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var info = listing.Metadata?[index];
+                        if (!entry.IsDirectory && info?.Size == null)
+                        {
+                            if (sizes == null || !sizes.TryGetValue(index, out var resolved))
+                            {
+                                sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, null, index,
+                                    _links == LinkMode.FollowAll, cancellationToken).ConfigureAwait(false);
+                                resolved = sizes[index];
+                            }
+                            if (resolved.Error is { } failure)
+                            {
+                                await FailAsync(child, failure).ConfigureAwait(false);
+                                success = false;
+                                continue;
+                            }
+                            info = resolved.Info.Kind == FilePathKind.Missing ? null : resolved.Info.Metadata;
+                        }
+                        result = await VisitAsync(child, entry.Kind, info, depth + 1, followedLinks).ConfigureAwait(false);
+                    }
+                    success &= result.Success;
+                    if (result.Size > long.MaxValue - total)
+                        return await FailAsync(path, new OperationError("total size exceeds the supported range\n")).ConfigureAwait(false);
+                    total += result.Size;
+                }
+                if (!success)
+                    return (false, 0);
+            }
+            else
             {
-                await WriteLineAsync(output, size.Value, childPath.Display).ConfigureAwait(false);
+                // A listed child can disappear before the fallback metadata request.
+                total = metadata?.GetRequiredSize() ?? 0;
             }
+
+            if (output.IsOpen && (depth == 0 ||
+                    (!_args.Summary && (directory || _args.All) && ShouldEmitAtDepth(depth))))
+                await WriteLineAsync(output, total, path.Display).ConfigureAwait(false);
+            return (true, total);
         }
-
-        if (success && emitDirectory && ShouldEmitAtDepth(depth))
-        {
-            await WriteLineAsync(output, totalSize, path.Display).ConfigureAwait(false);
-        }
-
-        return (success, totalSize);
-    }
-
-    private bool ShouldEmitDirectory(int depth)
-    {
-        if (_args.Summary)
-            return false;
-
-        if (_args.MaxDepth is null)
-            return true;
-
-        return depth <= _args.MaxDepth.Value;
     }
 
     private bool ShouldEmitAtDepth(int depth) => _args.MaxDepth is null || depth <= _args.MaxDepth.Value;
-
-    private bool HasExplicitMaxDepth() => _args.MaxDepth.HasValue;
 
     private async Task WriteLineAsync(
         ShellOutputBuffer output,
@@ -360,16 +344,4 @@ public sealed class Du : IShellTool
             ? FormattableString.Invariant($"{rounded:0.0}{suffixes[suffix]}")
             : FormattableString.Invariant($"{decimal.Ceiling(rounded):0}{suffixes[suffix]}"));
     }
-
-    private static ReadOnlyMemory<byte> FormatPathError(ReadOnlyMemory<byte> path)
-    {
-        var suffix = Utf8Text.Encode(": No such file or directory\n");
-        var prefix = Utf8Text.Encode("du: ");
-        var buffer = new byte[prefix.Length + path.Length + suffix.Length];
-        prefix.CopyTo(buffer);
-        path.CopyTo(buffer.AsMemory(prefix.Length));
-        suffix.CopyTo(buffer.AsMemory(prefix.Length + path.Length));
-        return buffer;
-    }
-
 }

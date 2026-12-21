@@ -196,8 +196,6 @@ public sealed class Find : IShellTool
         }
     }
 
-    private enum LinkMode { Physical, FollowRoots, FollowAll }
-
     /// <summary>Track only the active branch so a sibling may revisit the same directory.</summary>
     private sealed class DirectoryAncestor(DirectoryAncestor? parent, FileIdentity? identity, int followedLinks)
     {

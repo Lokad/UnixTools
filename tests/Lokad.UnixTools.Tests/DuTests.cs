@@ -7,6 +7,8 @@ using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -24,17 +26,6 @@ public sealed class DuTests
     }
 
     [Fact]
-    public async Task Du_FollowsCommandLineSymlinksOptionAsNoOp()
-    {
-        var fileSystem = BuildDocsTree();
-
-        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-H", "/docs")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("8\t/docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
     public async Task Du_UsesKibibyteBlocks()
     {
         var fileSystem = new MockFileSystem();
@@ -44,17 +35,6 @@ public sealed class DuTests
         await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
         Assert.Equal("2\t/payload.bin\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    [Fact]
-    public async Task Du_FollowsAllSymlinksOptionAsNoOp()
-    {
-        var fileSystem = BuildDocsTree();
-
-        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-L", "/docs")));
-        await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal("8\t/docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]
@@ -228,6 +208,85 @@ public sealed class DuTests
 
         Assert.Equal("8\t/docs\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
+
+    [Theory]
+    [InlineData("-P", FileLinkFollowing.NoFollow, false)]
+    [InlineData("--dereference -P", FileLinkFollowing.NoFollow, false)]
+    [InlineData("-LH", FileLinkFollowing.Follow, false)]
+    [InlineData("-HL", FileLinkFollowing.Follow, true)]
+    [InlineData("--dereference-args", FileLinkFollowing.Follow, false)]
+    public async Task LastLinkModeControlsRootAndChildLookups(string flags, FileLinkFollowing roots, bool followChildren)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, Metadata(0, null)));
+        host.EnqueueDirectoryResult(DirectoryListingResult.Success(
+            [new("link", FilePathKind.SymbolicLink)], [Metadata(3, null)]));
+        if (followChildren)
+            host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, Metadata(23, null)));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [..flags.Split(' '), "/dir"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(roots, host.PathInfoRequests[0].LinkFollowing);
+        Assert.Equal(followChildren ? 2 : 1, host.PathInfoRequests.Count);
+        if (followChildren)
+            Assert.Equal(FileLinkFollowing.Follow, host.PathInfoRequests[1].LinkFollowing);
+        Assert.Equal(followChildren ? "23\t/dir\n" : "3\t/dir\n", files.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RepeatedOperandsOnlyDeduplicateKnownIdentities(bool known)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        for (var index = 0; index < 2; index++)
+            host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, Metadata(3, known ? new FileIdentity(host, 1) : null)));
+
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "a", "a")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(known ? "3\ta\n3\ttotal\n" : "3\ta\n3\ta\n6\ttotal\n", files.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task KnownDirectoryCycleAndDuplicateFallbackIdentityDoNotCountAgain()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var root = Metadata(0, new FileIdentity(host, 1));
+        var regular = Metadata(5, new FileIdentity(host, 2));
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, root));
+        host.EnqueueDirectoryResult(DirectoryListingResult.Success(
+            [new("a", FilePathKind.File), new("b", FilePathKind.File), new("up", FilePathKind.SymbolicLink)],
+            [regular, null, null]));
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, regular));
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, root));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-Lab", "dir")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Single(host.DirectoryListingRequests);
+        Assert.Equal("5\tdir/a\n5\tdir\n", files.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(FileLinkFollowing.Follow, host.PathInfoRequests[^1].LinkFollowing);
+    }
+
+    [Fact]
+    public async Task FileIdentityAccountingFailsCleanlyWhenOnlyOutputFits()
+    {
+        var files = new MockFileSystem();
+        var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize);
+        var host = new TestOperationVisitor([]) { FileHost = files, MemoryBudget = memory };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, Metadata(2, new FileIdentity(host, 1))));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "a")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(files.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("memory budget exhausted", files.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    private static FileMetadata Metadata(long size, FileIdentity? identity) =>
+        new(size, DateTimeOffset.UnixEpoch, FileAccessRights.Read, null, null, null, null, identity);
 
     private static MockFileSystem BuildDocsTree()
     {
