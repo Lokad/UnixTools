@@ -83,7 +83,7 @@ public readonly struct FileMetadata
     /// <summary>
     /// Initializes a new instance of the <see cref="FileMetadata"/> struct.
     /// </summary>
-    /// <param name="size">The exact size in bytes, or null when unknown.</param>
+    /// <param name="size">The nonnegative size in bytes, or null when unknown.</param>
     /// <param name="modifiedAt">The last modification time.</param>
     /// <param name="effectiveAccess">The entry's effective access in the host's execution context.</param>
     /// <param name="statusChangedAt">The last status/path change time, or null when unknown.</param>
@@ -101,6 +101,8 @@ public readonly struct FileMetadata
         FileOwnershipMatch? ownershipMatch,
         FileIdentity? identity)
     {
+        if (size < 0)
+            throw new ArgumentOutOfRangeException(nameof(size));
         Size = size;
         ModifiedAt = modifiedAt;
         EffectiveAccess = effectiveAccess;

@@ -16,6 +16,8 @@ public sealed record FileIdentity
 
     public FileIdentity(object fileSystem, object key)
     {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(key);
         _fileSystem = fileSystem;
         _key = key;
     }

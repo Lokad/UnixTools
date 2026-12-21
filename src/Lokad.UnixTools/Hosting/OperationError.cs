@@ -8,15 +8,19 @@ namespace Lokad.UnixTools.Hosting;
 /// </summary>
 public readonly record struct OperationError
 {
+    private readonly string? _message;
+
     public OperationError(string message)
     {
+        ArgumentNullException.ThrowIfNull(message);
         if (!message.EndsWith('\n'))
             throw new ArgumentException("Operation diagnostics must end with LF.", nameof(message));
 
-        Message = message;
+        _message = message;
     }
 
-    public string Message { get; }
+    /// <summary>LF-terminated detail, including a fallback for a default-initialized error.</summary>
+    public string Message => _message ?? "Unknown error\n";
 
     /// <summary>The established cause; Unknown when only a diagnostic is available.</summary>
     /// <remarks>Classify from operation facts, never from diagnostic text.</remarks>
