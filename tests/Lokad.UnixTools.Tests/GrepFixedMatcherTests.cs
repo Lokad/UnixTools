@@ -5,6 +5,37 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class GrepFixedMatcherTests
 {
+    // GNU grep 3.12 with C.UTF-8. Combining marks differ from rg's Unicode word definition.
+    [Theory]
+    [InlineData("-Fiob", "0:Éa\n4:É\n7:ÉA\n11:éa\n15:éa\n18:é\n21:É\n24:a\n28:a\n")]
+    [InlineData("-Fiowb", "0:Éa\n4:É\n7:ÉA\n11:éa\n21:É\n24:a\n28:a\n")]
+    [InlineData("-Fix", "éa\n")]
+    [InlineData("-Fiox", "éa\n")]
+    [InlineData("-Fw", "É.a\u0301 a\n")]
+    public async Task UnicodeFixedMatchesKeepOriginalBytesAndPreferTheLongestSpan(string options, string output)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput("Éa É ÉA\néa\néaé\nÉ.a\u0301 a\n");
+        var tool = Assert.IsType<Grep>(Grep.TryParse(BuildInvocation(
+            "grep", options, "-eé", "-eéA", "-ea"), UnixToolOptions.Default));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(output), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task NonAsciiLettersBlockWordBoundariesAndMalformedBytesDoNot()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([.. "éa\naé\n"u8, 0xff, (byte)'a', 0x80, (byte)'\n']);
+        var tool = Assert.IsType<Grep>(Grep.TryParse(BuildInvocation("grep", "-Faw", "a"), UnixToolOptions.Default));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, (byte)'a', 0x80, (byte)'\n' }, host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

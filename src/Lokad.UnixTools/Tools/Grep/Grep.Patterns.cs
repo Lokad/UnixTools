@@ -8,15 +8,23 @@ public sealed partial class Grep
 {
     private sealed class PatternSet : IDisposable
     {
-        public static PatternSet Empty { get; } = new(FixedStringSearchPlan.Empty, false, false);
+        public static PatternSet Empty { get; } = new(FixedStringSearchPlan.Empty, [], false, false, false);
 
         private readonly IGrepRegex? _regex;
         private readonly FixedStringSearchPlan _fixedSearchPlan;
         private readonly bool _wordMatch;
         private readonly bool _wholeLine;
+        private readonly bool _ignoreCase;
+        private readonly bool _hasNonAsciiPattern;
+        private readonly IReadOnlyList<ReadOnlyMemory<byte>> _patterns = [];
+        private UnicodeFixedMatcher? _unicodeMatcher;
 
-        private PatternSet(FixedStringSearchPlan plan, bool wordMatch, bool wholeLine)
+        private PatternSet(FixedStringSearchPlan plan, IReadOnlyList<ReadOnlyMemory<byte>> patterns,
+            bool ignoreCase, bool wordMatch, bool wholeLine)
         {
+            _patterns = patterns;
+            _ignoreCase = ignoreCase;
+            _hasNonAsciiPattern = ignoreCase && patterns.Any(p => !System.Text.Ascii.IsValid(p.Span));
             _fixedSearchPlan = plan;
             _wordMatch = wordMatch;
             _wholeLine = wholeLine;
@@ -72,7 +80,7 @@ public sealed partial class Grep
             if (args.UseFixedStrings)
             {
                 var plan = new FixedStringSearchPlan(patterns, args.IgnoreCase, needsOnlyMatchExtraction, null, cancellationToken);
-                return PatternSetBuildResult.FromPatternSet(new PatternSet(plan, args.WordMatch, args.WholeLine));
+                return PatternSetBuildResult.FromPatternSet(new PatternSet(plan, patterns, args.IgnoreCase, args.WordMatch, args.WholeLine));
             }
 
             if (engine is null)
@@ -91,16 +99,40 @@ public sealed partial class Grep
             if (_regex is not null)
                 return _regex.IsMatch(content, cancellationToken);
 
+            if (NeedsUnicode(content))
+            {
+                using var matches = UnicodeMatches(content, cancellationToken);
+                return matches.MoveNext() && (!_wholeLine || matches.Current.Length == content.Length);
+            }
+
             return this != Empty && (_wholeLine
                 ? _fixedSearchPlan.MatchesWholeLine(content.Span)
                 : _fixedSearchPlan.Contains(content.Span, _wordMatch));
         }
 
-        public void Dispose() => _regex?.Dispose();
+        private bool NeedsUnicode(ReadOnlyMemory<byte> content) =>
+            _hasNonAsciiPattern || (_ignoreCase || _wordMatch && !_wholeLine)
+            && !System.Text.Ascii.IsValid(content.Span);
+
+        private IEnumerator<MatchSpan> UnicodeMatches(ReadOnlyMemory<byte> content, CancellationToken token)
+        {
+            _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch && !_wholeLine,
+                LiteralSyntax.Grep, token);
+            return _unicodeMatcher.EnumerateMatches(
+                content, token, static () => MatchStartLimit.Unbounded, null).GetEnumerator();
+        }
+
+        public void Dispose()
+        {
+            _unicodeMatcher?.Dispose();
+            _regex?.Dispose();
+        }
 
         public struct OnlyMatchCursor : IDisposable
         {
             private readonly IGrepMatches? _regexMatches;
+            private readonly IEnumerator<MatchSpan>? _unicodeMatches;
+            private bool _unicodePending;
             private FixedStringOnlyMatchCursor _fixedCursor;
             private readonly bool _usesFixedCursor;
             private ReadOnlyMemory<byte> _wholeLineMatch;
@@ -114,6 +146,24 @@ public sealed partial class Grep
                 {
                     _regexMatches = regex.FindMatches(content, cancellationToken);
                     IsMatch = _regexMatches.IsMatch;
+                    return;
+                }
+
+                if (patternSet.NeedsUnicode(content))
+                {
+                    _unicodeMatches = patternSet.UnicodeMatches(content, cancellationToken);
+                    try
+                    {
+                        IsMatch = _unicodeMatches.MoveNext()
+                            && (!patternSet._wholeLine || _unicodeMatches.Current.Length == content.Length);
+                        _unicodePending = IsMatch;
+                        _wholeLineMatch = content;
+                    }
+                    catch
+                    {
+                        _unicodeMatches.Dispose();
+                        throw;
+                    }
                     return;
                 }
 
@@ -147,6 +197,18 @@ public sealed partial class Grep
             {
                 if (_regexMatches != null)
                     return _regexMatches.TryGetNext(out match);
+                if (_unicodeMatches is not null && IsMatch)
+                {
+                    while (_unicodePending || _unicodeMatches.MoveNext())
+                    {
+                        _unicodePending = false;
+                        var span = _unicodeMatches.Current;
+                        if (span.Length == 0)
+                            continue;
+                        match = _wholeLineMatch.Slice(span.Start, span.Length);
+                        return true;
+                    }
+                }
                 if (_wholeLinePending)
                 {
                     _wholeLinePending = false;
@@ -161,6 +223,7 @@ public sealed partial class Grep
 
             public void Dispose()
             {
+                _unicodeMatches?.Dispose();
                 _regexMatches?.Dispose();
                 if (_usesFixedCursor)
                     _fixedCursor.Dispose();

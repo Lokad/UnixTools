@@ -177,6 +177,8 @@
 - Share fixed-string automaton construction between grep and rg, with separate
   match priorities. Check cancellation while compiling fixed grep patterns and
   scanning long records.
+- Grep fixed-string searches recognize UTF-8 letters for -w and use uppercase
+  equivalents for -i. Byte offsets and matched text refer to the original input.
 
 ## 0.2.0
 

@@ -48,7 +48,8 @@ public sealed partial class Rg
             var previousEnd = -1;
             if (NeedsUnicodeFixedMatcher(content))
             {
-                _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch, cancellationToken);
+                _unicodeMatcher ??= new UnicodeFixedMatcher(_patterns, _ignoreCase, _wordMatch,
+                    LiteralSyntax.Ripgrep, cancellationToken);
                 foreach (var span in _unicodeMatcher.EnumerateMatches(content, cancellationToken, getLimit, ScanProgress))
                 {
                     if (span.Length == 0 && span.Start == previousEnd)
