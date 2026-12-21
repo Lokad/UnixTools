@@ -108,6 +108,8 @@
 - Registered `echo` consumes consecutive Bash option groups and interprets byte, octal,
   hexadecimal and Unicode escapes under `-e`, including early termination by `\c`. The
   `Lokad.Bash` 0.1.0 builtin is separate.
+- `expr length` counts UTF-8 characters in literals and parenthesized results, preserving
+  leading zeroes, malformed bytes and the distinction between empty and nonempty strings.
 
 ## 0.2.0
 

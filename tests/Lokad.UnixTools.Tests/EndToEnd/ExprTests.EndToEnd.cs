@@ -3,6 +3,27 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class ExprTestsEndToEnd
 {
     [Theory]
+    [InlineData("expr length hello", "5\n", 0)]
+    [InlineData("expr length ''", "0\n", 1)]
+    [InlineData("expr length '😀界é'", "4\n", 0)]
+    [InlineData("expr length 000", "3\n", 0)]
+    [InlineData("expr length $'\\377a\\342\\202'", "4\n", 0)]
+    [InlineData("expr length + length", "6\n", 0)]
+    [InlineData("expr length length hello", "1\n", 0)]
+    [InlineData("expr length '(' 99 + 1 ')'", "3\n", 0)]
+    [InlineData("expr 1 + length ab '*' 3", "7\n", 0)]
+    [InlineData("expr + length", "length\n", 0)]
+    [InlineData("expr ''", "\n", 1)]
+    public async Task LengthPreservesLiteralSpellingAndBindsBeforeArithmetic(string command, string output, int status)
+    {
+        var result = await EvaluationTestHelper.RunAsync(command);
+
+        Assert.Equal(output, result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(status, result.ExitCode);
+    }
+
+    [Theory]
     [InlineData("expr 0 + 1", "1\n", 0)]
     [InlineData("expr 7 - 7", "0\n", 1)]
     [InlineData("expr 10 - 3 - 2", "5\n", 0)]
