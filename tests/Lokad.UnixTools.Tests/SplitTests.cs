@@ -15,6 +15,106 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class SplitTests
 {
     [Theory]
+    [InlineData("xaa", "x", false)]
+    [InlineData("./xaa", "x", false)]
+    [InlineData("xaa", "dir/../x", false)]
+    [InlineData("xab", "x", true)]
+    public async Task Split_OnlyPublishesChunksBeforeInputCollision(string input, string prefix, bool later)
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/dir");
+        var original = later ? "/xab" : "/xaa";
+        host.AddFile(original, "ABC");
+        var writes = new List<string>();
+        host.BeforeWritableOpen = path => writes.Add(path.Path);
+        var tool = CreateSplit("-b1", input, prefix);
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ABC", host.ReadFile(original));
+        Assert.Equal(later ? new[] { "/xaa" } : [], writes);
+        if (later)
+            Assert.Equal("A", host.ReadFile("/xaa"));
+        else
+            Assert.False(host.FileExists("/xab"));
+        Assert.False(host.FileExists("/xac"));
+        Assert.Contains("would overwrite input", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Single(host.ResolutionBatches);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Split_UsesCapturedInputIdentityForAliasCheck(bool same)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FileWithIdentity(host, 1));
+        host.EnqueuePathInfo(FileWithIdentity(host, same ? 1 : 2));
+        host.EnqueueOpenFileDescriptor(3);
+        if (!same)
+        {
+            host.EnqueueOpenFileDescriptor(4);
+            host.EnqueueCloseDescriptor();
+        }
+        host.EnqueueCloseDescriptor();
+        host.EnqueueByteReadResult("A"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(same ? 1 : 0, await CreateSplit("input", "dir/../x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(["/input", "/dir/../xaa"], host.PathInfoRequests.Select(r => r.Path));
+        Assert.Single(host.ResolutionBatches);
+        if (same)
+        {
+            Assert.Empty(host.WritableOpenRequests);
+            Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+        }
+        else
+        {
+            Assert.Equal("/dir/../xaa", Assert.Single(host.WritableOpenRequests).Path.Path);
+            Assert.Equal("A"u8.ToArray(), Assert.Single(host.Appends).Content);
+        }
+        Assert.Equal(new FileDescriptor(3), host.ClosedDescriptors[^1]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Split_OnlyClaimsAnAbsentOutputAfterSuccessfulLookup(bool lookupFails)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FileWithIdentity(host, 1));
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("A"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: true));
+        if (lookupFails)
+            host.EnqueuePathInfoError(new OperationError("lookup failed\n"));
+        else
+        {
+            host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+            host.EnqueueOpenFileDescriptor(4);
+            host.EnqueueCloseDescriptor();
+        }
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptor();
+
+        Assert.Equal(lookupFails ? 1 : 0, await CreateSplit("input").ExecuteAsync(host, CancellationToken.None));
+        if (lookupFails)
+        {
+            Assert.Empty(host.WritableOpenRequests);
+            Assert.Equal("split: xaa: lookup failed\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        }
+        else
+        {
+            Assert.Equal(FileCreationMode.CreateNew, Assert.Single(host.WritableOpenRequests).CreationMode);
+            Assert.Equal("A"u8.ToArray(), Assert.Single(host.Appends).Content);
+        }
+        Assert.Equal(new FileDescriptor(3), host.ClosedDescriptors[^1]);
+    }
+
+    private static FilePathInfo FileWithIdentity(IShellHost host, int key) =>
+        new(FilePathKind.File, new FileMetadata(1, DateTimeOffset.UnixEpoch, FileAccessRights.Read,
+            null, null, null, null, new FileIdentity(host, key)));
+
+    [Theory]
     [InlineData("missing/../out", false)]
     [InlineData("input/../out", false)]
     [InlineData("dir/../out", true)]

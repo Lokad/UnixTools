@@ -15,6 +15,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
+using Lokad.UnixTools.Hosting.Tree;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -303,11 +304,32 @@ public sealed class Split : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var inputDescriptor = _stdIn;
+        FileIdentity? inputIdentity = null;
         var closeInput = false;
         if (_input is { } input)
         {
-            var opened = await host.OpenFileAsync(input.Lookup, cancellationToken)
-                .ConfigureAwait(false);
+            // Capture the identity with the read version. Re-resolving the input after
+            // opening it could compare the output with a different file.
+            FilePathResolutionResult resolved;
+            try
+            {
+                resolved = await host.ResolveFileAsync(input.Lookup, FilePathInfoRequest.Metadata, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is PermissionDeniedException or MissingPathException or IOException)
+            {
+                resolved = FilePathResolutionResult.Failure(OperationError.FromException(exception));
+            }
+            if (resolved.Error is { } failure)
+            {
+                await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "split", input.Display, failure, cancellationToken)
+                    .ConfigureAwait(false);
+                return 1;
+            }
+            if (resolved.Info.HasMetadata)
+                inputIdentity = resolved.Info.Metadata.Identity;
+            var opened = await host.OpenInputAsync(input.Lookup, resolved.File,
+                resolved.Info.Kind == FilePathKind.Fifo, cancellationToken).ConfigureAwait(false);
             if (opened.FileDescriptor is not { } descriptor)
             {
                 await ShellToolErrors.WritePathErrorAsync(
@@ -378,12 +400,14 @@ public sealed class Split : IShellTool
                 }
                 var outputPath = new FilePathLookup(RawShellPath.Parse(suffix.AppendTo(_prefix.Absolute, _suffixOptions.Additional)),
                     ShellPath.Root, FileLinkFollowing.Follow);
+                if (await TryGetCreationModeAsync(outputPath, suffix).ConfigureAwait(false) is not { } mode)
+                    return 1;
 
                 OperationError? error;
                 try
                 {
                     error = await host.WriteFileAsync(
-                            outputPath, chunks, FileCreationMode.OpenOrCreate, cancellationToken)
+                            outputPath, chunks, mode, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (ShellDescriptorReadException exception)
@@ -419,6 +443,43 @@ public sealed class Split : IShellTool
                 return 1;
             }
             return 0;
+
+            async ValueTask<FileCreationMode?> TryGetCreationModeAsync(FilePathLookup outputPath, SplitSuffix suffix)
+            {
+                if (_input is not { } source)
+                    return FileCreationMode.OpenOrCreate;
+
+                FileIdentity? outputIdentity = null;
+                if (inputIdentity != null)
+                {
+                    var target = (await host.ResolvePathsAsync([outputPath], FilePathInfoRequest.Metadata,
+                        FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+                    if (target.Error is { } lookupError)
+                    {
+                        await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "split",
+                            Utf8Text.Encode(suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional)),
+                            lookupError, cancellationToken).ConfigureAwait(false);
+                        return null;
+                    }
+                    if (target.Info.Kind == FilePathKind.Missing)
+                        return FileCreationMode.CreateNew;
+                    if (target.Info.HasMetadata)
+                        outputIdentity = target.Info.Metadata.Identity;
+                }
+
+                // Preserve traversal for the write. Only use lexical equivalence as
+                // a fallback when the host cannot compare the two file identities.
+                var sameFile = outputIdentity != null
+                    ? inputIdentity == outputIdentity
+                    : source.Absolute.Equals(outputPath.ResolveWithoutSymbolicLinks().Path);
+                if (!sameFile)
+                    return FileCreationMode.OpenOrCreate;
+
+                var name = suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional);
+                await host.WriteAsync(_stdErr, $"split: '{name}' would overwrite input, aborting\n", cancellationToken)
+                    .ConfigureAwait(false);
+                return null;
+            }
 
             bool TryCreateSuffix(out SplitSuffix suffix)
             {

@@ -74,10 +74,14 @@ public static class ShellHostIOExtensions
         (await host.ListDirectoriesAsync([path], metadata, snapshots, accessPattern, cancellationToken).ConfigureAwait(false))[0];
 
     /// <summary>Captures one content version and retains its path information through the host's batched operation.</summary>
-    public static async Task<FilePathResolutionResult> ResolveFileAsync(
-        this IShellHost host, FilePathLookup path, CancellationToken cancellationToken)
+    public static Task<FilePathResolutionResult> ResolveFileAsync(
+        this IShellHost host, FilePathLookup path, CancellationToken cancellationToken) =>
+        host.ResolveFileAsync(path, FilePathInfoRequest.KindOnly, cancellationToken);
+
+    internal static async Task<FilePathResolutionResult> ResolveFileAsync(
+        this IShellHost host, FilePathLookup path, FilePathInfoRequest request, CancellationToken cancellationToken)
     {
-        var result = (await host.ResolvePathsAsync([path], FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken)
+        var result = (await host.ResolvePathsAsync([path], request, FileSnapshotRequest.Capture, cancellationToken)
             .ConfigureAwait(false))[0];
         if (result.File == null)
             throw new InvalidOperationException("The host did not return the requested snapshot result.");

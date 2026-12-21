@@ -18,6 +18,8 @@
 - `tar` rejects repeated archive names (`-f`) and `unzip` rejects repeated
   destinations (`-d`) before writing, even when both names are identical.
   This also rejects ambiguous `-d` arguments after the ZIP archive name.
+- `split` stops before overwriting its input, preserving all earlier chunks.
+  It detects aliases when the host supplies file identities.
 
 ## 0.2.0
 
