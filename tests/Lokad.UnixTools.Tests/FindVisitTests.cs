@@ -26,6 +26,51 @@ public sealed class FindVisitTests
     }
 
     [Theory]
+    [InlineData("d/a\nd/b\nd\n", "-depth", "-depth", "-type", "d,f")]
+    [InlineData("d\nd/a\nd/b\n", "-true", "-type", "f,d")]
+    [InlineData("d/a\n", "-false", "-o", "-wholename", "d/a")]
+    [InlineData("d/a\n", "-iwholename", "D/A")]
+    [InlineData("d/b\n", "!", "(", "-name", "a", "-o", "-type", "d", ")")]
+    [InlineData("d/b\n", "-not", "(", "-type", "d", "-o", "!", "-name", "b", ")")]
+    [InlineData("d\nd/a\nd/b\n", "!", "!", "-true")]
+    [InlineData("d\n", "-name", "d", "-prune", "-o", "-false")]
+    [InlineData("d/a\nd/b\n", "-depth", "-name", "d", "-prune", "-o", "-print")]
+    public async Task PredicatesOperateInTheRequestedTraversalOrder(string expected, params string[] expression)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/a", "a");
+        host.AddFile("/d/b", "b");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", ["d", .. expression])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-delete=1")]
+    [InlineData("-true=x", "-delete")]
+    [InlineData("-type", "f,f", "-delete")]
+    [InlineData("-type", "f,", "-delete")]
+    [InlineData("-type", ",f", "-delete")]
+    [InlineData("-type", "df", "-delete")]
+    [InlineData("-delete", "!")]
+    [InlineData("-delete", "(", ")")]
+    [InlineData("!", "-o", "-delete")]
+    public async Task InvalidExpressionsCannotTriggerDeletion(params string[] expression)
+    {
+        var host = new TestOperationVisitor([]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Find.TryParse(BuildInvocation("find", ["d", .. expression]));
+        Assert.NotNull(tool);
+
+        Assert.NotEqual(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.PathInfoRequests);
+        Assert.Empty(host.DirectoryListingRequests);
+        Assert.Empty(host.DeleteFileRequests);
+    }
+
+    [Theory]
     [InlineData("-empty")]
     [InlineData("-empty", "-o", "-empty")]
     [InlineData("-empty", "-o", "-type", "d")]

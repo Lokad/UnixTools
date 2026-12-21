@@ -233,6 +233,8 @@
   displays as `.` and wildcard predicates include dotfiles.
 - `find -printf` now writes only the requested bytes. Add `\n` to formats used as lines.
   Parse directives once, preserve octal bytes and use GNU fractional seconds for timestamps.
+- Add `find -depth`, `-true`, `-false`, `-wholename`, `-iwholename` and comma-separated
+  types. Apply negation to groups and reject assignments on flags before performing actions.
 
 ## 0.2.0
 

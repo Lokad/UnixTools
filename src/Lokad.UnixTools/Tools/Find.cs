@@ -27,9 +27,12 @@ public sealed partial class Find : IShellTool
 
         Filters:
           -maxdepth N, -mindepth N   limit depth; starting paths are at depth 0
-          -type f|d|b|c|p|s|l       file, directory, block/char device, FIFO, socket, symlink
+          -depth                    evaluate directories after their children
+          -type f,d,b,c,p,s,l       match any listed type, e.g. -type f,d
+          -true, -false             constant predicates
           -name GLOB, -iname GLOB    match basenames; -iname ignores case
-          -path GLOB, -ipath GLOB    match paths; -ipath ignores case
+          -path GLOB, -ipath GLOB    match paths, ignoring case with -ipath
+          -wholename, -iwholename    aliases for -path and -ipath
           -mtime [+|-]N             age in complete 24-hour periods
           -mmin [+|-]N              age in complete minutes
           -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
@@ -293,7 +296,7 @@ public sealed partial class Find : IShellTool
                     .ConfigureAwait(false);
                 // A search can still visit known children. A deletion must leave a partially
                 // enumerated subtree alone and protect its ancestors from deletion.
-                if (!listing.HasListing || control == TraversalControl.Quit || _traversalOrder == TraversalOrder.PostOrder)
+                if (!listing.HasListing || control == TraversalControl.Quit || _traversalOrder == TraversalOrder.Delete)
                     return control;
                 descendantListingFailed = true;
             }
@@ -325,7 +328,7 @@ public sealed partial class Find : IShellTool
             }
         }
 
-        if (_traversalOrder == TraversalOrder.PostOrder)
+        if (_traversalOrder != TraversalOrder.PreOrder)
         {
             evaluation = await EvaluateTermsAsync(host, output, diagnostics, metadata, rootPath, kind, depth, descendantListingFailed, cancellationToken)
                 .ConfigureAwait(false);
@@ -390,30 +393,30 @@ public sealed partial class Find : IShellTool
     private static async Task<bool> MatchesTimeAsync(
         IShellHost host,
         VisitCache visit,
-        Term term,
+        TimeTerm term,
         CancellationToken cancellationToken)
     {
         await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
             .ConfigureAwait(false);
 
         var age = DateTimeOffset.UtcNow - visit.Metadata.ModifiedAt;
-        var value = term.NumericValue;
-        var compare = term.NumericCompare;
+        var value = term.Count;
+        var compare = term.Comparison;
 
-        if (term.Kind == TermKind.MTime)
+        if (term.Unit == TimeUnit.Days)
         {
-            var days = (int)Math.Floor(age.TotalDays);
+            var days = (long)Math.Floor(age.TotalDays);
             return CompareNumeric(days, value, compare);
         }
 
-        var minutes = (int)Math.Floor(age.TotalMinutes);
+        var minutes = (long)Math.Floor(age.TotalMinutes);
         return CompareNumeric(minutes, value, compare);
     }
 
     private static async Task<bool> MatchesSizeAsync(
         IShellHost host,
         VisitCache visit,
-        Term term,
+        SizeTerm term,
         CancellationToken cancellationToken)
     {
         await EnsureMetadataAsync(host, visit, FileSizeRequest.Exact, cancellationToken)
@@ -468,17 +471,17 @@ public sealed partial class Find : IShellTool
     private async Task<bool> ExecuteActionAsync(Term term, EvaluationContext context)
     {
         // Keep directories with failed descendant listings, while allowing their other expression actions.
-        if (term.Kind == TermKind.Delete && context.DescendantListingFailed)
+        if (term is SimpleTerm { Kind: SimpleKind.Delete } && context.DescendantListingFailed)
             return false;
 
-        if (term.Kind is TermKind.Delete or TermKind.Exec or TermKind.ExecPlus)
+        if (term.CanMutate)
             context.VisitCache.Listing = null;
 
         // A later size consumer must see the same file as earlier timestamp/permission checks.
         // Only complete an existing snapshot; the first metadata lookup still follows expression order.
         if (_sizeRequestBeforeMutation == FileSizeRequest.Exact
             && context.VisitCache.Loaded && context.VisitCache.Metadata.Size == null
-            && term.Kind is TermKind.Delete or TermKind.Exec or TermKind.ExecPlus)
+            && term.CanMutate)
         {
             await EnsureMetadataAsync(context.Host, context.VisitCache, FileSizeRequest.Exact, context.CancellationToken)
                 .ConfigureAwait(false);
@@ -567,32 +570,26 @@ public sealed partial class Find : IShellTool
             await context.Output.FlushAsync().ConfigureAwait(false);
         }
 
-        switch (term.Kind)
+        switch (term)
         {
-            case TermKind.Print:
+            case SimpleTerm { Kind: SimpleKind.Print }:
                 await context.Output.WriteAsync(ByteLines.AppendNewline(context.Path)).ConfigureAwait(false);
                 await context.Output.FlushAsync().ConfigureAwait(false);
                 return true;
-            case TermKind.Print0:
+            case SimpleTerm { Kind: SimpleKind.Print0 }:
                 await context.Output.WriteAsync(ByteLines.AppendTerminator(context.Path, 0)).ConfigureAwait(false);
                 await context.Output.FlushAsync().ConfigureAwait(false);
                 return true;
-            case TermKind.Printf:
-                if (term.Format is { } format)
-                    await format.WriteAsync(context).ConfigureAwait(false);
+            case PrintfTerm print:
+                await print.Format.WriteAsync(context).ConfigureAwait(false);
                 return true;
-            case TermKind.Ls:
+            case SimpleTerm { Kind: SimpleKind.Ls }:
                 await ExecuteLsAsync().ConfigureAwait(false);
                 return true;
-            case TermKind.Exec:
-            case TermKind.ExecPlus:
-                if (term.ExecAction != null)
-                {
-                    return await term.ExecAction.ExecuteAsync(this, context.Host, context.Path, context.CancellationToken).ConfigureAwait(false);
-                }
-
-                return false;
-            case TermKind.Delete:
+            case ExecTerm exec:
+                return await exec.Action.ExecuteAsync(this, context.Host, context.Path, context.CancellationToken)
+                    .ConfigureAwait(false);
+            case SimpleTerm { Kind: SimpleKind.Delete }:
                 var pathText = Utf8Text.Decode(context.Path);
                 var entryPath = context.VisitCache.Path.Lookup.EntryPath;
                 var error = context.IsDirectory
@@ -808,13 +805,13 @@ public sealed partial class Find : IShellTool
         public override async Task<bool> EvaluateAsync(Find find, EvaluationContext context)
         {
             bool result;
-            if (term.Kind == TermKind.Quit)
+            if (term is SimpleTerm { Kind: SimpleKind.Quit })
             {
                 context.Control = TraversalControl.Quit;
 
                 result = true;
             }
-            else if (term.Kind == TermKind.Prune)
+            else if (term is SimpleTerm { Kind: SimpleKind.Prune })
             {
                 if (context.IsDirectory)
                 {
@@ -831,41 +828,20 @@ public sealed partial class Find : IShellTool
             }
             else
             {
-                result = term.Kind switch
+                result = term switch
                 {
-                    TermKind.Type => term.Type switch
-                    {
-                        TypeKind.Directory => context.Kind == FilePathKind.Directory,
-                        TypeKind.File => context.Kind == FilePathKind.File,
-                        TypeKind.BlockDevice => context.Kind == FilePathKind.BlockDevice,
-                        TypeKind.CharacterDevice => context.Kind == FilePathKind.CharacterDevice,
-                        TypeKind.Fifo => context.Kind == FilePathKind.Fifo,
-                        TypeKind.Socket => context.Kind == FilePathKind.Socket,
-                        TypeKind.Symlink => context.Kind == FilePathKind.SymbolicLink,
-                        _ => false
-                    },
-                    TermKind.Name => IsMatch(term.Pattern.Span, context.Name.Span, term.IgnoreCase),
-                    TermKind.Path => IsMatch(term.Pattern.Span, context.Path.Span, term.IgnoreCase),
-                    TermKind.MTime or TermKind.MMin => await MatchesTimeAsync(
-                            context.Host,
-                            context.VisitCache,
-                            term,
-                            context.CancellationToken)
-                        .ConfigureAwait(false),
-                    TermKind.Size => await MatchesSizeAsync(
-                            context.Host,
-                            context.VisitCache,
-                            term,
-                            context.CancellationToken)
-                        .ConfigureAwait(false),
-                    TermKind.Empty => await MatchesEmptyAsync().ConfigureAwait(false),
-                    _ => true
+                    TypeTerm type => type.Kinds.Contains(context.Kind),
+                    PatternTerm pattern => IsMatch(pattern.Pattern.Span,
+                        pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, pattern.IgnoreCase),
+                    TimeTerm time => await MatchesTimeAsync(context.Host, context.VisitCache, time,
+                        context.CancellationToken).ConfigureAwait(false),
+                    SizeTerm size => await MatchesSizeAsync(context.Host, context.VisitCache, size,
+                        context.CancellationToken).ConfigureAwait(false),
+                    SimpleTerm { Kind: SimpleKind.Empty } => await MatchesEmptyAsync().ConfigureAwait(false),
+                    SimpleTerm { Kind: SimpleKind.True } => true,
+                    SimpleTerm { Kind: SimpleKind.False } => false,
+                    _ => throw new InvalidOperationException("Unexpected find predicate.")
                 };
-            }
-
-            if (term.Negated)
-            {
-                result = !result;
             }
 
             return result;
@@ -901,6 +877,12 @@ public sealed partial class Find : IShellTool
         }
     }
 
+    private sealed class NotNode(ExpressionNode operand) : ExpressionNode
+    {
+        public override async Task<bool> EvaluateAsync(Find find, EvaluationContext context) =>
+            !await operand.EvaluateAsync(find, context).ConfigureAwait(false);
+    }
+
     private sealed class AndNode(ExpressionNode left, ExpressionNode right) : ExpressionNode
     {
         public override async Task<bool> EvaluateAsync(Find find, EvaluationContext context)
@@ -934,13 +916,14 @@ public sealed partial class Find : IShellTool
         Term,
         And,
         Or,
+        Not,
         OpenParen,
         CloseParen
     }
 
     private readonly struct ExpressionToken
     {
-        private ExpressionToken(ExpressionTokenKind kind, Term term)
+        private ExpressionToken(ExpressionTokenKind kind, Term? term)
         {
             Kind = kind;
             Term = term;
@@ -948,9 +931,11 @@ public sealed partial class Find : IShellTool
 
         public ExpressionTokenKind Kind { get; }
 
-        public Term Term { get; }
+        public Term? Term { get; }
 
         public static ExpressionToken TermToken(Term term) => new(ExpressionTokenKind.Term, term);
+
+        public static ExpressionToken NotToken() => new(ExpressionTokenKind.Not, default);
 
         public static ExpressionToken AndToken() => new(ExpressionTokenKind.And, default);
 
@@ -961,10 +946,7 @@ public sealed partial class Find : IShellTool
         public static ExpressionToken CloseParenToken() => new(ExpressionTokenKind.CloseParen, default);
     }
 
-    /// <summary>
-    /// Converts ASCII uppercase to lowercase when applicable.
-    /// </summary>
-    /// <summary> Caches metadata for a single path during predicate evaluation. </summary>
+    /// <summary>Metadata and listing information retained for one visit.</summary>
     private sealed class VisitCache(ResolvedPath path)
     {
         public ResolvedPath Path { get; } = path;
@@ -991,7 +973,8 @@ public sealed partial class Find : IShellTool
     private enum TraversalOrder
     {
         PreOrder,
-        PostOrder
+        PostOrder,
+        Delete
     }
 
     /// <summary> Represents the traversal decisions for a path. </summary>
@@ -1004,38 +987,9 @@ public sealed partial class Find : IShellTool
 
     private sealed class FindRuntimeErrorException(string message) : Exception(message);
 
-    /// <summary> Enumerates the type predicates supported by find. </summary>
-    private enum TypeKind
-    {
-        File,
-        Directory,
-        BlockDevice,
-        CharacterDevice,
-        Fifo,
-        Socket,
-        Symlink
-    }
-
-    /// <summary> Enumerates the term kinds parsed by find. </summary>
-    private enum TermKind
-    {
-        Type,
-        Name,
-        Path,
-        MTime,
-        MMin,
-        Size,
-        Empty,
-        Prune,
-        Quit,
-        Print,
-        Print0,
-        Printf,
-        Ls,
-        Exec,
-        ExecPlus,
-        Delete
-    }
+    private enum SimpleKind { True, False, Empty, Prune, Quit, Print, Print0, Ls, Delete }
+    private enum TimeUnit { Minutes, Days }
+    private enum PatternSubject { Path, Name }
 
     /// <summary> Enumerates numeric comparison modes for size/time predicates. </summary>
     private enum NumericComparison
@@ -1238,75 +1192,26 @@ public sealed partial class Find : IShellTool
     }
 
     /// <summary>A parsed term. Only output, dispatch and deletion suppress implicit printing.</summary>
-    private readonly record struct Term(TermKind Kind)
+    private abstract record Term
     {
-        public bool Negated { get; init; }
-        public TypeKind Type { get; init; }
-        public ReadOnlyMemory<byte> Pattern { get; init; }
-        public PrintFormat? Format { get; init; }
-        public bool IgnoreCase { get; init; }
-        public NumericComparison NumericCompare { get; init; }
-        public int NumericValue { get; init; }
-        public SizePredicate Size { get; init; }
-        public ExecAction? ExecAction { get; init; }
-
-        public bool IsAction => Kind is TermKind.Print or TermKind.Print0 or TermKind.Printf
-            or TermKind.Ls or TermKind.Exec or TermKind.ExecPlus or TermKind.Delete;
-
-        /// <summary>Also used to preserve metadata before mutations.</summary>
-        public FileSizeRequest SizeRequest => Kind switch
-        {
-            TermKind.Size or TermKind.Empty or TermKind.Ls => FileSizeRequest.Exact,
-            TermKind.Printf when Format is { NeedsSize: true } => FileSizeRequest.Exact,
-            _ => FileSizeRequest.KnownOnly
-        };
+        public bool IsAction => this is SimpleTerm { Kind: SimpleKind.Print or SimpleKind.Print0 or SimpleKind.Ls
+            or SimpleKind.Delete } or PrintfTerm or ExecTerm;
+        public bool CanMutate => this is SimpleTerm { Kind: SimpleKind.Delete } or ExecTerm;
+        public bool NeedsSize => this is SimpleTerm { Kind: SimpleKind.Empty or SimpleKind.Ls }
+            or SizeTerm or PrintfTerm { Format.NeedsSize: true };
     }
+
+    private sealed record SimpleTerm(SimpleKind Kind) : Term;
+    private sealed record PatternTerm(PatternSubject Subject, ReadOnlyMemory<byte> Pattern, bool IgnoreCase) : Term;
+    private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds) : Term;
+    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term;
+    private sealed record SizeTerm(SizePredicate Size) : Term;
+    private sealed record PrintfTerm(PrintFormat Format) : Term;
+    private sealed record ExecTerm(ExecAction Action) : Term;
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
     private sealed class Parser(CommandInvocation invocation)
     {
-        /// <summary> Long option token for <c>-maxdepth</c>. </summary>
-        private const string OptionMaxDepth = "maxdepth";
-        /// <summary> Long option token for <c>-mindepth</c>. </summary>
-        private const string OptionMinDepth = "mindepth";
-        /// <summary> Long option token for <c>-type</c>. </summary>
-        private const string OptionType = "type";
-        /// <summary> Long option token for <c>-name</c>. </summary>
-        private const string OptionName = "name";
-        /// <summary> Long option token for <c>-iname</c>. </summary>
-        private const string OptionIname = "iname";
-        /// <summary> Long option token for <c>-path</c>. </summary>
-        private const string OptionPath = "path";
-        /// <summary> Long option token for <c>-ipath</c>. </summary>
-        private const string OptionIpath = "ipath";
-        /// <summary> Long option token for <c>-print</c>. </summary>
-        private const string OptionPrint = "print";
-        /// <summary> Long option token for <c>-print0</c>. </summary>
-        private const string OptionPrint0 = "print0";
-        /// <summary> Long option token for <c>-printf</c>. </summary>
-        private const string OptionPrintf = "printf";
-        /// <summary> Long option token for <c>-ls</c>. </summary>
-        private const string OptionLs = "ls";
-        /// <summary> Long option token for <c>-exec</c>. </summary>
-        private const string OptionExec = "exec";
-        /// <summary> Long option token for <c>-prune</c>. </summary>
-        private const string OptionPrune = "prune";
-        /// <summary> Long option token for <c>-quit</c>. </summary>
-        private const string OptionQuit = "quit";
-        /// <summary> Long option token for <c>-delete</c>. </summary>
-        private const string OptionDelete = "delete";
-        /// <summary> Long option token for <c>-mtime</c>. </summary>
-        private const string OptionMTime = "mtime";
-        /// <summary> Long option token for <c>-mmin</c>. </summary>
-        private const string OptionMMin = "mmin";
-        /// <summary> Long option token for <c>-size</c>. </summary>
-        private const string OptionSize = "size";
-        /// <summary> Long option token for <c>-empty</c>. </summary>
-        private const string OptionEmpty = "empty";
-        /// <summary> Long option token for <c>-not</c>. </summary>
-        private const string OptionNot = "not";
-        /// <summary> Long option token for <c>-follow</c>. </summary>
-        private const string OptionFollow = "follow";
         /// <summary> Negation token for find expressions. </summary>
         private const string TokenNot = "!";
         /// <summary> Short option token for <c>-o</c> (OR). </summary>
@@ -1334,8 +1239,6 @@ public sealed partial class Find : IShellTool
         private int? _maxDepth;
         /// <summary> Stores the parsed minimum depth, defaulting to zero. </summary>
         private int _minDepth;
-        /// <summary> Tracks whether the next term should be negated. </summary>
-        private bool _negateNext;
         /// <summary> Tracks whether arguments are still being treated as start paths. </summary>
         private bool _parsingPaths = true;
         /// <summary> Tracks the last emitted expression token, when any. </summary>
@@ -1344,6 +1247,7 @@ public sealed partial class Find : IShellTool
         private bool _mayStopTraversal;
         /// <summary>Tracks pruning so deletion cannot silently ignore an excluded subtree.</summary>
         private bool _hasPrune;
+        private bool _explicitDepth;
         /// <summary>Deletion requires evaluating directories after their children.</summary>
         private TraversalOrder _traversalOrder;
         private LinkMode _linkMode;
@@ -1363,7 +1267,7 @@ public sealed partial class Find : IShellTool
                         if (IsNegationToken(argument))
                         {
                             _parsingPaths = false;
-                            _negateNext = !_negateNext;
+                            AddExpressionToken(ExpressionToken.NotToken());
                             continue;
                         }
 
@@ -1447,7 +1351,7 @@ public sealed partial class Find : IShellTool
                 return BuildErrorTool();
             }
 
-            if (_hasPrune && _traversalOrder == TraversalOrder.PostOrder)
+            if (_hasPrune && !_explicitDepth && _traversalOrder == TraversalOrder.Delete)
             {
                 _error = Utf8Text.Encode("find: -delete cannot be combined with -prune; deletion visits children first\n");
                 return BuildErrorTool();
@@ -1471,8 +1375,7 @@ public sealed partial class Find : IShellTool
                 _traversalOrder,
                 _linkMode,
                 _hasExplicitAction,
-                _expressionTokens.Any(static token => token.Kind == ExpressionTokenKind.Term
-                    && token.Term.SizeRequest == FileSizeRequest.Exact)
+                _expressionTokens.Any(static token => token.Term is { NeedsSize: true })
                     ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly);
         }
 
@@ -1491,126 +1394,76 @@ public sealed partial class Find : IShellTool
             string value,
             bool hasValue)
         {
-            if (string.Equals(name, OptionNot, StringComparison.Ordinal))
+            switch (name)
             {
-                _negateNext = !_negateNext;
-                return true;
+                case "maxdepth":
+                case "mindepth":
+                    return ParseDepth(parser, value, hasValue, isMax: name == "maxdepth");
+                case "type":
+                    return ParseType(parser, value, hasValue);
+                case "name":
+                case "iname":
+                    return ParsePattern(parser, value, hasValue, PatternSubject.Name, name == "iname");
+                case "path":
+                case "ipath":
+                case "wholename":
+                case "iwholename":
+                    return ParsePattern(parser, value, hasValue, PatternSubject.Path, name[0] == 'i');
+                case "printf":
+                    return ParsePrintf(parser, value, hasValue);
+                case "mtime":
+                case "mmin":
+                    return ParseNumeric(parser, value, hasValue, name == "mtime" ? TimeUnit.Days : TimeUnit.Minutes);
+                case "size":
+                    return ParseSize(parser, value, hasValue);
             }
-
-            if (string.Equals(name, OptionFollow, StringComparison.Ordinal))
+            if (hasValue)
             {
-                _linkMode = LinkMode.FollowAll;
-                return true;
+                _errorCode = 1;
+                _error = Utf8Text.Encode($"find: -{name} does not accept a value\n");
+                return false;
             }
-
-            if (string.Equals(name, OptionMaxDepth, StringComparison.Ordinal))
+            switch (name)
             {
-                return ParseDepth(parser, value, hasValue, isMax: true);
+                case "not":
+                    AddExpressionToken(ExpressionToken.NotToken());
+                    return true;
+                case "follow":
+                    _linkMode = LinkMode.FollowAll;
+                    return AddSimple(SimpleKind.True);
+                case "depth":
+                    _explicitDepth = true;
+                    if (_traversalOrder == TraversalOrder.PreOrder)
+                        _traversalOrder = TraversalOrder.PostOrder;
+                    return AddSimple(SimpleKind.True);
+                case "exec":
+                    return ParseExec(parser);
+                case "prune":
+                    _hasPrune = true;
+                    _mayStopTraversal = true;
+                    return AddSimple(SimpleKind.Prune);
+                case "quit":
+                    _mayStopTraversal = true;
+                    return AddSimple(SimpleKind.Quit);
+                case "delete":
+                    _traversalOrder = TraversalOrder.Delete;
+                    return AddSimple(SimpleKind.Delete);
+                case "print": return AddSimple(SimpleKind.Print);
+                case "print0": return AddSimple(SimpleKind.Print0);
+                case "ls": return AddSimple(SimpleKind.Ls);
+                case "empty": return AddSimple(SimpleKind.Empty);
+                case "true": return AddSimple(SimpleKind.True);
+                case "false": return AddSimple(SimpleKind.False);
+                default:
+                    _error = FormatUnknownPredicate(Utf8Text.Encode("-" + name));
+                    return false;
             }
+        }
 
-            if (string.Equals(name, OptionMinDepth, StringComparison.Ordinal))
-            {
-                return ParseDepth(parser, value, hasValue, isMax: false);
-            }
-
-            if (string.Equals(name, OptionType, StringComparison.Ordinal))
-            {
-                return ParseType(parser, value, hasValue);
-            }
-
-            if (string.Equals(name, OptionName, StringComparison.Ordinal))
-            {
-                return ParsePattern(parser, value, hasValue, TermKind.Name, ignoreCase: false);
-            }
-
-            if (string.Equals(name, OptionIname, StringComparison.Ordinal))
-            {
-                return ParsePattern(parser, value, hasValue, TermKind.Name, ignoreCase: true);
-            }
-
-            if (string.Equals(name, OptionPath, StringComparison.Ordinal))
-            {
-                return ParsePattern(parser, value, hasValue, TermKind.Path, ignoreCase: false);
-            }
-
-            if (string.Equals(name, OptionIpath, StringComparison.Ordinal))
-            {
-                return ParsePattern(parser, value, hasValue, TermKind.Path, ignoreCase: true);
-            }
-
-            if (string.Equals(name, OptionPrint, StringComparison.Ordinal))
-            {
-                AddTerm(new Term(TermKind.Print));
-                return true;
-            }
-
-            if (string.Equals(name, OptionPrint0, StringComparison.Ordinal))
-            {
-                AddTerm(new Term(TermKind.Print0));
-                return true;
-            }
-
-            if (string.Equals(name, OptionPrintf, StringComparison.Ordinal))
-            {
-                return ParsePrintf(parser, value, hasValue);
-            }
-
-            if (string.Equals(name, OptionLs, StringComparison.Ordinal))
-            {
-                AddTerm(new Term(TermKind.Ls));
-                return true;
-            }
-
-            if (string.Equals(name, OptionExec, StringComparison.Ordinal))
-            {
-                return ParseExec(parser);
-            }
-
-            if (string.Equals(name, OptionPrune, StringComparison.Ordinal))
-            {
-                _hasPrune = true;
-                _mayStopTraversal = true;
-                AddTerm(new Term(TermKind.Prune));
-                return true;
-            }
-
-            if (string.Equals(name, OptionQuit, StringComparison.Ordinal))
-            {
-                _mayStopTraversal = true;
-                AddTerm(new Term(TermKind.Quit));
-                return true;
-            }
-
-            if (string.Equals(name, OptionDelete, StringComparison.Ordinal))
-            {
-                _traversalOrder = TraversalOrder.PostOrder;
-                AddTerm(new Term(TermKind.Delete));
-                return true;
-            }
-
-            if (string.Equals(name, OptionMTime, StringComparison.Ordinal))
-            {
-                return ParseNumeric(parser, value, hasValue, TermKind.MTime);
-            }
-
-            if (string.Equals(name, OptionMMin, StringComparison.Ordinal))
-            {
-                return ParseNumeric(parser, value, hasValue, TermKind.MMin);
-            }
-
-            if (string.Equals(name, OptionSize, StringComparison.Ordinal))
-            {
-                return ParseSize(parser, value, hasValue);
-            }
-
-            if (string.Equals(name, OptionEmpty, StringComparison.Ordinal))
-            {
-                AddTerm(new Term(TermKind.Empty));
-                return true;
-            }
-
-            _error = FormatUnknownPredicate(ByteMemoryBuilder.CreateUnaccounted(0).Append((byte)'-').Append(Utf8Text.Encode(name)).ToMemory());
-            return false;
+        private bool AddSimple(SimpleKind kind)
+        {
+            AddTerm(new SimpleTerm(kind));
+            return true;
         }
 
         /// <summary>
@@ -1640,7 +1493,7 @@ public sealed partial class Find : IShellTool
                 _minDepth = depth;
             }
 
-            return true;
+            return AddSimple(SimpleKind.True);
         }
 
         /// <summary>
@@ -1655,50 +1508,37 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            var span = text.AsSpan();
-            if (span.Length != 1)
+            var kinds = new HashSet<FilePathKind>();
+            for (var index = 0; index <= text.Length; index += 2)
             {
-                _error = ErrorInvalidExpression;
-                return false;
-            }
-
-            TypeKind type;
-            switch (span[0])
-            {
-                case 'f':
-                    type = TypeKind.File;
-                    break;
-                case 'd':
-                    type = TypeKind.Directory;
-                    break;
-                case 'l':
-                    type = TypeKind.Symlink;
-                    break;
-                case 'b':
-                    type = TypeKind.BlockDevice;
-                    break;
-                case 'c':
-                    type = TypeKind.CharacterDevice;
-                    break;
-                case 'p':
-                    type = TypeKind.Fifo;
-                    break;
-                case 's':
-                    type = TypeKind.Socket;
-                    break;
-                default:
+                var kind = index == text.Length ? FilePathKind.Missing : text[index] switch
+                {
+                    'f' => FilePathKind.File,
+                    'd' => FilePathKind.Directory,
+                    'l' => FilePathKind.SymbolicLink,
+                    'b' => FilePathKind.BlockDevice,
+                    'c' => FilePathKind.CharacterDevice,
+                    'p' => FilePathKind.Fifo,
+                    's' => FilePathKind.Socket,
+                    _ => FilePathKind.Missing
+                };
+                if (kind == FilePathKind.Missing || !kinds.Add(kind)
+                    || index + 1 < text.Length && text[index + 1] != ',')
+                {
                     _error = ErrorInvalidExpression;
+                    _errorCode = 1;
                     return false;
+                }
             }
 
-            AddTerm(new Term(TermKind.Type) { Type = type });
+            AddTerm(new TypeTerm(kinds));
             return true;
         }
 
         /// <summary>
         /// Parses -name/-path patterns into a term.
         /// </summary>
-        private bool ParsePattern(CommandLineOptionParser parser, string value, bool hasValue, TermKind kind, bool ignoreCase)
+        private bool ParsePattern(CommandLineOptionParser parser, string value, bool hasValue, PatternSubject subject, bool ignoreCase)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {
@@ -1707,7 +1547,7 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new Term(kind) { Pattern = Utf8Text.Encode(text), IgnoreCase = ignoreCase });
+            AddTerm(new PatternTerm(subject, Utf8Text.Encode(text), ignoreCase));
             return true;
         }
 
@@ -1725,14 +1565,14 @@ public sealed partial class Find : IShellTool
             if (!_invocation.TryChargeArgumentCopies(Encoding.UTF8.GetByteCount(text)
                     + 48L * text.AsSpan().Count('%'), out _error))
                 return false;
-            AddTerm(new Term(TermKind.Printf) { Format = new PrintFormat(text) });
+            AddTerm(new PrintfTerm(new PrintFormat(text)));
             return true;
         }
 
         /// <summary>
         /// Parses numeric time predicates such as -mtime/-mmin.
         /// </summary>
-        private bool ParseNumeric(CommandLineOptionParser parser, string value, bool hasValue, TermKind kind)
+        private bool ParseNumeric(CommandLineOptionParser parser, string value, bool hasValue, TimeUnit unit)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {
@@ -1747,7 +1587,7 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new Term(kind) { NumericCompare = comparison, NumericValue = numericValue });
+            AddTerm(new TimeTerm(unit, comparison, numericValue));
             return true;
         }
 
@@ -1770,7 +1610,7 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new Term(TermKind.Size) { Size = size });
+            AddTerm(new SizeTerm(size));
             return true;
         }
 
@@ -1810,7 +1650,7 @@ public sealed partial class Find : IShellTool
                     var action = new ExecAction(_invocation, command, words.Skip(1).ToArray(), batch);
                     if (batch)
                         _execPlusActions.Add(action);
-                    AddTerm(new Term(batch ? TermKind.ExecPlus : TermKind.Exec) { ExecAction = action });
+                    AddTerm(new ExecTerm(action));
                     return true;
                 }
 
@@ -1831,8 +1671,7 @@ public sealed partial class Find : IShellTool
         private void AddTerm(Term term)
         {
             _hasExplicitAction |= term.IsAction;
-            AddExpressionToken(ExpressionToken.TermToken(term with { Negated = _negateNext }));
-            _negateNext = false;
+            AddExpressionToken(ExpressionToken.TermToken(term));
         }
 
         private void AddExpressionToken(ExpressionToken token)
@@ -1876,7 +1715,7 @@ public sealed partial class Find : IShellTool
             return (_lastExpressionToken == ExpressionTokenKind.Term
                     || _lastExpressionToken == ExpressionTokenKind.CloseParen)
                 && (next == ExpressionTokenKind.Term
-                    || next == ExpressionTokenKind.OpenParen);
+                    || next == ExpressionTokenKind.OpenParen || next == ExpressionTokenKind.Not);
         }
 
         private bool TryBuildExpression(out ExpressionNode? expression)
@@ -1887,95 +1726,67 @@ public sealed partial class Find : IShellTool
                 return true;
             }
 
-            var output = new List<ExpressionToken>(_expressionTokens.Count);
-            var operators = new Stack<ExpressionToken>();
-
+            var nodes = new Stack<ExpressionNode>();
+            var operators = new Stack<ExpressionTokenKind>();
+            var needsOperand = true;
             foreach (var token in _expressionTokens)
             {
                 switch (token.Kind)
                 {
-                    case ExpressionTokenKind.Term:
-                        output.Add(token);
+                    case ExpressionTokenKind.Term when token.Term is { } term:
+                        nodes.Push(new PredicateNode(term));
+                        needsOperand = false;
+                        break;
+                    case ExpressionTokenKind.Not:
+                    case ExpressionTokenKind.OpenParen:
+                        operators.Push(token.Kind);
                         break;
                     case ExpressionTokenKind.And:
                     case ExpressionTokenKind.Or:
-                        while (operators.Count > 0
-                            && operators.Peek().Kind is ExpressionTokenKind.And or ExpressionTokenKind.Or
-                            && Precedence(operators.Peek().Kind) >= Precedence(token.Kind))
-                        {
-                            output.Add(operators.Pop());
-                        }
-
-                        operators.Push(token);
-                        break;
-                    case ExpressionTokenKind.OpenParen:
-                        operators.Push(token);
+                        if (needsOperand)
+                            return false;
+                        while (operators.TryPeek(out var top) && top != ExpressionTokenKind.OpenParen
+                            && (top != ExpressionTokenKind.Or || token.Kind == ExpressionTokenKind.Or))
+                            Reduce();
+                        operators.Push(token.Kind);
+                        needsOperand = true;
                         break;
                     case ExpressionTokenKind.CloseParen:
-                        var foundOpen = false;
-                        while (operators.Count > 0)
-                        {
-                            var op = operators.Pop();
-                            if (op.Kind == ExpressionTokenKind.OpenParen)
-                            {
-                                foundOpen = true;
-                                break;
-                            }
-
-                            output.Add(op);
-                        }
-
-                        if (!foundOpen)
-                        {
+                        if (needsOperand)
                             return false;
-                        }
-
+                        while (operators.TryPeek(out var group) && group != ExpressionTokenKind.OpenParen)
+                            Reduce();
+                        if (!operators.TryPop(out _))
+                            return false;
                         break;
                 }
             }
 
+            if (needsOperand)
+                return false;
             while (operators.Count > 0)
             {
-                var op = operators.Pop();
-                if (op.Kind is ExpressionTokenKind.OpenParen or ExpressionTokenKind.CloseParen)
-                {
+                if (operators.Peek() == ExpressionTokenKind.OpenParen)
                     return false;
-                }
-
-                output.Add(op);
+                Reduce();
             }
 
-            var stack = new Stack<ExpressionNode>();
-            foreach (var token in output)
-            {
-                if (token.Kind == ExpressionTokenKind.Term)
-                {
-                    stack.Push(new PredicateNode(token.Term));
-                    continue;
-                }
-
-                if (stack.Count < 2)
-                {
-                    return false;
-                }
-
-                var right = stack.Pop();
-                var left = stack.Pop();
-                stack.Push(token.Kind == ExpressionTokenKind.Or
-                    ? new OrNode(left, right)
-                    : new AndNode(left, right));
-            }
-
-            if (stack.Count != 1)
-            {
-                return false;
-            }
-
-            expression = stack.Pop();
+            expression = nodes.Pop();
             return true;
-        }
 
-        private static int Precedence(ExpressionTokenKind kind) => kind == ExpressionTokenKind.And ? 2 : 1;
+            void Reduce()
+            {
+                var kind = operators.Pop();
+                var right = nodes.Pop();
+                if (kind == ExpressionTokenKind.Not)
+                    nodes.Push(new NotNode(right));
+                else
+                {
+                    var left = nodes.Pop();
+                    nodes.Push(kind == ExpressionTokenKind.Or ? new OrNode(left, right) : new AndNode(left, right));
+                }
+            }
+        }
 
         /// <summary>
         /// Returns true when a token represents logical negation.
