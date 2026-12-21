@@ -914,7 +914,7 @@ internal sealed class ShellOutputBuffer : IDisposable
     private readonly FileDescriptor _descriptor;
     private readonly CancellationToken _cancellationToken;
     private byte[] _buffer;
-    private readonly IMemoryReservation _memory;
+    private readonly IMemoryReservation? _memory;
     private int _bufferLength;
     private bool _isOpen = true;
 
@@ -929,6 +929,16 @@ internal sealed class ShellOutputBuffer : IDisposable
         _memory = host.MemoryBudget.Reserve(TargetBufferSize);
         try { _buffer = new byte[TargetBufferSize]; }
         catch { _memory.Dispose(); throw; }
+    }
+
+    /// <summary>The caller keeps the pre-admitted buffer reserved and exclusive until disposal.</summary>
+    internal ShellOutputBuffer(IShellHost host, FileDescriptor descriptor, byte[] storage, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(storage.Length, TargetBufferSize);
+        _host = host;
+        _descriptor = descriptor;
+        _cancellationToken = cancellationToken;
+        _buffer = storage;
     }
 
     public bool IsOpen => _isOpen;
@@ -1111,7 +1121,7 @@ internal sealed class ShellOutputBuffer : IDisposable
         _buffer = Array.Empty<byte>();
         _bufferLength = 0;
         _isOpen = false;
-        _memory.Dispose();
+        _memory?.Dispose();
     }
 }
 

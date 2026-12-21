@@ -149,6 +149,9 @@
 - `sort -s` preserves equal keys. Key endpoints accept byte positions and independent `b`
   modifiers. Sort scans fields in one pass, caches decimal keys under the memory budget and
   checks cancellation during comparisons.
+- `sort` accepts explicit stdin, `-c`, `-C`, `--check` and `-o`. Disorder returns 1 and
+  I/O errors return 2. Named output waits for successful reads, closes and output buffer
+  admission. Standard output retains available records after partial reads.
 
 ## 0.2.0
 

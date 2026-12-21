@@ -25,6 +25,8 @@ public sealed partial class Sort : IShellTool
         Sort lines of text.
 
           -b, --ignore-leading-blanks     ignore leading blanks
+          -c, --check[=diagnose-first]    report the first record out of order
+          -C, --check=quiet               check order without reporting disorder
           -d, --dictionary-order          consider only blanks and alphanumerics
           -f, --ignore-case               fold lower case to upper case characters
           -g, --general-numeric-sort      compare according to general numeric value
@@ -32,6 +34,7 @@ public sealed partial class Sort : IShellTool
           -i, --ignore-nonprinting        consider only printable characters
           -M, --month-sort                compare month names
           -n, --numeric-sort              compare according to leading numeric value
+          -o, --output=FILE               write to FILE after successful input
           -r, --reverse                   reverse the result of comparisons
           -s, --stable                    preserve input order for equal keys
           -u, --unique                    output only the first record with equal keys
@@ -45,7 +48,11 @@ public sealed partial class Sort : IShellTool
         General numeric (-g) uses 64 significant bits and extended range, with overflow to infinity and underflow to zero.
         Random sort (-R) is not supported because Lokad.UnixTools execution is deterministic.
         """);
-    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private enum SortMode { Order, Check, CheckQuiet }
+
+    private readonly SortMode _mode;
+    private readonly ResolvedPath? _output;
+    private readonly IReadOnlyList<TextInputOperand> _paths;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -62,10 +69,10 @@ public sealed partial class Sort : IShellTool
     private readonly FieldSeparator _separator;
 
     private Sort(
-        IReadOnlyList<ResolvedPath> paths,
-        FileDescriptor stdIn,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr,
+        IReadOnlyList<TextInputOperand> paths,
+        CommandInvocation invocation,
+        SortMode mode,
+        ResolvedPath? output,
         bool unique,
         bool stable,
         bool zeroTerminated,
@@ -74,9 +81,11 @@ public sealed partial class Sort : IShellTool
         FieldSeparator separator)
     {
         _paths = paths;
-        _stdIn = stdIn;
-        _stdOut = stdOut;
-        _stdErr = stdErr;
+        _mode = mode;
+        _output = output;
+        _stdIn = invocation.StdIn;
+        _stdOut = invocation.StdOut;
+        _stdErr = invocation.StdErr;
         _unique = unique;
         _stable = stable;
         _zeroTerminated = zeroTerminated;
@@ -106,6 +115,8 @@ public sealed partial class Sort : IShellTool
         if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
             return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
 
+        var mode = SortMode.Order;
+        ResolvedPath? output = null;
         var unique = false;
         var stable = false;
         var zeroTerminated = false;
@@ -134,7 +145,26 @@ public sealed partial class Sort : IShellTool
             if (item.Kind == CommandLineOptionKind.LongOption && option == 0)
                 return OptionError("unknown option "u8, item, "\n"u8);
 
-            if (option is (byte)'t' or (byte)'k')
+            if (option is (byte)'c' or (byte)'C')
+            {
+                var requested = option == (byte)'c' ? SortMode.Check : SortMode.CheckQuiet;
+                if (item.HasValue)
+                {
+                    var value = item.Value.Bytes.Span;
+                    if (value.IsEmpty)
+                        return new Error("sort: invalid check mode\n"u8.ToArray(), invocation, 1);
+                    if ("quiet"u8.StartsWith(value) || "silent"u8.StartsWith(value))
+                        requested = SortMode.CheckQuiet;
+                    else if (!"diagnose-first"u8.StartsWith(value))
+                        return new Error("sort: invalid check mode\n"u8.ToArray(), invocation, 1);
+                }
+                if (mode != SortMode.Order && mode != requested)
+                    return new Error("sort: options '-cC' are incompatible\n"u8.ToArray(), invocation, 2);
+                mode = requested;
+                continue;
+            }
+
+            if (option is (byte)'t' or (byte)'k' or (byte)'o')
             {
                 var value = item.Value;
                 if (!item.HasValue
@@ -142,6 +172,18 @@ public sealed partial class Sort : IShellTool
                     && !parser.TryReadRaw(out value))
                 {
                     return OptionError("option "u8, item, " expects a value\n"u8);
+                }
+
+                if (option == (byte)'o')
+                {
+                    if (!invocation.TryDecodeArgument(value, out var raw, out var decodeError))
+                        return new Error(decodeError, invocation, 2);
+                    if (!PathResolution.TryResolveReadArgument(raw, invocation.CurrentDirectory, out var path))
+                        return new Error("sort: invalid output file\n"u8.ToArray(), invocation, 2);
+                    if (output is { } previous && !previous.Display.Span.SequenceEqual(path.Display.Span))
+                        return new Error("sort: multiple output files specified\n"u8.ToArray(), invocation, 2);
+                    output = path;
+                    continue;
                 }
 
                 if (option == (byte)'k')
@@ -207,10 +249,11 @@ public sealed partial class Sort : IShellTool
             keys.Add(new SortKey(default, null, comparison));
         }
 
-        var paths = files.Select(f => PathResolution.ResolveReadArgument(f.Raw, invocation.CurrentDirectory)).ToList();
+        if (mode != SortMode.Order && (files.Count > 1 || output.HasValue))
+            return new Error("sort: checking requires one input and no output file\n"u8.ToArray(), invocation, 2);
+        var paths = TextToolIO.ResolveOperands(files, invocation.CurrentDirectory);
         return new Sort(
-            paths, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            unique, stable, zeroTerminated,
+            paths, invocation, mode, output, unique, stable, zeroTerminated,
             keys, (globalComparison & OrderFlags.Reverse) != 0, separator);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
@@ -225,6 +268,8 @@ public sealed partial class Sort : IShellTool
 
         static byte GetLongOption(ReadOnlySpan<byte> name)
         {
+            if (name.SequenceEqual("check"u8)) return (byte)'c';
+            if (name.SequenceEqual("output"u8)) return (byte)'o';
             if (name.SequenceEqual("stable"u8)) return (byte)'s';
             if (name.SequenceEqual("unique"u8)) return (byte)'u';
             if (name.SequenceEqual("zero-terminated"u8)) return (byte)'z';
@@ -413,83 +458,22 @@ public sealed partial class Sort : IShellTool
         }
     }
 
-    /// <summary>
-    /// Executes the sort tool using the provided host.
-    /// </summary>
-    /// <remarks>
-    /// Read failures report to stderr with the original file spelling, retain available
-    /// records and continue later inputs with status 1: a best-effort policy, not GNU
-    /// error/output parity. Memory-budget exhaustion takes precedence and emits no
-    /// sorted output. Stopped diagnostics stop later inputs and output only when merged with stdout.
-    /// Input files are closed without replacing prior failures; standard input remains borrowed.
-    /// </remarks>
+    /// <summary>Stdout keeps the available records on a failed read. Named output requires successful inputs.</summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        var hadError = false;
+        cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var keyReader = new KeyReader(_keys, _separator, memory, cancellationToken);
         var terminator = _zeroTerminated ? (byte)'\0' : (byte)'\n';
-
-        if (_paths.Count == 0)
-        {
-            var read = await ReadDescriptorAsync(_stdIn).ConfigureAwait(false);
-            if (read.Error is { } error)
-            {
-                hadError = true;
-                await ReportErrorAsync(ShellToolErrors.FormatReadError("sort", ReadOnlyMemory<byte>.Empty, error))
-                    .ConfigureAwait(false);
-            }
-        }
-        else
-        {
-            for (var index = 0; index < _paths.Count; index++)
-            {
-                if (!diagnostics.CanWriteTo(_stdOut))
-                    break;
-
-                var path = _paths[index];
-                var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } openedDescriptor)
-                {
-                    await ReportErrorAsync(ShellToolErrors.FormatPathError("sort", path.Display, opened.Error))
-                        .ConfigureAwait(false);
-                    hadError = true;
-                    continue;
-                }
-
-                var failed = false;
-                try
-                {
-                    var read = await ReadDescriptorAsync(openedDescriptor).ConfigureAwait(false);
-                    failed = read.IsError;
-                    if (read.Error is { } error)
-                    {
-                        hadError = true;
-                        await ReportErrorAsync(ShellToolErrors.FormatReadError("sort", path.Display, error))
-                            .ConfigureAwait(false);
-                    }
-                }
-                catch
-                {
-                    failed = true;
-                    throw;
-                }
-                finally
-                {
-                    var closeError = await host.CloseOwnedDescriptorAsync(openedDescriptor, operationFailed: failed || hadError).ConfigureAwait(false);
-                    if (closeError is { } error)
-                    {
-                        hadError = true;
-                        await ReportErrorAsync(ShellToolErrors.FormatPathError("sort", path.Display, error)).ConfigureAwait(false);
-                    }
-                }
-            }
-        }
-
-        if (!diagnostics.CanWriteTo(_stdOut))
-            return 1;
+        var disorder = false;
+        var inputs = await SequentialTextInputs.ProcessAsync(host, _paths, null, _stdIn, _stdOut, diagnostics,
+            "sort", _mode == SortMode.Order ? CollectAsync : CheckAsync, cancellationToken).ConfigureAwait(false);
+        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (_mode != SortMode.Order || _output.HasValue))
+            return 2;
+        if (_mode != SortMode.Order)
+            return disorder ? 1 : 0;
 
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -505,42 +489,108 @@ public sealed partial class Sort : IShellTool
             // List.Sort wraps an exception thrown by the comparer.
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cancelled);
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_output is { } path)
+            return await WriteFileAsync(path).ConfigureAwait(false);
+
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-        for (var index = 0; index < lines.Count && output.IsOpen; index++)
-        {
-            if (_unique && index > 0 && CompareSelectedKeys(lines[index], lines[index - 1]) == 0)
-                continue;
+        await EmitAsync(output).ConfigureAwait(false);
+        return inputs.ExitCode != 0 || output.Result.IsError ? 2 : 0;
 
-            await output.WriteAsync(lines[index].Line).ConfigureAwait(false);
-            await output.WriteByteAsync(terminator).ConfigureAwait(false);
+        async Task EmitAsync(ShellOutputBuffer buffer)
+        {
+            for (var index = 0; index < lines.Count && buffer.IsOpen; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_unique && index > 0 && CompareSelectedKeys(lines[index], lines[index - 1]) == 0)
+                    continue;
+                await buffer.WriteAsync(lines[index].Line).ConfigureAwait(false);
+                await buffer.WriteByteAsync(terminator).ConfigureAwait(false);
+            }
+            await buffer.FlushAsync().ConfigureAwait(false);
         }
-        await output.FlushAsync().ConfigureAwait(false);
 
-        return hadError || output.Result.IsError ? 1 : 0;
-
-        ValueTask<DescriptorWriteResult> ReportErrorAsync(ReadOnlyMemory<byte> message) =>
-            diagnostics.WriteAsync(message, cancellationToken);
-
-        async ValueTask<ByteReadResult> ReadDescriptorAsync(FileDescriptor descriptor)
+        async Task<int> WriteFileAsync(ResolvedPath destination)
         {
-            using var reader = new DelimitedRecordReader(
-                host,
-                descriptor,
-                terminator,
-                DelimitedRecordStorage.Retained,
-                ReserveMemory,
-                keepBorrow: true,
-                cancellationToken);
+            // Reserve output storage before requesting truncation, including when sorting in place.
+            memory.Grow(ShellOutputBuffer.TargetBufferSize);
+            var storage = new byte[ShellOutputBuffer.TargetBufferSize];
+            var opened = await host.OpenWritableFileAsync(destination.Lookup, WritableFileOpenMode.WriteTruncate,
+                FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, cancellationToken).ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
+                return await ReportAsync(opened.Error).ConfigureAwait(false);
+
+            var failed = true;
+            OperationError? closeError;
+            DescriptorWriteResult result;
+            try
+            {
+                using var buffer = new ShellOutputBuffer(host, descriptor, storage, cancellationToken);
+                await EmitAsync(buffer).ConfigureAwait(false);
+                result = buffer.Result;
+                failed = !result.CanAcceptMore;
+            }
+            finally
+            {
+                closeError = await host.CloseOwnedDescriptorAsync(descriptor, failed).ConfigureAwait(false);
+            }
+
+            if (result.Error is { } writeError)
+                return await ReportAsync(writeError).ConfigureAwait(false);
+            if (closeError is { } closeFailure)
+                return await ReportAsync(closeFailure).ConfigureAwait(false);
+            return failed ? 2 : 0;
+
+            async Task<int> ReportAsync(OperationError? error)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sort", destination.Display, error),
+                    cancellationToken).ConfigureAwait(false);
+                return 2;
+            }
+        }
+
+        async Task<TextInputProcessingResult> CollectAsync(SequentialTextInput input)
+        {
+            // The entries retain their backing buffers across files until output.
+            using var reader = new DelimitedRecordReader(host, input.Descriptor, terminator,
+                DelimitedRecordStorage.Retained, memory.Grow, keepBorrow: true, cancellationToken);
             while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
                 lines.Add(keyReader.Create(record.Content, lines.Count, memory));
-            return reader.ReadFailure;
+            return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Open);
         }
 
-        void ReserveMemory(long bytes)
+        async Task<TextInputProcessingResult> CheckAsync(SequentialTextInput input)
         {
-            memory.Grow(bytes);
-
-            // Do not refund between files: records retain their backing buffers until output.
+            using var retained = new MemoryCapacity(host.MemoryBudget, 0);
+            using var reader = new DelimitedRecordReader(host, input.Descriptor, terminator,
+                DelimitedRecordStorage.Retained, retained.Grow, keepBorrow: true, cancellationToken);
+            LineEntry? previous = null;
+            long number = 0;
+            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
+            {
+                var before = retained.Bytes;
+                var current = keyReader.Create(record.Content, ++number, retained);
+                if (previous is { } last && (_unique
+                    ? CompareSelectedKeys(last, current) >= 0
+                    : CompareEntries(last, current) > 0))
+                {
+                    disorder = true;
+                    reader.ReleaseBorrow();
+                    if (_mode == SortMode.Check && !reader.ReadFailure.IsError)
+                    {
+                        var name = input.DisplayName.IsEmpty ? "-" : Utf8Text.Decode(input.DisplayName);
+                        await diagnostics.WriteAsync(FormattableString.Invariant($"sort: {name}:{number}: disorder: "),
+                            cancellationToken).ConfigureAwait(false);
+                        await diagnostics.WriteAsync(record.Content, cancellationToken).ConfigureAwait(false);
+                        await diagnostics.WriteAsync(new byte[] { terminator }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+                }
+                previous = current;
+                retained.Resize(retained.Bytes - before + DelimitedRecordReader.RawReadBufferMemoryBytes
+                    + DelimitedRecordReader.GetRetainedMemoryBytes(current.Line));
+            }
+            return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Open);
         }
     }
 

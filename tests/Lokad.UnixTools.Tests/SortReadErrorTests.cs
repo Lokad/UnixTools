@@ -39,7 +39,7 @@ public sealed class SortReadErrorTests
         var tool = Assert.IsType<Sort>(Sort.TryParse(
             new CommandInvocation("sort", arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdErr: standardError, stdIn: null, stdOut: null)));
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal($"a{separator}b{separator}", Output(host, FileDescriptor.StdOut));
         Assert.Equal((file ? "sort: ./input: " : "sort: ") + detail, Output(host, standardError));
         Assert.Single(host.Appends, append => append.Descriptor == standardError);
@@ -70,7 +70,7 @@ public sealed class SortReadErrorTests
         var tool = Assert.IsType<Sort>(Sort.TryParse(
             new CommandInvocation("sort", [ShellValue.FromText("./bad"), ShellValue.FromText("./good")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(partialData ? "a\nb\n" : "a\n", Output(host, FileDescriptor.StdOut));
         Assert.Equal("sort: ./bad: provider failed\n", Output(host, FileDescriptor.StdErr));
         Assert.Equal<FileDescriptor>([new FileDescriptor(3), new FileDescriptor(4)], host.ClosedDescriptors);
@@ -84,7 +84,7 @@ public sealed class SortReadErrorTests
         host.EnqueueAppendResult(DescriptorWriteResult.Failure(new OperationError("Write failed\n")));
         var tool = Assert.IsType<Sort>(Sort.TryParse(new CommandInvocation("sort", [], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(string.Empty, Output(host, FileDescriptor.StdOut));
         Assert.Equal("sort: Bad file descriptor\n", Output(host, FileDescriptor.StdErr));
         Assert.Empty(host.ClosedDescriptors);
@@ -106,7 +106,7 @@ public sealed class SortReadErrorTests
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
-        Assert.Equal(1, await Parse(["./first", "./blocked", "./last"], FileDescriptor.StdErr)
+        Assert.Equal(2, await Parse(["./first", "./blocked", "./last"], FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("a\nb\n", Output(host, FileDescriptor.StdOut));
@@ -152,7 +152,7 @@ public sealed class SortReadErrorTests
         }
         var standardError = merged ? FileDescriptor.StdOut : FileDescriptor.StdErr;
 
-        Assert.Equal(1, await Parse(["./first", "./bad", "./also-bad", "./last"], standardError)
+        Assert.Equal(2, await Parse(["./first", "./bad", "./also-bad", "./last"], standardError)
             .ExecuteAsync(host, CancellationToken.None));
 
         var diagnostic = Assert.Single(host.Appends, append => append.Descriptor == standardError);
@@ -170,7 +170,7 @@ public sealed class SortReadErrorTests
         host.EnqueueByteReadResult("b\na"u8.ToArray(), ByteReadResult.Failure(3, new OperationError("provider failed\n"), reachedEoF: true));
         host.EnqueueAppendResult(DescriptorWriteResult.Closed);
 
-        Assert.Equal(1, await Parse([], FileDescriptor.StdOut).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await Parse([], FileDescriptor.StdOut).ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("sort: provider failed\n", Output(host, FileDescriptor.StdOut));
         Assert.Single(host.Appends);
@@ -243,6 +243,76 @@ public sealed class SortReadErrorTests
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(string.Empty, host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NamedOutputWaitsForSuccessfulInputReadAndClose(bool readFails)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("b\na"u8.ToArray(), readFails
+            ? ByteReadResult.Failure(3, new OperationError("read failed\n"), reachedEoF: true)
+            : ByteReadResult.Success(3, reachedEoF: true));
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(2, await Parse(["-o", "/a", "/a"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.WritableOpenRequests);
+        Assert.Equal<FileDescriptor>([new(3)], host.ClosedDescriptors);
+        Assert.Equal($"sort: /a: {(readFails ? "read" : "close")} failed\n", Output(host, FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OwnedOutputReportsFirstFailureAndCloses(bool writeFails)
+    {
+        var host = new MockFileSystem { FailOpenFileAppends = writeFails };
+        host.SetStandardInput("b\na\n");
+        host.AfterDescriptorClose = _ => new OperationError("close failed\n");
+
+        Assert.Equal(2, await Parse(["-o", "/out", "-"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(writeFails ? "sort: /out: Write failed\n" : "sort: /out: close failed\n",
+            host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task OutputBufferLimitCannotTruncateOriginal()
+    {
+        var host = new MockFileSystem { MemoryBudget = new MemoryGovernor(100_000) };
+        host.AddFile("/a", "b\na\n");
+
+        await Assert.ThrowsAsync<MemoryBudgetExceededException>(() =>
+            Parse(["-o", "/a", "/a"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("b\na\n", host.ReadFile("/a"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task CheckRetainsOnlyAdjacentKeys()
+    {
+        var budget = new MemoryGovernor(512 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/a", string.Concat(Enumerable.Repeat("x 12.300\n", 50_000)));
+        Assert.Equal(0, await Parse(["-c", "-k2,2n", "/a"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, budget.ReservedBytes);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, host.AppendCallCount);
+    }
+
+    [Fact]
+    public async Task QuietCheckStillReportsIoErrors()
+    {
+        var host = new MockFileSystem();
+        Assert.Equal(2, await Parse(["-C", "/missing"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("sort: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
     }
 
     private static Sort Parse(string[] arguments, FileDescriptor standardError) =>

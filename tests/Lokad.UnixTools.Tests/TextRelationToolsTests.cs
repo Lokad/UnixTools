@@ -539,46 +539,22 @@ public sealed class TextRelationToolsTests
     }
 
     [Theory]
-    [InlineData("cut")]
-    [InlineData("paste")]
-    [InlineData("sort")]
-    public async Task SingleInputRecordTools_ReturnFailureOnLfReadError(string command)
+    [InlineData("cut", false)]
+    [InlineData("cut", true)]
+    [InlineData("paste", false)]
+    public async Task SingleInputRecordTools_ReturnFailureOnReadError(string command, bool zeroTerminated)
     {
         var host = new TestOperationVisitor([]);
         host.EnqueueByteReadResult(ReadOnlyMemory<byte>.Empty, ByteReadResult.ReadFailure);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var arguments = command == "cut" ? new[] { "-b", "1" } : [];
-        var invocation = new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-        IShellTool tool = command switch
-        {
-            "cut" => Assert.IsType<Cut>(Cut.TryParse(invocation)),
-            "paste" => Assert.IsType<Paste>(Paste.TryParse(invocation)),
-            _ => Assert.IsType<Sort>(Sort.TryParse(invocation))
-        };
-
-        var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
-
-        Assert.Equal(1, exitCode);
-    }
-
-    [Theory]
-    [InlineData("sort")]
-    [InlineData("cut")]
-    public async Task ZeroTerminatedTools_PropagateRawReadFailure(string command)
-    {
-        var host = new TestOperationVisitor([]);
-        host.EnqueueByteReadResult(ReadOnlyMemory<byte>.Empty, ByteReadResult.ReadFailure);
-        if (command is "cut" or "sort")
-            host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var arguments = command == "cut" ? new[] { "-z", "-b", "1" } : ["-z"];
-        var invocation = new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(), currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
+        string[] arguments = command == "paste" ? [] : zeroTerminated ? ["-z", "-b", "1"] : ["-b", "1"];
+        var invocation = new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
         IShellTool tool = command == "cut"
             ? Assert.IsType<Cut>(Cut.TryParse(invocation))
-            : Assert.IsType<Sort>(Sort.TryParse(invocation));
+            : Assert.IsType<Paste>(Paste.TryParse(invocation));
 
-        var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
-
-        Assert.Equal(1, exitCode);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
     }
 
     [Fact]

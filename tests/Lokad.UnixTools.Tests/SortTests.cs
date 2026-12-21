@@ -20,7 +20,7 @@ public sealed class SortTests
         var host = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes) };
         var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", path)));
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(Utf8Text.Encode($"sort: {path}: No such file or directory\n").ToArray(),
             host.GetOutputBytes(FileDescriptor.StdErr));
@@ -498,7 +498,7 @@ public sealed class SortTests
         fileSystem.SetStandardInput(new string('\n', 128 * 1024));
         var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort")));
 
-        Assert.Equal(failureExitCode == 0 ? 0 : 1, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Equal(failureExitCode == 0 ? 0 : 2, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
         Assert.Equal(failureExitCode == 0 ? 1 : 0, fileSystem.AppendCallCount);
     }
 
