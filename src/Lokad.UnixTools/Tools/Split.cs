@@ -29,6 +29,9 @@ public partial record SplitArgs
     [Argument("Bytes per output file, optionally followed by a size unit.", Short = 'b', Long = "bytes", ConsumeNextValueVerbatim = true)]
     public string[] Bytes { get; init; } = [];
 
+    [Argument("Prefer complete records within a byte limit.", Short = 'C', Long = "line-bytes", ConsumeNextValueVerbatim = true)]
+    public string[] LineBytes { get; init; } = [];
+
     [Argument("Record separator (one byte or \\0).", Short = 't', Long = "separator", ConsumeNextValueVerbatim = true)]
     public string[] Separators { get; init; } = [];
 
@@ -73,6 +76,7 @@ public sealed class Split : IShellTool
 
           -l, --lines=N                lines per output file
           -b, --bytes=SIZE             bytes per output file
+          -C, --line-bytes=SIZE        fit complete records where possible within SIZE bytes
           -t, --separator=SEP          use a single byte or \0 as the record separator
           -a, --suffix-length=N        fixed suffix width; zero restores automatic width
           -d, --numeric-suffixes[=FROM] decimal suffixes starting at FROM (default 0)
@@ -168,16 +172,17 @@ public sealed class Split : IShellTool
         }
 
         // Help ignores subsequent arguments; validate preceding option values first.
-        if (args.Lines.Length + args.Bytes.Length > 1)
+        if (args.Lines.Length + args.Bytes.Length + args.LineBytes.Length > 1)
             return Failure("cannot split in more than one way");
         var limit = new ChunkLimit(ChunkKind.Lines, args.Lines.Length == 0 ? DefaultLineCount : args.Lines[0]);
         if (limit.Count <= 0)
             return Failure("line count must be greater than zero");
-        if (args.Bytes.Length > 0)
+        var byteCount = args.Bytes.FirstOrDefault() ?? args.LineBytes.FirstOrDefault();
+        if (byteCount != null)
         {
-            if (!ScaledCount.TryParse(args.Bytes[0], saturate: false, out var bytes) || bytes == 0)
-                return Failure($"invalid byte count '{args.Bytes[0]}'");
-            limit = new ChunkLimit(ChunkKind.Bytes, bytes);
+            if (!ScaledCount.TryParse(byteCount, saturate: false, out var bytes) || bytes == 0)
+                return Failure($"invalid byte count '{byteCount}'");
+            limit = new ChunkLimit(args.Bytes.Length > 0 ? ChunkKind.Bytes : ChunkKind.LineBytes, bytes);
         }
 
         if (args.SuffixLengths.Any(length => length < 0))
@@ -286,11 +291,12 @@ public sealed class Split : IShellTool
                     }
                     if (!item.HasValue && (name.SequenceEqual("lines"u8)
                         || name.SequenceEqual("bytes"u8) || name.SequenceEqual("suffix-length"u8)
-                        || name.SequenceEqual("additional-suffix"u8) || name.SequenceEqual("separator"u8)))
+                        || name.SequenceEqual("additional-suffix"u8) || name.SequenceEqual("separator"u8)
+                        || name.SequenceEqual("line-bytes"u8)))
                         parser.TryReadRaw(out _);
                 }
                 else if (item.Kind == CommandLineOptionKind.ShortOption
-                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a' or (byte)'t')
+                    && item.ShortName is (byte)'l' or (byte)'b' or (byte)'a' or (byte)'t' or (byte)'C')
                 {
                     if (!parser.TryReadShortGroupRemainder(out _))
                         parser.TryReadRaw(out _);
@@ -349,6 +355,10 @@ public sealed class Split : IShellTool
             var buffer = new byte[BufferSize];
             using var chunks = new ChunkReadStream(host, inputDescriptor, buffer, _separator);
             exitCode = await ExecuteCoreAsync(chunks).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is MemoryBudgetExceededException or ByteMemoryBuilder.LimitExceededException)
+        {
+            await host.WriteAsync(_stdErr, "split: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -529,13 +539,20 @@ public sealed class Split : IShellTool
         private ChunkLimit _limit;
         private long _unitsRemaining;
 
+        // -C retains only an undecided record tail across host reads. The
+        // destination borrows _ready until it has drained through ReadAsync.
+        private ByteMemoryBuilder? _tail;
+        private ReadOnlyMemory<byte> _ready;
+        private bool _hasRecord;
+
         public ByteReadResult ReadFailure { get; private set; }
 
         public async ValueTask<bool> StartChunkAsync(ChunkLimit limit, CancellationToken cancellationToken)
         {
             _limit = limit;
             _unitsRemaining = limit.Count;
-            return await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false);
+            _hasRecord = false;
+            return _tail is { Length: > 0 } || await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false);
         }
 
         public override bool CanRead => true;
@@ -554,7 +571,11 @@ public sealed class Split : IShellTool
         public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (destination.IsEmpty || _unitsRemaining == 0 || !await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false))
+            if (destination.IsEmpty || _unitsRemaining == 0)
+                return 0;
+            if (_limit.Kind == ChunkKind.LineBytes)
+                return await ReadLineBytesAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (!await EnsureBufferedAsync(cancellationToken).ConfigureAwait(false))
                 return 0;
 
             var available = _remaining[..Math.Min(destination.Length, _remaining.Length)];
@@ -593,6 +614,85 @@ public sealed class Split : IShellTool
             }
         }
 
+        private async ValueTask<int> ReadLineBytesAsync(Memory<byte> destination, CancellationToken token)
+        {
+            while (_ready.IsEmpty)
+            {
+                if (!_hasRecord && _tail is { Length: > 0 })
+                {
+                    // This record did not fit in the preceding output file.
+                    PublishTail();
+                    break;
+                }
+                if (!await EnsureBufferedAsync(token).ConfigureAwait(false))
+                {
+                    if (_tail is not { Length: > 0 })
+                        return 0;
+                    PublishTail();
+                    break;
+                }
+
+                var room = _unitsRemaining - (_tail?.Length ?? 0);
+                var window = _remaining[..(int)Math.Min(room, _remaining.Length)];
+                var last = window.Span.LastIndexOf(separator);
+                // GNU split closes a full window at its last delimiter. A shorter
+                // final window also includes any unterminated record.
+                var final = _finished && _remaining.Length < room;
+                if (last >= 0 || final)
+                {
+                    if (_tail is { Length: > 0 })
+                    {
+                        // The next delimiter or EOF fits. Release the earlier part first.
+                        PublishTail();
+                        break;
+                    }
+                    _hasRecord = true;
+                    _ready = final ? window : window[..(last + 1)];
+                    _remaining = _remaining[_ready.Length..];
+                }
+                else if (!_hasRecord)
+                {
+                    // A long first record can be streamed in byte-sized chunks.
+                    _ready = window;
+                    _remaining = _remaining[window.Length..];
+                }
+                else if (window.Length == room)
+                {
+                    // Leave the entire partial record for the next chunk.
+                    return 0;
+                }
+                else
+                {
+                    _tail ??= new ByteMemoryBuilder(0, host.MemoryBudget);
+                    _tail.Append(window);
+                    _remaining = _remaining[window.Length..];
+                }
+            }
+
+            var count = Math.Min(destination.Length, _ready.Length);
+            _ready[..count].CopyTo(destination);
+            _ready = _ready[count..];
+            _unitsRemaining -= count;
+            return count;
+
+            void PublishTail()
+            {
+                if (_tail != null)
+                {
+                    _ready = _tail.ToMemory();
+                    // Truncate only resets length. Do not append again until _ready is empty.
+                    _tail.Truncate(0);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _tail?.Dispose();
+            base.Dispose(disposing);
+        }
+
         private async ValueTask<bool> EnsureBufferedAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -624,7 +724,7 @@ public sealed class Split : IShellTool
         public string AppendTo(string prefix, string additional) => string.Concat(prefix, Value, additional);
     }
 
-    private enum ChunkKind { Lines, Bytes }
+    private enum ChunkKind { Lines, Bytes, LineBytes }
     private readonly record struct ChunkLimit(ChunkKind Kind, long Count);
     private enum SuffixKind { Alphabetic, Numeric, Hexadecimal }
     private readonly record struct SuffixOptions(

@@ -269,6 +269,8 @@
   host replacement and never separately unlinks the destination after a failed transfer.
 - `split -t` and `--separator` accept a single ASCII byte or `\0`. Add `-x` and
   `--hex-suffixes` with lowercase hexadecimal counting and automatic width growth.
+- Added `split -C` and `--line-bytes` with byte limits that prefer complete records,
+  retaining only the pending record fragment across reads.
 
 ## 0.2.0
 
