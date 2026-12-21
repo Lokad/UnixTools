@@ -55,7 +55,7 @@ public sealed class FileSnapshotLookupTests
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
         for (var i = 0; i < 8; i++)
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var invocation = new CommandInvocation(command, [ShellValue.FromText("match"), ShellValue.FromText(operand)],
+        var invocation = new CommandInvocation(command, [ShellValue.FromText("-H"), ShellValue.FromText("match"), ShellValue.FromText(operand)],
             new ShellPath("/work"), [], null, null, null);
         var tool = Assert.IsAssignableFrom<IShellTool>(command switch
         {
@@ -70,7 +70,7 @@ public sealed class FileSnapshotLookupTests
         Assert.Equal(lookup, Assert.Single(Assert.Single(host.ResolutionBatches)));
         Assert.All(host.PathInfoRequests, path => Assert.Equal(lookup, path));
         var output = host.Appends.Where(append => append.Descriptor == FileDescriptor.StdOut).SelectMany(append => append.Content).ToArray();
-        Assert.Equal(command == "rg" ? operand + ":match\n" : "match\n", Encoding.UTF8.GetString(output));
+        Assert.Equal(operand + ":match\n", Encoding.UTF8.GetString(output));
         Assert.Equal(0, files.OpenFileCount);
     }
 

@@ -23,7 +23,7 @@ public sealed class SearchPatternMemoryTests
         var result = await host.RunAsync($"{command} -F -f /patterns /input", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(command == "rg" ? "/input:needle\n" : "needle\n", host.StandardOutput.TextContent);
+        Assert.Equal("needle\n", host.StandardOutput.TextContent);
         Assert.InRange(budget.AdmissionCalls, 1, patternCount / 8);
     }
 
