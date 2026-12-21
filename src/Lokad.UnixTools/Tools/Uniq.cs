@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -14,7 +15,8 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Filters or counts adjacent duplicate lines.", AllowSingleDashLongOptions = false)]
+[Arguments("Filters or counts adjacent duplicate lines.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+    AllowSingleDashLongOptions = false)]
 public partial record UniqArgs
 {
     [Argument("Prefix each line with its count.", Short = 'c', Long = "count", AllowRepeated = true)]
@@ -25,6 +27,18 @@ public partial record UniqArgs
     public bool OnlyUnique { get; init; }
     [Argument("Ignore ASCII case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
+    [Argument("Skip this many fields before comparing.", Short = 'f', Long = "skip-fields", ConsumeNextValueVerbatim = true)]
+    public string[] SkipFields { get; init; } = [];
+    [Argument("Skip this many characters after the fields.", Short = 's', Long = "skip-chars", ConsumeNextValueVerbatim = true)]
+    public string[] SkipCharacters { get; init; } = [];
+    [Argument("Compare at most this many characters.", Short = 'w', Long = "check-chars", ConsumeNextValueVerbatim = true)]
+    public string[] CheckCharacters { get; init; } = [];
+    [Argument("Print every repeated record.", Short = 'D', AllowRepeated = true)]
+    public bool PrintDuplicates { get; init; }
+    [Argument("Print every repeated record (none, prepend, separate).", Long = "all-repeated")]
+    public IReadOnlyList<OptionalValue<string>> AllRepeated { get; init; } = [];
+    [Argument("Show all records in groups (separate, prepend, append, both).", Long = "group")]
+    public IReadOnlyList<OptionalValue<string>> Groups { get; init; } = [];
     [Argument("Use NUL instead of LF to delimit records.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)]
     public bool ZeroTerminated { get; init; }
     [Argument("Optional input and output files, or - for the standard streams.", Name = "file")]
@@ -39,13 +53,20 @@ public sealed class Uniq : IShellTool
     private readonly CommandInvocation _invocation;
     private readonly UniqArgs _args;
     private readonly byte _terminator;
+    private readonly Comparison _comparison;
+    private readonly Separation _separation;
+    private enum Separation { None, Prepend, Separate, Append, Both }
+    private readonly record struct Comparison(int Fields, int Skip, int Width);
 
-    private Uniq(TextInputOperand input, ResolvedPath? output, CommandInvocation invocation, UniqArgs args)
+    private Uniq(TextInputOperand input, ResolvedPath? output, CommandInvocation invocation, UniqArgs args,
+        Comparison comparison, Separation separation)
     {
         _input = input;
         _output = output;
         _invocation = invocation;
         _args = args;
+        _comparison = comparison;
+        _separation = separation;
         _terminator = args.ZeroTerminated ? (byte)0 : (byte)'\n';
     }
 
@@ -66,14 +87,75 @@ public sealed class Uniq : IShellTool
 
         try
         {
-            if (!TextToolIO.TryTokenizeFlags<UniqArgs>(invocation, "uniq", out var arguments, out var error))
+            if (!invocation.TryGetTextArguments(out var text, out var error))
                 return new Error(error, invocation, 1);
+            var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
+            var arguments = new List<ITokenizedArguments>(text.Count);
+            var separation = Separation.None;
+            while (tokens.Shift() is { } token)
+            {
+                if (token is ShortArgSet flags && flags.Options.Contains('D')
+                    || token is LongArg { Name: "all-repeated" })
+                    separation = Separation.None;
+                else if (token is LongArg { Name: "group" })
+                    separation = Separation.Separate;
+                else if (token is LongArgWithValue { Name: "group" or "all-repeated" } option)
+                {
+                    switch (option.Value)
+                    {
+                        case "none" when option.Name == "all-repeated": separation = Separation.None; break;
+                        case "prepend": separation = Separation.Prepend; break;
+                        case "separate": separation = Separation.Separate; break;
+                        case "append" when option.Name == "group": separation = Separation.Append; break;
+                        case "both" when option.Name == "group": separation = Separation.Both; break;
+                        default: return Invalid($"invalid argument '{option.Value}' for '--{option.Name}'");
+                    }
+                }
+                arguments.Add(token);
+            }
             var args = Parser.ParseTokenized<UniqArgs>(new TokenizedArguments(arguments));
             if (args.Files.Count > 2)
-                return new Error(Utf8Text.Encode($"uniq: extra operand '{args.Files[2].Raw}'\n"), invocation, 1);
+                return Invalid($"extra operand '{args.Files[2].Raw}'");
+            var allRepeated = args.PrintDuplicates || args.AllRepeated.Count != 0;
+            if (args.Count && allRepeated)
+                return Invalid("printing all duplicated lines and repeat counts is meaningless");
+            if (args.Groups.Count != 0 && (args.Count || args.OnlyDuplicates || args.OnlyUnique || allRepeated))
+                return Invalid("--group is mutually exclusive with -c/-d/-D/-u");
+            if (!TryCount(args.SkipFields, 0, out var fields))
+                return Invalid("invalid number of fields to skip");
+            if (!TryCount(args.SkipCharacters, 0, out var skip))
+                return Invalid("invalid number of characters to skip");
+            if (!TryCount(args.CheckCharacters, int.MaxValue, out var width))
+                return Invalid("invalid number of characters to compare");
+
             var paths = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
             return new Uniq(paths.Count == 0 ? TextInputOperand.StandardInput : paths[0],
-                paths.Count < 2 ? null : paths[1].Path, invocation, args);
+                paths.Count < 2 ? null : paths[1].Path, invocation, args with { PrintDuplicates = allRepeated },
+                new Comparison(fields, skip, width), separation);
+
+            Error Invalid(string message) => new(Utf8Text.Encode($"uniq: {message}\n"), invocation, 1);
+
+            static bool TryCount(string[] options, int initial, out int count)
+            {
+                count = initial;
+                foreach (var option in options)
+                {
+                    var value = option.AsSpan();
+                    if (value.StartsWith('+'))
+                        value = value[1..];
+                    if (value.IsEmpty)
+                        return false;
+                    count = 0;
+                    foreach (var digit in value)
+                    {
+                        if (!char.IsAsciiDigit(digit))
+                            return false;
+                        // Larger values are equivalent for any representable record.
+                        count = (int)Math.Min(int.MaxValue, count * 10L + digit - '0');
+                    }
+                }
+                return true;
+            }
         }
         catch (ParseException ex)
         {
@@ -136,6 +218,9 @@ public sealed class Uniq : IShellTool
         {
             using var previous = new ByteMemoryBuilder(0, host.MemoryBudget);
             using var outputBuffer = new ByteMemoryBuilder(0, host.MemoryBudget);
+            var emitAll = _args.PrintDuplicates || _args.Groups.Count > 0;
+            var emitted = false;
+            ReadOnlyMemory<byte> previousKey = default;
             long count = 0;
             using var inputMemory = new MemoryCapacity(host.MemoryBudget, 0);
             using var reader = new DelimitedRecordReader(host, input.Descriptor, _terminator,
@@ -144,36 +229,41 @@ public sealed class Uniq : IShellTool
             while (await reader.ReadNextAsync().ConfigureAwait(false) is { } line)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (count == 0 || !Matches(previous.ToMemory(), line.Content))
+                var key = Key(line.Content.Span);
+                var same = count != 0 && Matches(previousKey, line.Content[key]);
+                if (count != 0 && (!same || emitAll))
                 {
-                    if (count != 0)
-                    {
-                        var output = await EmitGroupAsync().ConfigureAwait(false);
-                        if (!output.CanAcceptMore)
-                            return new TextInputProcessingResult(reader.ReadFailure, output);
-                    }
-                    // The record reader reuses its storage on the next read.
+                    var output = await EmitAsync(lastInGroup: !same, final: false).ConfigureAwait(false);
+                    if (!output.CanAcceptMore)
+                        return new TextInputProcessingResult(reader.ReadFailure, output);
+                }
+                if (!same || emitAll)
+                {
+                    // Hold one record. When printing all duplicates, seeing the next matching
+                    // record lets us release this one without buffering the rest of the run.
                     previous.Truncate(0);
                     previous.Append(line.Content);
-                    count = 1;
+                    previousKey = previous.ToMemory()[key];
                 }
-                else
-                {
-                    count++;
-                }
+                count = same ? count + 1 : 1;
                 inputMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
             }
             // Completed groups remain useful even when the next input read failed.
             var finalOutput = count == 0 ? DescriptorWriteResult.Open
-                : await EmitGroupAsync().ConfigureAwait(false);
+                : await EmitAsync(lastInGroup: true, final: true).ConfigureAwait(false);
             return new TextInputProcessingResult(reader.ReadFailure, finalOutput);
 
-            ValueTask<DescriptorWriteResult> EmitGroupAsync()
+            ValueTask<DescriptorWriteResult> EmitAsync(bool lastInGroup, bool final)
             {
-                if ((_args.OnlyDuplicates && count < 2) || (_args.OnlyUnique && count != 1))
+                if (lastInGroup && (((_args.OnlyDuplicates || _args.PrintDuplicates) && count == 1)
+                    || (_args.OnlyUnique && count > 1)))
                     return ValueTask.FromResult(DescriptorWriteResult.Open);
 
                 outputBuffer.Truncate(0);
+                if (count == 1 && (_separation is Separation.Prepend or Separation.Both
+                    || (_separation == Separation.Separate && emitted)))
+                    outputBuffer.Append(_terminator);
+                emitted = true;
                 if (_args.Count)
                 {
                     Span<byte> field = stackalloc byte[20];
@@ -181,8 +271,49 @@ public sealed class Uniq : IShellTool
                     outputBuffer.Append(field[..length]).Append((byte)' ');
                 }
                 outputBuffer.Append(previous.ToMemory()).Append(_terminator);
+                if (lastInGroup && (_separation == Separation.Append || (_separation == Separation.Both && final)))
+                    outputBuffer.Append(_terminator);
                 return host.WriteAsync(destination, outputBuffer.ToMemory(), cancellationToken);
             }
+        }
+    }
+
+    private Range Key(ReadOnlySpan<byte> line)
+    {
+        var offset = 0;
+        for (var field = 0; field < _comparison.Fields && offset < line.Length; field++)
+        {
+            while (offset < line.Length && IsBlank(line[offset..], out var length))
+                offset += length;
+            while (offset < line.Length && !IsBlank(line[offset..], out var length))
+                offset += length;
+        }
+        offset += PrefixLength(line[offset..], _comparison.Skip);
+        return offset..(offset + PrefixLength(line[offset..], _comparison.Width));
+
+        static bool IsBlank(ReadOnlySpan<byte> content, out int length)
+        {
+            if (content[0] < 128)
+            {
+                length = 1;
+                return content[0] is (byte)' ' or (byte)'\t';
+            }
+            if (Rune.DecodeFromUtf8(content, out var rune, out length) != System.Buffers.OperationStatus.Done)
+            {
+                length = 1;
+                return false;
+            }
+            return rune.Value is 0x1680 or (>= 0x2000 and <= 0x200a and not 0x2007) or 0x205f or 0x3000;
+        }
+
+        static int PrefixLength(ReadOnlySpan<byte> content, int characters)
+        {
+            if (characters >= content.Length)
+                return content.Length;
+            var bytes = 0;
+            while (bytes < content.Length && characters-- > 0)
+                bytes += Utf8Text.FirstCharacterLength(content[bytes..]);
+            return bytes;
         }
     }
 

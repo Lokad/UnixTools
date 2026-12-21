@@ -90,6 +90,9 @@
   names beginning with a dash. Invalid names retain their list positions in diagnostics.
 - `uniq` now accepts one input and an optional output file, rejects extra operands, pads
   `-c` counts to seven columns and supports NUL-delimited records with `-z`.
+- `uniq` can skip fields or characters, limit comparison width and stream every record in
+  selected groups with `-D`, `--all-repeated` and `--group`. An output alias receives the
+  filtered input snapshot.
 
 ## 0.2.0
 

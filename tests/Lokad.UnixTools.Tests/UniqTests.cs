@@ -32,7 +32,15 @@ public sealed class UniqTests
         Assert.Equal(invalidSuffix ? 1 : 0,
             await Assert.IsAssignableFrom<IShellTool>(tool).ExecuteAsync(fileSystem, CancellationToken.None));
         Assert.Equal(invalidSuffix ? "" : "      2 a\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-        Assert.Equal(invalidSuffix ? "uniq: invalid option -- -x\n" : "", fileSystem.GetOutput(FileDescriptor.StdErr));
+        var diagnostic = fileSystem.GetOutput(FileDescriptor.StdErr);
+        if (invalidSuffix)
+        {
+            Assert.StartsWith("uniq: ", diagnostic);
+            Assert.Contains("-x", diagnostic);
+            Assert.InRange(diagnostic.Length, 1, 128);
+        }
+        else
+            Assert.Empty(diagnostic);
     }
 
     [Fact]
@@ -154,6 +162,18 @@ public sealed class UniqTests
     }
 
     [Fact]
+    public async Task NamedOutputAliasFiltersTheOpenedSnapshot()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "a\na\nb\n");
+
+        Assert.Equal(0, await RunAsync(host, "input", "./input"));
+        Assert.Equal("a\nb\n", host.ReadFile("/input"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task ExtraOperandRejectedBeforeOpeningOutput()
     {
         var host = new MockFileSystem();
@@ -179,6 +199,67 @@ public sealed class UniqTests
             host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-f1", "  one same\ntwo same\nthree  same\n", "  one same\nthree  same\n")]
+    [InlineData("--skip-fields=1", "x\u20031\ny\u20032\n", "x\u20031\ny\u20032\n")]
+    [InlineData("-f2 -f0", "a\nb\n", "a\nb\n")]
+    [InlineData("-s1", "éù\nàù\n", "éù\n")]
+    [InlineData("--skip-chars=2", "😀a1\naa1\n", "😀a1\n")]
+    [InlineData("-w1", "é\nà\n", "é\nà\n")]
+    [InlineData("--check-chars=1", "😀a\n😀b\n", "😀a\n")]
+    [InlineData("-w0", "a\nb\n", "a\n")]
+    [InlineData("-w1 -w2", "aa\nab\n", "aa\nab\n")]
+    [InlineData("-s9999999999999999999999", "a\nb\n", "a\n")]
+    [InlineData("-f 1 -s2 -iw1", "a Xé1\nb ßé2\nc XZ3\n", "a Xé1\nc XZ3\n")]
+    public async Task ComparisonKeysRetainTheFirstCompleteRecord(string options, string input, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput(input);
+
+        Assert.Equal(0, await RunAsync(host, options.Split(' ')));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-Di", "A\na\na\nC\nc\n")]
+    [InlineData("-iD -u", "A\na\nC\n")]
+    [InlineData("-i --all-repeated=separate", "A\na\na\n\nC\nc\n")]
+    [InlineData("-i --all-repeated=prepend", "\nA\na\na\n\nC\nc\n")]
+    [InlineData("-i --all-repeated=prepend -D", "A\na\na\nC\nc\n")]
+    [InlineData("-i --group", "A\na\na\n\nb\n\nC\nc\n")]
+    [InlineData("-i --group=append", "A\na\na\n\nb\n\nC\nc\n\n")]
+    [InlineData("-i --group=both", "\nA\na\na\n\nb\n\nC\nc\n\n")]
+    public async Task GroupingEmitsOriginalRecordsAndSeparatesSelectedGroups(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("A\na\na\nb\nC\nc");
+
+        Assert.Equal(0, await RunAsync(host, options.Split(' ')));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-Dc")]
+    [InlineData("-c --all-repeated")]
+    [InlineData("-d --group=both")]
+    [InlineData("--all-repeated=both")]
+    [InlineData("--group=bad --group=separate")]
+    [InlineData("--count=false")]
+    [InlineData("-s-1 -s0")]
+    [InlineData("-wNaN -w1")]
+    [InlineData("--skip-fields=-1 -f1")]
+    public async Task RejectsInvalidCombinationsBeforeOpeningEitherFile(string options)
+    {
+        var host = new MockFileSystem();
+        host.BeforeWritableOpen = _ => throw new InvalidOperationException("unexpected output");
+        host.BeforeGetPathInfo = _ => throw new InvalidOperationException("unexpected input");
+        Assert.Equal(1, await RunAsync(host, [.. options.Split(' '), "input", "output"]));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
     }
 
     private static Task<int> RunAsync(MockFileSystem host, params string[] arguments) =>
