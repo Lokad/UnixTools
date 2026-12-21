@@ -53,7 +53,7 @@ public sealed partial class TarTests
         Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
         var list = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-tf", "/archive.tar")));
         Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("extra\ninput/nested/a\ninput-neighbor/b\ninput/\ninput/nested/\ninput/nested/a\ninput/nested/a\n",
+        Assert.Equal("input/nested/a\ninput-neighbor/b\ninput/\ninput/nested/\ninput/nested/a\ninput/nested/a\nextra\n",
             host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
@@ -93,14 +93,79 @@ public sealed partial class TarTests
     [Theory]
     [InlineData("-tf")]
     [InlineData("-xf")]
-    public async Task Tar_FileLists_RejectUnsupportedModes(string mode)
+    public async Task Tar_FileLists_SelectMembersInArchiveOrder(string mode)
     {
         var host = new MockFileSystem();
-        var command = Assert.IsType<Error>(Tar.TryParse(Invocation("tar", mode, "/archive.tar", "-T", "-")));
-
+        host.AddFile("/t", await SelectionArchiveAsync());
+        host.SetStandardInput("d/b\0\0a\0missing");
+        var command = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", mode, "t", "--null", "-T-")));
         Assert.Equal(2, await command.ExecuteAsync(host, CancellationToken.None));
-        Assert.Contains("only supported with --create", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Contains("tar: missing: Not found", host.GetOutput(FileDescriptor.StdErr));
+        if (mode == "-tf")
+        {
+            Assert.Equal("a\nd/b\n", host.GetOutput(FileDescriptor.StdOut));
+            Assert.False(host.FileExists("/a"));
+        }
+        else
+        {
+            Assert.Equal("A", host.ReadFile("/a"));
+            Assert.Equal("B", host.ReadFile("/d/b"));
+        }
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-cf t -T - --files-from=-")]
+    [InlineData("-tf - -T-")]
+    [InlineData("-x -T -")]
+    public async Task Tar_FileLists_RejectCompetingStdinBeforeReadingOrWriting(string args)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("names\n");
+        host.AddFile("/t", "original");
+        var command = Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", args.Split(' '))));
+        Assert.Equal(2, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("both want standard input", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal("original", host.ReadFile("/t"));
+    }
+
+    [Fact]
+    public async Task Tar_FileLists_KeepPositionAndDelimiterAlongsideLiteralOperands()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/p", "a\n");
+        host.AddFile("/z", "with spaces\0\0-one\0-\0");
+        host.AddFile("/q", "b\n");
+        foreach (var name in new[] { "a", "with spaces", "-one", "-", "b", "c", "d", "--null" })
+            host.AddFile("/" + name, "data");
+        var command = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "-Tp", "c",
+            "--null", "--files-from=z", "d", "--no-null", "-T", "q", "--", "--null")));
+
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nc\nwith spaces\n-one\n-\nd\nb\n--null\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("p")]
+    [InlineData("./p")]
+    public async Task Tar_RepeatedFileList_IsReadOnceAndLaterInputsAreKept(string again)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/p", "a\n");
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        var command = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "-Tp", "-T", again, "b")));
+        Assert.Equal(2, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("already read", host.GetOutput(FileDescriptor.StdErr));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nb\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

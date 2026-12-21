@@ -286,6 +286,9 @@
 - `tar` keeps repeated operands and overlapping trees in archive order. Repetitions
   carry complete payloads because the host cannot recreate hard links. Input discovery
   failures return 2 after storing reachable members.
+- `tar -T` honors argument order in create, list and extract modes, with
+  `--null` and `--no-null` selecting the terminator for following literal lists.
+  Repeated named lists report 2. Stdin conflicts fail before opening files.
 
 ## 0.2.0
 

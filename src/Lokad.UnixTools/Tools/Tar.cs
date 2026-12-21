@@ -29,7 +29,11 @@ public partial record TarArgs
     [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
     [Argument("Archive file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string? ArchiveFile { get; init; }
-    [Argument("Read paths to archive from FILE (or - for stdin).", Short = 'T', Long = "files-from", ConsumeNextValueVerbatim = true)]
+    [Argument("Read NUL-delimited names from subsequent file lists.", Long = "null", AllowRepeated = true)]
+    public bool Null { get; init; }
+    [Argument("Restore LF-delimited file lists.", Long = "no-null", AllowRepeated = true)]
+    public bool NoNull { get; init; }
+    [Argument("Read paths or member names from FILE (or - for stdin).", Short = 'T', Long = "files-from", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] FilesFrom { get; init; } = [];
     [Argument("Files or archive members.", Name = "path")] public string[] Paths { get; init; } = [];
 }
@@ -49,24 +53,24 @@ public sealed partial class Tar : IShellTool
           -z, --gzip         use gzip compression
           -f, --file=FILE    use FILE as the archive
           -T, --files-from=FILE
-                            read paths to archive from FILE (or - for stdin)
+                            insert literal paths or member names from FILE (or - for stdin)
+              --null         subsequent file lists use NUL
+              --no-null      subsequent file lists use LF (default)
               --help         display this help and exit
 
         A traditional KEY such as tf or czf takes its option arguments in order.
         Gzip is detected for named archive inputs. Use -z for compressed stdin.
         Use - as FILE to read from standard input or write to standard output.
-        File lists are supported with -c: one literal path per LF-delimited line;
-        empty lines are ignored. Relative paths use the current directory.
+        File lists and explicit names are processed in argument order.
+        Empty records are ignored. Relative paths use the current directory.
         """);
 
     private readonly Mode _mode;
     private readonly Detail _detail;
-    private readonly IReadOnlyList<ResolvedPath> _paths;
-    private readonly IReadOnlyList<string> _memberFilters;
+    private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
     private readonly ShellPath _destination;
     private readonly bool _gzip;
-    private readonly IReadOnlyList<TextInputOperand> _filesFrom;
     private readonly ShellPath _currentDirectory;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
@@ -77,23 +81,19 @@ public sealed partial class Tar : IShellTool
     private Tar(
         Mode mode,
         Detail detail,
-        IReadOnlyList<ResolvedPath> paths,
-        IReadOnlyList<string> memberFilters,
+        IReadOnlyList<Source> sources,
         ResolvedPath? archive,
         bool gzip,
-        IReadOnlyList<TextInputOperand> filesFrom,
         CommandInvocation invocation,
         UnixToolOptions options)
     {
         _options = options;
         _mode = mode;
         _detail = detail;
-        _paths = paths;
-        _memberFilters = memberFilters;
+        _sources = sources;
         _archive = archive;
         _destination = invocation.CurrentDirectory;
         _gzip = gzip;
-        _filesFrom = filesFrom;
         _currentDirectory = invocation.CurrentDirectory;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
@@ -114,6 +114,9 @@ public sealed partial class Tar : IShellTool
 
         TarArgs args;
         var verbosity = 0;
+        var sources = new List<Source>();
+        var separator = (byte)'\n';
+        var stdinList = false;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -157,6 +160,29 @@ public sealed partial class Tar : IShellTool
                     verbosity += flags.Options.Count(option => option is 'v' or 't');
                 else if (token is LongArg { Name: "verbose" or "list" })
                     verbosity++;
+                switch (token)
+                {
+                    case ValueArg value:
+                        sources.Add(new Literal(value.Value));
+                        break;
+                    case LongArg { Name: "null" }: separator = 0; break;
+                    case LongArg { Name: "no-null" }: separator = (byte)'\n'; break;
+                    case ShortArgWithValue { Name: 'T' } or LongArgWithValue { Name: "files-from" }:
+                        var raw = token is ShortArgWithValue option ? option.Value : ((LongArgWithValue)token).Value;
+                        var list = TextInputOperand.StandardInput;
+                        if (raw != "-")
+                        {
+                            if (!PathResolution.TryResolveReadArgument(raw, invocation.CurrentDirectory, out var file))
+                                return Invalid(invocation, "tar: invalid file list path\n");
+                            list = new TextInputOperand(file);
+                        }
+                        else if (stdinList)
+                            return Invalid(invocation, "tar: Options '-T' and '-T' both want standard input\n");
+                        else
+                            stdinList = true;
+                        sources.Add(new FileList(list, separator));
+                        break;
+                }
                 arguments.Add(token);
             }
             args = Parser.ParseTokenized<TarArgs>(new TokenizedArguments(arguments));
@@ -173,49 +199,23 @@ public sealed partial class Tar : IShellTool
         var mode = args.Create ? Mode.Create : args.Extract ? Mode.Extract : args.List ? Mode.List : Mode.None;
         if (mode == Mode.None)
             return Invalid(invocation, "tar: You must specify one of -c, -t, or -x\n");
-        if (mode != Mode.Create && args.FilesFrom.Length != 0)
-            return Invalid(invocation, "tar: --files-from is only supported with --create\n");
 
         ResolvedPath? archive = args.ArchiveFile is null || args.ArchiveFile == "-"
             ? null
             : mode == Mode.Create ? PathResolution.ResolveArgument(args.ArchiveFile, invocation.CurrentDirectory)
             : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
-        var paths = mode == Mode.Create
-            ? args.Paths.Select(name => PathResolution.ResolveArgument(name, invocation.CurrentDirectory)).ToArray()
-            : [];
-        if (mode == Mode.Create && paths.Length == 0 && args.FilesFrom.Length == 0)
+        if (mode != Mode.Create && archive == null && stdinList)
+            return Invalid(invocation, "tar: Options '-f' and '-T' both want standard input\n");
+        if (mode == Mode.Create && sources.Count == 0)
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
-        return new Tar(mode, detail, paths, args.Paths, archive, args.Gzip,
-            TextToolIO.ResolveOperands(args.FilesFrom, invocation.CurrentDirectory), invocation, options);
-
+        return new Tar(mode, detail, sources, archive, args.Gzip, invocation, options);
     }
 
-    /// <summary> Executes tar through the shell host. </summary>
-    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    private async Task<int> CreateAsync(
+        IShellHost host, IReadOnlyList<ResolvedPath> paths, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        return _mode switch
-        {
-            Mode.Create => await CreateAsync(host, cancellationToken).ConfigureAwait(false),
-            Mode.Extract or Mode.List => await ReadArchiveAsync(host, cancellationToken).ConfigureAwait(false),
-            _ => 2
-        };
-    }
-
-    private async Task<int> CreateAsync(IShellHost host, CancellationToken ct)
-    {
-        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
-        var paths = _paths;
-        if (_filesFrom.Count != 0)
-        {
-            if (await ArchiveFileLists.TryLoadAsync(host, paths, _filesFrom, _currentDirectory,
-                    _stdIn, _stdOut, _stdErr, "tar", memory, ct).ConfigureAwait(false) is not { } listedPaths)
-                return 1;
-            paths = listedPaths;
-        }
-
         if (_archive is { } outputArchive)
         {
             if (await PathResolution.CheckMutationParentAsync(host, outputArchive.Lookup, outputArchive.Absolute, ct)
@@ -474,9 +474,9 @@ public sealed partial class Tar : IShellTool
         }
     }
 
-    private async Task<int> ReadArchiveAsync(IShellHost host, CancellationToken ct)
+    private async Task<int> ReadArchiveAsync(
+        IShellHost host, IReadOnlyList<string> filters, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var opened = _archive is { } archive
             ? await host.OpenFileAsync(archive.Lookup, ct).ConfigureAwait(false)
             : FileOpenResult.Opened(_stdIn, readSize: null);
@@ -529,7 +529,7 @@ public sealed partial class Tar : IShellTool
                 var archiveInput = replay ?? input;
                 using var decompressed = _gzip || gzip ? new GzipReadStream(archiveInput) : null;
                 using var reader = new TarMetadataReader((Stream?)decompressed ?? archiveInput, host.MemoryBudget);
-                var result = await ReadMembersAsync(host, reader, diagnostics, decompressed, ct).ConfigureAwait(false);
+                var result = await ReadMembersAsync(host, reader, filters, diagnostics, decompressed, ct).ConfigureAwait(false);
                 input.ReadFailure.ThrowIfError();
                 completed = result == 0;
                 return result;
@@ -577,10 +577,11 @@ public sealed partial class Tar : IShellTool
         }, CancellationToken.None);
 
     private async Task<int> ReadMembersAsync(
-        IShellHost host, TarMetadataReader reader, ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
+        IShellHost host, TarMetadataReader reader, IReadOnlyList<string> filters,
+        ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
-        using var reservation = host.MemoryBudget.Reserve(_memberFilters.Count);
-        var matched = new bool[_memberFilters.Count];
+        using var reservation = host.MemoryBudget.Reserve(filters.Count);
+        var matched = new bool[filters.Count];
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
             if (!Selected(entry.Name))
@@ -614,7 +615,7 @@ public sealed partial class Tar : IShellTool
             if (matched[i])
                 continue;
             missing = true;
-            await diagnostics.WriteAsync($"tar: {_memberFilters[i]}: Not found in archive\n", ct).ConfigureAwait(false);
+            await diagnostics.WriteAsync($"tar: {filters[i]}: Not found in archive\n", ct).ConfigureAwait(false);
         }
         if (!missing)
             return 0;
@@ -631,7 +632,7 @@ public sealed partial class Tar : IShellTool
             {
                 if ((i & 255) == 0)
                     ct.ThrowIfCancellationRequested();
-                var filter = _memberFilters[i].AsSpan().TrimEnd('/');
+                var filter = filters[i].AsSpan().TrimEnd('/');
                 if (member.SequenceEqual(filter) || member.Length > filter.Length && member[filter.Length] == '/'
                     && member.StartsWith(filter, StringComparison.Ordinal))
                 {

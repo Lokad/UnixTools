@@ -189,8 +189,12 @@ public sealed partial class Zip : IShellTool
             IReadOnlyList<ResolvedPath> inputs = _paths;
             if (_namesFromStdin)
             {
-                if (await ArchiveFileLists.TryLoadAsync(host, _paths, [TextInputOperand.StandardInput],
-                        _currentDirectory, _stdIn, _stdOut, _stdErr, "zip", memory, ct).ConfigureAwait(false) is not { } listedPaths)
+                if (!memory.TryResize((long)ArchiveFileLists.FileListPathOverheadBytes * _paths.Count))
+                    return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
+                var listedPaths = new List<ResolvedPath>(_paths);
+                if (!await ArchiveFileLists.TryVisitAsync(host, TextInputOperand.StandardInput, (byte)'\n',
+                        (_, path) => listedPaths.Add(path), _currentDirectory, _stdIn, _stdOut, _stdErr, "zip", memory, ct)
+                    .ConfigureAwait(false))
                     return 1;
                 inputs = listedPaths;
             }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -12,17 +11,18 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-/// <summary>Loads literal LF-delimited archive input paths before the output is opened.</summary>
+/// <summary>Reads one literal path list before archive processing begins.</summary>
 internal static class ArchiveFileLists
 {
     // Per path: objects and collection growth, plus UTF-8/UTF-16 copies and normalized segments.
-    private const int FileListPathOverheadBytes = 512;
+    internal const int FileListPathOverheadBytes = 512;
     private const int FileListPathByteFactor = 16;
 
-    public static async Task<IReadOnlyList<ResolvedPath>?> TryLoadAsync(
+    public static async Task<bool> TryVisitAsync(
         IShellHost host,
-        IReadOnlyList<ResolvedPath> paths,
-        IReadOnlyList<TextInputOperand> filesFrom,
+        TextInputOperand operand,
+        byte terminator,
+        Action<string, ResolvedPath> append,
         ShellPath currentDirectory,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
@@ -34,57 +34,52 @@ internal static class ArchiveFileLists
         // Validate every list before opening the output, including when it is a list itself.
         try
         {
-            ReserveMemory((long)FileListPathOverheadBytes * paths.Count);
-            var listedPaths = new List<ResolvedPath>(paths);
-            foreach (var operand in filesFrom)
+            var inputs = await TextToolIO.OpenInputsAsync(
+                host, [operand], stdIn, stdOut, stdErr, toolName, TextInputErrorMode.Report,
+                ReserveMemory, terminator, ct).ConfigureAwait(false);
+            if (inputs is null)
+                return false;
+            TextInputFailure? listCloseError = null;
+            var listCompleted = false;
+            try
             {
-                var inputs = await TextToolIO.OpenInputsAsync(
-                    host, [operand], stdIn, stdOut, stdErr, toolName, TextInputErrorMode.Report,
-                    ReserveMemory, ct).ConfigureAwait(false);
-                if (inputs is null)
-                    return null;
-                TextInputFailure? listCloseError = null;
-                var listCompleted = false;
-                try
+                var input = inputs[0];
+                while (await input.ReadRecordAsync().ConfigureAwait(false) is { } record)
                 {
-                    var input = inputs[0];
-                    while (await input.ReadRecordAsync().ConfigureAwait(false) is { } record)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (record.Content.IsEmpty)
-                            continue;
+                    ct.ThrowIfCancellationRequested();
+                    if (record.Content.IsEmpty)
+                        continue;
 
-                        ReserveMemory(FileListPathOverheadBytes
-                            + (long)FileListPathByteFactor * (record.Content.Length + currentDirectory.Path.Length));
-                        var name = Utf8Text.Decode(record.Content);
-                        var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Path;
-                        if (!PathResolution.FitsPathLimits(prefix, name))
-                            return await ReportAsync(
-                                $"{toolName}: file list {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-                        if (!PathResolution.TryResolveArgument(name, currentDirectory, out var resolved))
-                            return await ReportAsync(
-                                $"{toolName}: invalid path in file list\n", ct).ConfigureAwait(false);
-                        listedPaths.Add(resolved);
-                    }
-                    if (input.RecordReadFailure.Error is { } readError)
-                    {
-                        await host.WriteAsync(stdErr, ShellToolErrors.FormatReadError(toolName, input.DisplayName, readError), ct)
-                            .ConfigureAwait(false);
-                        return null;
-                    }
-                    listCompleted = true;
+                    ReserveMemory(FileListPathOverheadBytes
+                        + (long)FileListPathByteFactor * (record.Content.Length + currentDirectory.Path.Length));
+                    var name = Utf8Text.Decode(record.Content);
+                    var prefix = name.StartsWith('/') ? ReadOnlySpan<char>.Empty : currentDirectory.Path;
+                    if (!PathResolution.FitsPathLimits(prefix, name))
+                        return await ReportAsync(
+                            $"{toolName}: file list {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+                    if (!PathResolution.TryResolveArgument(name, currentDirectory, out var resolved))
+                        return await ReportAsync(
+                            $"{toolName}: invalid path in file list\n", ct).ConfigureAwait(false);
+                    append(name, resolved);
                 }
-                finally
+                if (input.RecordReadFailure.Error is { } readError)
                 {
-                    listCloseError = await TextToolIO.CloseInputsAsync(host, inputs, operationFailed: !listCompleted).ConfigureAwait(false);
+                    await host.WriteAsync(stdErr, ShellToolErrors.FormatReadError(toolName, input.DisplayName, readError), ct)
+                        .ConfigureAwait(false);
+                    return false;
                 }
-                if (listCloseError is { } listFailure)
-                {
-                    await host.WriteAsync(stdErr, ShellToolErrors.FormatPathError(toolName, listFailure.Input.DisplayName, listFailure.Error), ct).ConfigureAwait(false);
-                    return null;
-                }
+                listCompleted = true;
             }
-            return listedPaths;
+            finally
+            {
+                listCloseError = await TextToolIO.CloseInputsAsync(host, inputs, operationFailed: !listCompleted).ConfigureAwait(false);
+            }
+            if (listCloseError is { } listFailure)
+            {
+                await host.WriteAsync(stdErr, ShellToolErrors.FormatPathError(toolName, listFailure.Input.DisplayName, listFailure.Error), ct).ConfigureAwait(false);
+                return false;
+            }
+            return true;
         }
         catch (MemoryBudgetExceededException)
         {
@@ -107,10 +102,10 @@ internal static class ArchiveFileLists
             memory.Grow(bytes);
         }
 
-        async Task<IReadOnlyList<ResolvedPath>?> ReportAsync(string message, CancellationToken token)
+        async Task<bool> ReportAsync(string message, CancellationToken token)
         {
             await host.WriteAsync(stdErr, message, token).ConfigureAwait(false);
-            return null;
+            return false;
         }
     }
 }
