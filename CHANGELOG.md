@@ -42,6 +42,7 @@
   their contents before replacement. Recompression may change compressed
   bytes and extra metadata.
 - `unzip` validates stored and deflated members consistently on both target runtimes. A bad CRC gives status 2 after delivering the decoded bytes to the pipe or file. Later selected members are still processed.
+- `unzip` and `zipinfo` match patterns against the entire member name. Use `dir/*` for descendants and `[*]`, `[?]` or `[[]` for literal wildcards. Unmatched patterns give `unzip -t`, `-p` and extraction status 11 while preserving successful work. Listings return 11 for an empty selection.
 
 ## 0.2.0
 

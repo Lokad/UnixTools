@@ -65,12 +65,13 @@ public sealed class Unzip : IShellTool
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
 
+        FILE patterns match whole member names. Wildcards can match across directories.
         Use - as ARCHIVE to read the archive from standard input.
         """);
 
-    private readonly bool _list;
-    private readonly bool _test;
-    private readonly bool _pipe;
+    private enum Mode { Extract, List, Test, Pipe }
+
+    private readonly Mode _mode;
     private readonly IReadOnlyList<string> _memberFilters;
     private readonly ResolvedPath? _archive;
     private readonly ResolvedPath _destination;
@@ -79,17 +80,13 @@ public sealed class Unzip : IShellTool
     private readonly FileDescriptor _stdErr;
 
     private Unzip(
-        bool list,
-        bool test,
-        bool pipe,
+        Mode mode,
         IReadOnlyList<string> memberFilters,
         ResolvedPath? archive,
         ResolvedPath destination,
         CommandInvocation invocation)
     {
-        _list = list;
-        _test = test;
-        _pipe = pipe;
+        _mode = mode;
         _memberFilters = memberFilters;
         _archive = archive;
         _destination = destination;
@@ -163,7 +160,8 @@ public sealed class Unzip : IShellTool
             + (args.Pipe ? 1 : 0);
         if (selectedModes > 1)
             return Invalid(invocation, "unzip: conflicting operation options\n");
-        return new Unzip(args.List, args.Test, args.Pipe, args.Paths, archive, destination, invocation);
+        var mode = args.List ? Mode.List : args.Test ? Mode.Test : args.Pipe ? Mode.Pipe : Mode.Extract;
+        return new Unzip(mode, args.Paths, archive, destination, invocation);
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -176,7 +174,7 @@ public sealed class Unzip : IShellTool
             _stdErr,
             "unzip",
             captured: null,
-            (host, archive, input, diagnostics, ct) => _list
+            (host, archive, input, diagnostics, ct) => _mode == Mode.List
                 ? new ZipArchiveListing(new ZipinfoListingOptions(ZipinfoFormat.NamesOnly,
                         ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: false,
                         _memberFilters, []),
@@ -189,7 +187,7 @@ public sealed class Unzip : IShellTool
     private async Task<int> ProcessMembersAsync(
         IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
-        var extract = !_pipe && !_test;
+        var extract = _mode == Mode.Extract;
         if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
@@ -205,15 +203,20 @@ public sealed class Unzip : IShellTool
             return 1;
         }
 
-        await using var output = _pipe ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
+        await using var output = _mode == Mode.Pipe ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
         var buffer = new byte[64 * 1024];
+        var selection = new ZipMemberSelection(_memberFilters, [], ignoreCase: false, ct);
+        var root = extract ? _destination.Absolute : ShellPath.Root;
         var status = 0;
         for (var index = 0; index < archive.Entries.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
             var entry = archive.Entries[index];
-            if (!TrySelectMember(entry, out var destination))
+            if (!selection.Select(entry.FullName, ct))
                 continue;
+            if (!PathResolution.FitsPathLimits(root.Path, entry.FullName))
+                throw new InvalidDataException($"member {PathResolution.PathLimitMessage}");
+            var destination = ArchiveMemberPath.TryResolveMember(entry.FullName, root);
             if (destination is null)
                 return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
 
@@ -225,7 +228,7 @@ public sealed class Unzip : IShellTool
                 if (await EnsureDirectoryCachedAsync(parent).ConfigureAwait(false) is { } error)
                     return await ReportMemberErrorAsync(entry, error).ConfigureAwait(false);
             }
-            if (directory && !_test)
+            if (directory && _mode != Mode.Test)
                 continue;
 
             try
@@ -262,6 +265,8 @@ public sealed class Unzip : IShellTool
                     .ConfigureAwait(false);
             }
         }
+        if (await selection.ReportMissingAsync("unzip", diagnostics, ct).ConfigureAwait(false) && status == 0)
+            return 11;
         return status;
 
         async Task<int> ReportMemberErrorAsync(ZipArchiveEntry entry, OperationError failure)
@@ -288,22 +293,6 @@ public sealed class Unzip : IShellTool
 
             return null;
         }
-    }
-
-    private bool TrySelectMember(ZipArchiveEntry entry, out ShellPath? memberPath)
-    {
-        if (!ArchiveMemberPath.MatchesMember(entry.FullName, _memberFilters))
-        {
-            memberPath = null;
-            return false;
-        }
-
-        var destination = _pipe || _test ? ShellPath.Root : _destination.Absolute;
-        if (!PathResolution.FitsPathLimits(destination.Path, entry.FullName))
-            throw new InvalidDataException($"member {PathResolution.PathLimitMessage}");
-
-        memberPath = ArchiveMemberPath.TryResolveMember(entry.FullName, destination);
-        return true;
     }
 
     private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);

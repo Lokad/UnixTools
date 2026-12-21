@@ -41,8 +41,8 @@ public sealed class ZipinfoTests
     }
 
     [Theory]
-    [InlineData("docs", "docs/\ndocs/a.txt\ndocs/sub/\ndocs/sub/b.TXT\n")]
-    [InlineData("docs/sub/", "docs/sub/\ndocs/sub/b.TXT\n")]
+    [InlineData("docs/*", "docs/\ndocs/a.txt\ndocs/sub/\ndocs/sub/b.TXT\n")]
+    [InlineData("docs/sub/", "docs/sub/\n")]
     [InlineData("*.txt", "docs/a.txt\n")]
     [InlineData("docs/?.txt", "docs/a.txt\n")]
     [InlineData("docs/[a-c].txt", "docs/a.txt\n")]
@@ -143,7 +143,7 @@ public sealed class ZipinfoTests
     {
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", CreateArchive());
-        Assert.Equal(0, await Parse("zipinfo", "-2t", "/archive.zip", "docs", "-x", "docs/sub")
+        Assert.Equal(0, await Parse("zipinfo", "-2t", "/archive.zip", "docs/*", "-x", "docs/sub/*")
             .ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("docs/\ndocs/a.txt\n2 files, 6 bytes uncompressed, 6 bytes compressed:  0.0%\n", host.GetOutput(FileDescriptor.StdOut));
     }
@@ -289,7 +289,7 @@ public sealed class ZipinfoTests
         Assert.Equal(0, await Parse("zipinfo", "-1", "/archive.zip", "docs/a.txt", "docs/a.*", "absent")
             .ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("docs/a.txt\n", host.GetOutput(FileDescriptor.StdOut));
-        Assert.Equal("zipinfo: filename not matched: absent\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("zipinfo: filename not matched: docs/a.*\nzipinfo: filename not matched: absent\n", host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Theory]

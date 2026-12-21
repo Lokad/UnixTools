@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO.Compression;
 using System.Threading;
@@ -33,36 +32,15 @@ internal sealed class ZipArchiveListing(
             await WriteAsync(archive.Comment + (archive.Comment.EndsWith('\n') ? "" : "\n")).ConfigureAwait(false);
 
         var count = 0;
-        var includedFilters = PrepareFilters(args.Paths);
-        var excludedFilters = PrepareFilters(args.ExcludedPaths);
-        var matchedFilters = new bool[includedFilters.Count];
-        // One allowance covers all entries, include filters, and exclusion filters.
-        var remainingMatchSteps = 1_000_000L;
+        var selection = new ZipMemberSelection(args.Paths, args.ExcludedPaths, args.IgnoreCase, ct);
         // Decimal totals cannot overflow when summing up to 10,000 Int64 entry sizes.
         decimal uncompressed = 0, compressed = 0;
         for (var index = 0; index < archive.Entries.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
             var entry = archive.Entries[index];
-            if (kind == ZipArchiveListingKind.Unzip)
-            {
-                if (!ArchiveMemberPath.MatchesMember(entry.FullName, args.Paths))
-                    continue;
-            }
-            else
-            {
-                var name = entry.FullName;
-                if (args.IgnoreCase) name = name.ToUpperInvariant();
-                var included = includedFilters.Count == 0 ? GlobMatchResult.Match
-                    : MatchFilters(name, includedFilters, matchedFilters);
-                var excluded = included == GlobMatchResult.Match
-                    ? MatchFilters(name, excludedFilters, matched: null) : GlobMatchResult.NoMatch;
-                if (included == GlobMatchResult.LimitExceeded || excluded == GlobMatchResult.LimitExceeded)
-                    return await ZipArchiveOperations.ErrorAsync(diagnostics,
-                        $"{command}: member pattern matching exceeds its work limit\n", ct).ConfigureAwait(false);
-                if (included != GlobMatchResult.Match || excluded == GlobMatchResult.Match)
-                    continue;
-            }
+            if (!selection.Select(entry.FullName, ct))
+                continue;
 
             count++;
             if (args.ShowTotals)
@@ -134,66 +112,8 @@ internal sealed class ZipArchiveListing(
                 $"{count} {(count == 1 ? "file" : "files")}, {uncompressed} bytes uncompressed, {compressed} bytes compressed:  {FormatPercent(uncompressed, compressed, "0.0")}%\n"))
                 .ConfigureAwait(false);
         if (kind == ZipArchiveListingKind.Zipinfo)
-        {
-            for (var index = 0; index < matchedFilters.Length; index++)
-            {
-                if (!matchedFilters[index])
-                    await diagnostics.WriteAsync($"{command}: filename not matched: {args.Paths[index]}\n", ct).ConfigureAwait(false);
-            }
-            if (args.Paths.Count > 0 && count == 0)
-                return 11;
-        }
-        return 0;
-
-        IReadOnlyList<MemberFilter> PrepareFilters(IReadOnlyList<string> source)
-        {
-            var prepared = new MemberFilter[source.Count];
-            for (var index = 0; index < source.Count; index++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var filter = args.IgnoreCase ? source[index].ToUpperInvariant() : source[index];
-                prepared[index] = new MemberFilter(filter, filter.AsSpan().IndexOfAny('*', '?', '[') >= 0);
-            }
-            return prepared;
-        }
-
-        GlobMatchResult MatchFilters(string name, IReadOnlyList<MemberFilter> filters, bool[]? matched)
-        {
-            var result = GlobMatchResult.NoMatch;
-            var mask = default(GlobMaskSpan);
-            var literalName = name.AsSpan().Trim('/');
-            for (var index = 0; index < filters.Count; index++)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (--remainingMatchSteps < 0)
-                    return GlobMatchResult.LimitExceeded;
-                var filter = filters[index];
-                GlobMatchResult match;
-                if (filter.HasWildcards)
-                {
-                    // Slashes are part of the pattern: */ must match directory entries only.
-                    match = TextGlobMatcher.MatchText(filter.Pattern, in mask, name, ref remainingMatchSteps, ct);
-                }
-                else
-                {
-                    // Charge trimming and literal scans too, including successful exact and prefix matches.
-                    remainingMatchSteps -= (long)filter.Pattern.Length + Math.Min(literalName.Length, filter.Pattern.Length);
-                    if (remainingMatchSteps < 0)
-                        return GlobMatchResult.LimitExceeded;
-                    var literalFilter = filter.Pattern.AsSpan().Trim('/');
-                    if (literalFilter.IsEmpty) continue;
-                    match = ArchiveMemberPath.MatchesNormalizedMember(literalName, literalFilter)
-                        ? GlobMatchResult.Match : GlobMatchResult.NoMatch;
-                }
-                if (match == GlobMatchResult.LimitExceeded)
-                    return match;
-                if (match != GlobMatchResult.Match) continue;
-                if (matched is null) return match;
-                matched[index] = true;
-                result = match;
-            }
-            return result;
-        }
+            await selection.ReportMissingAsync(command, diagnostics, ct).ConfigureAwait(false);
+        return (args.Paths.Count != 0 || args.ExcludedPaths.Count != 0) && count == 0 ? 11 : 0;
 
         async ValueTask WriteAsync(string text) =>
             await output.WriteAsync(Utf8Text.Encode(text), ct).ConfigureAwait(false);
@@ -235,6 +155,4 @@ internal sealed class ZipArchiveListing(
 
     private static string FormatPercent(decimal length, decimal compressed, string format) =>
         (length == 0 ? 0 : 100 * (length - compressed) / length).ToString(format, CultureInfo.InvariantCulture);
-
-    private readonly record struct MemberFilter(string Pattern, bool HasWildcards);
 }

@@ -185,7 +185,7 @@ public sealed class SeekableInspectionTests
 
     [Theory]
     [InlineData("zipinfo -1 /input.zip", "data.txt\n")]
-    [InlineData("unzip -l /input.zip absent", "")]
+    [InlineData("unzip -l /input.zip *.txt", "data.txt\n")]
     [InlineData("unzip -p /input.zip data.txt | head -c 4", "data")]
     public async Task ZipInspectionReadsMetadataOrSelectedPrefixWithinSmallAllowance(string command, string expected)
     {
@@ -263,7 +263,7 @@ public sealed class SeekableInspectionTests
             StandardShellTools.Registry, store, ShellCaptureLimits.Standard, counted))
         {
             var result = await host.RunAsync("unzip -l /input.zip absent", CancellationToken.None);
-            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(11, result.ExitCode);
             Assert.Empty(host.StandardOutput.TextContent);
             Assert.Empty(host.StandardError.TextContent);
             // The 110,000-byte directory exceeds the cache; two passes fit, three do not.

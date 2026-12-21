@@ -35,7 +35,7 @@ public sealed class UnzipMemoryTests
         var listingHost = new MockFileSystem { MemoryBudget = measured };
         listingHost.AddFile("/archive.zip", bytes);
         var listing = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip", "absent")));
-        Assert.Equal(0, await listing.ExecuteAsync(listingHost, CancellationToken.None));
+        Assert.Equal(11, await listing.ExecuteAsync(listingHost, CancellationToken.None));
 
         var governor = new MemoryGovernor(measured.PeakBytes);
         var counted = new CountingMemoryBudget(governor);
@@ -109,7 +109,7 @@ public sealed class UnzipMemoryTests
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation(
             "unzip", "-l", "/archive.zip", "absent")));
 
-        Assert.Equal(understateCount ? 1 : 0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(understateCount ? 1 : 11, await command.ExecuteAsync(host, CancellationToken.None));
         if (understateCount)
             Assert.Contains("invalid ZIP directory", host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
@@ -132,7 +132,7 @@ public sealed class UnzipMemoryTests
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation(
             "unzip", "-l", "/archive.zip", "absent")));
 
-        Assert.Equal(extraBytes == 0 ? 0 : 1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(extraBytes == 0 ? 11 : 1, await command.ExecuteAsync(host, CancellationToken.None));
         if (extraBytes != 0)
             Assert.Contains("shared memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
