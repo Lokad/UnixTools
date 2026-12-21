@@ -70,6 +70,8 @@ Use `rg --json` for ripgrep-style JSON Lines events. Each matching input has `be
 
 Use `rg --json-flat` for the original UnixTools JSON format. It emits one flat object per output record with `type`, `path`, `line_number` and `line`, or a `binary_match` object with `path` and `nul_offset`. Line text includes a final LF and replaces malformed UTF-8.
 
+Recursive `rg` searches apply local `.rgignore`, `.ignore` and `.gitignore` files in that priority order, starting at each search root. Git rules need a `.git` marker in the visited tree unless `--no-require-git` is set. Command-line globs take precedence. Each control file is limited to 1 MiB and 4,096 lines. Read or close failures skip that subtree and report status 2. Use `--no-ignore` to skip these reads. Parent directories outside the search roots and user-wide Git settings are outside this lookup.
+
 The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.
 
 ## Bash integration

@@ -35,52 +35,74 @@ public sealed partial class Rg
         {
             var action = value.StartsWith('!') ? RgGlobAction.Exclude : RgGlobAction.Include;
             var pattern = action == RgGlobAction.Exclude ? value[1..] : value;
-            var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
-            if (scope == RgGlobScope.DirectoriesOnly)
-                pattern = pattern[..^1];
-            var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
-            // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
-            if (pattern.EndsWith("/**", StringComparison.Ordinal))
-                pattern += "/*";
-            if (pattern.StartsWith('/'))
-                pattern = pattern[1..];
-            var compiled = ByteGlobMatcher.Compile(Utf8Text.Encode(pattern), ByteGlobSeparatorMode.RequireGlobStar);
-            return new RgGlob(compiled, target, action, scope,
-                ignoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive);
+            return CompileGlob(pattern, action, ignoreCase);
         }
     }
 
-    private bool ShouldIncludeEntry(GlobRules globs, ReadOnlyMemory<byte> directory,
-        DirectoryEntry entry, CancellationToken cancellationToken)
+    private static RgGlob CompileGlob(string pattern, RgGlobAction action, bool ignoreCase)
+    {
+        var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
+        if (scope == RgGlobScope.DirectoriesOnly)
+            pattern = pattern[..^1];
+        var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
+        // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
+        if (pattern.EndsWith("/**", StringComparison.Ordinal))
+            pattern += "/*";
+        if (pattern.StartsWith('/'))
+            pattern = pattern[1..];
+        var compiled = ByteGlobMatcher.Compile(Utf8Text.Encode(pattern), ByteGlobSeparatorMode.RequireGlobStar);
+        return new RgGlob(compiled, target, action, scope,
+            ignoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive);
+    }
+
+    private bool ShouldIncludeEntry(GlobRules globs, ReadOnlyMemory<byte> directory, IgnoreRules ignore,
+        ReadOnlyMemory<byte> display, DirectoryEntry entry, CancellationToken cancellationToken)
     {
         if (entry.Kind is not (FilePathKind.File or FilePathKind.Directory))
             return false;
         var hidden = !_args.IncludeHidden && entry.Name.StartsWith('.');
-        if (hidden && !globs.HasIncludes)
+        if (hidden && !globs.HasIncludes && !ignore.HasRules)
             return false;
         // Listing names never requires opening files or checking binary extensions.
         if (entry.Kind == FilePathKind.File && !_args.ListFiles
             && _binaryMode == RgBinaryMode.Automatic && HasBinaryExtension(entry.Name))
             return false;
-        if (globs.Rules.Length == 0)
+        if (globs.Rules.Length == 0 && !ignore.HasRules)
             return true;
 
         var name = Utf8Text.Encode(entry.Name);
-        ReadOnlyMemory<byte> path = default;
-        // Pruning wins over a rule for a descendant: a later rule must select
-        // the excluded directory itself before traversal can reach its children.
-        for (var index = globs.Rules.Length - 1; index >= 0; index--)
+        // A matching command-line glob takes priority over local ignore rules.
+        if (Match(globs.Rules, directory, 0) is { } action)
+            return action == RgGlobAction.Include;
+        if (!entry.IsDirectory && globs.HasIncludes)
+            return false;
+        var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git);
+        return local is { } rule ? rule == RgGlobAction.Include : !hidden;
+
+        RgGlobAction? MatchLocal(IgnoreList? list)
         {
-            var glob = globs.Rules[index];
-            if (glob.Scope == RgGlobScope.DirectoriesOnly && entry.Kind != FilePathKind.Directory)
-                continue;
-            if (glob.Target == RgGlobTarget.Path && path.IsEmpty)
-                path = CombinePath(directory, name);
-            if (ByteGlobMatcher.IsMatch(glob.Pattern, glob.Target == RgGlobTarget.Path ? path.Span : name.Span,
-                    glob.Sensitivity, ByteGlobSeparatorMode.RequireGlobStar, cancellationToken))
-                return glob.Action == RgGlobAction.Include;
+            for (; list != null; list = list.Parent)
+                if (Match(list.Rules, display, list.Start) is { } found)
+                    return found;
+            return null;
         }
-        return !hidden && (entry.Kind == FilePathKind.Directory || !globs.HasIncludes);
+
+        RgGlobAction? Match(IReadOnlyList<RgGlob> rules, ReadOnlyMemory<byte> parent, int start)
+        {
+            ReadOnlyMemory<byte> path = default;
+            for (var index = rules.Count - 1; index >= 0; index--)
+            {
+                var glob = rules[index];
+                if (glob.Scope == RgGlobScope.DirectoriesOnly && !entry.IsDirectory)
+                    continue;
+                if (glob.Target == RgGlobTarget.Path && path.IsEmpty)
+                    path = CombinePath(parent, name)[start..];
+                if (ByteGlobMatcher.IsMatch(glob.Pattern, glob.Target == RgGlobTarget.Path ? path.Span : name.Span,
+                        glob.Sensitivity, ByteGlobSeparatorMode.RequireGlobStar, cancellationToken))
+                    return glob.Action;
+            }
+            return null;
+        }
 
         static ReadOnlyMemory<byte> CombinePath(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right)
         {

@@ -296,6 +296,7 @@ public sealed partial class Rg
                         globs,
                         path,
                         depth: 0,
+                        inherited: default,
                         await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, ListingSnapshots,
                             QuietSearch || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
                             cancellationToken).ConfigureAwait(false),
@@ -329,6 +330,7 @@ public sealed partial class Rg
         GlobRules globs,
         ResolvedPath path,
         ulong depth,
+        IgnoreRules inherited,
         DirectoryListingResult listing,
         Func<ResolvedPath, FileSnapshot?, Task<bool>> onFile,
         Func<ResolvedPath, OperationError?, Task<bool>> onError,
@@ -344,6 +346,16 @@ public sealed partial class Rg
             if (!listing.HasListing)
                 return true;
         }
+        using var ignoreMemory = budget.MemoryBudget.CreateScope();
+        var ignore = inherited;
+        if (!_args.NoIgnore)
+        {
+            var (loaded, canContinue) = await ReadIgnoreRulesAsync(host, path, listing.Entries, inherited, ignoreMemory,
+                flushFiles, onError, cancellationToken).ConfigureAwait(false);
+            if (loaded is not { } rules)
+                return canContinue;
+            ignore = rules;
+        }
         using var orderMemory = new MemoryCapacity(budget.MemoryBudget, 0);
         var entries = OrderEntries(listing.Entries);
         var keepGoing = true;
@@ -358,6 +370,7 @@ public sealed partial class Rg
                         globs,
                         childPath,
                         depth + 1,
+                        ignore,
                         directoryListing,
                         onFile,
                         onError, flushFiles,
@@ -453,7 +466,7 @@ public sealed partial class Rg
                 if (!next.IsDirectory)
                 {
                     var entry = entries[index++];
-                    if (ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken)
+                    if (ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken)
                         && TryChild(entry.Name, pendingMemory, out var child))
                         yield return (entry, child, null);
                     continue;
@@ -467,7 +480,7 @@ public sealed partial class Rg
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = entries[index++];
                     if (_args.MaxDepth is { } limit && depth + 1 >= limit
-                        || !ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken))
+                        || !ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken))
                         continue;
                     if (TryChild(entry.Name, directoryMemory, out var child))
                     {

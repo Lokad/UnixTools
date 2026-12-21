@@ -65,23 +65,8 @@ internal sealed class SearchPatternLoader
             }
 
             var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
-            if (opened.FileDescriptor is not { } descriptor)
-                return (path, opened.Error ?? new OperationError("Cannot open file\n"));
-
-            var loaded = false;
-            OperationError? closeError;
-            try
-            {
-                if (await ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
-                    return (path, error);
-                loaded = true;
-            }
-            finally
-            {
-                closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !loaded).ConfigureAwait(false);
-            }
-            if (closeError is { } closeFailure)
-                return (path, closeFailure);
+            if (await LoadOwnedAsync(host, opened, cancellationToken).ConfigureAwait(false) is { } error)
+                return (path, error);
         }
         AppendInline(inlinePatterns.Count);
         return null;
@@ -104,6 +89,28 @@ internal sealed class SearchPatternLoader
                 _patterns.Add(pattern);
             }
         }
+    }
+
+    /// <summary>Reads an opened pattern file and closes its owned descriptor on every exit.</summary>
+    internal async Task<OperationError?> LoadOwnedAsync(
+        IShellHost host, FileOpenResult opened, CancellationToken cancellationToken)
+    {
+        if (opened.FileDescriptor is not { } descriptor)
+            return opened.Error ?? new OperationError("Cannot open file\n");
+
+        var loaded = false;
+        OperationError? closeError;
+        try
+        {
+            if (await ReadFileAsync(host, descriptor, cancellationToken).ConfigureAwait(false) is { } error)
+                return error;
+            loaded = true;
+        }
+        finally
+        {
+            closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !loaded).ConfigureAwait(false);
+        }
+        return closeError;
     }
 
     /// <summary>Admits compilation and hands the ordered list to the matcher for in-place deduplication.</summary>

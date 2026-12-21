@@ -97,7 +97,14 @@ public partial record RgArgs
     [Argument("Write ripgrep JSON events.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
     [Argument("Use the original flat JSON record format.", Long = "json-flat", AllowRepeated = true)] public bool FlatJson { get; init; }
     [Argument("Disable JSON output.", Long = "no-json", AllowRepeated = true)] public bool NoJson { get; init; }
-    [Argument("No ignore (accepted, ignored).", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
+    [Argument("Skip local ignore files.", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
+    [Argument("Use local ignore files.", Long = "ignore", AllowRepeated = true)] public bool Ignore { get; init; }
+    [Argument("Skip .ignore and .rgignore.", Long = "no-ignore-dot", AllowRepeated = true)] public bool NoIgnoreDot { get; init; }
+    [Argument("Read .ignore and .rgignore.", Long = "ignore-dot", AllowRepeated = true)] public bool IgnoreDot { get; init; }
+    [Argument("Skip .gitignore.", Long = "no-ignore-vcs", AllowRepeated = true)] public bool NoIgnoreVcs { get; init; }
+    [Argument("Read .gitignore.", Long = "ignore-vcs", AllowRepeated = true)] public bool IgnoreVcs { get; init; }
+    [Argument("Apply .gitignore outside Git trees.", Long = "no-require-git", AllowRepeated = true)] public bool NoRequireGit { get; init; }
+    [Argument("Require a .git marker for .gitignore.", Long = "require-git", AllowRepeated = true)] public bool RequireGit { get; init; }
     [Argument("No heading (accepted, ignored).", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
     [Argument("Suppress file access error messages.", Long = "no-messages", AllowRepeated = true)] public bool NoMessages { get; init; }
     [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', AllowRepeated = true)] public bool Unrestricted { get; init; }
@@ -205,6 +212,9 @@ public sealed partial class Rg : IShellTool
         var includeHidden = false;
         var includeZero = false;
         var ignoreGlobCase = false;
+        var skipDot = false;
+        var skipVcs = false;
+        var requireGit = true;
         bool? showLineNumbers = null;
         var showColumn = false;
         var byteOffset = false;
@@ -253,7 +263,10 @@ public sealed partial class Rg : IShellTool
             NoLineNumber = showLineNumbers == false,
             FlatJson = outputMode == OutputMode.FlatJson,
             IncludeHidden = includeHidden,
-            NoIgnore = args.NoIgnore || unrestrictedCount > 0,
+            NoIgnore = skipDot && skipVcs,
+            NoIgnoreDot = skipDot,
+            NoIgnoreVcs = skipVcs,
+            NoRequireGit = !requireGit,
             Text = binaryMode == RgBinaryMode.Text,
             Binary = binaryMode == RgBinaryMode.Binary,
             Unrestricted = unrestrictedCount > 0
@@ -398,6 +411,7 @@ public sealed partial class Rg : IShellTool
                                 error = "rg: -u can only be repeated up to 3 times\n";
                                 return false;
                             }
+                            if (unrestrictedCount == 1) skipDot = skipVcs = true;
                             if (unrestrictedCount == 2) includeHidden = true;
                             if (unrestrictedCount == 3) binaryMode = RgBinaryMode.Binary;
                         }
@@ -425,6 +439,14 @@ public sealed partial class Rg : IShellTool
                         case "hidden": includeHidden = true; break;
                         case "glob-case-insensitive": ignoreGlobCase = true; break;
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
+                        case "no-ignore": skipDot = skipVcs = true; break;
+                        case "ignore": skipDot = skipVcs = false; break;
+                        case "no-ignore-dot": skipDot = true; break;
+                        case "ignore-dot": skipDot = false; break;
+                        case "no-ignore-vcs": skipVcs = true; break;
+                        case "ignore-vcs": skipVcs = false; break;
+                        case "no-require-git": requireGit = false; break;
+                        case "require-git": requireGit = true; break;
                         case "no-hidden": includeHidden = false; break;
                         case "sort-files": order = PathOrder.Ascending; break;
                         case "no-sort-files": order = PathOrder.Discovery; break;

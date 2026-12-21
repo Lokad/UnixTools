@@ -213,6 +213,8 @@
 - Change rg --json to emit begin, match, context, end and summary events. Report
   byte offsets, submatches and statistics, with Base64 for malformed UTF-8. Use
   --json-flat for the original schema.
+- Read bounded .rgignore, .ignore and .gitignore files under rg search roots.
+  Honor --no-ignore, -u and explicit glob precedence.
 
 ## 0.2.0
 
