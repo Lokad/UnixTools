@@ -8,6 +8,32 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RgTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Rg_TruncatedGzipMemberKeepsLinesAndReportsFailure(bool buffered, bool concatenated)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem
+        {
+            MemoryBudget = governor,
+            PreparedReadsAreBuffered = buffered,
+            PreparedReadSizeKnown = buffered
+        };
+        var member = GzipBytes("hit\n"u8.ToArray());
+        byte[] truncated = concatenated ? [.. member, .. member[..^1]] : member[..^1];
+        host.AddFile("/input.gz", truncated);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-zF", "hit", "/input.gz")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(concatenated ? "hit\nhit\n" : "hit\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("rg: /input.gz: invalid gzip data\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public async Task Rg_SearchZipIncludesGzipTextInRecursiveGlobSearches()
     {

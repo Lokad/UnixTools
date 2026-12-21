@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -75,7 +74,7 @@ public sealed partial class Rg
         private IMemoryReservation? _scratchMemory;
         private IMemoryReservation? _gzipMemory;
         private HostDescriptorReadStream? _compressedSource;
-        private GZipStream? _gzip;
+        private GzipReadStream? _gzip;
         private StreamDescriptorReader? _inflated;
         private Stream? _transcoder;
         private StreamDescriptorReader? _decoded;
@@ -121,9 +120,7 @@ public sealed partial class Rg
                     _compressedSource = new HostDescriptorReadStream(
                         (bytes, token) => DescriptorReader.CopyAsync(read,
                             static (source, request, cancel) => source(request, cancel), bytes, token), CancellationToken.None);
-                    // TODO: GZipStream accepts truncated input as EOF. Detect it without
-                    // changing process-wide validation settings.
-                    _gzip = new GZipStream(_compressedSource, CompressionMode.Decompress, leaveOpen: true);
+                    _gzip = new GzipReadStream(_compressedSource);
                     _inflated = new StreamDescriptorReader(_gzip, DescriptorReader.BufferSize, budget);
                     _read = _inflated.ReadAsync;
                     _readLines = (limit, memory, token) => DescriptorReader.ReadLinesAsync(_inflated,

@@ -392,40 +392,10 @@ public sealed class Gzip : IShellTool
 
     private static async Task DecompressAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
-        // GZipStream accepts physical EOF even inside a header, DEFLATE block or trailer.
-        // On both supported runtimes it probes for the next member *after* verifying
-        // CRC and length. Give it one non-magic byte in a separate read at EOF.
-        // A complete stream stops there. A truncated stream either fails validation,
-        // consumes the probe as data, or tries to read again. Never emit probe output.
-        var probed = false;
-        using var guarded = new HostDescriptorReadStream(ReadCompressedAsync, cancellationToken);
-        using var decoder = new GZipStream(guarded, CompressionMode.Decompress, leaveOpen: true);
+        using var decoder = new GzipReadStream(input);
         var buffer = new byte[BufferSize];
-        while (true)
-        {
-            var count = await decoder.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (count == 0)
-            {
-                if (!probed)
-                    throw new InvalidDataException("Unexpected trailing data after gzip member.");
-                return;
-            }
-            if (probed)
-                throw new InvalidDataException("Truncated gzip member.");
+        while (await decoder.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var count && count != 0)
             await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
-        }
-
-        async ValueTask<ByteReadResult> ReadCompressedAsync(Memory<byte> buffer, CancellationToken token)
-        {
-            if (probed)
-                throw new InvalidDataException("Truncated gzip member.");
-            var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
-            if (count > 0)
-                return ByteReadResult.Success(count, reachedEoF: false);
-            probed = true;
-            buffer.Span[0] = 0xff;
-            return ByteReadResult.Success(1, reachedEoF: false);
-        }
     }
 
     // Keep host reads and writes large, even when the compressor writes small blocks.

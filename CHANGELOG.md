@@ -200,6 +200,8 @@
 - Support rg -d / --max-depth and --sort=path or --sortr=path. Limit directory
   visits before listing children, and order siblings by UTF-8 bytes within each
   operand.
+- Diagnose incomplete gzip members in rg -z when a search reads through the end.
+  Preserve previously emitted matches.
 
 ## 0.2.0
 
