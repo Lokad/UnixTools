@@ -13,6 +13,8 @@ internal sealed class ZipMemberSelection
     private readonly IReadOnlyList<string> _includes;
     private readonly IReadOnlyList<string> _excludes;
     private readonly bool[] _matched;
+    private readonly IReadOnlyList<string> _originalExclusions;
+    private readonly bool[] _excluded;
     private readonly bool _ignoreCase;
     private long _remaining = 1_000_000;
 
@@ -20,6 +22,8 @@ internal sealed class ZipMemberSelection
         bool ignoreCase, CancellationToken ct)
     {
         _original = includes;
+        _originalExclusions = excludes;
+        _excluded = new bool[excludes.Count];
         _includes = Prepare(includes);
         _excludes = Prepare(excludes);
         _ignoreCase = ignoreCase;
@@ -51,7 +55,11 @@ internal sealed class ZipMemberSelection
             // Info-ZIP credits only the first matching pattern for a given member.
             _matched[index] = true;
         }
-        return FirstMatch(_excludes) < 0;
+        var excluded = FirstMatch(_excludes);
+        if (excluded < 0)
+            return true;
+        _excluded[excluded] = true;
+        return false;
 
         int FirstMatch(IReadOnlyList<string> filters)
         {
@@ -66,6 +74,13 @@ internal sealed class ZipMemberSelection
             }
             return -1;
         }
+    }
+
+    public IEnumerable<string> UnmatchedExclusions()
+    {
+        for (var index = 0; index < _excluded.Length; index++)
+            if (!_excluded[index])
+                yield return _originalExclusions[index];
     }
 
     public async Task<bool> ReportMissingAsync(string command, ShellDiagnosticWriter diagnostics, CancellationToken ct)

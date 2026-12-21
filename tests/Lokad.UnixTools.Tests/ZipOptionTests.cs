@@ -142,6 +142,61 @@ public sealed class ZipOptionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-p t.zip -x d/z/*", "AB", 0)]
+    [InlineData("-Cp t.zip D/* -x D/A.* D/Z/*", "B", 0)]
+    [InlineData("-p t.zip *.txt -x *.txt", "", 11)]
+    [InlineData("-p t.zip -x *", "", 11)]
+    [InlineData("-p t.zip -x", "ABZ", 0)]
+    [InlineData("-l t.zip -x d/z/* */", "d/a.txt\nd/b.txt\n", 0)]
+    [InlineData("-tq t.zip -x d/z/* */", "No errors detected in t.zip for the 2 files tested.\n", 0)]
+    [InlineData("-tq t.zip -x *", "Caution:  zero files tested in t.zip.\n", 11)]
+    public async Task Exclusions_AreAppliedAfterIncludesAcrossReadModes(string args, string output, int status)
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", args.Split(' '))));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/d/a.txt"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Exclusions_WarnForUnmatchedSuffixesIncludingRepeatedSwitches()
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "-p", "t.zip", "-x", "d/z/*", "-x", "missing")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("AB", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("caution: excluded filename not matched:  -x\ncaution: excluded filename not matched:  missing\n",
+            host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-jo t.zip -x d/z/* -d out", "out")]
+    [InlineData("-jd -x t.zip -x d/z/*", "-x")]
+    [InlineData("-jdout t.zip -x d/z/*", "out")]
+    public async Task Exclusions_PreserveDestinationArgumentsAndPrecedeFlattening(string args, string directory)
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", args.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("A", host.ReadFile($"/{directory}/a.txt"));
+        Assert.Equal("B", host.ReadFile($"/{directory}/b.txt"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task Exclusions_RespectLiteralOptionBoundary()
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "-p", "t.zip", "--", "-x", "d/z/*")));
+        Assert.Equal(11, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("Z", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("filename not matched: -x", host.GetOutput(FileDescriptor.StdErr));
+    }
+
     private static MockFileSystem NestedMembers()
     {
         using var buffer = new MemoryStream();

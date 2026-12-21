@@ -300,6 +300,9 @@
   `--no-recursion` and `--recursion` apply to following operands.
 - `unzip -j` extracts by basename after validating the stored path. `-C` matches
   ZIP member patterns without case sensitivity.
+- `unzip -x` now excludes whole-name patterns from extraction, testing, piping
+  and listing. Empty selections return 11 and unused exclusions produce warnings
+  outside listing mode.
 
 ## 0.2.0
 
