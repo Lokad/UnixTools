@@ -6,6 +6,20 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class GrepTestsEndToEnd
 {
+    [Theory]
+    [InlineData("", "78FF0A78EFBFBD0A", "")]
+    [InlineData(" >&2", "", "78FF0A78EFBFBD0A")]
+    public async Task TextSearchPipeKeepsInvalidBytesDistinctFromReplacementCharacters(
+        string redirect, string stdout, string stderr)
+    {
+        var input = new byte[] { (byte)'x', 0xff, 10, (byte)'x', 0xef, 0xbf, 0xbd, 10 };
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "set -o pipefail; grep -aF x - | rg -aF x -" + redirect, EndToEndHarness.BuildTree([]), input);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString(stdout), result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(stderr), result.Host.StandardError.Content.ToArray());
+    }
+
     [Fact]
     public async Task Grep_QuietWorksInPipeline()
     {
