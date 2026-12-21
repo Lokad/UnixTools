@@ -21,6 +21,8 @@ public partial record RmArgs
     [Argument("Force (ignore missing).", Short = 'f', Long = "force", AllowRepeated = true)] public bool Force { get; init; }
     [Argument("Remove empty directories.", Short = 'd', Long = "dir", AllowRepeated = true)]
     public bool Directory { get; init; }
+    [Argument("Report each successful removal.", Short = 'v', Long = "verbose", AllowRepeated = true)]
+    public bool Verbose { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Paths to remove.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
@@ -33,15 +35,17 @@ public sealed class Rm : IShellTool
 {
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly FileDescriptor _stdErr;
+    private readonly FileDescriptor _stdOut;
     private readonly RmArgs _args;
 
     private Rm(
         IReadOnlyList<ResolvedPath> paths,
-        FileDescriptor stdErr,
+        CommandInvocation invocation,
         RmArgs args)
     {
         _paths = paths;
-        _stdErr = stdErr;
+        _stdErr = invocation.StdErr;
+        _stdOut = invocation.StdOut;
         _args = args;
     }
 
@@ -79,7 +83,7 @@ public sealed class Rm : IShellTool
             .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
 
-        return new Rm(paths, invocation.StdErr, args);
+        return new Rm(paths, invocation, args);
     }
 
     /// <summary>
@@ -88,15 +92,16 @@ public sealed class Rm : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var verbose = new VerboseOutput(host, "rm", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        for (var index = 0; index < _paths.Count; index++)
+        for (var index = 0; index < _paths.Count && verbose.CanContinue; index++)
         {
             var path = _paths[index];
             var result = await RemovePathAsync(path).ConfigureAwait(false);
             hadError |= !result;
         }
 
-        return hadError ? 1 : 0;
+        return hadError || verbose.Failed ? 1 : 0;
 
         async Task<bool> RemovePathAsync(ResolvedPath path)
         {
@@ -106,7 +111,7 @@ public sealed class Rm : IShellTool
                 var infos = await host.ResolvePathsAsync([lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
                     .ConfigureAwait(false);
                 if (infos[0].Error is { } lookupError)
-                    return await ReportResultAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
+                    return await ReportFailureAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
                 if (infos[0].Info.Kind == FilePathKind.Directory)
                 {
                     // Normalization discards terminal dots; inspect the operand as written.
@@ -122,19 +127,19 @@ public sealed class Rm : IShellTool
                     if (!_args.Recursive)
                     {
                         var failure = await host.DeleteDirectoryAsync(lookup.EntryPath, cancellationToken).ConfigureAwait(false);
-                        return await ReportResultAsync(path, failure, directOperand: false).ConfigureAwait(false);
+                        return await ReportDeletionAsync(path, failure, directory: true, directOperand: false).ConfigureAwait(false);
                     }
                     // Recursive removal switches to canonical paths after validating the operand.
                     if (await PathResolution.CheckMutationParentAsync(host, lookup, path.Absolute, cancellationToken)
                             .ConfigureAwait(false) is { } parentError)
-                        return await ReportResultAsync(path, parentError, directOperand: true).ConfigureAwait(false);
+                        return await ReportFailureAsync(path, parentError, directOperand: true).ConfigureAwait(false);
                     return await RemoveDirectoryRecursiveAsync(path).ConfigureAwait(false);
                 }
             }
 
             var deleteError = await host.DeleteFileAsync(lookup.EntryPath, cancellationToken)
                 .ConfigureAwait(false);
-            return await ReportResultAsync(path, deleteError, directOperand: true).ConfigureAwait(false);
+            return await ReportDeletionAsync(path, deleteError, directory: false, directOperand: true).ConfigureAwait(false);
         }
 
         async Task<bool> RemoveDirectoryRecursiveAsync(ResolvedPath path)
@@ -148,7 +153,7 @@ public sealed class Rm : IShellTool
                 // A previously confirmed directory turning into a file is a failed
                 // traversal. Never authorize deleting its parent in this case.
                 if (!listing.HasListing)
-                    return await ReportResultAsync(path, error, directOperand: false).ConfigureAwait(false);
+                    return await ReportFailureAsync(path, error, directOperand: false).ConfigureAwait(false);
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", path.Display, error), cancellationToken)
                     .ConfigureAwait(false);
                 return false;
@@ -157,7 +162,7 @@ public sealed class Rm : IShellTool
             path = new ResolvedPath(path.Display, path.Absolute);
             var entries = listing.Entries;
             var childrenRemoved = true;
-            for (var index = 0; index < entries.Count; index++)
+            for (var index = 0; index < entries.Count && verbose.CanContinue; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = entries[index];
@@ -165,7 +170,7 @@ public sealed class Rm : IShellTool
                     continue;
                 if (!path.TryChild(entry.Name, out var childPath))
                 {
-                    await ReportResultAsync(path, DirectoryEntry.InvalidName, directOperand: false).ConfigureAwait(false);
+                    await ReportFailureAsync(path, DirectoryEntry.InvalidName, directOperand: false).ConfigureAwait(false);
                     childrenRemoved = false;
                     continue;
                 }
@@ -177,22 +182,35 @@ public sealed class Rm : IShellTool
                 else
                 {
                     var deleteError = await host.DeleteFileAsync(new FileEntryPath(childPath.Absolute), cancellationToken).ConfigureAwait(false);
-                    childrenRemoved &= await ReportResultAsync(childPath, deleteError, directOperand: false).ConfigureAwait(false);
+                    childrenRemoved &= await ReportDeletionAsync(childPath, deleteError, directory: false, directOperand: false).ConfigureAwait(false);
                 }
             }
 
             // Failed children explain why the parent must remain; do not report it again.
-            if (!childrenRemoved)
-                return false;
+            if (!childrenRemoved || !verbose.CanContinue)
+                return childrenRemoved;
 
             var removeError = await host.DeleteDirectoryAsync(new FileEntryPath(path.Absolute),
                 cancellationToken).ConfigureAwait(false);
-            return await ReportResultAsync(path, removeError, directOperand: false).ConfigureAwait(false);
+            return await ReportDeletionAsync(path, removeError, directory: true, directOperand: false).ConfigureAwait(false);
         }
 
-        async Task<bool> ReportResultAsync(ResolvedPath failedPath, OperationError? result, bool directOperand)
+        async Task<bool> ReportDeletionAsync(ResolvedPath path, OperationError? result, bool directory, bool directOperand)
         {
-            if (result is not { } failure || _args.Force && (failure.Kind == OperationErrorKind.NotFound
+            if (result is { } failure)
+                return await ReportFailureAsync(path, failure, directOperand).ConfigureAwait(false);
+            if (_args.Verbose)
+            {
+                var action = directory ? "removed directory" : "removed";
+                await verbose.WriteLineAsync($"{action} {UnixPathFormatting.Quote(path.Display)}", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            return true;
+        }
+
+        async Task<bool> ReportFailureAsync(ResolvedPath failedPath, OperationError failure, bool directOperand)
+        {
+            if (_args.Force && (failure.Kind == OperationErrorKind.NotFound
                 || directOperand && failure.Kind == OperationErrorKind.NotDirectory))
                 return true;
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", failedPath.Display, failure), cancellationToken)

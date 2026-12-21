@@ -24,6 +24,8 @@ public partial record MkdirArgs
     [Argument("Create parent directories.", Short = 'p', Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
     [Argument("Validate mode syntax without changing permissions.", Short = 'm', Long = "mode",
         ConsumeNextValueVerbatim = true)] public string? Mode { get; init; }
+    [Argument("Report each directory created.", Short = 'v', Long = "verbose", AllowRepeated = true)]
+    public bool Verbose { get; init; }
     [Argument("Directories to create.", Name = "dir")] public RawShellPath[] Dirs { get; init; } = [];
 }
 
@@ -37,16 +39,18 @@ public sealed class Mkdir : IShellTool
     private readonly IReadOnlyList<FilePathLookup> _paths;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdErr;
+    private readonly FileDescriptor _stdOut;
     /// <summary> Gets the parsed arguments. </summary>
     private readonly MkdirArgs _args;
 
     private Mkdir(
         IReadOnlyList<FilePathLookup> paths,
-        FileDescriptor stdErr,
+        CommandInvocation invocation,
         MkdirArgs args)
     {
         _paths = paths;
-        _stdErr = stdErr;
+        _stdErr = invocation.StdErr;
+        _stdOut = invocation.StdOut;
         _args = args;
     }
 
@@ -98,7 +102,7 @@ public sealed class Mkdir : IShellTool
             .Select(d => new FilePathLookup(d, currentDirectory, FileLinkFollowing.Follow))
             .ToList();
 
-        return new Mkdir(paths, invocation.StdErr, args);
+        return new Mkdir(paths, invocation, args);
     }
 
     private static bool IsValidMode(ReadOnlySpan<char> mode)
@@ -156,33 +160,44 @@ public sealed class Mkdir : IShellTool
     /// </summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(host);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        if (host == null)
-        {
-            throw new ArgumentNullException(nameof(host));
-        }
-
+        var verbose = new VerboseOutput(host, "mkdir", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        for (var index = 0; index < _paths.Count; index++)
+        for (var index = 0; index < _paths.Count && verbose.CanContinue; index++)
         {
             var path = _paths[index];
-            var error = _args.Parents
-                ? await host.EnsureDirectoryAsync(path, cancellationToken).ConfigureAwait(false)
-                : await host.CreateDirectoryAsync(path, cancellationToken).ConfigureAwait(false) switch
-                {
-                    DirectoryCreationResult.Created => (OperationError?)null,
-                    DirectoryCreationResult.AlreadyExistsAsDirectory => new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists },
-                    DirectoryCreationResult.Failed failure => failure.Error,
-                    _ => throw new InvalidOperationException("Unexpected directory creation result.")
-                };
-            if (error is { } diagnostic)
+            var raw = _args.Dirs[index].Raw;
+            var prefix = path.Path.Length - raw.Length;
+            IEnumerable<FilePathLookup> steps = _args.Parents ? path.CreationSteps() : [path];
+            foreach (var step in steps)
             {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("mkdir", Utf8Text.Encode(_args.Dirs[index].Raw),
-                    diagnostic), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = await host.CreateDirectoryAsync(step, cancellationToken).ConfigureAwait(false);
+                if (result is DirectoryCreationResult.Created)
+                {
+                    if (_args.Verbose && step.Path.Length > prefix)
+                    {
+                        var display = raw[..(step.Path.Length - prefix)];
+                        await verbose.WriteLineAsync($"mkdir: created directory {UnixPathFormatting.Quote(display)}",
+                            cancellationToken).ConfigureAwait(false);
+                        if (!verbose.CanContinue)
+                            break;
+                    }
+                    continue;
+                }
+                if (_args.Parents && result is DirectoryCreationResult.AlreadyExistsAsDirectory)
+                    continue;
+
+                var error = result is DirectoryCreationResult.Failed failure
+                    ? failure.Error : new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists };
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("mkdir", Utf8Text.Encode(raw), error),
+                    cancellationToken).ConfigureAwait(false);
                 hadError = true;
+                break;
             }
         }
-        return hadError ? 1 : 0;
+        return hadError || verbose.Failed ? 1 : 0;
     }
 
     /// <summary>

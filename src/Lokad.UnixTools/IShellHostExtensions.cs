@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting;
@@ -18,18 +19,24 @@ public static class IShellHostExtensions
         FilePathLookup path,
         CancellationToken cancel)
     {
-        var lastComponentEnd = path.Path.TrimEnd('/').Length;
-        for (var index = 1; index < lastComponentEnd; index++)
+        foreach (var current in path.CreationSteps())
         {
-            if (path.Path[index] != '/' || path.Path[index - 1] == '/') continue;
-            var current = new FilePathLookup(RawShellPath.Parse(path.Path[..index]), ShellPath.Root, FileLinkFollowing.Follow);
-            var result = await host.CreateDirectoryAsync(current, cancel).ConfigureAwait(false);
-            if (result is DirectoryCreationResult.Failed failure)
+            cancel.ThrowIfCancellationRequested();
+            if (await host.CreateDirectoryAsync(current, cancel).ConfigureAwait(false) is DirectoryCreationResult.Failed failure)
                 return failure.Error;
         }
-
-        return await host.CreateDirectoryAsync(path, cancel).ConfigureAwait(false) is DirectoryCreationResult.Failed finalFailure
-            ? finalFailure.Error : null;
+        return null;
     }
 
+    /// <summary>Preserves the original traversal and applies the final link policy only at the leaf.</summary>
+    internal static IEnumerable<FilePathLookup> CreationSteps(this FilePathLookup path)
+    {
+        var lastComponentEnd = path.Path.AsSpan().TrimEnd('/').Length;
+        for (var index = 1; index < lastComponentEnd; index++)
+        {
+            if (path.Path[index] == '/' && path.Path[index - 1] != '/')
+                yield return new FilePathLookup(RawShellPath.Parse(path.Path[..index]), ShellPath.Root, FileLinkFollowing.Follow);
+        }
+        yield return path;
+    }
 }

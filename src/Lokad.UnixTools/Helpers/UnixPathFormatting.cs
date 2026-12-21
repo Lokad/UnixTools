@@ -7,9 +7,10 @@ namespace Lokad.UnixTools.Helpers;
 internal static class UnixPathFormatting
 {
     /// <summary>Always quote a validated shell path for diagnostics and verbose operations.</summary>
-    internal static string Quote(ReadOnlyMemory<byte> path)
+    internal static string Quote(ReadOnlyMemory<byte> path) => Quote(Utf8Text.Decode(path));
+
+    internal static string Quote(string text)
     {
-        var text = Utf8Text.Decode(path);
         if (!text.Contains('\''))
             return $"'{text}'";
         if (!text.AsSpan().ContainsAny("\"\\$\u0060"))

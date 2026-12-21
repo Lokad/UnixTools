@@ -257,6 +257,9 @@
 - `du --exclude` filters before lookup and size batching. `-S` shows each directory's own
   files while retaining the complete grand total. `-l` counts repeated aliases without
   disabling cycle checks under `-L`.
+- Report `mkdir -v` creations and `rm -v` removals. `rmdir -v` announces attempts and
+  `--ignore-fail-on-non-empty` suppresses only a confirmed nonempty directory. Terminal
+  verbose output stops further mutations.
 
 ## 0.2.0
 
