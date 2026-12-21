@@ -1,14 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Cli;
-using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
-using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
@@ -19,7 +16,7 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Moves files.")]
 public partial record MvArgs
 {
-    [Argument("No-clobber: do not overwrite.", Short = 'n')] public bool NoClobber { get; init; }
+    [Argument("No-clobber: do not overwrite.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Source and destination paths.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
@@ -27,10 +24,6 @@ public partial record MvArgs
 /// <summary> A minimal implementation of the mv tool. </summary>
 public sealed class Mv : IShellTool
 {
-    /// <summary> Error prefix for missing file messages. </summary>
-    private static readonly ReadOnlyMemory<byte> ErrorNoSuchFilePrefix = Utf8Text.Encode("mv: ");
-    /// <summary> Error suffix for missing file messages. </summary>
-    private static readonly ReadOnlyMemory<byte> ErrorNoSuchFileSuffix = Utf8Text.Encode(": No such file or directory\n");
     /// <summary> Error message for non-directory destination with multiple sources. </summary>
     private static readonly ReadOnlyMemory<byte> ErrorNotDirectory = Utf8Text.Encode("mv: target is not a directory\n");
 
@@ -111,8 +104,8 @@ public sealed class Mv : IShellTool
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var hadError = false;
-        var copies = new CopyOperations(host, diagnostics, "mv");
-        var destinationKind = await copies.TryGetPathKindAsync(_destination, cancellationToken).ConfigureAwait(false);
+        using var transfers = new CopyOperations(host, diagnostics, TransferKind.Move, _args.NoClobber, _sources.Count);
+        var destinationKind = await transfers.TryGetPathKindAsync(_destination, cancellationToken).ConfigureAwait(false);
         if (destinationKind == null)
             return 1;
         var destinationIsDirectory = destinationKind == FilePathKind.Directory;
@@ -122,75 +115,19 @@ public sealed class Mv : IShellTool
             return 1;
         }
 
-        for (var index = 0; index < _sources.Count; index++)
+        foreach (var operand in _sources)
         {
-            var source = _sources[index];
+            var source = operand.WithLinkFollowing(FileLinkFollowing.NoFollow);
             var target = destinationIsDirectory && !source.Absolute.IsRoot
-                ? _destination.Child(source.Absolute.FileName)
-                : _destination;
-            var result = await MovePathAsync(source, target).ConfigureAwait(false);
-            hadError |= !result;
+                ? _destination.Child(source.Absolute.FileName, FileLinkFollowing.NoFollow)
+                : _destination.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            // Even -n must report an inaccessible or missing source.
+            if (await transfers.TryGetSourceKindAsync(source, cancellationToken).ConfigureAwait(false) == null
+                || !await transfers.TransferOperandAsync(source, target, cancellationToken).ConfigureAwait(false))
+                hadError = true;
         }
 
         return hadError ? 1 : 0;
-
-        async Task<bool> MovePathAsync(ResolvedPath source, ResolvedPath destination)
-        {
-            source = RenameOperand(source);
-            destination = RenameOperand(destination);
-            if (_args.NoClobber)
-            {
-                var destKind = await copies.TryGetPathKindAsync(destination, cancellationToken).ConfigureAwait(false);
-                if (destKind == null)
-                    return false;
-                if (destKind != FilePathKind.Missing)
-                {
-                    return true;
-                }
-            }
-
-            var kind = await copies.TryGetPathKindAsync(source, cancellationToken).ConfigureAwait(false);
-            if (kind == null)
-                return false;
-            if (kind == FilePathKind.Missing)
-            {
-                await diagnostics.WriteAsync(FormatPathError(source.Display), cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-
-            var moveError = await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath,
-                _args.NoClobber ? FileOverwriteMode.RequireNewDestination : FileOverwriteMode.ReplaceExisting,
-                cancellationToken).ConfigureAwait(false);
-            if (_args.NoClobber && moveError is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
-                return true;
-            if (moveError is { } error)
-            {
-                await diagnostics.WriteAsync(
-                    ShellToolErrors.FormatTransferError("mv", source.Display, destination.Display, error),
-                    cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-
-            return true;
-        }
-
-        static ResolvedPath RenameOperand(ResolvedPath path) => new(path.Display, path.Absolute,
-            new FilePathLookup(RawShellPath.Parse(path.Lookup.Path), ShellPath.Root, FileLinkFollowing.NoFollow));
-    }
-
-    /// <summary>
-    /// Formats a path error message for missing entries.
-    /// </summary>
-    private static ReadOnlyMemory<byte> FormatPathError(ReadOnlyMemory<byte> path)
-    {
-        var buffer = new byte[ErrorNoSuchFilePrefix.Length + path.Length + ErrorNoSuchFileSuffix.Length];
-        var offset = 0;
-        ErrorNoSuchFilePrefix.CopyTo(buffer.AsMemory(offset));
-        offset += ErrorNoSuchFilePrefix.Length;
-        path.CopyTo(buffer.AsMemory(offset));
-        offset += path.Length;
-        ErrorNoSuchFileSuffix.CopyTo(buffer.AsMemory(offset));
-        return buffer;
     }
 
     /// <summary>

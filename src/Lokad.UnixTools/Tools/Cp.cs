@@ -17,9 +17,9 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Copies files.")]
 public partial record CpArgs
 {
-    [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, AllowRepeated = true)] public bool Recursive { get; init; }
-    [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber")] public bool NoClobber { get; init; }
-    [Argument("Preserve source paths inside an existing destination directory.", Long = "parents")] public bool Parents { get; init; }
+    [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
+    [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
+    [Argument("Preserve source paths inside an existing destination directory.", Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Source and destination paths.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
@@ -27,10 +27,6 @@ public partial record CpArgs
 /// <summary> A minimal implementation of the cp tool. </summary>
 public sealed class Cp : IShellTool
 {
-    /// <summary> Error prefix for missing file messages. </summary>
-    private static readonly ReadOnlyMemory<byte> ErrorNoSuchFilePrefix = Utf8Text.Encode("cp: ");
-    /// <summary> Error suffix for missing file messages. </summary>
-    private static readonly ReadOnlyMemory<byte> ErrorNoSuchFileSuffix = Utf8Text.Encode(": No such file or directory\n");
     /// <summary> Error prefix for directory omission when recursion is disabled. </summary>
     private static readonly ReadOnlyMemory<byte> ErrorOmitDirectory = Utf8Text.Encode("cp: omitting directory ");
     /// <summary> Error message for non-directory destination with multiple sources. </summary>
@@ -117,8 +113,8 @@ public sealed class Cp : IShellTool
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var hadError = false;
-        var copies = new CopyOperations(host, diagnostics, "cp");
-        var destinationKind = await copies.TryGetPathKindAsync(_destination, cancellationToken).ConfigureAwait(false);
+        using var transfers = new CopyOperations(host, diagnostics, TransferKind.Copy, _args.NoClobber, _sources.Count);
+        var destinationKind = await transfers.TryGetPathKindAsync(_destination, cancellationToken).ConfigureAwait(false);
         if (destinationKind == null)
             return 1;
         var destinationIsDirectory = destinationKind == FilePathKind.Directory;
@@ -163,14 +159,9 @@ public sealed class Cp : IShellTool
                 }
             }
             // Validate the source's full traversal before --parents can create destination directories.
-            var kind = await copies.TryGetPathKindAsync(source, cancellationToken).ConfigureAwait(false);
+            var kind = await transfers.TryGetSourceKindAsync(source, cancellationToken).ConfigureAwait(false);
             if (kind == null)
                 return false;
-            if (kind == FilePathKind.Missing)
-            {
-                await diagnostics.WriteAsync(FormatPathError(source.Display), cancellationToken).ConfigureAwait(false);
-                return false;
-            }
 
             var target = destination;
             FilePathLookup? parentDirectory = null;
@@ -181,7 +172,7 @@ public sealed class Cp : IShellTool
                 var relative = sourceArgument.Raw.TrimStart('/');
                 if (relative.Length == 0)
                     relative = ".";
-                if (!await copies.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
+                if (!await transfers.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
                     return false;
 
                 if (!PathResolution.TryResolveArgument(relative, destination.Absolute, out var preserved))
@@ -222,10 +213,10 @@ public sealed class Cp : IShellTool
                         .ConfigureAwait(false);
                     return false;
                 }
-                if (!await copies.CheckMutationDirectoryAsync(source, cancellationToken).ConfigureAwait(false))
+                if (!await transfers.CheckMutationDirectoryAsync(source, cancellationToken).ConfigureAwait(false))
                     return false;
                 if (destinationIsDirectory && !_args.Parents
-                    && !await copies.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
+                    && !await transfers.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
                     return false;
             }
 
@@ -246,9 +237,9 @@ public sealed class Cp : IShellTool
             }
 
             if (kind == FilePathKind.Directory)
-                return await copies.CopyDirectoryAsync(source, target, _args.NoClobber, cancellationToken).ConfigureAwait(false);
+                return await transfers.CopyDirectoryAsync(source, target, cancellationToken).ConfigureAwait(false);
 
-            return await copies.CopyFileAsync(source, target, _args.NoClobber, cancellationToken).ConfigureAwait(false);
+            return await transfers.TransferOperandAsync(source, target, cancellationToken).ConfigureAwait(false);
 
             async Task<bool> CheckParentTraversalsAsync(ResolvedPath path)
             {
@@ -269,7 +260,7 @@ public sealed class Cp : IShellTool
                         .ConfigureAwait(false);
                     if (infos[0].Error is { } error)
                     {
-                        await copies.ReportPathErrorAsync(path, error, cancellationToken).ConfigureAwait(false);
+                        await transfers.ReportPathErrorAsync(path, error, cancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     if (infos[0].Info.Kind != FilePathKind.SymbolicLink)
@@ -277,27 +268,12 @@ public sealed class Cp : IShellTool
                     // Earlier crossings are already checked. Use their normalized prefix
                     // so a missing directory discarded by '..' does not prevent this lookup.
                     var after = PathResolution.ResolveReadArgument(before.Path + "/..", ShellPath.Root);
-                    if (!await copies.CheckMutationDirectoryAsync(after, cancellationToken).ConfigureAwait(false))
+                    if (!await transfers.CheckMutationDirectoryAsync(after, cancellationToken).ConfigureAwait(false))
                         return false;
                 }
                 return true;
             }
         }
-    }
-
-    /// <summary>
-    /// Formats a path error message for missing input files.
-    /// </summary>
-    private static ReadOnlyMemory<byte> FormatPathError(ReadOnlyMemory<byte> path)
-    {
-        var buffer = new byte[ErrorNoSuchFilePrefix.Length + path.Length + ErrorNoSuchFileSuffix.Length];
-        var offset = 0;
-        ErrorNoSuchFilePrefix.CopyTo(buffer.AsMemory(offset));
-        offset += ErrorNoSuchFilePrefix.Length;
-        path.CopyTo(buffer.AsMemory(offset));
-        offset += path.Length;
-        ErrorNoSuchFileSuffix.CopyTo(buffer.AsMemory(offset));
-        return buffer;
     }
 
     /// <summary>

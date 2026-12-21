@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Files;
@@ -6,13 +7,36 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-/// <summary>Copy traversal, plus lookup and failure reporting shared with mv.</summary>
-internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diagnostics, string commandName)
+internal enum TransferKind { Copy, Move }
+
+/// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
+internal sealed class CopyOperations(
+    IShellHost host, ShellDiagnosticWriter diagnostics, TransferKind operation, bool noClobber, int sourceCount)
+    : IDisposable
 {
+    private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
+    private readonly Dictionary<ShellPath, string>? _written = sourceCount > 1 ? new() : null;
+    private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
+    private long _writtenBytes;
+
+    public void Dispose() => _memory.Dispose();
+
+    public async Task<FilePathKind?> TryGetSourceKindAsync(ResolvedPath source, CancellationToken cancellationToken)
+    {
+        var kind = await TryGetPathKindAsync(source, cancellationToken).ConfigureAwait(false);
+        if (kind != FilePathKind.Missing)
+            return kind;
+
+        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(_commandName, source.Display, null),
+            cancellationToken).ConfigureAwait(false);
+        return null;
+    }
+
     /// <summary>Returns null after reporting a lookup failure; Missing is a successful lookup.</summary>
     public async Task<FilePathKind?> TryGetPathKindAsync(ResolvedPath path, CancellationToken cancellationToken)
     {
@@ -28,7 +52,7 @@ internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diag
 
     public ValueTask<DescriptorWriteResult> ReportPathErrorAsync(
         ResolvedPath path, OperationError error, CancellationToken cancellationToken) =>
-        diagnostics.WriteAsync(ShellToolErrors.FormatPathError(commandName, path.Display, error), cancellationToken);
+        diagnostics.WriteAsync(ShellToolErrors.FormatPathError(_commandName, path.Display, error), cancellationToken);
 
     /// <summary>Checks an existing directory, including operands ending in '.' or '..'.</summary>
     public async Task<bool> CheckMutationDirectoryAsync(ResolvedPath path, CancellationToken cancellationToken)
@@ -43,15 +67,35 @@ internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diag
         return false;
     }
 
-    public async Task<bool> CopyFileAsync(
-        ResolvedPath source, ResolvedPath destination, bool noClobber, CancellationToken cancellationToken)
+    /// <summary>Protect explicit targets across operands. Recursive directory copies can merge.</summary>
+    public Task<bool> TransferOperandAsync(ResolvedPath source, ResolvedPath destination, CancellationToken cancellationToken) =>
+        TransferAsync(source, destination, _written, cancellationToken);
+
+    private async Task<bool> TransferAsync(ResolvedPath source, ResolvedPath destination,
+        Dictionary<ShellPath, string>? written, CancellationToken cancellationToken)
     {
+        if (written != null && written.TryGetValue(destination.Absolute, out var previous))
+        {
+            if (operation == TransferKind.Copy && previous == SourceName(source))
+            {
+                await diagnostics.WriteAsync($"cp: warning: source file '{Utf8Text.Decode(source.Display)}' specified more than once\n",
+                    cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            if (noClobber)
+                return true;
+            await diagnostics.WriteAsync(
+                $"{_commandName}: will not overwrite just-created '{Utf8Text.Decode(destination.Display)}' with '{Utf8Text.Decode(source.Display)}'\n",
+                cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
         if (noClobber)
         {
             var kind = await TryGetPathKindAsync(destination, cancellationToken).ConfigureAwait(false);
             if (kind == null)
                 return false;
-            if (kind == FilePathKind.File)
+            if (kind == FilePathKind.File || (operation == TransferKind.Move && kind != FilePathKind.Missing))
                 return true;
             // Preserve the command's known directory conflict; the host also protects late arrivals.
             if (kind == FilePathKind.Directory)
@@ -63,23 +107,45 @@ internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diag
             }
         }
 
-        var error = await host.CopyFileAsync(source.Lookup, destination.Lookup,
-            noClobber ? FileOverwriteMode.RequireNewDestination : FileOverwriteMode.ReplaceExisting,
-            cancellationToken).ConfigureAwait(false);
+        // Account for the retained target, dictionary slots and resize overlap.
+        // Source paths are already retained by the invocation.
+        var nextBytes = _writtenBytes + 256L + 2L * destination.Absolute.Path.Length;
+        if (written != null && !_memory.TryResize(nextBytes))
+        {
+            await diagnostics.WriteAsync($"{_commandName}: shared memory budget exhausted\n", cancellationToken)
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        var mode = noClobber ? FileOverwriteMode.RequireNewDestination : FileOverwriteMode.ReplaceExisting;
+        var error = operation == TransferKind.Move
+            ? await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath, mode, cancellationToken)
+                .ConfigureAwait(false)
+            : await host.CopyFileAsync(source.Lookup, destination.Lookup, mode, cancellationToken).ConfigureAwait(false);
         if (noClobber && error is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
             return true;
         if (error is { } failure)
         {
             await diagnostics.WriteAsync(
-                ShellToolErrors.FormatTransferError(commandName, source.Display, destination.Display, failure),
+                ShellToolErrors.FormatTransferError(_commandName, source.Display, destination.Display, failure),
                 cancellationToken).ConfigureAwait(false);
             return false;
+        }
+        if (written != null)
+        {
+            written.Add(destination.Absolute, SourceName(source));
+            _writtenBytes = nextBytes;
         }
         return true;
     }
 
+    // Dot segments can be removed, but a link followed by ".." can reach a
+    // different source even when the two lexical absolute paths are equal.
+    private static string SourceName(ResolvedPath source) =>
+        source.Lookup.Path.Contains("/../", StringComparison.Ordinal) ? source.Lookup.Path : source.Absolute.Path;
+
     public async Task<bool> CopyDirectoryAsync(
-        ResolvedPath source, ResolvedPath destination, bool noClobber, CancellationToken cancellationToken)
+        ResolvedPath source, ResolvedPath destination, CancellationToken cancellationToken)
     {
         // Recursive callers still use canonical paths to reject source subtrees.
         // Keep '..' resolution consistent with those checks before creating destinations.
@@ -110,8 +176,8 @@ internal sealed class CopyOperations(IShellHost host, ShellDiagnosticWriter diag
             var childSource = source.Child(entry.Name);
             var childDestination = destination.Child(entry.Name);
             var copied = entry.IsDirectory
-                ? await CopyDirectoryAsync(childSource, childDestination, noClobber, cancellationToken).ConfigureAwait(false)
-                : await CopyFileAsync(childSource, childDestination, noClobber, cancellationToken).ConfigureAwait(false);
+                ? await CopyDirectoryAsync(childSource, childDestination, cancellationToken).ConfigureAwait(false)
+                : await TransferAsync(childSource, childDestination, written: null, cancellationToken).ConfigureAwait(false);
             success &= copied;
         }
         return success;

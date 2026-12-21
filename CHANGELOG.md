@@ -20,6 +20,7 @@
   This also rejects ambiguous `-d` arguments after the ZIP archive name.
 - `split` stops before overwriting its input, preserving all earlier chunks.
   It detects aliases when the host supplies file identities.
+- Multi-source `cp` and `mv` protect earlier file targets when later sources\n  have the same basename. `mv -n` now diagnoses missing sources even if the\n  destination already exists. Both commands accept repeated `--no-clobber`.
 
 ## 0.2.0
 
