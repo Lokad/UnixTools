@@ -1,0 +1,33 @@
+# Changelog
+
+## 0.2.0
+
+- **Search.** `UnixToolRegistry.All` now includes `grep` and `rg`. Fixed-string
+  searches (`-F`) and `rg --files` work out of the box. For regular expressions,
+  supply an `IUnixSearchRegexEngine`. The package includes optional PCRE.NET
+  provider sources under `regex/`.
+- **Search options.** Use `WithSearchBinaryExtensions` to classify files by
+  extension and `WithRgMaxSearchFiles` to cap the number of files searched by
+  `rg`. Both policies are off by default. The limit excludes standard input,
+  pattern files and `rg --files`.
+- **FIFO inputs.** Hosts can implement `IShellHost.OpenFifoAsync` to open an
+  explicit FIFO operand as a live stream. Recursive searches skip FIFOs.
+- **Incomplete directory listings.** Hosts can return known children with an
+  enumeration error using `DirectoryListingResult.Incomplete`. Searches can
+  report known matches alongside the error. Recursive copy and deletion stop
+  at the affected directory, and `find -empty` requires a complete listing to
+  establish emptiness.
+
+### Upgrading from 0.1.0
+
+- The minimum `Lokad.Cli` version increases from 1.1.0 to 2.0.1.
+- Existing hosts can keep the default FIFO rejection and continue returning
+  complete listings or failures. Hosts opting into live input should report
+  `FileSnapshotResult.NotFile(FilePathKind.Fifo)` during capture.
+- `WithRegexEngine` still configures `sed` and `nl`. Configure search separately
+  with `WithSearchRegexEngine`.
+
+## 0.1.0
+
+Initial release for .NET 10 and .NET 11 with 49 Unix-style commands,
+host-controlled I/O and a shared memory budget.

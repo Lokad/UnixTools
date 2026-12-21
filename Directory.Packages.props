@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <UnixToolsVersion>0.1.0</UnixToolsVersion>
+    <UnixToolsVersion>0.2.0</UnixToolsVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Lokad.UnixTools" Version="[$(UnixToolsVersion)]" />

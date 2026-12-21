@@ -9,6 +9,7 @@
     <Company>Lokad</Company>
     <Version>$(UnixToolsVersion)</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>Add grep and rg, optional PCRE.NET provider sources, live FIFO inputs and support for incomplete directory listings. See CHANGELOG.md for upgrade notes.</PackageReleaseNotes>
     <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>unix;shell;text-processing;archives;embedding</PackageTags>
@@ -25,6 +26,7 @@
     <None Include="../../LICENSE.txt" Pack="true" PackagePath="/" />
     <None Include="../../examples/*Regex*.cs" Pack="true" PackagePath="regex/" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../CHANGELOG.md" Pack="true" PackagePath="/" />
     <None Include="../../icon.png" Pack="true" PackagePath="/" />
   </ItemGroup>
   <ItemGroup>
