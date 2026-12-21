@@ -261,6 +261,6 @@ public sealed class Zipinfo : IShellTool
         var listing = new ZipArchiveListing(_options, _archive?.Display ?? "-"u8.ToArray(), _invocation.StdOut,
             ZipArchiveListingKind.Zipinfo, _command);
         return ZipArchiveOperations.ReadArchiveAsync(host, _archive, _invocation.StdIn, _invocation.StdOut,
-            _invocation.StdErr, _command, listing.ListAsync, cancellationToken);
+            _invocation.StdErr, _command, captured: null, listing.ListAsync, cancellationToken);
     }
 }

@@ -175,6 +175,7 @@ public sealed class Unzip : IShellTool
             _stdOut,
             _stdErr,
             "unzip",
+            captured: null,
             (host, archive, input, diagnostics, ct) => _list
                 ? new ZipArchiveListing(new ZipinfoListingOptions(ZipinfoFormat.NamesOnly,
                         ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: false,

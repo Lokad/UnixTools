@@ -27,13 +27,14 @@ internal static class ZipArchiveOperations
         FileDescriptor standardOutput,
         FileDescriptor standardError,
         string errorPrefix,
+        FileSnapshotResult? captured,
         Func<IShellHost, ZipArchive, ZipArchiveInput, ShellDiagnosticWriter, CancellationToken, Task<int>> operation,
         CancellationToken ct)
     {
         var diagnostics = new ShellDiagnosticWriter(host, standardError);
         var display = archive?.Display ?? ReadOnlyMemory<byte>.Empty;
         var opened = archive is { } path
-            ? await host.OpenFileAsync(path.Lookup, ct).ConfigureAwait(false)
+            ? await host.OpenInputAsync(path.Lookup, captured, allowFifo: captured == null, ct).ConfigureAwait(false)
             : FileOpenResult.Opened(standardInput, readSize: null);
         if (opened.FileDescriptor is not { } descriptor)
         {
@@ -99,6 +100,48 @@ internal static class ZipArchiveOperations
                     closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>Copies one member, validating its uncompressed size and IEEE CRC-32 through EOF.</summary>
+    public static async Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream destination, byte[] buffer,
+        CancellationToken ct)
+    {
+        using var source = await entry.OpenAsync(ct).ConfigureAwait(false);
+        var crc = uint.MaxValue;
+        var remaining = entry.Length;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var count = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (count == 0)
+                break;
+            if (count > remaining)
+                throw new InvalidDataException($"invalid length for {entry.FullName}");
+            remaining -= count;
+            foreach (var value in buffer.AsSpan(0, count))
+                crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
+            await destination.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+        }
+
+        if (remaining != 0)
+            throw new InvalidDataException($"invalid length for {entry.FullName}");
+        if (~crc != entry.Crc32)
+            throw new InvalidDataException($"bad CRC for {entry.FullName}");
+    }
+
+    private static readonly uint[] CrcTable = CreateCrcTable();
+
+    private static uint[] CreateCrcTable()
+    {
+        var table = new uint[256];
+        for (uint index = 0; index < table.Length; index++)
+        {
+            var value = index;
+            for (var bit = 0; bit < 8; bit++)
+                value = (value & 1) == 0 ? value >> 1 : (value >> 1) ^ 0xedb88320u;
+            table[index] = value;
+        }
+        return table;
     }
 
     public static async Task<int> ErrorAsync(

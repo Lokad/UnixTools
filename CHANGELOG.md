@@ -36,6 +36,11 @@
   Live FIFOs open when their turn arrives.
 - `iconv` emits the valid prefix before a conversion failure. `-c` drops
   invalid characters silently and exits 1 when anything was discarded.
+- `zip` updates existing regular archives through a temporary sibling. It
+  keeps unselected members, replaces matches in archive order and appends
+  new names. It checks retained members against archive policy and verifies
+  their contents before replacement. Recompression may change compressed
+  bytes and extra metadata.
 
 ## 0.2.0
 

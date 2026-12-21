@@ -81,6 +81,8 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
 
     public Action<ShellPath>? BeforeWritableOpen { get; set; }
 
+    public Func<FileDescriptor, OperationError?>? AfterDescriptorClose { get; set; }
+
     public Action<FileDescriptor, ReadOnlyMemory<byte>, CancellationToken>? BeforeAppend { get; set; }
 
     public Func<FileEntryPath, FileEntryPath, CancellationToken, FileTransferError?>? RenameEntryError { get; set; }
@@ -376,7 +378,7 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
         if (_openFiles.TryRemove(descriptor, out var state))
         {
             state.Close();
-            return Task.FromResult<OperationError?>(null);
+            return Task.FromResult(AfterDescriptorClose?.Invoke(descriptor));
         }
 
         return Task.FromResult<OperationError?>(null);
