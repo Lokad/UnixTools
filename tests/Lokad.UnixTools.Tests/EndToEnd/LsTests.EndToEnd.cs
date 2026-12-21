@@ -7,24 +7,12 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class LsTestsEndToEnd
 {
-    [Fact]
-    public async Task Ls_ListsDirectory()
-    {
-        var tree = EndToEndHarness.BuildTree(
-            ["/docs"],
-            [("/readme.md", "readme")]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("ls /", tree);
-
-        Assert.Equal("docs\nreadme.md\n", result.StdOut);
-    }
-
     [Theory]
     [InlineData("ls /dir", "visible\n")]
     [InlineData("ls -A /dir", ".hidden\nvisible\n")]
     [InlineData("ls --almost-all /dir", ".hidden\nvisible\n")]
-    [InlineData("ls --all /dir", ".hidden\nvisible\n")]
-    [InlineData("ls -al /dir", "-rwxrwxrwx 1 .hidden\n-rwxrwxrwx 2 visible\n")]
+    [InlineData("ls --all /dir", ".\n..\n.hidden\nvisible\n")]
+    [InlineData("ls -al /dir", "drwxrwxrwx 0 .\ndrwxrwxrwx 0 ..\n-rwxrwxrwx 1 .hidden\n-rwxrwxrwx 2 visible\n")]
     [InlineData("ls -Al /dir", "-rwxrwxrwx 1 .hidden\n-rwxrwxrwx 2 visible\n")]
     [InlineData("ls /dir/.hidden", "/dir/.hidden\n")]
     public async Task Ls_HiddenEntryOptions(string script, string expectedOutput)
@@ -42,17 +30,19 @@ public sealed class LsTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("ls -all /dir", 2, "", "ls: ambiguous option `-all`; use `-al` or `--all`\n")]
-    [InlineData("ls -- -all", 0, "-all\n", "")]
-    public async Task Ls_RejectsAmbiguousAllButAllowsLiteralOperand(string script, int expectedExitCode, string expectedOutput, string expectedError)
+    [InlineData("ls -all /dir", "drwxrwxrwx 0 .\ndrwxrwxrwx 0 ..\n-rwxrwxrwx 1 file\n")]
+    [InlineData("ls -- -all", "-all\n")]
+    [InlineData("ls -I -all", "dir\n")]
+    [InlineData("ls -I --help", "-all\ndir\n")]
+    public async Task RepeatedShortOptionsAndOptionLikeNames(string script, string expected)
     {
         var tree = EndToEndHarness.BuildTree([("/dir/file", "x"), ("/-all", "x")]);
 
         await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
-        Assert.Equal(expectedExitCode, result.ExitCode);
-        Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(expectedError, result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
@@ -76,13 +66,16 @@ public sealed class LsTestsEndToEnd
     }
 
     [Fact]
-    public async Task Ls_LongFormatShowsSizes()
+    public async Task LiteralNamesPassThroughNulPipeline()
     {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", "data")]);
+        var tree = EndToEndHarness.BuildTree([("/a b", "data"), ("/x\\y", "more")]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("ls -l /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "ls --escape --zero | xargs -0 cat", tree);
 
-        Assert.Equal("-rwxrwxrwx 4 /file.txt\n", result.StdOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("datamore", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
@@ -126,11 +119,11 @@ public sealed class LsTestsEndToEnd
     [Fact]
     public async Task Ls_HumanSize()
     {
-        var tree = EndToEndHarness.BuildTree([("/file.txt", new string('a', 2048))]);
+        var tree = EndToEndHarness.BuildTree([("/file.txt", new string('a', 2049))]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("ls -lh /file.txt", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls --human-readable -ld /file.txt", tree);
 
-        Assert.Equal("-rwxrwxrwx 2K /file.txt\n", result.StdOut);
+        Assert.Equal("-rwxrwxrwx 2.1K /file.txt\n", result.StdOut);
     }
 
     [Fact]
@@ -156,19 +149,6 @@ public sealed class LsTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("drwxrwxrwx 0 /tmp\n", result.StdOut);
         Assert.Equal("", result.StdErr);
-    }
-
-    [Fact]
-    public async Task Ls_SortsBySize()
-    {
-        var tree = EndToEndHarness.BuildTree([
-            ("/b.txt", new string('b', 10)),
-            ("/a.txt", "a")
-        ]);
-
-        await using var result = await EndToEndHarness.RunScriptAsync("ls -S /", tree);
-
-        Assert.Equal("b.txt\na.txt\n", result.StdOut);
     }
 
     [Fact]
@@ -261,16 +241,13 @@ public sealed class LsTestsEndToEnd
     }
 
     [Fact]
-    public async Task Ls_RecursiveListsSubdirectories()
+    public async Task AllIncludesDotEntriesButNeverTraversesThem()
     {
-        var tree = EndToEndHarness.BuildTree(
-            ["/dir"],
-            [("/dir/file.txt", "data")]);
+        var tree = EndToEndHarness.BuildTree([("/dir/file.txt", "data")]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("ls -R /", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("ls -p --recursive -a /", tree);
 
-        Assert.Contains("/:\n", result.StdOut);
-        Assert.Contains("dir:\n", result.StdOut);
-        Assert.Contains("file.txt\n", result.StdOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("/:\n./\n../\ndir/\n\n/dir:\n./\n../\nfile.txt\n", result.StdOut);
     }
 }

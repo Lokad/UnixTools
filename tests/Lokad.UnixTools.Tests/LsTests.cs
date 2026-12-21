@@ -30,7 +30,7 @@ public sealed partial class LsTests
         Assert.Equal(0, exitCode);
         var output = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
-        Assert.Equal("-rwxrwxrwx 4 kept\n-rwxrwxrwx 0 gone\n"u8.ToArray(), output.Content);
+        Assert.Equal("-rwxrwxrwx 4 kept\n---------- 0 gone\n"u8.ToArray(), output.Content);
     }
 
     [Fact]
@@ -68,7 +68,7 @@ public sealed partial class LsTests
         var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "-lh", "/file.txt")));
         await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal("-rwxrwxrwx 2K /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("-rwxrwxrwx 2.0K /file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
     [Fact]

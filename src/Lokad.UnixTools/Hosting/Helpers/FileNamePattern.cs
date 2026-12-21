@@ -40,6 +40,8 @@ internal sealed class FileNamePattern
         _mask = mask.AsMemory(0, length);
     }
 
+    internal bool StartsWithDot => !_pattern.IsEmpty && _pattern.Span[0] == '.';
+
     internal bool IsMatch(ReadOnlySpan<byte> name, CancellationToken token) =>
         !_danglingEscape && TextGlobMatcher.MatchFileName(_pattern.Span, new GlobMaskSpan(_mask.Span),
             name, _ignoreCase, token);

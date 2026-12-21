@@ -81,4 +81,25 @@ public static class NumberFormatting
         suffix.CopyTo(buffer.AsMemory(number.Length));
         return buffer;
     }
+
+    internal static ReadOnlyMemory<byte> FormatScaledSize(long size, int unit, string suffixes)
+    {
+        if (size < unit)
+            return FormatNumber(size);
+
+        // Round up at the displayed precision. Carry over to the next unit when
+        // rounding would print 1000k or 1024K. Decimal keeps integer inputs exact.
+        decimal scaled = size;
+        var suffix = -1;
+        do
+        {
+            scaled /= unit;
+            suffix++;
+        } while (decimal.Ceiling(scaled) >= unit && suffix + 1 < suffixes.Length);
+
+        var rounded = decimal.Ceiling(scaled * 10) / 10;
+        return Utf8Text.Encode(rounded < 10
+            ? FormattableString.Invariant($"{rounded:0.0}{suffixes[suffix]}")
+            : FormattableString.Invariant($"{decimal.Ceiling(rounded):0}{suffixes[suffix]}"));
+    }
 }

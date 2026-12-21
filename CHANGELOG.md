@@ -244,6 +244,10 @@
 - `tree` now prints branches, operand spellings and totals. Missing paths are reported on
   stdout with status 2. Add `-i`, `--noreport`, `-s`, `-N`, repeated `-P` file filters and
   path patterns in `-I` and `-P`. Handle attached depth values and reject invalid levels.
+- `ls` honors the last sort and visibility options, repeats flags, validates color modes,
+  prints `.` and `..` with `-a`, and accepts `-I`, `-p`, `-F`, `-v`, `-X`, `-U`, `-N`,
+  `--zero`, `--group-directories-first` and long aliases. `ls -lh` and `du -h` now share
+  rounding. Missing metadata no longer supplies execute permission.
 
 ## 0.2.0
 

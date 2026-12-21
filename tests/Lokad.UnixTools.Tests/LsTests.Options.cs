@@ -1,0 +1,116 @@
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Tools;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class LsTests
+{
+    [Theory]
+    [InlineData("a\nb\nc\n", FilePathInfoRequest.Metadata, "-St")]
+    [InlineData("b\nc\na\n", FilePathInfoRequest.MetadataWithExactSize, "-tS")]
+    [InlineData("b\nc\na\n", FilePathInfoRequest.MetadataWithExactSize, "-SS")]
+    [InlineData("a\nc\nb\n", FilePathInfoRequest.MetadataWithExactSize, "-trr", "--sort=size")]
+    [InlineData("a\nb\nc\n", FilePathInfoRequest.Metadata, "--sort=size", "-tt")]
+    [InlineData("c\nb\na\n", FilePathInfoRequest.KindOnly, "-S", "--reverse", "--sort=name")]
+    public async Task LastSortSelectsComparisonAndRequiredMetadata(string expected,
+        FilePathInfoRequest request, params string[] options)
+    {
+        var host = new MockFileSystem { IncludeListingMetadata = false };
+        host.AddFile("/d/b", "bbbb", DateTimeOffset.UnixEpoch);
+        host.AddFile("/d/a", "a", DateTimeOffset.UnixEpoch);
+        host.AddFile("/d/c", "cc", DateTimeOffset.UnixEpoch);
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", [.. options, "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        var entries = host.PathInfoBatches.Skip(1);
+        if (request == FilePathInfoRequest.KindOnly)
+            Assert.Empty(entries);
+        else
+            Assert.Equal(request, Assert.Single(entries).Request);
+    }
+
+    [Theory]
+    [InlineData("x10.z\nx2.a\n", "--sort=name")]
+    [InlineData("x2.a\nx10.z\n", "-v")]
+    [InlineData("x2.a\nx10.z\n", "-X")]
+    [InlineData("x10.z\nx2.a\n", "-vr")]
+    [InlineData("x10.z\nx2.a\n", "-v", "--sort=extension", "-r")]
+    public async Task VersionAndExtensionOrdering(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/x2.a", "x");
+        host.AddFile("/x10.z", "x");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData(".x\na b\nd\n", "-aA")]
+    [InlineData(".\n..\n.x\na b\nd\n", "-A", "--all")]
+    [InlineData(".\n..\n.x\n", "-a", "-I*")]
+    [InlineData(".\n..\na b\nd\n", "-a", "-I[.]x", "--ignore=.x")]
+    [InlineData(".\n..\n.x\na b\nd\n", "-a", "-I[.]x")]
+    [InlineData(".x\n", "-A", "-I", "d", "--ignore=a*")]
+    [InlineData("a b\nd\n", "--color", "--color=never", "--color", "-11")]
+    [InlineData("a\\ b\0d\0", "--zero", "-b")]
+    [InlineData("a b\0d\0", "-bb", "--zero", "--zero")]
+    [InlineData("a b*\0d/\0", "-FF", "--zero")]
+    [InlineData("a b\nd/\n", "-Fp")]
+    [InlineData("a b*\nd/\n", "-pF")]
+    [InlineData("a b\nd/\n", "-F", "--file-type")]
+    [InlineData("a b\nd\n", "-F", "--indicator-style=none")]
+    [InlineData("a b\nd\n", "--classify=auto")]
+    [InlineData("d/\na b*\n", "--classify", "--group-directories-first")]
+    [InlineData("d/\na b*\n.x*\n", "--classify=always", "--group-directories-first", "-Ar")]
+    public async Task FiltersAndDecoratesVisibleEntries(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/.x", "hidden");
+        host.AddFile("/a b", "a");
+        host.AddDirectory("/d");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--sort=bad", "--sort=time")]
+    [InlineData("--indicator-style=bad", "--indicator-style=slash")]
+    [InlineData("--classify=bad", "--classify")]
+    [InlineData("--color=bad", "--color=never")]
+    [InlineData("--color=", "--color")]
+    public async Task RejectsInvalidEarlierChoice(string first, string last)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsAssignableFrom<IShellTool>(Ls.TryParse(BuildInvocation("ls", first, last)));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.PathInfoBatches);
+    }
+
+    [Fact]
+    public async Task ClassificationOnlyLooksUpUnknownFileAccessAndKeepsUnsortedOrder()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        host.EnqueueDirectoryEntries([new("z", FilePathKind.File), new("sub", FilePathKind.Directory),
+            new("p", FilePathKind.Fifo), new("s", FilePathKind.Socket), new("link", FilePathKind.SymbolicLink),
+            new("a", FilePathKind.File)]);
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File,
+            new FileMetadata(null, default, FileAccessRights.Execute, null, null, null, null, null)));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", "-FUr", "--group-directories-first", "/")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("z\nsub/\np|\ns=\nlink@\na*\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal(new[] { "/", "/z", "/a" }, host.PathInfoRequests.Select(p => p.Path));
+    }
+}

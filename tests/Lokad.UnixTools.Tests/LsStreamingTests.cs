@@ -155,7 +155,7 @@ public sealed class LsStreamingTests
     }
 
     [Theory]
-    [InlineData("ls -Ra ./root/")]
+    [InlineData("ls -RaA ./root/")]
     [InlineData("ls -AR ./root/")]
     [InlineData("ls -R --almost-all ./root/")]
     public async Task PreservesRelativeHeadersAndHiddenUnicodeDirectories(string listing)

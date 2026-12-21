@@ -318,30 +318,9 @@ public sealed class Du : IShellTool
 
     private ReadOnlyMemory<byte> FormatSize(long size) => _units switch
     {
-        Units.Human => FormatScaledSize(size, 1024, "KMGTPE"),
-        Units.Si => FormatScaledSize(size, 1000, "kMGTPE"),
+        Units.Human => NumberFormatting.FormatScaledSize(size, 1024, "KMGTPE"),
+        Units.Si => NumberFormatting.FormatScaledSize(size, 1000, "kMGTPE"),
         Units.Kibibytes => NumberFormatting.FormatNumber(NumberFormatting.GetBlockCount(size, 1024)),
         _ => NumberFormatting.FormatNumber(size)
     };
-
-    private static ReadOnlyMemory<byte> FormatScaledSize(long size, int unit, string suffixes)
-    {
-        if (size < unit)
-            return NumberFormatting.FormatNumber(size);
-
-        // Round up at the displayed precision. Carry over to the next unit when
-        // rounding would print 1000k or 1024K. Decimal keeps integer inputs exact.
-        decimal scaled = size;
-        var suffix = -1;
-        do
-        {
-            scaled /= unit;
-            suffix++;
-        } while (decimal.Ceiling(scaled) >= unit && suffix + 1 < suffixes.Length);
-
-        var rounded = decimal.Ceiling(scaled * 10) / 10;
-        return Utf8Text.Encode(rounded < 10
-            ? FormattableString.Invariant($"{rounded:0.0}{suffixes[suffix]}")
-            : FormattableString.Invariant($"{decimal.Ceiling(rounded):0}{suffixes[suffix]}"));
-    }
 }
