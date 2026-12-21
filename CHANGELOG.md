@@ -197,6 +197,9 @@
   return copies. TokenSpan, RangeSpan and SegmentSpan expose read-only views.
 - Use compiled byte globs for rg, with --iglob and --glob-case-insensitive. Match
   ? against one byte and apply the --iglob group last.
+- Support rg -d / --max-depth and --sort=path or --sortr=path. Limit directory
+  visits before listing children, and order siblings by UTF-8 bytes within each
+  operand.
 
 ## 0.2.0
 

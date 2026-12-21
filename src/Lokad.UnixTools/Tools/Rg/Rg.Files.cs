@@ -285,12 +285,16 @@ public sealed partial class Rg
                 if (kind != FilePathKind.Directory)
                     return await ReportInputErrorAsync(path, new OperationError("Not a regular file\n")).ConfigureAwait(false);
 
+                if (_args.MaxDepth == 0)
+                    return true;
+
                 return await TraverseDirectoryAsync(
                         host,
                         globs,
                         path,
+                        depth: 0,
                         await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.None, ListingSnapshots,
-                            _args.Quiet ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
+                            _args.Quiet || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
                             cancellationToken).ConfigureAwait(false),
                         async (filePath, snapshot) =>
                         {
@@ -321,6 +325,7 @@ public sealed partial class Rg
         IShellHost host,
         GlobRules globs,
         ResolvedPath path,
+        ulong depth,
         DirectoryListingResult listing,
         Func<ResolvedPath, FileSnapshot?, Task<bool>> onFile,
         Func<ResolvedPath, OperationError?, Task<bool>> onError,
@@ -336,6 +341,8 @@ public sealed partial class Rg
             if (!listing.HasListing)
                 return true;
         }
+        using var orderMemory = new MemoryCapacity(budget.MemoryBudget, 0);
+        var entries = OrderEntries(listing.Entries);
         var keepGoing = true;
         using var directoryMemory = new MemoryCapacity(budget.MemoryBudget, 0);
         var globDirectory = GetGlobDirectoryPath(path.Absolute);
@@ -347,6 +354,7 @@ public sealed partial class Rg
                         host,
                         globs,
                         childPath,
+                        depth + 1,
                         directoryListing,
                         onFile,
                         onError, flushFiles,
@@ -363,6 +371,30 @@ public sealed partial class Rg
         }
 
         return keepGoing;
+
+        // Sort siblings only. Keep command-line roots in operand order and visit a
+        // directory's descendants before the next sibling, even if its name shares a prefix.
+        IReadOnlyList<DirectoryEntry> OrderEntries(IReadOnlyList<DirectoryEntry> source)
+        {
+            if (_order == PathOrder.Discovery || source.Count < 2)
+                return source;
+
+            orderMemory.Grow(128L + 112L * source.Count);
+            var sorted = new List<(ReadOnlyMemory<byte> Key, DirectoryEntry Entry)>(source.Count);
+            foreach (var entry in source)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var name = entry.Name ?? string.Empty;
+                orderMemory.Grow(Encoding.UTF8.GetByteCount(name));
+                sorted.Add((Utf8Text.Encode(name), entry));
+            }
+            sorted.SortWithCancellation((left, right) => _order == PathOrder.Ascending
+                ? ByteMemoryComparer.Compare(left.Key.Span, right.Key.Span)
+                : ByteMemoryComparer.Compare(right.Key.Span, left.Key.Span), cancellationToken);
+            var result = sorted.Select(pair => pair.Entry).ToArray();
+            orderMemory.Resize(32L + 32L * result.Length);
+            return result;
+        }
 
         ReadOnlyMemory<byte> GetGlobDirectoryPath(ShellPath directory)
         {
@@ -398,10 +430,10 @@ public sealed partial class Rg
         async IAsyncEnumerable<(DirectoryEntry Entry, ResolvedPath Path, DirectoryListingResult? Listing)> ListEntriesAsync()
         {
             const int MaximumDirectories = 32;
-            for (var index = 0; index < listing.Entries.Count;)
+            for (var index = 0; index < entries.Count;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var next = listing.Entries[index];
+                var next = entries[index];
                 if (!next.HasValidName)
                 {
                     index++;
@@ -417,7 +449,7 @@ public sealed partial class Rg
                 }
                 if (!next.IsDirectory)
                 {
-                    var entry = listing.Entries[index++];
+                    var entry = entries[index++];
                     if (ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken)
                         && TryChild(entry.Name, pendingMemory, out var child))
                         yield return (entry, child, null);
@@ -426,12 +458,13 @@ public sealed partial class Rg
 
                 directoryMemory.Resize(0);
                 var directories = new List<(DirectoryEntry Entry, ResolvedPath Path)>();
-                while (index < listing.Entries.Count && listing.Entries[index].IsDirectory
-                    && directories.Count < MaximumDirectories && listing.Entries[index].HasValidName)
+                while (index < entries.Count && entries[index].IsDirectory
+                    && directories.Count < MaximumDirectories && entries[index].HasValidName)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var entry = listing.Entries[index++];
-                    if (!ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken))
+                    var entry = entries[index++];
+                    if (_args.MaxDepth is { } limit && depth + 1 >= limit
+                        || !ShouldIncludeEntry(globs, globDirectory, entry, cancellationToken))
                         continue;
                     if (TryChild(entry.Name, directoryMemory, out var child))
                     {

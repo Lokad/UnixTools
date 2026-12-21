@@ -10,6 +10,49 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData(0, "one\n", "-d0")]
+    [InlineData(1, "one\nd/top\n", "--max-depth=1")]
+    [InlineData(1, "one\nd/top\n", "-d2", "--maxdepth", "1")]
+    [InlineData(2, "one\nd/sub/file\nd/top\n", "-d0", "-d2")]
+    public async Task Rg_DepthLimitPrecedesListing(int listings, string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/one", "");
+        host.AddFile("/d/top", "");
+        host.AddFile("/d/sub/file", "");
+        host.AddFile("/d/sub/nested/another", "");
+        var visited = new List<string>();
+        host.BeforeListDirectory = path => visited.Add(path.Path);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", .. options, "one", "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new[] { "/d", "/d/sub" }.Take(listings), visited);
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(false, "--sort=path")]
+    [InlineData(false, "--sortr", "path", "--sort-files")]
+    [InlineData(true, "--sort=path", "--sortr=path")]
+    public async Task Rg_SortsSiblingsByUtf8BytesKeepingOperandAndTraversalOrder(bool reverse, params string[] options)
+    {
+        var host = new MockFileSystem();
+        string[] names = ["d/a/x", "d/a!", "d/\ue000", "d/😀"];
+        foreach (var name in names.Append("z"))
+            host.AddFile("/" + name, "hit\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            [.. options, "-F", "hit", "z", "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var ordered = reverse ? names.Reverse() : names;
+        Assert.Equal(string.Concat(ordered.Prepend("z").Select(name => name + ":hit\n")), host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(FilePathKind.Other, false, false)]
     [InlineData(FilePathKind.Other, false, true)]
     [InlineData(FilePathKind.Other, true, false)]

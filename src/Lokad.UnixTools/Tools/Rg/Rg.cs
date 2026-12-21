@@ -79,6 +79,11 @@ public partial record RgArgs
     [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
     [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
     [Argument("Max matches per file.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
+    [Argument("Limit traversal depth from each operand.", Short = 'd', LongNames = new[] { "max-depth", "maxdepth" }, ConsumeNextValueVerbatim = true)] public ulong? MaxDepth { get; init; }
+    [Argument("Sort directory entries by path or none.", Long = "sort", ConsumeNextValueVerbatim = true)] public string? Sort { get; init; }
+    [Argument("Sort directory entries in reverse by path or none.", Long = "sortr", ConsumeNextValueVerbatim = true)] public string? ReverseSort { get; init; }
+    [Argument("Sort by path.", Long = "sort-files", AllowRepeated = true)] public bool SortFiles { get; init; }
+    [Argument("Restore discovery order.", Long = "no-sort-files", AllowRepeated = true)] public bool NoSortFiles { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
     [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
     [Argument("Include hidden files.", Short = '.', Long = "hidden", AllowRepeated = true)] public bool IncludeHidden { get; init; }
@@ -108,6 +113,7 @@ public sealed partial class Rg : IShellTool
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
     private readonly long _globMemory;
+    private readonly PathOrder _order;
     private readonly RgBinaryMode _binaryMode;
     /// <summary> Borrows the invocation's input; the command caller owns its lifetime. </summary>
     private readonly FileDescriptor _stdIn;
@@ -134,6 +140,7 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
         int globBytes,
+        PathOrder order,
         RgBinaryMode binaryMode,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
@@ -150,6 +157,7 @@ public sealed partial class Rg : IShellTool
         _defaultPath = defaultPath;
         // Include per-pattern tables, owned token/segment copies and compiler scratch space.
         _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
+        _order = order;
         _binaryMode = binaryMode;
         _stdIn = stdIn;
         _stdOut = stdOut;
@@ -185,6 +193,7 @@ public sealed partial class Rg : IShellTool
         var caseMode = RgCaseMode.CaseSensitive;
         var encoding = InputEncoding.Auto;
         var columnsPreview = false;
+        var order = PathOrder.Discovery;
         var binaryMode = RgBinaryMode.Automatic;
         var unrestrictedCount = 0;
         var includeHidden = false;
@@ -321,6 +330,7 @@ public sealed partial class Rg : IShellTool
             paths,
             defaultPath,
             globBytes,
+            order,
             binaryMode,
             invocation.StdIn,
             invocation.StdOut,
@@ -408,6 +418,8 @@ public sealed partial class Rg : IShellTool
                         case "glob-case-insensitive": ignoreGlobCase = true; break;
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
                         case "no-hidden": includeHidden = false; break;
+                        case "sort-files": order = PathOrder.Ascending; break;
+                        case "no-sort-files": order = PathOrder.Discovery; break;
                         case "no-text": binaryMode = RgBinaryMode.Automatic; break;
                         case "count": outputMode = OutputMode.Count; break;
                         case "count-matches": outputMode = OutputMode.CountMatches; break;
@@ -434,6 +446,28 @@ public sealed partial class Rg : IShellTool
                         return false;
                     }
                     maxFileSize = parsed;
+                }
+                if (token is LongArgWithValue { Name: "sort" or "sortr" } sort)
+                {
+                    if (sort.Value is not ("none" or "path"))
+                    {
+                        error = $"rg: unsupported --{sort.Name} choice '{sort.Value}' (expected path or none)\n";
+                        return false;
+                    }
+                    order = sort.Value == "none" ? PathOrder.Discovery
+                        : sort.Name == "sort" ? PathOrder.Ascending : PathOrder.Descending;
+                }
+                var depth = token switch
+                {
+                    ShortArgWithValue { Name: 'd' } value => value.Value,
+                    LongArgWithValue { Name: "max-depth" or "maxdepth" } value => value.Value,
+                    _ => null
+                };
+                if (depth != null && (depth.StartsWith('-')
+                    || !ulong.TryParse(depth, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
+                {
+                    error = $"rg: invalid depth '{depth}'\n";
+                    return false;
                 }
                 var columns = token switch
                 {
@@ -551,6 +585,8 @@ public sealed partial class Rg : IShellTool
 
     private readonly record struct FileSizeLimit(long Bytes);
 
+
+    private enum PathOrder { Discovery, Ascending, Descending }
 
     private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json }
 
