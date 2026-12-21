@@ -203,7 +203,7 @@ public sealed partial class RgTests
         const string Path = "/asset \"é\".png";
         host.AddFile(Path, "head\0needle\n");
         string[] options = option.Length == 0 ? [] : [option];
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["--json", ..options, "needle", Path])));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["--json-flat", ..options, "needle", Path])));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         using var json = JsonDocument.Parse(host.GetOutput(FileDescriptor.StdOut));

@@ -284,7 +284,7 @@ public sealed partial class RgTests
             content[end] = (byte)'\n';
         await using var fileSystem = new RgTestHost();
         fileSystem.Host.SetStandardInput(content);
-        var result = await fileSystem.Host.RunAsync("rg --json x - | wc -l", CancellationToken.None);
+        var result = await fileSystem.Host.RunAsync("rg --json-flat x - | wc -l", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("10000\n", fileSystem.GetOutput(FileDescriptor.StdOut));
@@ -323,7 +323,7 @@ public sealed partial class RgTests
         await using var fileSystem = new RgTestHost();
         await fileSystem.AddFileAsync("/a<é>.txt", "a<é>\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
-            BuildInvocation("rg", "--json", "-F", "a<é>", "/")));
+            BuildInvocation("rg", "--json-flat", "-F", "a<é>", "/")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
         Assert.Equal("{\"type\":\"match\",\"path\":\"/a\\u003C\\u00E9\\u003E.txt\",\"line_number\":1,\"line\":\"a\\u003C\\u00E9\\u003E\\n\"}\n",

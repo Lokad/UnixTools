@@ -436,7 +436,7 @@ public sealed class RgOptionTests
     [Fact]
     public async Task JsonOverridesCounts()
     {
-        await using var result = await EndToEndHarness.RunScriptAsync("printf 'hit\\n' | rg -c --json hit",
+        await using var result = await EndToEndHarness.RunScriptAsync("printf 'hit\\n' | rg -c --json-flat hit",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);

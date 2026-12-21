@@ -127,7 +127,7 @@ public sealed partial class RgTests
     [Theory]
     [InlineData(false, "--no-messages", "")]
     [InlineData(true, "--no-messages", "")]
-    [InlineData(false, "--json", "rg: /bad.txt: gone\n")]
+    [InlineData(false, "--json-flat", "rg: /bad.txt: gone\n")]
     public async Task Rg_OpenFailureRetainsDiagnosticMode(bool large, string option, string expectedError)
     {
         var store = new MemoryStore();

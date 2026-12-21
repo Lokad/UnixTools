@@ -17,7 +17,7 @@ public sealed partial class RgTests
     {
         var line = new string('<', 32 * 1024) + "é😀\t\r\n";
         await using var fileSystem = await OutputInputAsync(kind, line + "second\n");
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--json", ".", "/input")));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--json-flat", ".", "/input")));
         using var budget = new Rg.SearchBudget(new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(2 * 1024 * 1024));
         // Enough for input and the fixed output buffer, not a whole escaped record
         // plus the former serializer's worst-case copies.

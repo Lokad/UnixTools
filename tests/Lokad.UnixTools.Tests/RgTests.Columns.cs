@@ -160,7 +160,7 @@ public sealed partial class RgTests
     {
         var host = new MockFileSystem();
         host.SetStandardInput("hit longer hit\n");
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-M1", "--json", "hit", "-")));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-M1", "--json-flat", "hit", "-")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         using var record = JsonDocument.Parse(host.GetOutput(FileDescriptor.StdOut));

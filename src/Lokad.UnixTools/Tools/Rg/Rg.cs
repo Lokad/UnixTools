@@ -95,6 +95,8 @@ public partial record RgArgs
     [Argument("Print zero counts.", Long = "include-zero", AllowRepeated = true)] public bool IncludeZero { get; init; }
     [Argument("Suppress zero counts.", Long = "no-include-zero", AllowRepeated = true)] public bool NoIncludeZero { get; init; }
     [Argument("JSON output.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
+    [Argument("Use the original flat JSON record format.", Long = "json-flat", AllowRepeated = true)] public bool FlatJson { get; init; }
+    [Argument("Disable JSON output.", Long = "no-json", AllowRepeated = true)] public bool NoJson { get; init; }
     [Argument("No ignore (accepted, ignored).", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
     [Argument("No heading (accepted, ignored).", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
     [Argument("Suppress file access error messages.", Long = "no-messages", AllowRepeated = true)] public bool NoMessages { get; init; }
@@ -246,7 +248,8 @@ public sealed partial class Rg : IShellTool
             GlobCaseInsensitive = ignoreGlobCase,
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
-            JsonOutput = outputMode == OutputMode.Json,
+            JsonOutput = outputMode is OutputMode.Json or OutputMode.FlatJson,
+            FlatJson = outputMode == OutputMode.FlatJson,
             IncludeHidden = includeHidden,
             NoIgnore = args.NoIgnore || unrestrictedCount > 0,
             Text = binaryMode == RgBinaryMode.Text,
@@ -433,6 +436,11 @@ public sealed partial class Rg : IShellTool
                         case "include-zero": includeZero = true; break;
                         case "no-include-zero": includeZero = false; break;
                         case "json": outputMode = OutputMode.Json; break;
+                        case "json-flat": outputMode = OutputMode.FlatJson; break;
+                        case "no-json":
+                            if (outputMode is OutputMode.Json or OutputMode.FlatJson)
+                                outputMode = OutputMode.Lines;
+                            break;
                         case "with-filename": filenameMode = FilenameMode.Show; break;
                         case "no-filename": filenameMode = FilenameMode.Hide; break;
                         case "text": binaryMode = RgBinaryMode.Text; break;
@@ -592,7 +600,7 @@ public sealed partial class Rg : IShellTool
 
     private enum PathOrder { Discovery, Ascending, Descending }
 
-    private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json }
+    private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json, FlatJson }
 
     private enum RgBinaryMode { Automatic, Text, Binary }
 

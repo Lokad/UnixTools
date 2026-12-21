@@ -106,8 +106,8 @@ public sealed class RgTestsEndToEnd
     [InlineData("-l needle", "/file\n")]
     [InlineData("-cl needle", "/file\n")]
     [InlineData("-Ul needle", "/file\n")]
-    [InlineData("--json needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
-    [InlineData("--json -U needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
+    [InlineData("--json-flat needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
+    [InlineData("--json-flat -U needle", "{\"type\":\"match\",\"path\":\"/file\",\"line_number\":1,\"line\":\"needle\\n\"}\n")]
     [InlineData("--json --files", "/file\n")]
     [InlineData("--json -l needle", "/file\n")]
     public async Task Rg_NoFilenamePreservesListingAndJsonPaths(string options, string expected)
@@ -183,7 +183,7 @@ public sealed class RgTestsEndToEnd
     public async Task Rg_JsonIdentifiesStandardInput()
     {
         await using var result = await EndToEndHarness.RunScriptAsync(
-            "printf 'hit\\n' | rg --json hit", EndToEndHarness.BuildTree([]));
+            "printf 'hit\\n' | rg --json-flat hit", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

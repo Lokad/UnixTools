@@ -87,8 +87,8 @@ public sealed partial class RgTests
     [InlineData(OutputInputKind.LargeBlob, "-l", "/input\n")]
     [InlineData(OutputInputKind.Inline, "-C", "before\n")]
     [InlineData(OutputInputKind.LargeBlob, "-C", "before\n")]
-    [InlineData(OutputInputKind.Inline, "--json", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
-    [InlineData(OutputInputKind.LargeBlob, "--json", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
+    [InlineData(OutputInputKind.Inline, "--json-flat", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
+    [InlineData(OutputInputKind.LargeBlob, "--json-flat", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":2,\"line\":\"xx\\n\"}\n")]
     public async Task Rg_OutputModesRetainFailure(OutputInputKind kind, string option, string expected)
     {
         await using var fileSystem = await OutputInputAsync(kind, "before\nxx\nafter\nx\n");

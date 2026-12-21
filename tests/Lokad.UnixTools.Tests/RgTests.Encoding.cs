@@ -176,7 +176,7 @@ public sealed partial class RgTests
     {
         var host = new MockFileSystem();
         host.AddFile("/input", EncodeSearchInput("utf-16le", true, "café\r\n"));
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--json", "café", "/input")));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--json-flat", "café", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         using var json = JsonDocument.Parse(host.GetOutput(FileDescriptor.StdOut));

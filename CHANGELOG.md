@@ -208,6 +208,8 @@
 - Detect NUL bytes in decoded rg input windows. Skip binary content discovered in
   directories, summarize explicit or --binary matches, and retain raw records
   with -a.
+- Give the original rg JSON schema an explicit --json-flat option and allow
+  --no-json to restore text output.
 
 ## 0.2.0
 
