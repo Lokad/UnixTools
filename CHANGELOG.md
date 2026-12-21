@@ -121,6 +121,8 @@
   format wins over terse mode. Known empty files and invalid cache hints are distinguished.
 - `date` uses the last expression, file or reference of the chosen source kind and the last
   format option. Mixing source kinds or adding `+FORMAT` to a preset still fails.
+- `basename` accepts multiple names with `-a` or `-s` and rejects extra operands without
+  those switches. Both `basename` and `dirname` accept `--` and `-z` on raw path bytes.
 
 ## 0.2.0
 
