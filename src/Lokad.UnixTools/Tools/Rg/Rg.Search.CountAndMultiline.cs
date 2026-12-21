@@ -48,7 +48,7 @@ public sealed partial class Rg
             var line = reader.ReadLine().Raw;
             budget.AddLine(line.Length);
             var occurrences = 1;
-            if (_args.OnlyMatching && !_args.InvertMatch && !_args.Quiet && !_args.ListFilesWithMatches)
+            if (_args.OnlyMatching && !_args.InvertMatch && !_args.Quiet && !ListsFilesByMatch)
             {
                 occurrences = patterns.CountMatches(line, cancellationToken);
                 if (occurrences == 0)
@@ -57,7 +57,7 @@ public sealed partial class Rg
             else if (!IsLineMatch(line, patterns, cancellationToken))
                 continue;
             matchingLines++;
-            if (_args.Quiet || _args.ListFilesWithMatches)
+            if (_args.Quiet || ListsFilesByMatch)
                 break;
             count += occurrences;
             if (_maxMatches > 0 && matchingLines >= _maxMatches)
@@ -66,7 +66,7 @@ public sealed partial class Rg
         if (input.ReadError is { } error)
         {
             var output = await ReportReadErrorAsync(diagnostics, path.Display, error, cancellationToken).ConfigureAwait(false);
-            if (!output.CanAcceptMore)
+            if (!output.CanAcceptMore || matchingLines == 0)
                 return new SearchOutcome(matchingLines > 0, true, output);
         }
         var result = await FinishSummaryAsync(matchingLines > 0, count).ConfigureAwait(false);
@@ -74,10 +74,12 @@ public sealed partial class Rg
 
         async Task<SearchOutcome> FinishSummaryAsync(bool matched, int matchCount)
         {
-            if (!matched || _args.Quiet)
+            if (_args.ListFilesWithoutMatch)
+                matched = !matched;
+            if (_args.Quiet || !matched && !(_args.Count && _args.IncludeZero))
                 return new SearchOutcome(matched, false, DescriptorWriteResult.Open);
             DescriptorWriteResult output;
-            if (_args.ListFilesWithMatches)
+            if (ListsFilesByMatch)
                 output = await WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
             else if (searchAsBinary && !_args.Count)
                 output = await WriteBinaryMatchAsync(host, path, nulOffset, budget, cancellationToken).ConfigureAwait(false);
@@ -96,12 +98,12 @@ public sealed partial class Rg
                 await writer.FlushAsync().ConfigureAwait(false);
                 output = writer.Result;
             }
-            return new SearchOutcome(true, false, output);
+            return new SearchOutcome(matched, false, output);
         }
 
         async Task<SearchOutcome> SearchMultilineAsync(ReadOnlyMemory<byte> content)
         {
-            if (!_args.InvertMatch && (_args.Quiet || _args.ListFilesWithMatches || searchAsBinary && !_args.Count))
+            if (!_args.InvertMatch && (_args.Quiet || ListsFilesByMatch || searchAsBinary && !_args.Count))
             {
                 var matched = false;
                 patterns.VisitMatches(content, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, span =>
@@ -113,7 +115,7 @@ public sealed partial class Rg
             }
             // Match spans arrive in order. Count crossed LFs instead of retaining
             // metadata for every input line, including lines before a late match.
-            var summary = _args.Quiet || _args.ListFilesWithMatches || _args.Count || searchAsBinary;
+            var summary = _args.Quiet || ListsFilesByMatch || _args.Count || searchAsBinary;
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
             var recountMatches = selectMultilineMatches && (summary || onlyMatching);
@@ -135,7 +137,7 @@ public sealed partial class Rg
             var limitLineCount = 0;
             var limitLineEnd = 0;
             var positiveLimitReached = false;
-            var selectedLimit = _args.Quiet || _args.ListFilesWithMatches ? 1 : _maxMatches;
+            var selectedLimit = _args.Quiet || ListsFilesByMatch ? 1 : _maxMatches;
             var matchStartLimit = _args.InvertMatch && selectedLimit > 0
                 ? LimitToFirstLines(selectedLimit)
                 : MatchStartLimit.Unbounded;

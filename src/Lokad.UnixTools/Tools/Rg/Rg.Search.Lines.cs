@@ -19,7 +19,7 @@ public sealed partial class Rg
     {
         private readonly Queue<LineInfo> _before = new();
         private readonly bool _onlyMatching = owner._args.OnlyMatching && !owner._args.InvertMatch;
-        private readonly int _beforeLimit = binary || owner._args.Quiet || owner._args.ListFilesWithMatches
+        private readonly int _beforeLimit = binary
             ? 0 : owner._beforeContext;
         private int _after;
         private int _lineNumber;
@@ -49,14 +49,14 @@ public sealed partial class Rg
             budget.Charge(lineMemory);
             try
             {
-                using var occurrences = _onlyMatching && !owner._args.Quiet && !binary && !owner._args.ListFilesWithMatches
+                using var occurrences = _onlyMatching && !binary
                     ? patterns.EnumerateOnlyMatches(line, cancellationToken).GetEnumerator() : null;
                 var matched = (owner._maxMatches <= 0 || _matches < owner._maxMatches)
                     && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
                 if (matched)
                 {
                     _matches++;
-                    if (owner._args.Quiet || binary || owner._args.ListFilesWithMatches)
+                    if (binary)
                     {
                         Completed = true;
                         return;
@@ -116,11 +116,7 @@ public sealed partial class Rg
 
         public async ValueTask FinishAsync(CancellationToken cancellationToken)
         {
-            if (!HasMatch || !Output.CanAcceptMore || owner._args.Quiet)
-                return;
-            if (owner._args.ListFilesWithMatches)
-                Output = await owner.WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
-            else if (binary)
+            if (binary && HasMatch && Output.CanAcceptMore)
                 Output = await owner.WriteBinaryMatchAsync(host, path, _nulOffset, budget, cancellationToken).ConfigureAwait(false);
         }
 

@@ -8,6 +8,21 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("--files-without-match")]
+    [InlineData("-c", "--include-zero")]
+    public async Task Rg_FailedInputDoesNotEstablishAbsence(params string[] options)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("miss\n"u8.ToArray(), ByteReadResult.Failure(5, new OperationError("failed\n"), true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options, "-F", "hit", "-"])));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(false, false)]
     [InlineData(true, true)]

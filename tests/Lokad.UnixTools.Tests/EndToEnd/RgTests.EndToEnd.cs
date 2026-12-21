@@ -175,7 +175,7 @@ public sealed class RgTestsEndToEnd
         await using var result = await EndToEndHarness.RunScriptAsync("rg hit", tree);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("./file:hit\n", result.StdOut);
+        Assert.Equal("file:hit\n", result.StdOut);
         Assert.Empty(result.StdErr);
     }
 
@@ -194,7 +194,7 @@ public sealed class RgTestsEndToEnd
 
     [Theory]
     [InlineData("rg hit", "hit\n")]
-    [InlineData("rg --files", "./file\n")]
+    [InlineData("rg --files", "file\n")]
     public async Task Rg_UsesHostInputForSearchButNotFileListing(string script, string output)
     {
         var tree = EndToEndHarness.BuildTree([("/file", "unrelated\n")]);

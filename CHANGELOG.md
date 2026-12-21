@@ -186,6 +186,9 @@
 - Omit the rg filename prefix for a single explicit file, including counts and
   binary summaries. Use -H to force a prefix. Directory searches and multiple
   operands still include filenames by default.
+- Support rg --files-without-match and --include-zero, and honor
+  --no-include-zero. Report missing paths and empty listings in --files. Apply
+  --max-filesize to discovered files and omit ./ from implicit paths.
 
 ## 0.2.0
 

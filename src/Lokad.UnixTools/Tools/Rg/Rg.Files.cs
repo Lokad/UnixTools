@@ -46,10 +46,14 @@ public sealed partial class Rg
 
         async Task<int> ExecuteListFilesAsync()
         {
+            var listed = false;
             for (var index = 0; index < paths.Count && output.CanAcceptMore;)
             {
                 if (IsStandardInput(paths[index]))
                 {
+                    listed = true;
+                    if (_args.Quiet)
+                        return 0;
                     output = await WriteFileNameAsync(host, StandardInputName, budget, cancellationToken).ConfigureAwait(false);
                     index++;
                     continue;
@@ -58,10 +62,12 @@ public sealed partial class Rg
                 while (index < paths.Count && !IsStandardInput(paths[index]))
                     index++;
                 var roots = first == 0 && index == paths.Count ? paths : paths.Skip(first).Take(index - first).ToArray();
-                if (!await VisitInputsAsync(roots, WriteFilesAsync, reportMissingPath: false).ConfigureAwait(false))
+                if (!await VisitInputsAsync(roots, WriteFilesAsync).ConfigureAwait(false))
                     break;
             }
-            return output.IsError || hadError ? 2 : 0;
+            if (_args.Quiet && listed)
+                return 0;
+            return output.IsError || hadError ? 2 : listed ? 0 : 1;
 
             async Task<bool> WriteFilesAsync(IReadOnlyList<DiscoveredFile> files)
             {
@@ -73,6 +79,9 @@ public sealed partial class Rg
                             return false;
                         continue;
                     }
+                    listed = true;
+                    if (_args.Quiet)
+                        return false;
                     output = await WriteFileNameAsync(host, file.Path.Display, budget, cancellationToken).ConfigureAwait(false);
                     if (!output.CanAcceptMore)
                         return false;
@@ -108,7 +117,7 @@ public sealed partial class Rg
                     while (pathIndex < paths.Count && !IsStandardInput(paths[pathIndex]))
                         pathIndex++;
                     var roots = paths.Skip(firstPath).Take(pathIndex - firstPath).ToArray();
-                    if (!await VisitInputsAsync(roots, SearchBatchAsync, reportMissingPath: true).ConfigureAwait(false))
+                    if (!await VisitInputsAsync(roots, SearchBatchAsync).ConfigureAwait(false))
                         break;
                 }
 
@@ -222,7 +231,7 @@ public sealed partial class Rg
         static bool IsStandardInput(ResolvedPath path) => path.Display.Span.SequenceEqual("-"u8);
 
         async Task<bool> VisitInputsAsync(
-            IReadOnlyList<ResolvedPath> roots, Func<IReadOnlyList<DiscoveredFile>, Task<bool>> onFiles, bool reportMissingPath)
+            IReadOnlyList<ResolvedPath> roots, Func<IReadOnlyList<DiscoveredFile>, Task<bool>> onFiles)
         {
             const int ResolutionBatchSize = FileSnapshotBatch.MaximumFiles;
             using var pendingMemory = new MemoryCapacity(budget.MemoryBudget, 0);
@@ -235,7 +244,7 @@ public sealed partial class Rg
             {
                 var batch = roots.Skip(offset).Take(ResolutionBatchSize).ToArray();
                 var resolvedRoots = await host.ResolvePathsAsync(batch.Select(root => root.Lookup).ToArray(),
-                    FilePathInfoRequest.KindOnly, NeedsFileSnapshots
+                    FilePathInfoRequest.KindOnly, !_args.ListFiles
                         ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
                 for (var index = 0; index < batch.Length; index++)
                 {
@@ -251,8 +260,13 @@ public sealed partial class Rg
             async Task<bool> VisitRootAsync(ResolvedPath path, FilePathResolutionResult info)
             {
                 if (info.Error is null && info.Info.Kind == FilePathKind.File)
-                    // Explicit search operands bypass traversal filters, including globs and hidden names.
-                    return await pending.AddAsync(new DiscoveredFile(path, info.File) { OperandKind = FilePathKind.File }).ConfigureAwait(false);
+                {
+                    // Explicit operands bypass traversal filters, including the size limit.
+                    var file = new DiscoveredFile(path, info.File) { OperandKind = FilePathKind.File };
+                    if (_args.ListFiles && _maxFileSize.HasValue)
+                        return await pending.FlushAsync().ConfigureAwait(false) && await onFiles([file]).ConfigureAwait(false);
+                    return await pending.AddAsync(file).ConfigureAwait(false);
+                }
 
                 if (!await pending.FlushAsync().ConfigureAwait(false))
                     return false;
@@ -260,7 +274,7 @@ public sealed partial class Rg
                     return await ReportInputErrorAsync(path, lookupError).ConfigureAwait(false);
                 var kind = info.Info.Kind;
                 if (kind == FilePathKind.Missing)
-                    return !reportMissingPath || await ReportInputErrorAsync(path, error: null).ConfigureAwait(false);
+                    return await ReportInputErrorAsync(path, error: null).ConfigureAwait(false);
 
                 // Keep a live stream outside the speculative window. In particular, a later
                 // buffered match must not cause a quiet search to skip an earlier FIFO.
@@ -290,7 +304,7 @@ public sealed partial class Rg
             Task<bool> VisitBatchAsync(List<DiscoveredFile> batch)
             {
                 if (_maxFileSize is { } maximum)
-                    batch.RemoveAll(file => file.Resolution?.Snapshot?.Size > maximum.Bytes);
+                    batch.RemoveAll(file => file.OperandKind is null && file.Resolution?.Snapshot?.Size > maximum.Bytes);
                 return onFiles(batch);
             }
         }

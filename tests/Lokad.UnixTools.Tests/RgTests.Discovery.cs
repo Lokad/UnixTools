@@ -120,23 +120,17 @@ public sealed partial class RgTests
         await fileSystem.AddFileAsync("/file.txt", "match\n");
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileSystem.Host };
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Missing, default));
-        if (!listFiles)
-            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
             BuildInvocation("rg", listFiles ? "--files" : "match", "file.txt")));
 
-        Assert.Equal(listFiles ? 0 : 2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(["/file.txt"], host.PathInfoRequests.Select(path => path.Path));
         Assert.Empty(host.DirectoryListingRequests);
-        if (listFiles)
-            Assert.Empty(host.Appends);
-        else
-        {
-            var error = Assert.Single(host.Appends);
-            Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
-            Assert.Equal("rg: file.txt: No such file or directory\n", Utf8Text.Decode(error.Content));
-        }
+        var error = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
+        Assert.Equal("rg: file.txt: No such file or directory\n", Utf8Text.Decode(error.Content));
     }
 
     [Theory]

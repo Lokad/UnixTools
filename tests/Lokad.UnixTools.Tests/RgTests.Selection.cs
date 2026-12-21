@@ -11,6 +11,35 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData(0, "empty\nmiss\n", "--files-without-match", "hit", "match", "empty", "miss")]
+    [InlineData(0, "empty\0miss\0", "-l0", "--files-without-match", "hit", "match", "empty", "miss")]
+    [InlineData(0, "match\n", "--files-without-match", "-l", "hit", "match", "empty", "miss")]
+    [InlineData(1, "", "--files-without-match", "hit", "match")]
+    [InlineData(0, "<stdin>\n", "--files-without-match", "hit", "-")]
+    [InlineData(0, "match\n", "-vU", "--files-without-match", "hit", "match", "miss")]
+    [InlineData(0, "", "-q", "--files-without-match", "hit", "match", "miss")]
+    [InlineData(1, "", "-m0", "--files-without-match", "hit", "miss")]
+    [InlineData(1, "0\n", "--include-zero", "-c", "hit", "miss")]
+    [InlineData(1, "", "--include-zero", "--no-include-zero", "-c", "hit", "empty")]
+    [InlineData(1, "<stdin>:0\n", "--include-zero", "--count-matches", "-H", "hit", "-")]
+    [InlineData(0, "empty:0\nmatch:1\n", "-Uc", "--include-zero", "hit", "empty", "match")]
+    [InlineData(0, "", "--files", "-q", "miss")]
+    [InlineData(1, "", "--files", "-g*.txt", ".")]
+    public async Task Rg_FileSelectionAndZeroCounts(int status, string output, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/match", "hit\n");
+        host.AddFile("/empty", "");
+        host.AddFile("/miss", "other\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["-F", .. arguments])));
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Rg_RejectsUnboundedCompiledGlobInput(bool tooMany)

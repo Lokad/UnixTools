@@ -35,7 +35,7 @@ public sealed partial class RgTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Rg_MaxFileSizeIncludesBoundaryAndSkipsLargerFiles(bool listFiles, bool explicitPaths)
+    public async Task Rg_MaxFileSizeFiltersOnlyDiscoveredFiles(bool listFiles, bool explicitPaths)
     {
         await using var fileSystem = new RgTestHost();
         await fileSystem.AddFileAsync("/small.txt", "needle");
@@ -47,7 +47,10 @@ public sealed partial class RgTests
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
 
-        Assert.Equal(listFiles ? ["/exact.txt", "/small.txt"] : ["/exact.txt:needle", "/small.txt:needle"],
+        string[] expected = explicitPaths
+            ? ["/exact.txt", "/nested/large.txt", "/small.txt"]
+            : ["/exact.txt", "/small.txt"];
+        Assert.Equal(listFiles ? expected : expected.Select(name => name == "/nested/large.txt" ? name + ":needle!" : name + ":needle"),
             fileSystem.GetOutput(FileDescriptor.StdOut).Split('\n', StringSplitOptions.RemoveEmptyEntries).Order());
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdErr));
     }
@@ -89,7 +92,7 @@ public sealed partial class RgTests
         var blob = new ObservedBlob(store[(await store.WriteAsync("needle\n"u8.ToArray(), CancellationToken.None)).Hash],
             delayOpen: false);
         await using var fileSystem = new RgTestHost(TreeSource.Source(TreeSource.BlobFile("large.txt", size, blob)));
-        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--max-filesize", "6", "needle", "/large.txt")));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--max-filesize", "6", "needle", "/")));
 
         Assert.Equal(1, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
 
@@ -107,9 +110,9 @@ public sealed partial class RgTests
         host.AddFile("/host.txt", "needle!\n");
         host.AddReadOpenError("/host.txt", "must not be opened\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation(
-            "rg", "--max-filesize", "7", listFiles ? "--files" : "needle", "/host.txt")));
+            "rg", "--max-filesize", "7", listFiles ? "--files" : "needle", "/")));
 
-        Assert.Equal(listFiles ? 0 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }

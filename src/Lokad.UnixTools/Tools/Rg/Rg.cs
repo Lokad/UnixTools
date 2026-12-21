@@ -76,6 +76,9 @@ public partial record RgArgs
     [Argument("Include hidden files.", Short = '.', Long = "hidden", AllowRepeated = true)] public bool IncludeHidden { get; init; }
     [Argument("List files.", Long = "files", AllowRepeated = true)] public bool ListFiles { get; init; }
     [Argument("List files with matches.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesWithMatches { get; init; }
+    [Argument("List files without matches.", Long = "files-without-match", AllowRepeated = true)] public bool ListFilesWithoutMatch { get; init; }
+    [Argument("Print zero counts.", Long = "include-zero", AllowRepeated = true)] public bool IncludeZero { get; init; }
+    [Argument("Suppress zero counts.", Long = "no-include-zero", AllowRepeated = true)] public bool NoIncludeZero { get; init; }
     [Argument("JSON output.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
     [Argument("No ignore (accepted, ignored).", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
     [Argument("No heading (accepted, ignored).", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
@@ -109,6 +112,7 @@ public sealed partial class Rg : IShellTool
     private readonly FileDescriptor _stdErr;
     /// <summary> Gets the parsed arguments. </summary>
     private readonly RgArgs _args;
+    private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
     private readonly int _beforeContext;
     private readonly int _afterContext;
     private bool HasContext => _beforeContext > 0 || _afterContext > 0;
@@ -182,6 +186,7 @@ public sealed partial class Rg : IShellTool
         var binaryMode = RgBinaryMode.Automatic;
         var unrestrictedCount = 0;
         var includeHidden = false;
+        var includeZero = false;
         var showLineNumbers = false;
         var filenameMode = FilenameMode.Default;
         var outputMode = OutputMode.Lines;
@@ -215,6 +220,8 @@ public sealed partial class Rg : IShellTool
             NoFilename = filenameMode == FilenameMode.Hide,
             ListFiles = outputMode == OutputMode.Files,
             ListFilesWithMatches = outputMode == OutputMode.FilesWithMatches,
+            ListFilesWithoutMatch = outputMode == OutputMode.FilesWithoutMatch,
+            IncludeZero = includeZero,
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
             JsonOutput = outputMode == OutputMode.Json,
@@ -281,7 +288,7 @@ public sealed partial class Rg : IShellTool
         var globs = args.Globs.Select(ParseGlob).ToArray();
 
         var currentDirectory = invocation.CurrentDirectory;
-        var defaultPath = PathResolution.ResolveReadArgument(".", currentDirectory);
+        var defaultPath = new ResolvedPath(ReadOnlyMemory<byte>.Empty, currentDirectory);
         // Binding keeps values per option; the same tokens retain their interleaving.
         var patternFiles = new List<SearchPatternFile>(args.PatternFiles.Length);
         var precedingInlineCount = 0;
@@ -298,9 +305,6 @@ public sealed partial class Rg : IShellTool
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
             .ToList();
 
-        // Filename-only output needs one match, even when -m requests more.
-        var maxMatches = args.ListFilesWithMatches ? 1 : args.MaxMatches ?? 0;
-
         return new Rg(
             options,
             inlinePatterns,
@@ -314,7 +318,7 @@ public sealed partial class Rg : IShellTool
             invocation.StdOut,
             invocation.StdErr,
             args,
-            maxMatches,
+            args.MaxMatches ?? 0,
             maxFileSize,
             encoding);
 
@@ -407,6 +411,9 @@ public sealed partial class Rg : IShellTool
                         case "count-matches": outputMode = OutputMode.CountMatches; break;
                         case "files": outputMode = OutputMode.Files; break;
                         case "files-with-matches": outputMode = OutputMode.FilesWithMatches; break;
+                        case "files-without-match": outputMode = OutputMode.FilesWithoutMatch; break;
+                        case "include-zero": includeZero = true; break;
+                        case "no-include-zero": includeZero = false; break;
                         case "json": outputMode = OutputMode.Json; break;
                         case "with-filename": filenameMode = FilenameMode.Show; break;
                         case "no-filename": filenameMode = FilenameMode.Hide; break;
@@ -532,7 +539,7 @@ public sealed partial class Rg : IShellTool
     private readonly record struct FileSizeLimit(long Bytes);
 
 
-    private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, Json }
+    private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json }
 
     private enum RgBinaryMode { Automatic, Text, Binary }
 

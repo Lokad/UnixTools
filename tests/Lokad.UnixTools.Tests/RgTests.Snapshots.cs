@@ -47,7 +47,8 @@ public sealed partial class RgTests
         Assert.Equal("/input/nested/small\n/input/small\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(new[] { DirectorySnapshotRequest.CaptureAvailable, DirectorySnapshotRequest.CaptureAvailable },
             host.DirectorySnapshotRequests);
-        Assert.Equal("/input", Assert.Single(Assert.Single(host.ResolutionBatches)).Path);
+        Assert.Empty(host.ResolutionBatches);
+        Assert.Equal("/input", Assert.Single(Assert.Single(host.PathInfoBatches).Paths).Path);
         Assert.Equal(0, host.ReadCallCount);
         Assert.Equal(0, host.OpenFileCount);
     }

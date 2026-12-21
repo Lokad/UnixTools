@@ -183,7 +183,7 @@ public sealed partial class Rg
             if (inputError is { } readError)
             {
                 var output = await ReportReadErrorAsync(diagnostics, path.Display, readError, cancellationToken).ConfigureAwait(false);
-                if (_args.Multiline || !output.CanAcceptMore)
+                if (_args.Multiline || _args.ListFilesWithoutMatch || !output.CanAcceptMore)
                     return new SearchOutcome(false, true, output);
             }
             using var input = new EncodingLineReader(_inputEncoding, content.Content,
@@ -259,7 +259,7 @@ public sealed partial class Rg
         CancellationToken cancellationToken)
     {
         groups.BeginInput();
-        if (_args.Multiline || _args.Count)
+        if (_args.Multiline || _args.Count || ListsFilesByMatch || _args.Quiet)
             return await SearchCountOrMultilineAsync(host, diagnostics, reader, input, path, patternSet, budget,
                 groups, searchAsBinary, cancellationToken).ConfigureAwait(false);
         using var search = new LineSearch(this, host, path, patternSet, budget, groups, searchAsBinary);
