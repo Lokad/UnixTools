@@ -99,6 +99,64 @@ public sealed class ZipOptionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-jo", "Z")]
+    [InlineData("-jjn", "A")]
+    [InlineData("-j", "Z")]
+    public async Task JunkPaths_FlattensFilesInArchiveOrderWithTheSelectedOverwritePolicy(string flags, string expected)
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", flags, "t.zip", "-d", "out")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.ReadFile("/out/a.txt"));
+        Assert.Equal("B", host.ReadFile("/out/b.txt"));
+        Assert.False(host.FileExists("/out/d/a.txt"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-jjCCp", "Z")]
+    [InlineData("-jCl", "d/z/a.txt\n")]
+    public async Task JunkPaths_MatchesOriginalMemberNames(string flags, string expected)
+    {
+        var host = NestedMembers();
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", flags, "t.zip", "D/Z/*.TXT")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.False(host.FileExists("/a.txt"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task JunkPaths_DoesNotConcealUnsafeMemberNames()
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            zip.CreateEntry("../a.txt");
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", buffer.ToArray());
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "-j", "t.zip")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("unsafe member", host.GetOutput(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/a.txt"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    private static MockFileSystem NestedMembers()
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            zip.CreateEntry("d/");
+            using (var a = zip.CreateEntry("d/a.txt").Open()) a.Write("A"u8);
+            using (var b = zip.CreateEntry("d/b.txt").Open()) b.Write("B"u8);
+            using (var z = zip.CreateEntry("d/z/a.txt").Open()) z.Write("Z"u8);
+        }
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", buffer.ToArray());
+        return host;
+    }
+
     private static MockFileSystem TwoMembers()
     {
         using var buffer = new MemoryStream();

@@ -40,6 +40,12 @@ public partial record UnzipArgs
     [Argument("Skip existing files.", Short = 'n', AllowRepeated = true)]
     public bool NeverOverwrite { get; init; }
 
+    [Argument("Extract by basename, omitting directory entries.", Short = 'j', AllowRepeated = true)]
+    public bool JunkPaths { get; init; }
+
+    [Argument("Match member names without case sensitivity.", Short = 'C', AllowRepeated = true)]
+    public bool IgnoreCase { get; init; }
+
     [Argument("Extract into this directory.", Short = 'd', Long = "directory", ConsumeNextValueVerbatim = true)]
     public string? Directory { get; init; }
 
@@ -66,6 +72,8 @@ public sealed class Unzip : IShellTool
           -q               suppress progress, repeat to suppress the test summary
           -n               skip existing files, including when -o is also specified
           -o               overwrite existing files without prompting (the default)
+          -j               extract by basename, ignoring directory entries
+          -C               ignore case in member patterns
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
 
@@ -80,6 +88,8 @@ public sealed class Unzip : IShellTool
 
     private readonly Replacement _replacement;
     private readonly bool _testSummary;
+    private readonly bool _junkPaths;
+    private readonly bool _ignoreCase;
     private readonly IReadOnlyList<string> _memberFilters;
     private readonly ResolvedPath? _archive;
     private readonly ResolvedPath _destination;
@@ -99,6 +109,8 @@ public sealed class Unzip : IShellTool
         _replacement = !args.NeverOverwrite ? Replacement.Overwrite :
             args.Overwrite ? Replacement.SkipWithWarning : Replacement.Skip;
         _testSummary = mode == Mode.Test && quiet == 1;
+        _junkPaths = args.JunkPaths;
+        _ignoreCase = args.IgnoreCase;
         _memberFilters = args.Paths;
         _archive = archive;
         _destination = destination;
@@ -191,7 +203,7 @@ public sealed class Unzip : IShellTool
             captured: null,
             (host, archive, input, diagnostics, ct) => _mode == Mode.List
                 ? new ZipArchiveListing(new ZipinfoListingOptions(ZipinfoFormat.NamesOnly,
-                        ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: false,
+                        ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: _ignoreCase,
                         _memberFilters, []),
                     _archive?.Display ?? "-"u8.ToArray(), _stdOut, ZipArchiveListingKind.Unzip, "unzip")
                     .ListAsync(host, archive, input, diagnostics, ct)
@@ -223,7 +235,7 @@ public sealed class Unzip : IShellTool
 
         await using var output = _mode == Mode.Pipe ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
         var buffer = new byte[64 * 1024];
-        var selection = new ZipMemberSelection(_memberFilters, [], ignoreCase: false, ct);
+        var selection = new ZipMemberSelection(_memberFilters, [], _ignoreCase, ct);
         var root = extract ? _destination.Absolute : ShellPath.Root;
         var status = 0;
         var tested = 0;
@@ -240,6 +252,17 @@ public sealed class Unzip : IShellTool
                 return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
 
             var directory = entry.FullName.EndsWith('/');
+            if (extract && _junkPaths)
+            {
+                // Check the original path before discarding components. Filtering
+                // also uses the stored name, including any directory prefix.
+                if (directory)
+                    continue;
+                if (destination.Equals(root) || root.TryChild(destination.FileName) is not { } flat)
+                    return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: invalid member name {entry.FullName}\n", ct)
+                        .ConfigureAwait(false);
+                destination = flat;
+            }
             if (extract)
             {
                 if ((directory ? destination : destination.Parent) is not { } parent)

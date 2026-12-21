@@ -298,6 +298,8 @@
   their original base.
 - `tar --exclude` filters member paths and prunes excluded directories.
   `--no-recursion` and `--recursion` apply to following operands.
+- `unzip -j` extracts by basename after validating the stored path. `-C` matches
+  ZIP member patterns without case sensitivity.
 
 ## 0.2.0
 
