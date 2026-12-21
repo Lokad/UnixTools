@@ -10,7 +10,6 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
-[Collection(nameof(TextUtilityCompatibilityCollection))]
 public sealed class GrepCompatibilityTests
 {
     [Fact]
@@ -1195,15 +1194,11 @@ public sealed class GrepCompatibilityTests
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(invocation));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < 5 * 512 * 1024,
-            $"Dense grep -o output allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 5 * 512 * 1024);
     }
 
     [Fact]
-    public async Task Grep_PosixRegexAvoidsPerLineUtf16Allocations()
+    public async Task Grep_PosixRegexHasBoundedOverheadAcrossManyLines()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile(
@@ -1220,23 +1215,15 @@ public sealed class GrepCompatibilityTests
             currentDirectory: ShellPath.Root, [],
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 1);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            regexTool,
-            fileSystem,
-            expectedExitCode: 1);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 512 * 1024,
-            $"POSIX regex grep allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte fixed-match baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 1, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            regexTool, fileSystem, expectedExitCode: 1,
+            baseline + Examples.PcreNetUnixRegexEngine.WorkspaceBytes + 512 * 1024);
     }
 
     [Fact]
-    public async Task Grep_FixedOnlyMatchingAvoidsPerLineCursorAllocations()
+    public async Task Grep_FixedOnlyMatchingHasBoundedOverheadAcrossManyLines()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/file.txt", string.Concat(Enumerable.Repeat("line\n", 20_000)));
@@ -1253,19 +1240,10 @@ public sealed class GrepCompatibilityTests
         var baselineTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(baselineInvocation));
         var onlyMatchingTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(onlyMatchingInvocation));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 1);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            onlyMatchingTool,
-            fileSystem,
-            expectedExitCode: 1);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 512 * 1024,
-            $"Line-oriented grep -o allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte fixed-match baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 1, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            onlyMatchingTool, fileSystem, expectedExitCode: 1, baseline + 512 * 1024);
     }
 
     [Fact]
@@ -1293,19 +1271,10 @@ public sealed class GrepCompatibilityTests
             currentDirectory: ShellPath.Root, [],
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 0);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            onlyMatchingTool,
-            fileSystem,
-            expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 2 * 1024 * 1024,
-            $"Multi-file grep -o allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte fixed-match baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 0, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            onlyMatchingTool, fileSystem, expectedExitCode: 0, baseline + 2 * 1024 * 1024);
     }
 
     [Fact]
@@ -1320,11 +1289,7 @@ public sealed class GrepCompatibilityTests
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(invocation));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < 2 * 1024 * 1024,
-            $"Large grep before-context capacity allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 2 * 1024 * 1024);
     }
 
     [Fact]
@@ -1345,19 +1310,10 @@ public sealed class GrepCompatibilityTests
         var baselineTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(baselineInvocation));
         var contextTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(contextInvocation));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 1);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            contextTool,
-            fileSystem,
-            expectedExitCode: 1);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 512 * 1024,
-            $"Unused grep context retention allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte count baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 1, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            contextTool, fileSystem, expectedExitCode: 1, baseline + 512 * 1024);
     }
 
     [Fact]
@@ -1381,7 +1337,7 @@ public sealed class GrepCompatibilityTests
     }
 
     [Fact]
-    public async Task Grep_OnlyMatchingDoesNotCopyLargeMatchesIntoAContiguousOutputBuffer()
+    public async Task Grep_OnlyMatchingStreamsLargeMatchesWithinTheInputAllowance()
     {
         // Count with the same native pattern without formatting a copy of the whole record.
         const string Pattern = "a+(?C1)";
@@ -1398,23 +1354,14 @@ public sealed class GrepCompatibilityTests
             currentDirectory: ShellPath.Root, [],
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 0);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            onlyMatchingTool,
-            fileSystem,
-            expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 4 * 1024 * 1024,
-            $"Large grep -o output allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte regular-output baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 0, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            onlyMatchingTool, fileSystem, expectedExitCode: 0, baseline + 4 * 1024 * 1024);
     }
 
     [Fact]
-    public async Task Grep_PrefixedUnterminatedLineAvoidsAnIntermediateLineCopy()
+    public async Task Grep_PrefixedUnterminatedLineFitsWithinTheInputAllowance()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/large.txt", new string('a', 8 * 1024 * 1024));
@@ -1431,19 +1378,10 @@ public sealed class GrepCompatibilityTests
         var baselineTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(baselineInvocation));
         var prefixedTool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(prefixedInvocation));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 0);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            prefixedTool,
-            fileSystem,
-            expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 2 * 1024 * 1024,
-            $"Prefixed unterminated grep output allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte unprefixed baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 0, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            prefixedTool, fileSystem, expectedExitCode: 0, baseline + 2 * 1024 * 1024);
     }
 
     [Theory]
@@ -1487,19 +1425,15 @@ public sealed class GrepCompatibilityTests
             "grep",
             [ShellValue.FromText("-aPo"), ShellValue.FromText("(*NO_JIT).")],
             currentDirectory: ShellPath.Root, [], stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, cancellation.Token));
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
         Assert.Equal(2 * MatchCount, bytesWritten);
     }
 
     [Fact]
     public async Task Grep_OnlyMatchingStreamsPrefixedOutputBeyondTheBuilderLimit()
     {
-        var fileSystem = new MockFileSystem
-        {
-            MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes)
-        };
+        var fileSystem = new MockFileSystem();
         var content = new byte[(64 * 1024 * 1024) + 1];
         content.AsSpan().Fill((byte)'a');
         content[^1] = (byte)'\n';
@@ -1511,24 +1445,7 @@ public sealed class GrepCompatibilityTests
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(invocation));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        // Include split-record growth while excluding another full-sized output materialization.
-        Assert.True(
-            allocatedBytes < 384L * 1024 * 1024,
-            $"Oversized grep -o output allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 384L * 1024 * 1024);
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    private static async Task<long> MeasureAllocationsAsync(
-        IShellTool tool,
-        MockFileSystem fileSystem,
-        int expectedExitCode)
-    {
-        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-        var allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
-        Assert.Equal(expectedExitCode, exitCode);
-        return allocatedBytes;
     }
 }

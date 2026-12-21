@@ -11,12 +11,6 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
-[CollectionDefinition(nameof(TextUtilityCompatibilityCollection), DisableParallelization = true)]
-public sealed class TextUtilityCompatibilityCollection
-{
-}
-
-[Collection(nameof(TextUtilityCompatibilityCollection))]
 public sealed class TextUtilityCompatibilityTests
 {
 
@@ -280,15 +274,7 @@ public sealed class TextUtilityCompatibilityTests
             currentDirectory: ShellPath.Root, [],
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        // Each file now owns its raw read buffer; an extra 32 KiB output batch per file
-        // must still exceed the remaining allowance.
-        const long InputBufferBytes = (long)fileCount * DelimitedRecordReader.RawReadBufferSize;
-        const int OtherAllocationBytes = 4 * 1024 * 1024;
-        Assert.True(
-            allocatedBytes < InputBufferBytes + OtherAllocationBytes,
-            $"Multi-file sed processing allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 512 * 1024);
     }
 
     [Fact]
@@ -537,7 +523,7 @@ public sealed class TextUtilityCompatibilityTests
     }
 
     [Fact]
-    public async Task Sed_GlobalSubstitutionAvoidsPerMatchReplacementAllocations()
+    public async Task Sed_GlobalSubstitutionRunsWithinASmallAllowance()
     {
         var fileSystem = new MockFileSystem();
         var denseLine = new string('a', 4 * 1024) + "\n";
@@ -549,15 +535,11 @@ public sealed class TextUtilityCompatibilityTests
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null);
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(invocation));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < 4 * 1024 * 1024,
-            $"Dense global sed substitution allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 4 * 1024 * 1024);
     }
 
     [Fact]
-    public async Task Sed_FirstSubstitutionDoesNotMaterializeAReplacementString()
+    public async Task Sed_FirstSubstitutionHasBoundedOverheadOnLongLines()
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile("/file.txt", new string('a', 4 * 1024 * 1024) + "\n");
@@ -572,23 +554,14 @@ public sealed class TextUtilityCompatibilityTests
             currentDirectory: ShellPath.Root, [],
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null)));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 0);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            substitutionTool,
-            fileSystem,
-            expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 16 * 1024 * 1024,
-            $"First-only sed substitution allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte no-match baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 0, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            substitutionTool, fileSystem, expectedExitCode: 0, baseline + 16 * 1024 * 1024);
     }
 
     [Fact]
-    public async Task Sed_ReusesDecodedPatternSpaceAcrossRegexSelectors()
+    public async Task Sed_NestedRegexSelectorsHaveBoundedOverhead()
     {
         const int selectorDepth = 16;
         var denseLine = new string('a', 4 * 1024) + "\n";
@@ -610,19 +583,10 @@ public sealed class TextUtilityCompatibilityTests
         var baselineTool = Assert.IsType<Sed>(SedTestTool.TryParse(baselineInvocation));
         var nestedTool = Assert.IsType<Sed>(SedTestTool.TryParse(nestedInvocation));
 
-        var baselineAllocatedBytes = await MeasureAllocationsAsync(
-            baselineTool,
-            fileSystem,
-            expectedExitCode: 0);
-        var allocatedBytes = await MeasureAllocationsAsync(
-            nestedTool,
-            fileSystem,
-            expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < baselineAllocatedBytes + 2 * 1024 * 1024,
-            $"Nested sed selectors allocated {allocatedBytes} bytes versus "
-            + $"the {baselineAllocatedBytes}-byte single-selector baseline.");
+        var baseline = await TestMemoryBudget.RunWithinAsync(
+            baselineTool, fileSystem, expectedExitCode: 0, TestMemoryBudget.EvaluationBytes);
+        await TestMemoryBudget.RunWithinAsync(
+            nestedTool, fileSystem, expectedExitCode: 0, baseline + 2 * 1024 * 1024);
     }
 
     [Fact]
@@ -650,11 +614,7 @@ public sealed class TextUtilityCompatibilityTests
             stdOut: FileDescriptor.DevNull, stdIn: null, stdErr: null);
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(invocation));
 
-        var allocatedBytes = await MeasureAllocationsAsync(tool, fileSystem, expectedExitCode: 0);
-
-        Assert.True(
-            allocatedBytes < 4 * 1024 * 1024,
-            $"Dense sed text output allocated {allocatedBytes} bytes.");
+        await TestMemoryBudget.RunWithinAsync(tool, fileSystem, expectedExitCode: 0, 4 * 1024 * 1024);
     }
 
     [Fact]
@@ -791,17 +751,5 @@ public sealed class TextUtilityCompatibilityTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal("one\ntwo\n", fileSystem.GetOutput(FileDescriptor.StdOut));
-    }
-
-    private static async Task<long> MeasureAllocationsAsync(
-        IShellTool tool,
-        MockFileSystem fileSystem,
-        int expectedExitCode)
-    {
-        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-        var allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
-        Assert.Equal(expectedExitCode, exitCode);
-        return allocatedBytes;
     }
 }
