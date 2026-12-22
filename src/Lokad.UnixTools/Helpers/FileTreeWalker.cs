@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -7,6 +8,7 @@ using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Helpers;
 
@@ -18,11 +20,22 @@ internal readonly record struct FileTreeEntry(
     FileMetadata Metadata,
     FileSnapshotResult Captured);
 
+internal enum FileTreeOrder { Host, Name }
 internal enum FileTreeVisit { Continue, SkipChildren, Stop }
 
 /// <summary> Walks virtual filesystem trees through <see cref="IShellHost"/> operations in pre-order. </summary>
 internal static class FileTreeWalker
 {
+    public static Task<bool> WalkAsync(
+        IShellHost host,
+        IReadOnlyList<ResolvedPath> roots,
+        Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
+        Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
+        Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
+        FileSizeRequest sizeRequest,
+        CancellationToken cancellationToken) =>
+        WalkAsync(host, roots, onEntry, onMissingOperand, continueAfterError, sizeRequest, FileTreeOrder.Host, cancellationToken);
+
     public static async Task<bool> WalkAsync(
         IShellHost host,
         IReadOnlyList<ResolvedPath> roots,
@@ -30,6 +43,7 @@ internal static class FileTreeWalker
         Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
         FileSizeRequest sizeRequest,
+        FileTreeOrder order,
         CancellationToken cancellationToken)
     {
         foreach (var root in roots)
@@ -75,8 +89,28 @@ internal static class FileTreeWalker
                 cancellationToken).ConfigureAwait(false);
             if (listing.Error is { } error)
                 return await continueAfterError(path, error).ConfigureAwait(false);
-            for (var index = 0; index < listing.Entries.Count; index++)
+            // Order indices so snapshots and parallel metadata always follow their names.
+            using var memory = order == FileTreeOrder.Name && listing.Entries.Count > 1
+                ? host.MemoryBudget.CreateScope() : null;
+            List<(int Index, ReadOnlyMemory<byte> Name)>? sorted = null;
+            if (memory != null)
             {
+                memory.Reserve(128L + 64L * listing.Entries.Count);
+                sorted = new(listing.Entries.Count);
+                for (var i = 0; i < listing.Entries.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var name = listing.Entries[i].Name;
+                    memory.Reserve(3L * name.Length);
+                    sorted.Add((i, Encoding.UTF8.GetBytes(name)));
+                }
+                sorted.SortWithCancellation(static (left, right) => left.Name.Span.SequenceCompareTo(right.Name.Span),
+                    cancellationToken);
+            }
+
+            for (var position = 0; position < listing.Entries.Count; position++)
+            {
+                var index = sorted == null ? position : sorted[position].Index;
                 var entry = listing.Entries[index];
                 if (entry.IsDot)
                     continue;

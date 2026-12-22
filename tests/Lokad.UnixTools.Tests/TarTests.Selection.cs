@@ -8,6 +8,31 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--sort=name")]
+    [InlineData("--sort=none --sort=name")]
+    public async Task SortByNameOrdersEachDirectoryAndKeepsContentsPaired(string options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/😀", "four");
+        host.AddFile("/d/\uE000", "three");
+        host.AddFile("/d/b/z", "two");
+        host.AddFile("/d/b/a", "one");
+        host.AddFile("/a", "last");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar",
+            ["-cf", "t", "d", "a", .. options.Split(' ')])));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var read = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xOf", "t")));
+        Assert.Equal(0, await read.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("onetwothreefourlast", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public void SortValidatesOverriddenModes() =>
+        Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "--sort=bad", "--sort=name", "d")));
+
+    [Theory]
     [InlineData("--occurrence a", "A", 0)]
     [InlineData("--occurrence=2 a", "B", 0)]
     [InlineData("--occurrence=2 --occurrence=1 a", "A", 0)]

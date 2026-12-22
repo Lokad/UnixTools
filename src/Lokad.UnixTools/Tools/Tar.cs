@@ -56,6 +56,8 @@ public partial record TarArgs
     public bool NoIgnoreCase { get; init; }
     [Argument("Select the Nth occurrence of each requested member.", Long = "occurrence")]
     public IReadOnlyList<OptionalValue<string>> Occurrences { get; init; } = [];
+    [Argument("Order each directory by name or retain host order.", Long = "sort", ConsumeNextValueVerbatim = true)]
+    public string[] SortModes { get; init; } = [];
     [Argument("Do not descend into following directories.", Long = "no-recursion", AllowRepeated = true)]
     public bool NoRecursion { get; init; }
     [Argument("Restore recursive selection.", Long = "recursion", AllowRepeated = true)]
@@ -103,6 +105,8 @@ public sealed partial class Tar : IShellTool
                             enable or disable case folding for subsequent patterns
               --occurrence[=N]
                             select occurrence N of each requested member (default 1, 0 for all)
+              --sort=name|none
+                            order each directory on creation or retain host order
               --no-recursion select following directories without their children
               --recursion    restore recursive directory selection
           -f, --file=FILE    use FILE as the archive
@@ -127,6 +131,7 @@ public sealed partial class Tar : IShellTool
     private readonly ResolvedPath? _archive;
     private readonly bool _gzip;
     private readonly long _occurrence;
+    private readonly FileTreeOrder _order;
     private readonly ShellPath _currentDirectory;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
@@ -142,6 +147,7 @@ public sealed partial class Tar : IShellTool
         ResolvedPath? archive,
         bool gzip,
         long occurrence,
+        FileTreeOrder order,
         CommandInvocation invocation,
         UnixToolOptions options)
     {
@@ -153,6 +159,7 @@ public sealed partial class Tar : IShellTool
         _archive = archive;
         _gzip = gzip;
         _occurrence = occurrence;
+        _order = order;
         _currentDirectory = invocation.CurrentDirectory;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
@@ -292,6 +299,9 @@ public sealed partial class Tar : IShellTool
         if (mode == Mode.Create && !sources.Any(source => source is Literal or FileList))
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
+        if (args.SortModes.Any(value => value is not ("none" or "name")))
+            return Invalid(invocation, "tar: --sort requires name or none\n");
+        var order = args.SortModes.LastOrDefault() == "name" ? FileTreeOrder.Name : FileTreeOrder.Host;
         long occurrence = 0;
         foreach (var requested in args.Occurrences)
         {
@@ -325,7 +335,7 @@ public sealed partial class Tar : IShellTool
         }
         var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
-        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, occurrence, invocation, options);
+        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, occurrence, order, invocation, options);
     }
 
     private async Task<int> CreateAsync(
@@ -378,7 +388,7 @@ public sealed partial class Tar : IShellTool
                         {
                             var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
                                 _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
-                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, ct)
+                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, _order, ct)
                                 .ConfigureAwait(false))
                                 return false;
 

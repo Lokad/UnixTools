@@ -13,6 +13,9 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `tar` reads repeated `-X` exclusion files, honors positional wildcard and
+  case flags, selects occurrences, sorts directory children with `--sort=name`
+  and supports relative `--one-top-level` extraction.
 - `sed` adds input-name reporting (`F`), transliteration (`y`), `-u` and
   line-listing widths. `l` now wraps at 70 columns by default and escapes
   non-ASCII bytes. Use `-l0` for unlimited width.
