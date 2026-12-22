@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `grep -y` now works like `-i`, including when repeated with `--no-ignore-case`.
 - `column` displays bad UTF-8 bytes as `\xhh` and continues reading. An
   underlying read failure still reports an error.
 - Invalid options now return 1 in `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `du`,

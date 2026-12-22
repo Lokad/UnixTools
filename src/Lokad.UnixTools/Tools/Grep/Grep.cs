@@ -38,7 +38,7 @@ public partial record GrepArgs
     [Argument("Suppress context separators.", Long = "no-group-separator", AllowRepeated = true)] public bool NoGroupSeparator { get; init; }
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
     [Argument("Recursive.", ShortNames = new[] { 'r', 'R' }, LongNames = new[] { "recursive", "dereference-recursive" }, AllowRepeated = true)] public bool Recursive { get; init; }
-    [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
+    [Argument("Ignore case.", ShortNames = new[] { 'i', 'y' }, Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
     [Argument("List matching files only.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesOnly { get; init; }
     [Argument("Count matching lines.", Short = 'c', Long = "count", AllowRepeated = true)] public bool CountOnly { get; init; }
@@ -151,6 +151,7 @@ public sealed partial class Grep : IShellTool
         new('F', "fixed-strings", GrepBooleanOptions.UseFixedStrings, false),
         new('\0', "help", GrepBooleanOptions.Help, false),
         new('i', "ignore-case", GrepBooleanOptions.IgnoreCase, false),
+        new('y', "", GrepBooleanOptions.IgnoreCase, false),
         new('I', "", GrepBooleanOptions.IgnoreBinary, false),
         new('\0', "include", GrepBooleanOptions.None, true),
         new('v', "invert-match", GrepBooleanOptions.InvertMatch, false),
@@ -195,7 +196,7 @@ public sealed partial class Grep : IShellTool
         + "  -E, --extended-regexp         use extended regular expressions\n"
         + "  -F, --fixed-strings           match fixed strings\n"
         + "  -P, --perl-regexp             use Perl-compatible regular expressions\n"
-        + "  -i, --ignore-case             ignore case distinctions\n"
+        + "  -i, -y, --ignore-case         ignore case distinctions\n"
         + "  -w, --word-regexp             match whole words\n"
         + "  -x, --line-regexp             match whole lines\n"
         + "  -H, --with-filename           print the filename for each match\n"

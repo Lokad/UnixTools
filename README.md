@@ -199,7 +199,7 @@ var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 
 Both fixed strings and the example regex provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
 
-`grep -NUM` sets the same context as `-C NUM`. Explicit `-A` and `-B` override their respective sides. `-T` uses the known input size for numeric prefixes and adds a tab before content. `--line-buffered` sends each output record separately, including individual `-o` matches. `-U` preserves CR bytes. Both `--color` and `--colour` accept `never` and `auto` for nonterminal output. Forced highlighting is unsupported. `-D skip` skips explicit FIFOs and device entries.
+`grep -y` is an alias for `-i`. The last of `-i`, `-y` and `--no-ignore-case` selects the case mode. `grep -NUM` sets the same context as `-C NUM`. Explicit `-A` and `-B` override their respective sides. `-T` uses the known input size for numeric prefixes and adds a tab before content. `--line-buffered` sends each output record separately, including individual `-o` matches. `-U` preserves CR bytes. Both `--color` and `--colour` accept `never` and `auto` for nonterminal output. Forced highlighting is unsupported. `-D skip` skips explicit FIFOs and device entries.
 
 By default, grep treats NULs in the current read window as binary data and suppresses malformed UTF-8 output. Use `-a` for byte-preserving text or `-z` to use NUL as a record delimiter. Output from earlier windows can precede a binary match diagnostic.
 

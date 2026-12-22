@@ -71,6 +71,13 @@ public sealed class GrepSelectionTests
     [InlineData(0, "-GG", "--basic-regexp", "-i")]
     [InlineData(2, "-GF")]
     [InlineData(2, "-EG")]
+    [InlineData(0, "-y")]
+    [InlineData(0, "-y", "-y")]
+    [InlineData(0, "-Fyy")]
+    [InlineData(1, "-y", "--no-ignore-case")]
+    [InlineData(0, "--no-ignore-case", "-y")]
+    [InlineData(0, "-y", "--no-ignore-case", "-y")]
+    [InlineData(0, "-i", "--no-ignore-case", "-y")]
     [InlineData(1, "-i", "--no-ignore-case")]
     [InlineData(0, "-i", "--no-ignore-case", "-i")]
     public async Task MatcherSelection(int expected, params string[] options)
