@@ -173,8 +173,10 @@ public sealed class Rm : IShellTool
                     .ConfigureAwait(false);
                 if (infos[0].Error is { } lookupError)
                     return await ReportFailureAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
-                if (infos[0].Info.Kind == FilePathKind.Directory && (_args.Recursive || _args.Directory))
+                if (infos[0].Info.Kind == FilePathKind.Directory)
                 {
+                    if (!_args.Recursive && !_args.Directory)
+                        return await RefuseDirectoryAsync(path).ConfigureAwait(false);
                     // Normalization discards terminal dots; inspect the operand as written.
                     var refusal = path.Absolute.IsRoot ? "refusing to remove root directory\n"
                         : path.Lookup.HasFinalDotComponent ? "refusing to remove '.' or '..' directory\n"
@@ -187,8 +189,18 @@ public sealed class Rm : IShellTool
                     }
                     if (!_args.Recursive)
                     {
-                        if (each && !await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
-                            return true;
+                        if (each)
+                        {
+                            // A nonempty directory is not eligible for -d. Do not
+                            // take the reply intended for the next eligible path.
+                            var listing = await host.ListDirectoryAsync(lookup, cancellationToken).ConfigureAwait(false);
+                            if (listing.Error is { } error)
+                                return await ReportFailureAsync(path, error, directOperand: true).ConfigureAwait(false);
+                            if (listing.Entries.Any(entry => !entry.IsDot))
+                                return await RefuseDirectoryAsync(path).ConfigureAwait(false);
+                            if (!await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
+                                return true;
+                        }
                         var failure = await host.DeleteDirectoryAsync(lookup.EntryPath, cancellationToken).ConfigureAwait(false);
                         return await ReportDeletionAsync(path, failure, directory: true, directOperand: false).ConfigureAwait(false);
                     }
@@ -201,14 +213,20 @@ public sealed class Rm : IShellTool
                 if (each && infos[0].Info.Kind == FilePathKind.Missing)
                     return await ReportFailureAsync(path, new OperationError("No such file or directory\n")
                         { Kind = OperationErrorKind.NotFound }, directOperand: true).ConfigureAwait(false);
-                if (each && infos[0].Info.Kind != FilePathKind.Directory
-                    && !await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
+                if (each && !await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
                     return true;
             }
 
             var deleteError = await host.DeleteFileAsync(lookup.EntryPath, cancellationToken)
                 .ConfigureAwait(false);
             return await ReportDeletionAsync(path, deleteError, directory: false, directOperand: true).ConfigureAwait(false);
+        }
+
+        async Task<bool> RefuseDirectoryAsync(ResolvedPath path)
+        {
+            await diagnostics.WriteAsync($"rm: cannot remove {UnixPathFormatting.Quote(path.Display)}: Is a directory\n",
+                cancellationToken).ConfigureAwait(false);
+            return false;
         }
 
         async ValueTask<bool> ConfirmAsync(ResolvedPath path, FilePathInfo info, bool descend)

@@ -83,6 +83,26 @@ public sealed partial class RmTests
         Assert.Equal(consumed, host.ReadBytesConsumed);
     }
 
+    [Theory]
+    [InlineData("-di")]
+    [InlineData("-id")]
+    [InlineData("--interactive=always --dir")]
+    [InlineData("-d --interactive=always")]
+    public async Task NonemptyDirectoryFailsWithoutConsumingTheNextConfirmation(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/child", "keep");
+        host.AddDirectory("/empty");
+        host.SetStandardInput("y\nn\n");
+        var command = Assert.IsType<Rm>(Rm.TryParse(BuildInvocation("rm", [.. flags.Split(' '), "d", "empty"])));
+
+        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("rm: cannot remove 'd': Is a directory\nrm: remove directory 'empty'? ", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(2, host.ReadBytesConsumed);
+        Assert.True(host.FileExists("/d/child"));
+        Assert.False(await DirectoryExistsAsync(host, "/empty"));
+    }
+
     [Fact]
     public async Task FailedQuestionCannotAuthorizeRemoval()
     {
