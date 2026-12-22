@@ -10,6 +10,68 @@ namespace Lokad.UnixTools.Tests;
 public sealed class XargsInputSyntaxTests
 {
     [Theory]
+    [InlineData("-L1", false, true)]
+    [InlineData("-L2", true, true)]
+    [InlineData("-x", true, true)]
+    [InlineData("-n1 -L2", true, true)]
+    [InlineData("-L2 -n1", false, false)]
+    [InlineData("-n1", false, false)]
+    [InlineData("", false, false)]
+    public async Task UnmatchedQuotePreservesOnlyUndispatchedFiles(string flags, bool doneRemains, bool keepRemains)
+    {
+        var tree = EndToEndHarness.BuildTree([("/done", "completed"), ("/keep", "pending")]);
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            $"xargs {flags} rm", tree, "done\nkeep \"oops\n"u8.ToArray());
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("unmatched double quote", result.StdErr);
+        Assert.Empty(result.StdOut);
+        Assert.Equal(doneRemains, await EndToEndHarness.FileExistsAsync(result.Host, "/done"));
+        Assert.Equal(keepRemains, await EndToEndHarness.FileExistsAsync(result.Host, "/keep"));
+    }
+
+    [Theory]
+    [InlineData("-L1", "a b\npending 'oops", "echo a b\n", "a", "b")]
+    [InlineData("-L1", "pending \"oops", "")]
+    [InlineData("-L1", "a b\nc\\\nd 'oops\n", "echo a b\n", "a", "b")]
+    [InlineData("-L1", "a \nb 'oops\n", "")]
+    [InlineData("-L2", "a\nb\nc 'oops\n", "echo a b\n", "a", "b")]
+    [InlineData("-x -n2", "a b c 'oops\n", "echo a b\n", "a", "b")]
+    [InlineData("-s10 -x", "1\nbad \"x\n", "echo 1\n", "1")]
+    [InlineData("-n3", "a b 'oops", "echo a b\n", "a", "b")]
+    public async Task TraceCompletedBatchesBeforeReportingUnmatchedQuote(
+        string flags, string input, string trace, params string[] expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var args = (flags + " -t echo").Split(' ').Select(ShellValue.FromText).ToArray();
+        var tool = Assert.IsType<Xargs>(Xargs.TryParse(new CommandInvocation("xargs", args, ShellPath.Root, [], null, null, null)));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        if (expected.Length == 0)
+            Assert.Empty(host.CommandInvocations);
+        else
+            Assert.Equal(expected, Assert.Single(host.CommandInvocations).Arguments.Select(a => a.ToUtf8String()));
+        var quote = input.Contains('"') ? "double" : "single";
+        Assert.Equal(trace + $"xargs: unmatched {quote} quote; by default quotes are special to xargs unless you use the -0 option\n",
+            host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-0", "done\0keep \"oops")]
+    [InlineData("-d,", "done,keep \"oops")]
+    public async Task ExplicitDelimitersTreatUnmatchedQuotesLiterally(string delimiter, string input)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var args = new[] { "-L2", delimiter, "echo" }.Select(ShellValue.FromText).ToArray();
+        var tool = Assert.IsType<Xargs>(Xargs.TryParse(new CommandInvocation("xargs", args, ShellPath.Root, [], null, null, null)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(["done", "keep \"oops"], Assert.Single(host.CommandInvocations).Arguments.Select(a => a.ToUtf8String()));
+    }
+
+    [Theory]
     [InlineData("C09-replace-quotes", "printf \"'two words'\\n\" | xargs -I '{}' sh -c 'printf \"<%s>\" \"$@\"' sh '{}'\n", "", 0, "3C74776F20776F7264733E", "")]
     [InlineData("C09-replace-whitespace", "printf ' \\talpha beta  \\n\\n  \\n' | xargs -I '{}' sh -c 'printf \"<%s>\" \"$@\"' sh '{}'\n", "", 0, "3C616C706861206265746120203E", "")]
     [InlineData("C09-replace-escape", "printf 'a\\\\ b\\n' | xargs -I '{}' sh -c 'printf \"<%s>\" \"$@\"' sh '{}'\n", "", 0, "3C6120623E", "")]

@@ -189,9 +189,6 @@ public sealed partial class Xargs : IShellTool
                     return warning.IsError ? 1 : 0;
             }
             var exitCode = 0;
-            if (!parsed.ErrorMessage.IsEmpty)
-                exitCode = await ReportAsync(parsed.ErrorMessage, 1).ConfigureAwait(false);
-
             if (parsed.Arguments.Count > 0 && _dispatch.Grouping is ByReplacement { Marker.IsEmpty: true })
             {
                 // An empty marker cannot advance through a nonempty template. Reject it instead of looping.
@@ -228,12 +225,17 @@ public sealed partial class Xargs : IShellTool
                     case CommandExecutionResult.NotExecutable failure:
                         return await ReportCommandErrorAsync(failure.Error.MessageWithoutTerminator, 126).ConfigureAwait(false);
                     case CommandExecutionResult.Completed { ExitCode: 255 }:
+                        if (!parsed.ErrorMessage.IsEmpty)
+                            await diagnostics.WriteAsync(parsed.ErrorMessage, cancellationToken).ConfigureAwait(false);
                         return await ReportCommandErrorAsync("exited with status 255; aborting", 124).ConfigureAwait(false);
                     case CommandExecutionResult.Completed { ExitCode: not 0 }:
                         exitCode = 123;
                         break;
                 }
             }
+            // Earlier batches have already run by the time the reader discovers a bad quote.
+            if (!parsed.ErrorMessage.IsEmpty)
+                return await ReportAsync(parsed.ErrorMessage, exitCode == 0 ? 1 : exitCode).ConfigureAwait(false);
             return exitCode;
 
             Task<int> ReportCommandErrorAsync(string reason, int code) =>
@@ -357,6 +359,7 @@ public sealed partial class Xargs : IShellTool
                     yield break;
                 }
                 var initialCharacters = InitialCharacters();
+                var strict = _dispatch.ExitOnOverflow || _dispatch.Grouping is ByLines;
                 for (var start = 0; start < parsed.Arguments.Count;)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -364,6 +367,7 @@ public sealed partial class Xargs : IShellTool
                     var lines = 0;
                     var characters = initialCharacters;
                     var bytes = initialBytes;
+                    var complete = false;
                     while (start + count < parsed.Arguments.Count)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -371,11 +375,11 @@ public sealed partial class Xargs : IShellTool
                         var size = item.Value.Bytes.Length + 1L;
                         if (bytes + size > _dispatch.MaxBytes)
                         {
-                            var strict = _dispatch.ExitOnOverflow || _dispatch.Grouping is ByLines;
                             if (count == 0 || (strict && initialBytes + size > _dispatch.MaxBytes))
                                 throw new XargsException("xargs: argument line too long");
                             if (strict && _dispatch.Grouping != null)
                                 throw new XargsException("xargs: argument list too long");
+                            complete = true;
                             break;
                         }
                         bytes += size;
@@ -385,8 +389,15 @@ public sealed partial class Xargs : IShellTool
                             lines++;
                         if ((_dispatch.Grouping is ByArguments items && count == items.Count)
                             || (_dispatch.Grouping is ByLines limit && lines == limit.Count))
+                        {
+                            complete = true;
                             break;
+                        }
                     }
+                    // A clean EOF flushes a short final group. A syntax error only does so
+                    // in ordinary argument mode, without -x or the implicit -x of -L.
+                    if (strict && !complete && !parsed.ErrorMessage.IsEmpty)
+                        yield break;
                     CheckArgumentLimits((long)_initialArguments.Count + count, characters);
                     using var commandMemory = memory.CreateScope();
                     var arguments = CreateArguments(_initialArguments.Count + count, commandMemory);
