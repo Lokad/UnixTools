@@ -96,151 +96,8 @@ public sealed partial class Tar
                 {
                     Stream target = compressed ?? output;
 
-                    var writer = new TarWriter(target, _creation.Format, leaveOpen: true);
-                    var wroteEntry = false;
-                    var entriesCompleted = false;
-                    try
-                    {
-                        foreach (var group in groups)
-                        {
-                            var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
-                                _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
-                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, _order, ct)
-                                .ConfigureAwait(false))
-                                return false;
-
-                            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, ResolvedPath path, FileTreeEntry entry)
-                            {
-                                var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
-                                if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
-                                {
-                                    await ReportAsync($"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-                                    return FileTreeVisit.Stop;
-                                }
-                                // Explicit roots were filtered before lookup. Excluded child
-                                // directories must not be listed, even for nested glob matches.
-                                if (group.Excludes.Count != 0 && entry.Lookup != root.Lookup
-                                    && group.Excludes.Matches(name.Span, includeAncestors: false, ct))
-                                    return FileTreeVisit.SkipChildren;
-                                var children = group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
-                                if (entry.IsDirectory && group.Tags.Count > 0)
-                                {
-                                    var selection = await CheckTagsAsync(path).ConfigureAwait(false);
-                                    if (selection == null)
-                                        return FileTreeVisit.SkipChildren;
-                                    children = selection;
-                                }
-                                if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
-                                    return FileTreeVisit.Stop;
-                                return children;
-                            }
-
-                            // Null omits the directory itself. A failed probe must not expose
-                            // its contents. The last matching tag in effect for this root wins.
-                            async Task<FileTreeVisit?> CheckTagsAsync(ResolvedPath path)
-                            {
-                                for (var index = group.Tags.Count - 1; index >= 0; index--)
-                                {
-                                    ct.ThrowIfCancellationRequested();
-                                    var tag = group.Tags.Items[index];
-                                    if (!path.TryChild(tag.Name, FileLinkFollowing.NoFollow, out var marker))
-                                    {
-                                        await SkipAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
-                                        return null;
-                                    }
-                                    var keep = group.Recursive && tag.Mode == TagMode.KeepMarker;
-                                    var result = (await host.ResolvePathsAsync([marker.Lookup],
-                                        keep ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.KindOnly,
-                                        keep ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
-                                    if (result.Error is { } error)
-                                    {
-                                        if (error.Kind == OperationErrorKind.NotFound)
-                                            continue;
-                                        await SkipAsync(marker, error).ConfigureAwait(false);
-                                        return null;
-                                    }
-                                    if (result.Info.Kind == FilePathKind.Missing)
-                                        continue;
-                                    if (tag.Mode == TagMode.OmitDirectory)
-                                        return null;
-                                    return keep ? FileTreeVisit.Only(marker, result) : FileTreeVisit.SkipChildren;
-                                }
-                                return group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
-                            }
-                        }
-
-                        async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
-                        {
-                            if (!_creation.IgnoreFailedRead || error.Kind is not (OperationErrorKind.NotFound
-                                or OperationErrorKind.PermissionDenied or OperationErrorKind.NotDirectory))
-                                creation.Incomplete = true;
-                            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", path.Display, error), ct)
-                                .ConfigureAwait(false);
-                            return true;
-                        }
-
-                        // TarWriter emits nothing without entries, including when '.' is empty.
-                        // An empty TAR needs two 512-byte zero records.
-                        if (!wroteEntry)
-                            await target.WriteAsync(new byte[2 * 512], ct).ConfigureAwait(false);
-                        entriesCompleted = true;
-                    }
-                    finally
-                    {
-                        ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
-                    }
-                    completed = true;
-                    return true;
-
-                    async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
-                        ArchiveMemberSelector members, ReadOnlyMemory<char> name)
-                    {
-                        var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
-                        if (selection == ArchiveMemberSelection.Skip)
-                            return true;
-                        if (selection == ArchiveMemberSelection.Conflict)
-                        {
-                            await ReportAsync($"tar: conflicting archive member: {name}\n", ct).ConfigureAwait(false);
-                            return false;
-                        }
-
-                        if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
-                        {
-                            await ReportAsync($"tar: {_options.ArchiveRejectionMessage}: {entry.Path.Path}\n", ct).ConfigureAwait(false);
-                            return false;
-                        }
-
-                        if (!_creation.TryCreateEntry(entry, name, out var written))
-                        {
-                            creation.Incomplete = true;
-                            await ReportAsync($"tar: {name}: cannot represent member in {_creation.Format} format\n", ct)
-                                .ConfigureAwait(false);
-                            return true;
-                        }
-                        if (entry.IsDirectory)
-                            await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
-                        else
-                        {
-                            var result = await creation.CopyAsync(root, entry, async source =>
-                            {
-                                using var input = new LengthAwareReadStream(source, entry.Metadata.GetRequiredSize());
-                                written.DataStream = input;
-                                await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
-                            }).ConfigureAwait(false);
-                            if (result is ArchiveInputResult.Unavailable or ArchiveInputResult.OpenFailed)
-                            {
-                                if (!_creation.IgnoreFailedRead || result == ArchiveInputResult.OpenFailed)
-                                    creation.Incomplete = true;
-                                return true;
-                            }
-                            if (result == ArchiveInputResult.Failed)
-                                return false;
-                        }
-
-                        wroteEntry = true;
-                        var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
-                        return report.CanAcceptMore;
-                    }
+                    completed = await WriteSourcesAsync(host, groups, diagnostics, creation, target, ct).ConfigureAwait(false);
+                    return completed;
                 }
                 finally
                 {
@@ -260,5 +117,157 @@ public sealed partial class Tar
             await diagnostics.WriteAsync(message, token).ConfigureAwait(false);
             return 1;
         }
+    }
+
+    private async Task<bool> WriteSourcesAsync(IShellHost host, IReadOnlyList<InputGroup> groups,
+        ShellDiagnosticWriter diagnostics, ArchiveCreation creation, Stream target, CancellationToken ct)
+    {
+        var writer = new TarWriter(target, _creation.Format, leaveOpen: true);
+        var wroteEntry = false;
+        var entriesCompleted = false;
+        try
+        {
+            foreach (var group in groups)
+            {
+                var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
+                    _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
+                if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, _order, ct)
+                    .ConfigureAwait(false))
+                    return false;
+
+                async Task<FileTreeVisit> VisitAsync(ResolvedPath root, ResolvedPath path, FileTreeEntry entry)
+                {
+                    var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
+                    if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
+                    {
+                        await ReportAsync($"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
+                        return FileTreeVisit.Stop;
+                    }
+                    // Explicit roots were filtered before lookup. Excluded child
+                    // directories must not be listed, even for nested glob matches.
+                    if (group.Excludes.Count != 0 && entry.Lookup != root.Lookup
+                        && group.Excludes.Matches(name.Span, includeAncestors: false, ct))
+                        return FileTreeVisit.SkipChildren;
+                    var children = group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
+                    if (entry.IsDirectory && group.Tags.Count > 0)
+                    {
+                        var selection = await CheckTagsAsync(path).ConfigureAwait(false);
+                        if (selection == null)
+                            return FileTreeVisit.SkipChildren;
+                        children = selection;
+                    }
+                    if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
+                        return FileTreeVisit.Stop;
+                    return children;
+                }
+
+                // Null omits the directory itself. A failed probe must not expose
+                // its contents. The last matching tag in effect for this root wins.
+                async Task<FileTreeVisit?> CheckTagsAsync(ResolvedPath path)
+                {
+                    for (var index = group.Tags.Count - 1; index >= 0; index--)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var tag = group.Tags.Items[index];
+                        if (!path.TryChild(tag.Name, FileLinkFollowing.NoFollow, out var marker))
+                        {
+                            await SkipAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
+                            return null;
+                        }
+                        var keep = group.Recursive && tag.Mode == TagMode.KeepMarker;
+                        var result = (await host.ResolvePathsAsync([marker.Lookup],
+                            keep ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.KindOnly,
+                            keep ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
+                        if (result.Error is { } error)
+                        {
+                            if (error.Kind == OperationErrorKind.NotFound)
+                                continue;
+                            await SkipAsync(marker, error).ConfigureAwait(false);
+                            return null;
+                        }
+                        if (result.Info.Kind == FilePathKind.Missing)
+                            continue;
+                        if (tag.Mode == TagMode.OmitDirectory)
+                            return null;
+                        return keep ? FileTreeVisit.Only(marker, result) : FileTreeVisit.SkipChildren;
+                    }
+                    return group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
+                }
+            }
+
+            async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
+            {
+                if (!_creation.IgnoreFailedRead || error.Kind is not (OperationErrorKind.NotFound
+                    or OperationErrorKind.PermissionDenied or OperationErrorKind.NotDirectory))
+                    creation.Incomplete = true;
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", path.Display, error), ct)
+                    .ConfigureAwait(false);
+                return true;
+            }
+
+            // TarWriter emits nothing without entries, including when '.' is empty.
+            // An empty TAR needs two 512-byte zero records.
+            if (!wroteEntry)
+                await target.WriteAsync(new byte[2 * 512], ct).ConfigureAwait(false);
+            entriesCompleted = true;
+        }
+        finally
+        {
+            ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
+        }
+        return true;
+
+        async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
+            ArchiveMemberSelector members, ReadOnlyMemory<char> name)
+        {
+            var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
+            if (selection == ArchiveMemberSelection.Skip)
+                return true;
+            if (selection == ArchiveMemberSelection.Conflict)
+            {
+                await ReportAsync($"tar: conflicting archive member: {name}\n", ct).ConfigureAwait(false);
+                return false;
+            }
+
+            if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
+            {
+                await ReportAsync($"tar: {_options.ArchiveRejectionMessage}: {entry.Path.Path}\n", ct).ConfigureAwait(false);
+                return false;
+            }
+
+            if (!_creation.TryCreateEntry(entry, name, out var written))
+            {
+                creation.Incomplete = true;
+                await ReportAsync($"tar: {name}: cannot represent member in {_creation.Format} format\n", ct)
+                    .ConfigureAwait(false);
+                return true;
+            }
+            if (entry.IsDirectory)
+                await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
+            else
+            {
+                var result = await creation.CopyAsync(root, entry, async source =>
+                {
+                    using var input = new LengthAwareReadStream(source, entry.Metadata.GetRequiredSize());
+                    written.DataStream = input;
+                    await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+                if (result is ArchiveInputResult.Unavailable or ArchiveInputResult.OpenFailed)
+                {
+                    if (!_creation.IgnoreFailedRead || result == ArchiveInputResult.OpenFailed)
+                        creation.Incomplete = true;
+                    return true;
+                }
+                if (result == ArchiveInputResult.Failed)
+                    return false;
+            }
+
+            wroteEntry = true;
+            var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
+            return report.CanAcceptMore;
+        }
+
+        ValueTask<DescriptorWriteResult> ReportAsync(string message, CancellationToken token) =>
+            diagnostics.WriteAsync(message, token);
     }
 }

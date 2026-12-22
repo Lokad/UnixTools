@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -630,15 +629,12 @@ public sealed partial class Tar : IShellTool
         IShellHost host, TarMetadataReader reader, ReadSelection selection,
         ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
-        var filters = selection.Requests;
-        using var reservation = host.MemoryBudget.Reserve(sizeof(long) * (long)filters.Count);
-        var matched = new long[filters.Count];
-        var previousRequest = -1;
-        var hasWildcards = filters.Any(filter => filter.Matching.Wildcards == true);
+        using var reservation = host.MemoryBudget.Reserve(sizeof(long) * (long)selection.Requests.Count);
+        var matcher = new MemberMatcher(selection, _occurrence, ct);
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
-            if (!Selected(entry.Name, out var directory))
+            if (!matcher.Selected(entry.Name, out var directory))
                 continue;
             if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, entry.Name))
                 return await ErrorAsync(diagnostics, $"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
@@ -669,51 +665,11 @@ public sealed partial class Tar : IShellTool
             await decompressed.CopyToAsync(Stream.Null, drainBufferSize, ct).ConfigureAwait(false);
         }
 
-        for (var i = 0; i < matched.Length; i++)
-        {
-            if (matched[i] >= Math.Max(1, _occurrence))
-                continue;
-            failed = true;
-            var reason = matched[i] == 0 ? "Not found in archive" : "Required occurrence not found in archive";
-            await diagnostics.WriteAsync($"tar: {filters[i].Name}: {reason}\n", ct).ConfigureAwait(false);
-        }
+        failed |= await matcher.ReportMissingAsync(diagnostics).ConfigureAwait(false);
         if (!failed)
             return 0;
         await diagnostics.WriteAsync("tar: Exiting with failure status due to previous errors\n", ct).ConfigureAwait(false);
         return 2;
-
-        bool Selected(string name, out ResolvedPath directory)
-        {
-            directory = selection.DefaultDirectory;
-            if (matched.Length == 0)
-                return true;
-            var member = name.AsSpan().TrimEnd('/');
-            var length = hasWildcards ? Encoding.UTF8.GetByteCount(member) : 0;
-            Span<byte> bytes = length <= 512 ? stackalloc byte[length] : new byte[length];
-            if (hasWildcards)
-                Encoding.UTF8.GetBytes(member, bytes);
-            // GNU tar credits the first matching request, including for overlapping directories.
-            for (var i = 0; i < matched.Length; i++)
-            {
-                if ((i & 255) == 0)
-                    ct.ThrowIfCancellationRequested();
-                if (filters[i].Matches(member, bytes, ct, out var child))
-                {
-                    directory = filters[i].Directory;
-                    // Directory children belong to the same occurrence. Continue reading
-                    // through the end of the archive for integrity and gzip checks.
-                    var continuing = previousRequest == i;
-                    previousRequest = i;
-                    if (matched[i] == 0 || !child)
-                        matched[i]++;
-                    else if (!continuing && _occurrence != 0)
-                        return false;
-                    return _occurrence == 0 || matched[i] == _occurrence;
-                }
-            }
-            previousRequest = -1;
-            return false;
-        }
     }
 
     private static async Task<int> ErrorAsync(ShellDiagnosticWriter diagnostics, string message, CancellationToken ct)
