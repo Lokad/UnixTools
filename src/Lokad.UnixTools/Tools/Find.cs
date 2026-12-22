@@ -34,6 +34,8 @@ public sealed partial class Find : IShellTool
           -true, -false             constant predicates
           -name GLOB, -iname GLOB    match basenames; -iname ignores case
           -path GLOB, -ipath GLOB    match paths, ignoring case with -ipath
+          -regextype posix-extended  select ERE syntax for subsequent regex tests
+          -regex ERE, -iregex ERE   match the entire path with a configured provider
           -wholename, -iwholename    aliases for -path and -ipath
           -readable, -writable, -executable    test effective access
           -newer FILE, -newermm FILE  modification time strictly after FILE
@@ -86,8 +88,7 @@ public sealed partial class Find : IShellTool
     private sealed record FileList(TextInputOperand Source, ShellPath Directory, FileDescriptor Input) : StartingPoints;
 
     private readonly StartingPoints _roots;
-    private readonly IReadOnlyList<ReferenceTerm> _references;
-    private readonly IReadOnlyList<TimestampTerm> _timestamps;
+    private readonly SearchSetup _setup;
     /// <summary> Gets whether the expression contains an explicit action. </summary>
     private readonly bool _hasExplicitAction;
     /// <summary>Size required to preserve cached metadata before an action can change the file.</summary>
@@ -113,8 +114,7 @@ public sealed partial class Find : IShellTool
 
     private Find(
         StartingPoints roots,
-        IReadOnlyList<ReferenceTerm> references,
-        IReadOnlyList<TimestampTerm> timestamps,
+        SearchSetup setup,
         ExpressionNode? expression,
         IReadOnlyList<ExecAction> execPlusActions,
         FileDescriptor stdOut,
@@ -128,8 +128,7 @@ public sealed partial class Find : IShellTool
         FileSizeRequest sizeRequestBeforeMutation)
     {
         _roots = roots;
-        _references = references;
-        _timestamps = timestamps;
+        _setup = setup;
         _expression = expression;
         _execPlusActions = execPlusActions;
         _stdOut = stdOut;
@@ -151,12 +150,15 @@ public sealed partial class Find : IShellTool
     ///     If the invocation is a 'find' call but the arguments are invalid or the
     ///     parsing fails, returns a tool that emits its errors on stderr and exits nonzero.
     /// </remarks>
-    public static IShellTool? TryParse(CommandInvocation invocation)
+    public static IShellTool? TryParse(CommandInvocation invocation) =>
+        TryParse(invocation, null, UnixRegexTextMode.Utf8);
+
+    internal static IShellTool? TryParse(CommandInvocation invocation, IUnixRegexEngine? engine, UnixRegexTextMode mode)
     {
         if (!IsFindName(invocation.CommandName))
             return null;
 
-        var parser = new Parser(invocation);
+        var parser = new Parser(invocation, engine, mode);
         return parser.Parse();
     }
 
@@ -170,8 +172,8 @@ public sealed partial class Find : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         try
         {
-            var facts = new SearchFacts(clock.GetUtcNow());
-            foreach (var term in _timestamps)
+            using var facts = new SearchFacts(clock.GetUtcNow());
+            foreach (var term in _setup.Timestamps)
             {
                 if (!DateExpression.TryParse(term.Text, facts.StartTime, out var stamp))
                 {
@@ -180,6 +182,16 @@ public sealed partial class Find : IShellTool
                     return 1;
                 }
                 facts.Timestamps.Add(term, stamp.Value);
+            }
+            foreach (var term in _setup.Patterns)
+            {
+                if (_setup.Compile(term, host, cancellationToken) is not { } pattern)
+                {
+                    await diagnostics.WriteAsync("find: invalid or unsupported regular expression\n"u8.ToArray(), cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                facts.Patterns.Add(term, pattern);
             }
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
@@ -234,6 +246,12 @@ public sealed partial class Find : IShellTool
             }
 
             return _hadError ? 1 : 0;
+        }
+        catch (UnixRegexMatchLimitException)
+        {
+            await diagnostics.WriteAsync("find: regular expression match limit exceeded\n"u8.ToArray(), output, cancellationToken)
+                .ConfigureAwait(false);
+            return 1;
         }
         catch (FindRuntimeErrorException ex)
         {
@@ -741,6 +759,7 @@ public sealed partial class Find : IShellTool
                     ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
                     TypeTerm type => type.Kinds.Contains(type.Complementary
                         ? await ComplementaryKindAsync().ConfigureAwait(false) : context.Kind),
+                    RegexTerm regex => regex.Matches(context),
                     PatternTerm pattern => pattern.Pattern.IsMatch(
                         pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, context.CancellationToken),
                     TimeTerm time => await MatchesTimeAsync(context.Host, context.VisitCache, time,
@@ -1203,7 +1222,7 @@ public sealed partial class Find : IShellTool
     private sealed record ExecTerm(ExecAction Action) : Term;
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
-    private sealed class Parser(CommandInvocation invocation)
+    private sealed class Parser(CommandInvocation invocation, IUnixRegexEngine? engine, UnixRegexTextMode mode)
     {
         /// <summary> Negation token for find expressions. </summary>
         private const string TokenNot = "!";
@@ -1222,6 +1241,7 @@ public sealed partial class Find : IShellTool
         private readonly List<ResolvedPath> _paths = [];
         private TextInputOperand? _filesFrom;
         private bool _dayStart;
+        private bool _extendedRegex;
         /// <summary> Accumulates predicate expression tokens. </summary>
         private readonly List<ExpressionToken> _expressionTokens = [];
         /// <summary> Accumulates batched exec actions to flush at the end. </summary>
@@ -1384,8 +1404,7 @@ public sealed partial class Find : IShellTool
 
             return new Find(
                 roots,
-                _expressionTokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray(),
-                _expressionTokens.Select(token => token.Term).OfType<TimestampTerm>().Distinct().ToArray(),
+                new SearchSetup(_expressionTokens, engine, mode),
                 expression,
                 _execPlusActions,
                 _invocation.StdOut,
@@ -1461,6 +1480,30 @@ public sealed partial class Find : IShellTool
                 case "type":
                 case "xtype":
                     return ParseType(parser, value, hasValue, name == "xtype");
+                case "regextype":
+                    if (!TryReadValue(parser, value, hasValue, out var dialect) || dialect != "posix-extended")
+                    {
+                        _errorCode = 1;
+                        _error = "find: only -regextype posix-extended is supported\n"u8.ToArray();
+                        return false;
+                    }
+                    _extendedRegex = true;
+                    return AddSimple(SimpleKind.True);
+                case "regex":
+                case "iregex":
+                    if (!_extendedRegex || engine == null || name == "iregex" && engine is not IUnixCaseInsensitiveRegexEngine)
+                    {
+                        _errorCode = 1;
+                        _error = "find: regex tests require -regextype posix-extended and a compatible regex provider\n"u8.ToArray();
+                        return false;
+                    }
+                    if (!TryReadValue(parser, value, hasValue, out var pattern))
+                    {
+                        _errorCode = 1;
+                        return false;
+                    }
+                    AddTerm(new RegexTerm(pattern, name == "iregex"));
+                    return true;
                 case "name":
                 case "iname":
                     return ParsePattern(parser, value, hasValue, PatternSubject.Name, name == "iname");

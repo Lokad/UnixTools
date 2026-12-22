@@ -38,7 +38,7 @@ public sealed class UnixToolRegistry
         Add("echo", static invocation => Echo.TryParse(invocation));
         Add("expr", invocation => Expr.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("file", invocation => FileInspection.TryParse(invocation, options));
-        Add("find", static invocation => Find.TryParse(invocation));
+        Add("find", invocation => Find.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("fold", static invocation => Fold.TryParse(invocation));
         Add("grep", invocation => Grep.TryParse(invocation, options));
         Add("gunzip", static invocation => Gzip.TryParse(invocation));
