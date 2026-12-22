@@ -47,13 +47,14 @@ public sealed partial class Rg
             budget.Charge(lineMemory);
             try
             {
+                var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
+                var contextOnly = trailing && owner._args.Passthru;
                 var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput) && !owner._args.InvertMatch;
-                using var occurrences = needSpans && !Binary
+                using var occurrences = needSpans && !Binary && !contextOnly
                     ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
                 // After reaching -m, classify the remaining context normally
                 // but never extend that window when another line matches.
-                var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
-                var matched = occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken);
+                var matched = !contextOnly && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
                 if (matched)
                 {
                     if (!trailing)
@@ -87,10 +88,11 @@ public sealed partial class Rg
                 }
                 else if (Binary)
                     return;
-                else if (_after > 0)
+                else if (_after > 0 || owner._args.Passthru)
                 {
                     await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null), null).ConfigureAwait(false);
-                    _after--;
+                    if (_after > 0)
+                        _after--;
                 }
                 else if (_beforeLimit > 0)
                 {
@@ -110,7 +112,8 @@ public sealed partial class Rg
                     _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null));
                 }
                 Completed = !Output.CanAcceptMore
-                    || owner._maxMatches > 0 && _matches >= owner._maxMatches && _after == 0;
+                    || owner._args.StopOnNonmatch && !matched && HasMatch
+                    || !owner._args.Passthru && owner._maxMatches > 0 && _matches >= owner._maxMatches && _after == 0;
             }
             finally
             {

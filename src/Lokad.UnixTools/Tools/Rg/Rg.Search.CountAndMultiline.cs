@@ -59,15 +59,15 @@ public sealed partial class Rg
             using var lineMemory = budget.BeginTemporaryAllocation();
             var line = reader.ReadRecord();
             budget.AddLine(line.Length);
-            var occurrences = 1;
-            if (_args.OnlyMatching && !_args.InvertMatch && !QuietSearch && !ListsFilesByMatch)
+            var occurrences = _args.OnlyMatching && !_args.InvertMatch && !QuietSearch && !ListsFilesByMatch
+                ? patterns.CountMatches(line, cancellationToken)
+                : IsLineMatch(line, patterns, cancellationToken) ? 1 : 0;
+            if (occurrences == 0)
             {
-                occurrences = patterns.CountMatches(line, cancellationToken);
-                if (occurrences == 0)
-                    continue;
-            }
-            else if (!IsLineMatch(line, patterns, cancellationToken))
+                if (_args.StopOnNonmatch && matchingLines > 0)
+                    break;
                 continue;
+            }
             matchingLines++;
             if (QuietSearch || ListsFilesByMatch)
                 break;
@@ -136,7 +136,7 @@ public sealed partial class Rg
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
                 : MatchTraversal.Occurrences;
-            var retainSelectedLines = !summary && (!onlyMatching || HasContext);
+            var retainSelectedLines = !summary && (!onlyMatching || HasContext || _args.Passthru);
             var selected = new List<(int Line, int? Column)>();
             var accepted = new List<MatchSpan>();
             var pendingMatchLines = new MatchSpan(0, 0);
@@ -300,7 +300,7 @@ public sealed partial class Rg
                     : _args.OnlyMatching || patterns.MultilineCountsOccurrences ? acceptedCount : startLineCount;
                 return await FinishSummaryAsync(hasMatch, matchCount).ConfigureAwait(false);
             }
-            if (!hasMatch)
+            if (!hasMatch && !_args.Passthru)
                 return new SearchOutcome(false, false, DescriptorWriteResult.Open);
             if (_args.InvertMatch)
                 AddSelectedLines(lastMatchedLine + 1, totalLines - 1, null);
@@ -320,7 +320,7 @@ public sealed partial class Rg
             }
 
             var output = DescriptorWriteResult.Open;
-            var lastSelectedLine = onlyMatching ? lastMatchedLine : selected[^1].Line;
+            var lastSelectedLine = _args.Passthru ? totalLines - 1 : onlyMatching ? lastMatchedLine : selected[^1].Line;
             var outputLineCount = (int)Math.Min(totalLines, (long)lastSelectedLine + _afterContext + 1);
             var start = 0;
             var selectedIndex = 0;
@@ -360,7 +360,7 @@ public sealed partial class Rg
                     var after = selectedIndex > 0 && firstLine - selected[selectedIndex - 1].Line <= _afterContext;
                     while (selectedIndex < selected.Count && selected[selectedIndex].Line <= line)
                         selectedIndex++;
-                    if (isSelected || before || after)
+                    if (isSelected || before || after || _args.Passthru)
                     {
                         var kind = isSelected ? LineKind.Matching : LineKind.Context;
                         var record = new LineInfo(firstLine + 1, content[start..end], kind, start, null);
@@ -370,7 +370,7 @@ public sealed partial class Rg
                     }
                 }
                 // Without context, -o needs only the occurrences, not a second list of line numbers.
-                else if (onlyMatching && (isSelected || !HasContext))
+                else if (onlyMatching && (isSelected || !retainSelectedLines))
                 {
                     if (occurrenceIndex < accepted.Count && accepted[occurrenceIndex].Start <= end)
                         await WriteOccurrencesAsync(line + 1, start, end).ConfigureAwait(false);
@@ -383,7 +383,7 @@ public sealed partial class Rg
                     // A line shared by overlapping context groups is emitted just once.
                     var before = selectedIndex < selected.Count && selected[selectedIndex].Line - line <= _beforeContext;
                     var after = selectedIndex > 0 && line - selected[selectedIndex - 1].Line <= _afterContext;
-                    if (before || after)
+                    if (before || after || _args.Passthru)
                         await WriteLineAsync(line + 1, content[start..end], LineKind.Context, start, null).ConfigureAwait(false);
                 }
                 start = end;

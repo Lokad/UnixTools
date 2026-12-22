@@ -79,6 +79,14 @@ public sealed partial class Rg
         }
 
         var content = line.Content;
+        if (_args.Trim)
+        {
+            var start = 0;
+            while (start < content.Length && content.Span[start] != Terminator &&
+                   content.Span[start] is (byte)' ' or >= 9 and <= 13)
+                start++;
+            content = content[start..];
+        }
         ReadOnlyMemory<byte> suffix = ReadOnlyMemory<byte>.Empty;
         if (_args.MaxColumns is { Bytes: > 0 } limit && (ulong)content.Length > limit.Bytes)
         {

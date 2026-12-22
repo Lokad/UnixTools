@@ -83,6 +83,14 @@ public partial record RgArgs
     [Argument("Search binary files as text.", Short = 'a', Long = "text", AllowRepeated = true)] public bool Text { get; init; }
     [Argument("Restore automatic binary handling.", Long = "no-binary", AllowRepeated = true)] public bool NoBinary { get; init; }
     [Argument("Search known binary files without printing their contents.", Long = "binary", AllowRepeated = true)] public bool Binary { get; init; }
+    [Argument("Remove leading ASCII whitespace from printed records.", Long = "trim", AllowRepeated = true)]
+    public bool Trim { get; init; }
+    [Argument("Keep leading whitespace.", Long = "no-trim", AllowRepeated = true)]
+    public bool NoTrim { get; init; }
+    [Argument("Print every other line as context.", LongNames = new[] { "passthru", "passthrough" }, AllowRepeated = true)]
+    public bool Passthru { get; init; }
+    [Argument("Stop after the first nonmatch following a match.", Long = "stop-on-nonmatch", AllowRepeated = true)]
+    public bool StopOnNonmatch { get; init; }
     [Argument("Context lines (both).", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
     [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
     [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
@@ -217,6 +225,9 @@ public sealed partial class Rg : IShellTool
         var usePcre2 = false;
         var multiline = false;
         var searchZip = false;
+        var trim = false;
+        var passthru = false;
+        int? before = null, after = null, both = null;
         var columnsPreview = false;
         var order = PathOrder.Discovery;
         var binaryMode = RgBinaryMode.Automatic;
@@ -264,6 +275,11 @@ public sealed partial class Rg : IShellTool
             UsePcre2 = usePcre2,
             Multiline = multiline,
             SearchZip = searchZip,
+            Trim = trim,
+            Passthru = passthru,
+            BeforeContext = before,
+            AfterContext = after,
+            Context = both,
             MaxColumnsPreview = columnsPreview,
             ShowLineNumbers = showLineNumbers ?? showColumn,
             Column = showColumn,
@@ -463,6 +479,12 @@ public sealed partial class Rg : IShellTool
                         case "no-multiline": multiline = false; break;
                         case "search-zip": searchZip = true; break;
                         case "no-search-zip": searchZip = false; break;
+                        case "trim": trim = true; break;
+                        case "no-trim": trim = false; break;
+                        case "passthru" or "passthrough":
+                            passthru = true;
+                            before = after = both = null;
+                            break;
                         case "line-regexp": boundary = LiteralBoundary.Line; break;
                         case "word-regexp": boundary = LiteralBoundary.Word; break;
                         case "column": showColumn = true; break;
@@ -559,13 +581,31 @@ public sealed partial class Rg : IShellTool
                     LongArgWithValue { Name: "after-context" or "before-context" or "context" or "max-count" } number => number.Value,
                     _ => null
                 };
-                if (count != null && (count.StartsWith('-')
-                    || !int.TryParse(count, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
+                if (count != null)
                 {
-                    var label = token is ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" }
-                        ? "match limit" : "context length";
-                    error = $"rg: invalid {label} '{count}'\n";
-                    return false;
+                    if (count.StartsWith('-') ||
+                        !int.TryParse(count, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var length))
+                    {
+                        var label = token is ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" }
+                            ? "match limit" : "context length";
+                        error = $"rg: invalid {label} '{count}'\n";
+                        return false;
+                    }
+                    switch (token)
+                    {
+                        case ShortArgWithValue { Name: 'A' } or LongArgWithValue { Name: "after-context" }:
+                            passthru = false;
+                            after = length;
+                            break;
+                        case ShortArgWithValue { Name: 'B' } or LongArgWithValue { Name: "before-context" }:
+                            passthru = false;
+                            before = length;
+                            break;
+                        case ShortArgWithValue { Name: 'C' } or LongArgWithValue { Name: "context" }:
+                            passthru = false;
+                            both = length;
+                            break;
+                    }
                 }
                 var encodingValue = token switch
                 {
