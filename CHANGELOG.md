@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- A vanished entry in `find` now causes a diagnostic when metadata is required. `-ignore_readdir_race` skips vanished entries and treats deletion of an already vanished entry as success. `-noignore_readdir_race` restores diagnostics.
+
 - `find` supports `-anewer`, `-cnewer`, `-newerXY` for access, change and modification times, and matching date predicates and output fields. An unavailable timestamp cannot satisfy a test or its negation.
 
 - `ls -u`, `-c` and `--time` select access, change or modification times. An explicit selection adds timestamps to long listings and selects time order for short listings without another sort.

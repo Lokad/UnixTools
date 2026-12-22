@@ -29,6 +29,8 @@ public sealed partial class Find : IShellTool
           -maxdepth N, -mindepth N   limit depth; starting paths are at depth 0
           -files0-from FILE         read literal NUL-delimited starting points, - for stdin
           -depth                    evaluate directories after their children
+          -ignore_readdir_race      ignore entries that vanish after enumeration
+          -noignore_readdir_race    diagnose vanished entries (default)
           -type f,d,b,c,p,s,l       match any listed type, e.g. -type f,d
           -xtype f,d,b,c,p,s,l      test the complementary link policy
           -true, -false             constant predicates
@@ -118,6 +120,7 @@ public sealed partial class Find : IShellTool
     /// <summary>Gets whether expressions run before or after a directory's children.</summary>
     private readonly TraversalOrder _traversalOrder;
     private readonly LinkMode _linkMode;
+    private readonly bool _ignoreReaddirRace;
 
     private Find(
         StartingPoints roots,
@@ -131,6 +134,7 @@ public sealed partial class Find : IShellTool
         bool mayStopTraversal,
         TraversalOrder traversalOrder,
         LinkMode linkMode,
+        bool ignoreReaddirRace,
         bool hasExplicitAction,
         FileSizeRequest sizeRequestBeforeMutation)
     {
@@ -145,6 +149,7 @@ public sealed partial class Find : IShellTool
         _mayStopTraversal = mayStopTraversal;
         _traversalOrder = traversalOrder;
         _linkMode = linkMode;
+        _ignoreReaddirRace = ignoreReaddirRace;
         _hasExplicitAction = hasExplicitAction;
         _sizeRequestBeforeMutation = sizeRequestBeforeMutation;
     }
@@ -330,6 +335,9 @@ public sealed partial class Find : IShellTool
             return await ReportPathErrorAsync(diagnostics, output, path.Display,
                 new OperationError("Too many levels of symbolic links\n"), cancellationToken).ConfigureAwait(false);
 
+        Task<TraversalControl> VisitFailureAsync(OperationError error) =>
+            VisitErrorAsync(diagnostics, output, path.Display, depth, error, cancellationToken);
+
         FilePathInfo info;
         var dangling = false;
         if (listed is { } known && !followChild
@@ -343,7 +351,7 @@ public sealed partial class Find : IShellTool
             var result = (await host.ResolvePathsAsync([path.Lookup], request,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
             if (result.Error is { } error)
-                return await ReportPathErrorAsync(diagnostics, output, path.Display, error, cancellationToken).ConfigureAwait(false);
+                return await VisitFailureAsync(error).ConfigureAwait(false);
             info = result.Info;
             if (info.Kind == FilePathKind.Missing && path.Lookup.LinkFollowing == FileLinkFollowing.Follow)
             {
@@ -353,15 +361,13 @@ public sealed partial class Find : IShellTool
                 var link = (await host.ResolvePathsAsync([path.Lookup], request,
                     FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
                 if (link.Error is { } linkError)
-                    return await ReportPathErrorAsync(diagnostics, output, path.Display, linkError, cancellationToken).ConfigureAwait(false);
+                    return await VisitFailureAsync(linkError).ConfigureAwait(false);
                 info = link.Info;
             }
         }
 
         if (info.Kind == FilePathKind.Missing)
-            return depth == 0
-                ? await ReportPathErrorAsync(diagnostics, output, path.Display, null, cancellationToken).ConfigureAwait(false)
-                : TraversalControl.Continue;
+            return await VisitFailureAsync(MissingEntry).ConfigureAwait(false);
 
         var kind = info.Kind;
         var isDirectory = kind == FilePathKind.Directory;
@@ -405,6 +411,8 @@ public sealed partial class Find : IShellTool
                 cancellationToken).ConfigureAwait(false);
             if (listing.Error is { } error)
             {
+                if (!listing.HasListing && _ignoreReaddirRace && depth > 0 && error.Kind == OperationErrorKind.NotFound)
+                    return TraversalControl.Disappeared;
                 var control = await ReportPathErrorAsync(diagnostics, output, path.Display, error, cancellationToken)
                     .ConfigureAwait(false);
                 // A search can still visit known children. A deletion must leave a partially
@@ -468,7 +476,7 @@ public sealed partial class Find : IShellTool
         var path = visit.Path;
         var name = ShellPathText.GetBaseName(ShellValue.FromBytes(path.Display)).Bytes;
         var context = new EvaluationContext(
-            host,
+            this, host,
             output,
             diagnostics,
             path.Display,
@@ -487,7 +495,7 @@ public sealed partial class Find : IShellTool
         }
         catch (ShellPathInfoException exception)
         {
-            var control = await ReportPathErrorAsync(diagnostics, output, path.Display, exception.Error, cancellationToken)
+            var control = await VisitErrorAsync(diagnostics, output, path.Display, depth, exception.Error, cancellationToken)
                 .ConfigureAwait(false);
             return new EvaluationResult(context.Prune, control);
         }
@@ -503,15 +511,11 @@ public sealed partial class Find : IShellTool
         return new EvaluationResult(context.Prune, context.Control);
     }
 
-    private static async Task<bool> MatchesTimeAsync(
-        IShellHost host,
-        VisitCache visit,
-        TimeTerm term,
-        CancellationToken cancellationToken)
+    private static async Task<bool> MatchesTimeAsync(EvaluationContext context, TimeTerm term)
     {
-        await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
-            .ConfigureAwait(false);
-
+        if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
+            return false;
+        var visit = context.VisitCache;
         var start = visit.Facts.StartTime;
         var age = start - visit.Metadata.ModifiedAt;
         if (term.DayStart)
@@ -519,17 +523,14 @@ public sealed partial class Find : IShellTool
         return term.Matches(age);
     }
 
-    private static async Task<bool> MatchesSizeAsync(
-        IShellHost host,
-        VisitCache visit,
-        SizeTerm term,
-        CancellationToken cancellationToken)
-    {
-        await EnsureMetadataAsync(host, visit, FileSizeRequest.Exact, cancellationToken)
-            .ConfigureAwait(false);
+    private static readonly OperationError MissingEntry =
+        new("No such file or directory\n") { Kind = OperationErrorKind.NotFound };
 
-        return term.Size.Matches(visit.Metadata.GetRequiredSize());
-    }
+    private Task<TraversalControl> VisitErrorAsync(ShellDiagnosticWriter diagnostics, ShellOutputBuffer output,
+        ReadOnlyMemory<byte> path, int depth, OperationError error, CancellationToken token) =>
+        _ignoreReaddirRace && depth > 0 && error.Kind == OperationErrorKind.NotFound
+            ? Task.FromResult(TraversalControl.Disappeared)
+            : ReportPathErrorAsync(diagnostics, output, path, error, token);
 
     private async Task<TraversalControl> ReportPathErrorAsync(
         ShellDiagnosticWriter diagnostics, ShellOutputBuffer output, ReadOnlyMemory<byte> path,
@@ -539,26 +540,6 @@ public sealed partial class Find : IShellTool
         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("find", path, error),
             output, cancellationToken).ConfigureAwait(false);
         return output.IsOpen ? TraversalControl.SkipPath : TraversalControl.Quit;
-    }
-
-    private static async Task EnsureMetadataAsync(
-        IShellHost host,
-        VisitCache visit,
-        FileSizeRequest sizeRequest,
-        CancellationToken cancellationToken)
-    {
-        if (visit.Loaded && (sizeRequest == FileSizeRequest.KnownOnly || visit.Metadata.Size.HasValue))
-        {
-            return;
-        }
-
-        var info = await host.GetPathInfoAsync(visit.Path.Lookup, sizeRequest == FileSizeRequest.Exact
-            ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata, cancellationToken).ConfigureAwait(false);
-        // Preserve find's zero/default metadata when an earlier action removed the path.
-        visit.Metadata = info.Kind == FilePathKind.Missing
-            ? new FileMetadata(0, default, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute, null, null, specialModeBits: null, ownershipMatch: null, identity: null)
-            : info.Metadata;
-        visit.Loaded = true;
     }
 
     private async Task<bool> ExecuteActionAsync(Term term, EvaluationContext context)
@@ -580,8 +561,8 @@ public sealed partial class Find : IShellTool
             && context.VisitCache.Loaded && context.VisitCache.Metadata.Size == null
             && term.CanMutate)
         {
-            await EnsureMetadataAsync(context.Host, context.VisitCache, FileSizeRequest.Exact, context.CancellationToken)
-                .ConfigureAwait(false);
+            if (!await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false))
+                return false;
         }
 
         static ReadOnlyMemory<byte> FormatLsOutput(
@@ -661,7 +642,8 @@ public sealed partial class Find : IShellTool
 
         async Task ExecuteLsAsync()
         {
-            await EnsureMetadataAsync(context.Host, context.VisitCache, FileSizeRequest.Exact, context.CancellationToken).ConfigureAwait(false);
+            if (!await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false))
+                return;
             var output = FormatLsOutput(context.Path, context.Kind, context.VisitCache.Metadata);
             await context.Output.WriteAsync(output).ConfigureAwait(false);
             await context.Output.FlushAsync().ConfigureAwait(false);
@@ -709,6 +691,9 @@ public sealed partial class Find : IShellTool
                 var error = context.IsDirectory
                     ? await context.Host.DeleteDirectoryAsync(entryPath, context.CancellationToken).ConfigureAwait(false)
                     : await context.Host.DeleteFileAsync(entryPath, context.CancellationToken).ConfigureAwait(false);
+                // The visit already established that this entry existed, including a starting point.
+                if (error?.Kind == OperationErrorKind.NotFound && _ignoreReaddirRace)
+                    return true;
                 if (error != null)
                 {
                     throw new FindRuntimeErrorException($"find: cannot delete {pathText}: {error.Value.MessageWithoutTerminator}");
@@ -728,6 +713,7 @@ public sealed partial class Find : IShellTool
 
     /// <summary> Holds state for evaluating a find predicate expression. </summary>
     private sealed class EvaluationContext(
+        Find owner,
         IShellHost host,
         ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics,
@@ -749,6 +735,25 @@ public sealed partial class Find : IShellTool
         public ReadOnlyMemory<byte> Path { get; } = path;
 
         public ReadOnlyMemory<byte> RootPath { get; } = rootPath;
+
+        // A missing entry cannot be treated as zero bytes or satisfy a negated predicate.
+        public async ValueTask<bool> TryEnsureMetadataAsync(FileSizeRequest size)
+        {
+            if (VisitCache.Loaded && (size == FileSizeRequest.KnownOnly || VisitCache.Metadata.Size.HasValue))
+                return true;
+            var request = size == FileSizeRequest.Exact ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata;
+            var result = (await Host.ResolvePathsAsync([VisitCache.Path.Lookup], request,
+                FileSnapshotRequest.None, CancellationToken).ConfigureAwait(false))[0];
+            if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
+            {
+                Control = await owner.VisitErrorAsync(Diagnostics, Output, Path, Depth, result.Error ?? MissingEntry,
+                    CancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            VisitCache.Metadata = result.Info.Metadata;
+            VisitCache.Loaded = true;
+            return true;
+        }
 
         // Access predicates, -xtype and %Y interpret failed lookups differently.
         // Retain the host result, including failures, for the current visit.
@@ -828,10 +833,9 @@ public sealed partial class Find : IShellTool
                     RegexTerm regex => regex.Matches(context),
                     PatternTerm pattern => pattern.Pattern.IsMatch(
                         pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, context.CancellationToken),
-                    TimeTerm time => await MatchesTimeAsync(context.Host, context.VisitCache, time,
-                        context.CancellationToken).ConfigureAwait(false),
-                    SizeTerm size => await MatchesSizeAsync(context.Host, context.VisitCache, size,
-                        context.CancellationToken).ConfigureAwait(false),
+                    TimeTerm time => await MatchesTimeAsync(context, time).ConfigureAwait(false),
+                    SizeTerm size => await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false)
+                        && size.Size.Matches(context.VisitCache.Metadata.GetRequiredSize()),
                     SimpleTerm { Kind: SimpleKind.Empty } => await MatchesEmptyAsync().ConfigureAwait(false),
                     SimpleTerm { Kind: SimpleKind.True } => true,
                     SimpleTerm { Kind: SimpleKind.False } => false,
@@ -875,16 +879,16 @@ public sealed partial class Find : IShellTool
                     var target = await TargetAsync().ConfigureAwait(false);
                     return target.HasMetadata && (target.Metadata.EffectiveAccess & required) != 0;
                 }
-                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
-                    .ConfigureAwait(false);
+                if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
+                    return false;
                 return (visit.Metadata.EffectiveAccess & required) != 0;
             }
 
             async Task<bool> IsNewerAsync(FileTimeField field, DateTimeOffset baseline)
             {
                 var visit = context.VisitCache;
-                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
-                    .ConfigureAwait(false);
+                if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
+                    return false;
                 if (field.Select(visit.Metadata) is { } time)
                     return time > baseline;
                 // Negation or an OR branch must never authorize effects on an unknown time.
@@ -900,8 +904,8 @@ public sealed partial class Find : IShellTool
                 if (reference is NewerTerm newer)
                     return newer.Reference.Select(baseline) is { } time &&
                         await IsNewerAsync(newer.Field, time).ConfigureAwait(false);
-                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
-                    .ConfigureAwait(false);
+                if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
+                    return false;
                 if (visit.Metadata.Identity is { } identity)
                     return identity == baseline.Identity;
                 // Unknown identity must not become a positive result through ! or -o.
@@ -925,8 +929,8 @@ public sealed partial class Find : IShellTool
                         return false;
                     if (listing.Error is { } error)
                     {
-                        context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
-                            visit.Path.Display, error, context.CancellationToken).ConfigureAwait(false);
+                        context.Control = await find.VisitErrorAsync(context.Diagnostics, context.Output,
+                            visit.Path.Display, context.Depth, error, context.CancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     return true;
@@ -934,9 +938,8 @@ public sealed partial class Find : IShellTool
 
                 if (context.Kind != FilePathKind.File)
                     return false;
-                await EnsureMetadataAsync(context.Host, context.VisitCache,
-                    FileSizeRequest.Exact, context.CancellationToken).ConfigureAwait(false);
-                return context.VisitCache.Metadata.GetRequiredSize() == 0;
+                return await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false)
+                    && context.VisitCache.Metadata.GetRequiredSize() == 0;
             }
         }
     }
@@ -1018,6 +1021,8 @@ public sealed partial class Find : IShellTool
     private enum TraversalControl
     {
         Continue,
+        // Stop this expression without marking its parent as incompletely visited.
+        Disappeared,
         // A listing failure skips the failed path and prevents deletion of its ancestors.
         SkipPath,
         Quit
@@ -1162,6 +1167,7 @@ public sealed partial class Find : IShellTool
         private readonly List<ResolvedPath> _paths = [];
         private TextInputOperand? _filesFrom;
         private bool _dayStart;
+        private bool _ignoreReaddirRace;
         private bool _extendedRegex;
         /// <summary> Accumulates predicate expression tokens. </summary>
         private readonly List<ExpressionToken> _expressionTokens = [];
@@ -1332,6 +1338,7 @@ public sealed partial class Find : IShellTool
                 _mayStopTraversal,
                 _traversalOrder,
                 _linkMode,
+                _ignoreReaddirRace,
                 _hasExplicitAction,
                 _expressionTokens.Any(static token => token.Term is { NeedsSize: true })
                     ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly);
@@ -1467,6 +1474,9 @@ public sealed partial class Find : IShellTool
                 case "not":
                     AddExpressionToken(ExpressionToken.NotToken());
                     return true;
+                case "ignore_readdir_race" or "noignore_readdir_race":
+                    _ignoreReaddirRace = name == "ignore_readdir_race";
+                    return AddSimple(SimpleKind.True);
                 case "daystart":
                     _dayStart = true;
                     return AddSimple(SimpleKind.True);

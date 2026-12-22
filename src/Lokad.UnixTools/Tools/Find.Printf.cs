@@ -165,9 +165,9 @@ public sealed partial class Find
             if (Error != null)
                 throw new FindRuntimeErrorException(Error);
 
-            if (_needsMetadata)
-                await EnsureMetadataAsync(context.Host, context.VisitCache,
-                    NeedsSize ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly, token).ConfigureAwait(false);
+            if (_needsMetadata && !await context.TryEnsureMetadataAsync(
+                NeedsSize ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly).ConfigureAwait(false))
+                return;
             var metadata = context.VisitCache.Metadata;
             var size = NeedsSize ? metadata.GetRequiredSize() : 0;
             // Do not publish a prefix before all directives have been validated.
