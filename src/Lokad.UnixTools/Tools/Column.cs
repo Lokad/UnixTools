@@ -47,7 +47,7 @@ public partial record ColumnArgs
     [Argument("Use the first input row as column names.", Short = 'K', Long = "table-header-as-columns", AllowRepeated = true)]
     public bool HeaderAsColumns { get; init; }
 
-    [Argument("Define one column with name=NAME, right, hidden, wrap or trunc.", Short = 'C', Long = "table-column", ConsumeNextValueVerbatim = true)]
+    [Argument("Define one column with name=NAME, right, hidden, wrap, trunc or noextremes.", Short = 'C', Long = "table-column", ConsumeNextValueVerbatim = true)]
     public string[] Definitions { get; init; } = [];
 
     [Argument("Comma-separated table headings.", Short = 'N', Long = "table-columns", ConsumeNextValueVerbatim = true)]
@@ -58,6 +58,10 @@ public partial record ColumnArgs
 
     [Argument("Right-align selected columns.", Short = 'R', Long = "table-right", ConsumeNextValueVerbatim = true)]
     public string? Right { get; init; }
+
+    [Argument("Keep long cells intact and continue following columns on the next line.",
+        Short = 'E', Long = "table-noextreme", ConsumeNextValueVerbatim = true)]
+    public string? NoExtreme { get; init; }
 
     [Argument("Truncate selected table columns to fit.", Short = 'T', Long = "table-truncate", ConsumeNextValueVerbatim = true)]
     public string? Truncate { get; init; }
@@ -153,7 +157,7 @@ public sealed partial class Column : IShellTool
             if (!TextToolIO.TryGetUnixArguments(invocation,
                 [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
                  ('S', "use-spaces"), ('C', "table-column"), (null, "input-separator"),
-                 ('W', "table-wrap"), ('T', "table-truncate"), (null, "wrap-separator"),
+                 ('W', "table-wrap"), ('T', "table-truncate"), ('E', "table-noextreme"), (null, "wrap-separator"),
                  ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
                  ('l', "table-columns-limit"), ('n', "table-name")],
                 out var textArguments, out var decodeError))
@@ -173,7 +177,7 @@ public sealed partial class Column : IShellTool
         if (args.Json || args.HeaderAsColumns)
             args = args with { Table = true };
         if (!args.Table && (definitions || args.Names != null || args.Hide != null || args.Right != null
-            || args.Order != null || args.Wrap != null || args.Truncate != null))
+            || args.Order != null || args.Wrap != null || args.Truncate != null || args.NoExtreme != null))
             return new Error("column: option --table required for all --table-*\n"u8.ToArray(), invocation, 1);
         if (args.WrapSeparator is "")
             return new Error("column: wrap separator cannot be empty\n"u8.ToArray(), invocation, 1);

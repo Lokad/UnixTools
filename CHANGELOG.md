@@ -22,6 +22,7 @@
 - `diff --suppress-blank-empty` omits spaces and tabs before empty lines.
 - `diff` compares directories and supports `-r`, `-x` and `-X`.
 - `diff` emits RCS and ed scripts and conditional merges with `-D NAME`.
+- `column -E LIST` fits wide tables while preserving the full text of long cells.
 - `column -S N` and `--use-spaces=N` select space padding for non-table output.
 - `column -K` reads the first row as headings. Repeated `-C` defines
   successive columns, including alignment and visibility. `-T` truncates

@@ -12,7 +12,11 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Column
 {
     [Flags]
-    private enum Style : byte { None = 0, Hidden = 1, Right = 2, Ordered = 4, Truncate = 8, Wrap = 16 }
+    private enum Style : byte
+    {
+        None = 0, Hidden = 1, Right = 2, Ordered = 4, Truncate = 8, Wrap = 16, NoExtreme = 32,
+        Flexible = Truncate | Wrap | NoExtreme
+    }
 
     private async Task<bool> RenderTableAsync(IReadOnlyList<ColumnRow> rows, ColumnRow? heading, List<int> widths, ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics, MemoryCapacity memory, CancellationToken token)
@@ -56,6 +60,7 @@ public sealed partial class Column
                         case "right": styles[index] |= Style.Right; break;
                         case "hidden": styles[index] |= Style.Hidden; break;
                         case "wrap": styles[index] |= Style.Wrap; break;
+                        case "noextreme" or "noextremes": styles[index] |= Style.NoExtreme; break;
                         case "trunc": styles[index] |= Style.Truncate; break;
                     }
                 }
@@ -93,6 +98,7 @@ public sealed partial class Column
         var visible = 0;
         if (!Apply(_args.Hide, Style.Hidden, out var error)
             || !Apply(_args.Right, Style.Right, out error)
+            || !Apply(_args.NoExtreme, Style.NoExtreme, out error)
             || !Apply(_args.Truncate, Style.Truncate, out error)
             || !Apply(_args.Wrap, Style.Wrap, out error)
             || !Apply(_args.Order, Style.Ordered, out error))
@@ -102,7 +108,7 @@ public sealed partial class Column
 
         if (!_args.Json)
         {
-            if (styles.Any(style => (style & (Style.Wrap | Style.Truncate)) != 0))
+            if (styles.Any(style => (style & Style.Flexible) != 0))
             {
                 try
                 {

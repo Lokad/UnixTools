@@ -50,7 +50,7 @@ public sealed partial class Column
             var index = order[position];
             var minimum = index < headings.Length ? Math.Max(1, TextDisplayWidth.Measure(headings[index])) : 1;
             if (widths[index] <= minimum || index + 1 != widths.Count
-                && (styles[index] & (Style.Truncate | Style.Wrap)) == 0)
+                && (styles[index] & Style.Flexible) == 0)
                 continue;
             var count = 0;
             var mean = 0.0;
@@ -185,6 +185,19 @@ public sealed partial class Column
                     await output.WriteUtf8Async(text).ConfigureAwait(false);
                     if (column + 1 == visible)
                         continue;
+                    if (!right && used > width && (style & Style.Flexible) == Style.NoExtreme)
+                    {
+                        // An outlier keeps its full text. Repeat the empty cells,
+                        // including custom separators, up to the following column.
+                        await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                        for (var previous = 0; previous <= column && output.IsOpen; previous++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            await output.WriteRepeatedByteAsync((byte)' ', widths[order[previous]]).ConfigureAwait(false);
+                            await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
+                        }
+                        continue;
+                    }
                     if (!right)
                         await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
                     await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
