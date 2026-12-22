@@ -40,6 +40,30 @@ public partial record ColumnArgs
         Short = 'c', Long = "output-width", ConsumeNextValueVerbatim = true)]
     public string[] OutputWidths { get; init; } = [];
 
+    [Argument("Comma-separated table headings.", Short = 'N', Long = "table-columns", ConsumeNextValueVerbatim = true)]
+    public string? Names { get; init; }
+
+    [Argument("Hide selected columns.", Short = 'H', Long = "table-hide", ConsumeNextValueVerbatim = true)]
+    public string? Hide { get; init; }
+
+    [Argument("Right-align selected columns.", Short = 'R', Long = "table-right", ConsumeNextValueVerbatim = true)]
+    public string? Right { get; init; }
+
+    [Argument("Display selected columns first.", Short = 'O', Long = "table-order", ConsumeNextValueVerbatim = true)]
+    public string? Order { get; init; }
+
+    [Argument("Keep the remainder of each row in the last column.", Short = 'l', Long = "table-columns-limit", ConsumeNextValueVerbatim = true)]
+    public string[] Limits { get; init; } = [];
+
+    [Argument("Suppress column headings.", Short = 'd', Long = "table-noheadings", AllowRepeated = true)]
+    public bool NoHeadings { get; init; }
+
+    [Argument("Output JSON using the supplied headings.", Short = 'J', Long = "json", AllowRepeated = true)]
+    public bool Json { get; init; }
+
+    [Argument("JSON table name.", Short = 'n', Long = "table-name", ConsumeNextValueVerbatim = true)]
+    public string? TableName { get; init; }
+
     [Argument("Input files; use - for standard input.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -53,7 +77,7 @@ public partial record ColumnArgs
 /// Alignment uses decoded UTF-16 code-unit lengths, not terminal-cell widths; wide and combining
 /// glyphs therefore follow deterministic string layout rather than terminal-specific rendering.
 /// </remarks>
-public sealed class Column : IShellTool
+public sealed partial class Column : IShellTool
 {
     private const int DefaultOutputWidthInCodeUnits = 80;
     private const int TabWidth = 8;
@@ -70,10 +94,9 @@ public sealed class Column : IShellTool
     private readonly IReadOnlyList<TextInputOperand> _inputs;
     private readonly SearchValues<char>? _separators;
     private readonly string _outputSeparator;
-    private readonly bool _table;
-    private readonly bool _keepEmptyLines;
+    private readonly ColumnArgs _args;
+    private readonly int _limit;
     private readonly int _outputWidth;
-    private readonly bool _fillRows;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -81,15 +104,15 @@ public sealed class Column : IShellTool
     private Column(
         IReadOnlyList<TextInputOperand> inputs,
         ColumnArgs args,
+        int limit,
         int outputWidth,
         CommandInvocation invocation)
     {
         _inputs = inputs;
         _separators = args.Table && args.Separator != null ? SearchValues.Create(args.Separator) : null;
         _outputSeparator = args.OutputSeparator ?? "  ";
-        _table = args.Table;
-        _keepEmptyLines = args.KeepEmptyLines;
-        _fillRows = args.FillRows;
+        _args = args;
+        _limit = limit;
         _outputWidth = outputWidth;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
@@ -115,6 +138,19 @@ public sealed class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
+        if (args.Json)
+        {
+            if (string.IsNullOrEmpty(args.Names))
+                return new Error("column: option --table-columns or --table-column required for --json\n"u8.ToArray(), invocation, 1);
+            args = args with { Table = true };
+        }
+        if (!args.Table && (args.Names != null || args.Hide != null || args.Right != null || args.Order != null))
+            return new Error("column: option --table required for all --table-*\n"u8.ToArray(), invocation, 1);
+        var limit = int.MaxValue;
+        foreach (var requested in args.Limits)
+            if (!int.TryParse(requested, NumberStyles.None, CultureInfo.InvariantCulture, out limit) || limit == 0)
+                return new Error("column: columns limit must be greater than zero\n"u8.ToArray(), invocation, 1);
+
         if (args.Table && args.FillRows)
             return new Error(Utf8Text.Encode("column: options --fillrows and --table cannot be combined\n"), invocation, 1);
         var width = DefaultOutputWidthInCodeUnits;
@@ -138,7 +174,7 @@ public sealed class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
-        return new Column(inputs, args, width, invocation);
+        return new Column(inputs, args, limit, width, invocation);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -229,8 +265,8 @@ public sealed class Column : IShellTool
         if (!diagnostics.CanWriteTo(_stdOut))
             return 1;
 
-        var rendered = _table
-            ? await RenderTableAsync().ConfigureAwait(false)
+        var rendered = _args.Table
+            ? await RenderTableAsync(tableRows, widths, output, diagnostics, memory, cancellationToken).ConfigureAwait(false)
             : await RenderColumnsAsync().ConfigureAwait(false);
         var noRows = tableRows.Count == 0 && columnValues.Count == 0;
         return rendered && !hadError && !diagnostics.Result.IsError && !(skippedInput && noRows) ? 0 : 1;
@@ -257,7 +293,7 @@ public sealed class Column : IShellTool
                     // Drop whitespace-only records before charging retained rows. Interior CR is data.
                     if (bytes.Span.Trim(" \t\v\f\r"u8).IsEmpty)
                     {
-                        if (!_keepEmptyLines)
+                        if (!_args.KeepEmptyLines)
                             continue;
                         bytes = ReadOnlyMemory<byte>.Empty;
                     }
@@ -275,7 +311,7 @@ public sealed class Column : IShellTool
                         return new InputProcessingResult(reader.ReadFailure, InputRejection.InvalidUtf8);
                     }
 
-                    if (_table)
+                    if (_args.Table)
                     {
                         var fields = SplitFields(line, _separators);
                         while (widths.Count < fields.Count)
@@ -299,34 +335,6 @@ public sealed class Column : IShellTool
             return new InputProcessingResult(reader.ReadFailure, InputRejection.None);
         }
 
-        async Task<bool> RenderTableAsync()
-        {
-            foreach (var row in tableRows)
-            {
-                for (var index = 0; index < row.Fields.Count; index++)
-                {
-                    var field = row.Fields[index];
-                    await output.WriteUtf8Async(row.Text.AsMemory(field.Start, field.Length))
-                        .ConfigureAwait(false);
-                    if (index >= row.Fields.Count - 1)
-                        continue;
-
-                    await output.WriteRepeatedByteAsync((byte)' ', widths[index] - field.TextWidth)
-                        .ConfigureAwait(false);
-                    await output.WriteUtf8Async(_outputSeparator.AsMemory())
-                        .ConfigureAwait(false);
-                }
-
-                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-                await output.FlushIfFullAsync().ConfigureAwait(false);
-                if (!output.IsOpen)
-                    return !output.Result.IsError;
-            }
-
-            await output.FlushAsync().ConfigureAwait(false);
-            return !output.Result.IsError;
-        }
-
         async Task<bool> RenderColumnsAsync()
         {
             if (columnValues.Count == 0)
@@ -340,12 +348,12 @@ public sealed class Column : IShellTool
             var tabs = maximumWidth / TabWidth + 1;
             var columnCount = Math.Min(columnValues.Count, Math.Max(1, _outputWidth / TabWidth / tabs));
             var rowCount = 1 + (columnValues.Count - 1) / columnCount;
-            var step = _fillRows ? 1 : rowCount;
+            var step = _args.FillRows ? 1 : rowCount;
             for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
             {
                 for (var columnIndex = 0; columnIndex < columnCount; columnIndex++)
                 {
-                    var valueIndex = _fillRows
+                    var valueIndex = _args.FillRows
                         ? rowIndex * columnCount + columnIndex
                         : rowIndex + columnIndex * rowCount;
                     if (valueIndex >= columnValues.Count)
@@ -375,82 +383,45 @@ public sealed class Column : IShellTool
 
         IReadOnlyList<ColumnField> SplitFields(string line, SearchValues<char>? separators)
         {
-            if (separators == null)
+            // Make the same bounded scan twice so the final array is admitted before allocation.
+            var count = Scan(null);
+            if (count == 0)
+                return [];
+            var addedWidths = Math.Max(0, count - widths.Count);
+            ReserveMemory(ArrayHeaderBytes + (long)FieldMemoryBytes * count
+                + (long)WidthMemoryBytes * addedWidths);
+            var fields = new ColumnField[count];
+            Scan(fields);
+            return fields;
+
+            int Scan(ColumnField[]? destination)
             {
-                var fieldCount = 0;
-                var offset = 0;
-                while (offset < line.Length)
+                var index = 0;
+                var start = 0;
+                while (start <= line.Length)
                 {
-                    while (offset < line.Length && line[offset] is ' ' or '\t')
-                        offset++;
-                    if (offset >= line.Length)
+                    if (separators == null)
+                    {
+                        while (start < line.Length && line[start] is ' ' or '\t')
+                            start++;
+                        if (start == line.Length)
+                            break;
+                    }
+                    var end = -1;
+                    if (index + 1 < _limit)
+                    {
+                        var tail = line.AsSpan(start);
+                        end = separators == null ? tail.IndexOfAny(' ', '\t') : tail.IndexOfAny(separators);
+                    }
+                    var length = end < 0 ? line.Length - start : end;
+                    if (destination != null)
+                        destination[index] = new ColumnField(start, length, GetTextWidth(line.AsSpan(start, length)));
+                    index++;
+                    if (end < 0)
                         break;
-
-                    fieldCount++;
-                    while (offset < line.Length && line[offset] is not (' ' or '\t'))
-                        offset++;
+                    start += length + 1;
                 }
-
-                if (fieldCount == 0)
-                    return [];
-
-                var fields = AllocateFields(fieldCount);
-                offset = 0;
-                var fieldIndex = 0;
-                while (offset < line.Length)
-                {
-                    while (offset < line.Length && line[offset] is ' ' or '\t')
-                        offset++;
-                    if (offset >= line.Length)
-                        break;
-
-                    var end = offset;
-                    while (end < line.Length && line[end] is not (' ' or '\t'))
-                        end++;
-                    var length = end - offset;
-                    fields[fieldIndex++] = new ColumnField(
-                        offset,
-                        length,
-                        GetTextWidth(line.AsSpan(offset, length)));
-                    offset = end;
-                }
-
-                return fields;
-            }
-
-            var explicitFieldCount = 1;
-            foreach (var value in line)
-            {
-                if (separators.Contains(value))
-                    explicitFieldCount++;
-            }
-
-            var explicitFields = AllocateFields(explicitFieldCount);
-            var start = 0;
-            var explicitFieldIndex = 0;
-            for (var index = 0; index <= line.Length; index++)
-            {
-                if (index < line.Length && !separators.Contains(line[index]))
-                    continue;
-
-                var length = index - start;
-                explicitFields[explicitFieldIndex++] = new ColumnField(
-                    start,
-                    length,
-                    GetTextWidth(line.AsSpan(start, length)));
-                start = index + 1;
-            }
-
-            return explicitFields;
-
-            ColumnField[] AllocateFields(int count)
-            {
-                // Preflight the field array and subsequent width-list growth together,
-                // before allocating or populating a row that cannot fit.
-                var addedWidths = Math.Max(0, count - widths.Count);
-                ReserveMemory(ArrayHeaderBytes + (long)FieldMemoryBytes * count
-                    + (long)WidthMemoryBytes * addedWidths);
-                return new ColumnField[count];
+                return index;
             }
         }
 

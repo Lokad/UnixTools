@@ -1105,6 +1105,37 @@ internal sealed class ShellOutputBuffer : IDisposable
             _buffer[_bufferLength++] = value;
     }
 
+    /// <summary>Writes quoted JSON from decoded text, preserving printable UTF-8 bytes.</summary>
+    internal async ValueTask WriteJsonStringAsync(ReadOnlyMemory<char> value)
+    {
+        await WriteByteAsync((byte)'"').ConfigureAwait(false);
+        var start = 0;
+        for (var i = 0; i < value.Length && _isOpen; i++)
+        {
+            if ((i & 0x3fff) == 0)
+                _cancellationToken.ThrowIfCancellationRequested();
+            var c = value.Span[i];
+            if (c >= ' ' && c is not ('"' or '\\'))
+                continue;
+            await WriteUtf8Async(value[start..i]).ConfigureAwait(false);
+            var escape = c switch
+            {
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                '\b' => "\\b",
+                '\f' => "\\f",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                _ => $"\\u{(int)c:x4}"
+            };
+            await WriteUtf8Async(escape.AsMemory()).ConfigureAwait(false);
+            start = i + 1;
+        }
+        await WriteUtf8Async(value[start..]).ConfigureAwait(false);
+        await WriteByteAsync((byte)'"').ConfigureAwait(false);
+    }
+
     /// <summary>Escapes UTF-8 JSON string content without surrounding quotes or a whole-value allocation.</summary>
     /// <remarks>Uses the default JSON escaping and malformed-byte replacement rules.</remarks>
     public async ValueTask WriteJsonStringContentAsync(ReadOnlyMemory<byte> value)
