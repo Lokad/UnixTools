@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar` accepts `--full-time`, `-m` / `--touch`, `--no-same-owner` and `--no-same-permissions`. `unzip` accepts `-D` / `-DD` and `-b`. File creation still uses host metadata defaults.
+
 - `rm` accepts `-i`, `-I` and `--interactive[=WHEN]`. `-I` removes up to three nonrecursive operands without asking. `--interactive=never` disables prompts.
 
 - `cp` and `mv` now accept `-i` and `--interactive`. These invocations can wait for input and replace files on confirmation. `mv -if` replaces without prompting.

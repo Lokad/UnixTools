@@ -36,6 +36,10 @@ public partial record TarArgs
     public bool IgnoreFailedRead { get; init; }
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
+    [Argument("Show seconds in detailed listings.", Long = "full-time", AllowRepeated = true)] public bool FullTime { get; init; }
+    [Argument("Use host modification times on extraction.", Short = 'm', Long = "touch", AllowRepeated = true)] public bool Touch { get; init; }
+    [Argument("Use host ownership on extraction.", Long = "no-same-owner", AllowRepeated = true)] public bool NoSameOwner { get; init; }
+    [Argument("Use host permissions on extraction.", Long = "no-same-permissions", AllowRepeated = true)] public bool NoSamePermissions { get; init; }
     [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
     [Argument("Select compression by archive suffix.", Short = 'a', Long = "auto-compress", AllowRepeated = true)]
     public bool AutoCompress { get; init; }
@@ -126,6 +130,10 @@ public sealed partial class Tar : IShellTool
           -x, --extract      extract an archive
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
+              --full-time    include seconds in detailed reports
+          -m, --touch        use host modification times on extraction (default)
+              --no-same-owner, --no-same-permissions
+                             leave ownership and permissions to the host (default)
           -z, --gzip         use gzip compression
           -i, --ignore-zeros read past zero blocks between members
           -a, --auto-compress select gzip by .gz, .tgz or .taz suffix on creation
@@ -263,7 +271,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C' or 'H'))
+                    if (option is not ('m' or 'a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C' or 'H'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T' or 'X' or 'C' or 'H')
@@ -460,7 +468,7 @@ public sealed partial class Tar : IShellTool
             top = top.TrimEnd('/');
         }
         var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top);
-        var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
+        var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => args.FullTime ? Detail.FullTime : Detail.Verbose };
         var gzip = args.Gzip;
         if (mode == Mode.Create && autoCompress && args.ArchiveFile is { } fileName)
         {

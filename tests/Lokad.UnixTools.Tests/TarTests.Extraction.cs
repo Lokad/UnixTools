@@ -135,6 +135,38 @@ public sealed partial class TarTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-m")]
+    [InlineData("--touch -m")]
+    [InlineData("--no-same-owner --no-same-owner")]
+    [InlineData("--no-same-permissions --no-same-permissions")]
+    public async Task HostMetadataSwitchesLeavePayloadUnchanged(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-xf", "t", .. flags.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-tf t --full-time", "a\n")]
+    [InlineData("-tvf t", "1970-01-01 00:00 a\n")]
+    [InlineData("-tvf t --full-time --full-time", "1970-01-01 00:00:10 a\n")]
+    public async Task FullTimeChangesDetailedListingsOnly(string flags, string ending)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", flags.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var actual = host.GetOutput(FileDescriptor.StdOut);
+        if (flags.StartsWith("-tf", StringComparison.Ordinal))
+            Assert.Equal(ending, actual);
+        else
+            Assert.EndsWith(ending, actual);
+    }
+
     private static async Task<byte[]> TimedArchiveAsync()
     {
         using var data = new MemoryStream("new"u8.ToArray());

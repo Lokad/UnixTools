@@ -59,6 +59,12 @@ public partial record UnzipArgs
     [Argument("Convert text line endings, repeat for all entries.", Short = 'a', AllowRepeated = true)]
     public bool Text { get; init; }
 
+    [Argument("Return to binary extraction.", Short = 'b', AllowRepeated = true)]
+    public bool Binary { get; init; }
+
+    [Argument("Leave timestamps to the host (default).", Short = 'D', AllowRepeated = true)]
+    public bool SkipTimes { get; init; }
+
     [Argument("Match member names without case sensitivity.", Short = 'C', AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
 
@@ -99,6 +105,8 @@ public sealed class Unzip : IShellTool
           -j               extract by basename, ignoring directory entries
           -L               lowercase names from legacy systems, repeat for all names
           -a               convert text members to LF, repeat for all members
+          -b               reset earlier -a conversions
+          -D, -DD          leave directory and file timestamps to the host (default)
           -C               ignore case in member patterns
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
@@ -209,6 +217,7 @@ public sealed class Unzip : IShellTool
                             case 'l': lists++; break;
                             case 'L': lowercase++; break;
                             case 'a': text++; break;
+                            case 'b': text = 0; break;
                         }
                     }
                 }

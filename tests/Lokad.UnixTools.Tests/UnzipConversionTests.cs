@@ -87,6 +87,12 @@ public sealed class UnzipConversionTests
     [InlineData("-paa", false, true)]
     [InlineData("-a -pa", false, true)]
     [InlineData("-qaaa", false, true)]
+    [InlineData("-qDD", true, false)]
+    [InlineData("-D -b", true, false)]
+    [InlineData("-aa -b", true, false)]
+    [InlineData("-b -aa", false, true)]
+    [InlineData("-aa -ba", false, false)]
+    [InlineData("-aa -bb -aa", false, true)]
     public async Task TextConversionFollowsCrcAndSurvivesSplitCrLf(string flags, bool text, bool converted)
     {
         var bytes = new byte[65535].Concat("\r\nA\rB\r\r\n\u001a\0C\r"u8.ToArray()).ToArray();

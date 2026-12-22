@@ -12,7 +12,7 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Tar
 {
-    private enum Detail { Silent, Name, Verbose }
+    private enum Detail { Silent, Name, Verbose, FullTime }
 
     private async ValueTask<DescriptorWriteResult> ReportEntryAsync(
         IShellHost host, ShellDiagnosticWriter diagnostics, TarEntry entry, CancellationToken token)
@@ -29,7 +29,7 @@ public sealed partial class Tar
         return result;
     }
 
-    private static string Describe(TarEntry entry)
+    private string Describe(TarEntry entry)
     {
         var type = entry.EntryType switch
         {
@@ -50,7 +50,8 @@ public sealed partial class Tar
             : entry.Length.ToString(CultureInfo.InvariantCulture);
         var padding = new string(' ', Math.Max(1, 18 - user.Length - group.Length - size.Length));
         var link = type switch { 'l' => " -> " + entry.LinkName, 'h' => " link to " + entry.LinkName, _ => "" };
-        return FormattableString.Invariant(
-            $"{mode} {user}/{group}{padding}{size} {entry.ModificationTime.UtcDateTime:yyyy-MM-dd HH:mm} {entry.Name}{link}\n");
+        var timestamp = entry.ModificationTime.UtcDateTime.ToString(
+            _detail == Detail.FullTime ? "yyyy-MM-dd HH:mm:ss.FFFFFFF" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        return $"{mode} {user}/{group}{padding}{size} {timestamp} {entry.Name}{link}\n";
     }
 }
