@@ -84,7 +84,7 @@ internal sealed partial class CopyOperations
                 if (await TryGetPathInfoAsync(sibling, token).ConfigureAwait(false) is not { } previous)
                     return null;
                 if (source.Absolute.Equals(sibling.Absolute) || SameIdentity(incoming, previous) ||
-                    SameIdentity(existing, previous) || _written?.ContainsKey(sibling.Absolute) == true)
+                    SameIdentity(existing, previous) || _written?.Contains(sibling.Absolute) == true)
                     return await RejectAsync(sibling, "backup would overwrite an input or output\n").ConfigureAwait(false);
                 foreach (var operand in operands.Sources)
                     if (sibling.Absolute.IsEqualToOrParentOf(operand.Absolute))

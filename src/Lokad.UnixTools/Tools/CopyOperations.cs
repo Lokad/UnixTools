@@ -19,10 +19,13 @@ internal sealed partial class CopyOperations(
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
-    private readonly Dictionary<ShellPath, string>? _written =
+    private readonly HashSet<ShellPath>? _written =
         operands.Sources.Count > 1 && policy.Backup?.Mode != BackupMode.Numbered ? new() : null;
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
-    private long _writtenBytes;
+    // A skipped copy counts for duplicate-source warnings, never for destination protection.
+    private readonly HashSet<string>? _copySources =
+        operands.Sources.Count > 1 && operation == TransferKind.Copy && policy.Backup == null ? new(StringComparer.Ordinal) : null;
+    private long _trackedBytes;
     private FilePathInfo? _copyTarget;
     private FileIdentity? _targetDirectoryIdentity;
     internal bool InferredMissingTarget { get; private set; }
@@ -108,11 +111,11 @@ internal sealed partial class CopyOperations(
         TransferAsync(source, info, destination, _written, cancellationToken);
 
     private async Task<bool> TransferAsync(ResolvedPath source, FilePathInfo sourceInfo, ResolvedPath destination,
-        Dictionary<ShellPath, string>? written, CancellationToken cancellationToken)
+        HashSet<ShellPath>? written, CancellationToken cancellationToken)
     {
-        string? previous = null;
-        var conflict = written != null && written.TryGetValue(destination.Absolute, out previous);
-        if (conflict && policy.Backup == null && operation == TransferKind.Copy && previous == SourceName(source))
+        var conflict = written?.Contains(destination.Absolute) == true;
+        var sources = written == null ? null : _copySources;
+        if (sources?.Contains(SourceName(source)) == true)
         {
             await diagnostics.WriteAsync($"cp: warning: source file {UnixPathFormatting.Quote(source.Display)} specified more than once\n",
                 cancellationToken).ConfigureAwait(false);
@@ -187,7 +190,7 @@ internal sealed partial class CopyOperations(
                     return false;
                 }
                 if (incoming.ModifiedAt <= existing.ModifiedAt)
-                    return true;
+                    return await SkipAsync().ConfigureAwait(false);
             }
         }
 
@@ -199,9 +202,9 @@ internal sealed partial class CopyOperations(
             return false;
         }
 
-        // Account for the retained target, dictionary slots and resize overlap.
+        // Account for the retained target, hash sets and resize overlap.
         // Source paths are already retained by the invocation.
-        var nextBytes = _writtenBytes + 256L + 2L * destination.Absolute.Path.Length;
+        var nextBytes = _trackedBytes + (sources == null ? 256L : 384L) + 2L * destination.Absolute.Path.Length;
         if (written != null && !_memory.TryResize(nextBytes))
         {
             await diagnostics.WriteAsync($"{_commandName}: shared memory budget exhausted\n", cancellationToken)
@@ -249,8 +252,9 @@ internal sealed partial class CopyOperations(
         }
         if (written != null)
         {
-            written.Add(destination.Absolute, SourceName(source));
-            _writtenBytes = nextBytes;
+            written.Add(destination.Absolute);
+            sources?.Add(SourceName(source));
+            _trackedBytes = nextBytes;
         }
         if (verbose.Enabled)
             await ReportTransferAsync(source, destination, saved, cancellationToken).ConfigureAwait(false);
@@ -258,7 +262,17 @@ internal sealed partial class CopyOperations(
 
         async ValueTask<bool> SkipAsync()
         {
-            if (policy.Update == TransferUpdate.None)
+            if (sources != null)
+            {
+                if (!_memory.TryResize(_trackedBytes + 128L))
+                {
+                    await diagnostics.WriteAsync("cp: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+                sources.Add(SourceName(source));
+                _trackedBytes += 128L;
+            }
+            if (policy.Update != TransferUpdate.NoneFail)
                 return true;
             await diagnostics.WriteAsync($"{_commandName}: not replacing {UnixPathFormatting.Quote(destination.Display)}\n",
                 cancellationToken).ConfigureAwait(false);

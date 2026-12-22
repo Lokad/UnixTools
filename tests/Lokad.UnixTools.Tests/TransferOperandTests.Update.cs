@@ -5,6 +5,28 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TransferOperandTests
 {
+    [Theory]
+    [InlineData("cp", "-n", true)]
+    [InlineData("cp", "-nn", true)]
+    [InlineData("cp", "--update=none", true)]
+    [InlineData("cp", "-u", true)]
+    [InlineData("mv", "-n", false)]
+    [InlineData("mv", "-u", false)]
+    public async Task OnlyCopyWarnsAboutAnAlreadySkippedSource(string command, string option, bool warns)
+    {
+        var host = new MockFileSystem { BeforeFileTransfer = _ => Assert.Fail("Unexpected transfer") };
+        host.AddFile("/a", "first", DateTimeOffset.UnixEpoch);
+        host.AddFile("/other/a", "second", DateTimeOffset.UnixEpoch);
+        host.AddFile("/out/a", "keep", DateTimeOffset.UnixEpoch);
+
+        Assert.Equal(0, await RunAsync(host, command, option, "a", "other/a", "./a", "out"));
+        Assert.Equal(warns ? "cp: warning: source file './a' specified more than once\n" : "",
+            host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("keep", host.ReadFile("/out/a"));
+        Assert.Equal("first", host.ReadFile("/a"));
+        Assert.Equal("second", host.ReadFile("/other/a"));
+    }
+
     [Fact]
     public async Task RejectedNoCopyRenameKeepsBothOperands()
     {
