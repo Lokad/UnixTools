@@ -86,6 +86,10 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Ignore changes where every changed line matches a pattern.", Short = 'I', Long = "ignore-matching-lines", ConsumeNextValueVerbatim = true)]
     public string[] IgnoreMatchingLines { get; init; } = [];
 
+    [Argument("Show the last preceding line matching any supplied basic regular expression in hunk headers.",
+        Short = 'F', Long = "show-function-line", ConsumeNextValueVerbatim = true)]
+    public string[] ShowFunctionLine { get; init; } = [];
+
     [Argument("Ignore changes in tab expansion.", Short = 'E', Long = "ignore-tab-expansion", AllowRepeated = true)]
     public bool IgnoreTabExpansion { get; init; }
 
@@ -154,7 +158,7 @@ public sealed partial class Diff : IShellTool
     private static readonly ReadOnlyMemory<byte> UnifiedCurrentPrefix = Utf8Text.Encode("+++ ");
     private static readonly ReadOnlyMemory<byte> UnifiedHunkOriginalPrefix = Utf8Text.Encode("@@ -");
     private static readonly ReadOnlyMemory<byte> UnifiedHunkCurrentPrefix = Utf8Text.Encode(" +");
-    private static readonly ReadOnlyMemory<byte> UnifiedHunkSuffix = Utf8Text.Encode(" @@\n");
+    private static readonly ReadOnlyMemory<byte> UnifiedHunkSuffix = Utf8Text.Encode(" @@");
     private static readonly ReadOnlyMemory<byte> MissingNewlineMarker =
         Utf8Text.Encode("\\ No newline at end of file\n");
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
@@ -164,6 +168,7 @@ public sealed partial class Diff : IShellTool
               --normal               select normal output
               --color[=WHEN]         accept auto or never for pipe output
               --suppress-blank-empty omit prefix whitespace on empty output lines
+          -F, --show-function-line=RE  include the last matching line before each hunk
           -T, --initial-tab          align line contents with an initial tab
           -u, --unified[=N]  output a unified diff with N context lines (default 3)
           -U N, -UN     output a unified diff with N context lines (N >= 0)
@@ -313,7 +318,7 @@ public sealed partial class Diff : IShellTool
             var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
             var shortOptions = new StringBuilder();
             static bool NeedsValue(byte name) => name is (byte)'L' or (byte)'U' or (byte)'C'
-                or (byte)'I' or (byte)'W' or (byte)'D' or (byte)'x' or (byte)'X';
+                or (byte)'I' or (byte)'F' or (byte)'W' or (byte)'D' or (byte)'x' or (byte)'X';
 
             while (parser.TryRead(LongOptions, out var item))
             {
@@ -362,6 +367,7 @@ public sealed partial class Diff : IShellTool
                 }
                 else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("show-function-line"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude-from"u8)
@@ -428,6 +434,42 @@ public sealed partial class Diff : IShellTool
         new DiffComparison(_args, _layout.TabSize, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
             new ShellDiagnosticWriter(host, _stdErr), rules => CompareAsync(host, rules, cancellationToken));
 
+    // One heading per file pair. Copy just the printable prefix before the input window is reused.
+    private sealed class FunctionHeading(DiffComparison rules)
+    {
+        private readonly byte[] _text = new byte[40];
+        private int? _length;
+        private int _scanned;
+
+        public bool Consider(DelimitedRecord record)
+        {
+            var line = rules.Comparer.GetLineContent(record);
+            if (!rules.MatchesFunction(line))
+                return false;
+
+            var trimmed = line.Span.TrimStart(" \t\v\f\r"u8);
+            var heading = trimmed[..Math.Min(trimmed.Length, _text.Length)].TrimEnd(" \t\v\f\r"u8);
+            heading.CopyTo(_text);
+            _length = heading.Length;
+            return true;
+        }
+
+        public ReadOnlyMemory<byte>? Before(IReadOnlyList<DelimitedRecord> original, int start, CancellationToken token)
+        {
+            // Search backwards only as far as the preceding hunk's search boundary.
+            for (var index = start - 1; index >= _scanned; index--)
+            {
+                token.ThrowIfCancellationRequested();
+                if (Consider(original[index]))
+                    break;
+            }
+            _scanned = start;
+            if (_length is not { } length)
+                return null;
+            return _text.AsMemory(0, length);
+        }
+    }
+
     private async Task<int> CompareFilesAsync(IShellHost host, DiffComparison rules,
         IReadOnlyList<TextInputOperand> operands, ShellOutputBuffer output, ReadOnlyMemory<byte> command,
         CancellationToken cancellationToken)
@@ -464,6 +506,8 @@ public sealed partial class Diff : IShellTool
 
         var failed = false;
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var heading = !_args.Brief && _args.Context.HasValue && _args.ShowFunctionLine.Length > 0
+            ? new FunctionHeading(rules) : null;
         var contextCount = _args.Brief ? 0 : _args.Context ?? 0;
         List<DelimitedRecord> original = [];
         List<DelimitedRecord> current = [];
@@ -538,7 +582,9 @@ public sealed partial class Diff : IShellTool
                 {
                     if (retainedContext.Count == contextCount)
                     {
-                        retainedContextBytes -= GetContextMemoryBytes(retainedContext.Dequeue());
+                        var released = retainedContext.Dequeue();
+                        heading?.Consider(released);
+                        retainedContextBytes -= GetContextMemoryBytes(released);
                         if (rightContext != null)
                             retainedContextBytes -= GetContextMemoryBytes(rightContext.Dequeue());
                     }
@@ -547,6 +593,8 @@ public sealed partial class Diff : IShellTool
                         retainedContextBytes += GetContextMemoryBytes(rightRecord);
                     retainedBytes += retainedContextBytes;
                 }
+                else
+                    heading?.Consider(leftRecord);
                 var count = contextCount > 0 ? retainedContext.Count + 1 : 0;
                 budget.ResetForStreamingPrefix(retainedBytes, rightContext != null ? count * 2 : count);
                 if (contextCount > 0)
@@ -839,6 +887,16 @@ public sealed partial class Diff : IShellTool
             }
         }
 
+        async ValueTask EndHunkHeaderAsync(SequenceDiffHunk range)
+        {
+            if (heading?.Before(original, operations[range.Start].OriginalIndex, cancellationToken) is { } title)
+            {
+                await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
+                await output.WriteAsync(title).ConfigureAwait(false);
+            }
+            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+        }
+
         async Task FormatContextAsync()
         {
             await output.WriteUtf8Async("*** ".AsMemory()).ConfigureAwait(false);
@@ -855,7 +913,9 @@ public sealed partial class Diff : IShellTool
                 if (rules.IgnoreChanges(operations, range.Start, end))
                     continue;
 
-                await output.WriteUtf8Async("***************\n*** ".AsMemory()).ConfigureAwait(false);
+                await output.WriteUtf8Async("***************".AsMemory()).ConfigureAwait(false);
+                await EndHunkHeaderAsync(range).ConfigureAwait(false);
+                await output.WriteUtf8Async("*** ".AsMemory()).ConfigureAwait(false);
                 await SideAsync(range.OriginalStart + originalOffset, range.OriginalCount, SequenceDiffKind.Delete)
                     .ConfigureAwait(false);
                 await output.WriteUtf8Async("--- ".AsMemory()).ConfigureAwait(false);
@@ -947,6 +1007,7 @@ public sealed partial class Diff : IShellTool
                 await WriteRangeAsync(range.CurrentStart + currentOffset, range.CurrentCount)
                     .ConfigureAwait(false);
                 await output.WriteAsync(UnifiedHunkSuffix).ConfigureAwait(false);
+                await EndHunkHeaderAsync(range).ConfigureAwait(false);
 
                 for (var operationIndex = range.Start;
                      output.IsOpen && operationIndex < end;

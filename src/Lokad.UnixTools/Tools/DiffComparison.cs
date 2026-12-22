@@ -19,12 +19,14 @@ internal interface IDiffOptions
     bool IgnoreTabExpansion { get; }
     bool StripTrailingCr { get; }
     string[] IgnoreMatchingLines { get; }
+    string[] ShowFunctionLine => [];
 }
 
 /// <summary>Shares comparison and change suppression between diff and sdiff.</summary>
 internal sealed class DiffComparison(IDiffOptions options, int tabSize, CancellationToken token)
 {
     private readonly List<IUnixCompiledRegex> _patterns = [];
+    private readonly List<IUnixCompiledRegex> _functions = [];
     public DelimitedRecordEqualityComparer Comparer { get; } = new(
         options.IgnoreAllSpace ? TextWhitespaceComparison.IgnoreAll
         : options.IgnoreSpaceChange ? TextWhitespaceComparison.IgnoreChange
@@ -39,16 +41,9 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
     {
         try
         {
-            foreach (var pattern in options.IgnoreMatchingLines)
-            {
-                token.ThrowIfCancellationRequested();
-                if (engine == null)
-                    return await FailAsync("a regular expression engine is required").ConfigureAwait(false);
-                if (!engine.TryCompile(Utf8Text.Encode(pattern).Span, UnixRegexSyntax.Basic, textMode, false, budget,
-                    token, out var regex))
-                    return await FailAsync($"'{pattern}': Invalid regular expression").ConfigureAwait(false);
-                _patterns.Add(regex);
-            }
+            var error = Compile(options.IgnoreMatchingLines, _patterns) ?? Compile(options.ShowFunctionLine, _functions);
+            if (error != null)
+                return await FailAsync(error).ConfigureAwait(false);
             return await run(this).ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException exception)
@@ -64,6 +59,23 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
         {
             foreach (var pattern in _patterns)
                 pattern.Dispose();
+            foreach (var pattern in _functions)
+                pattern.Dispose();
+        }
+
+        string? Compile(IReadOnlyList<string> patterns, List<IUnixCompiledRegex> destination)
+        {
+            foreach (var pattern in patterns)
+            {
+                token.ThrowIfCancellationRequested();
+                if (engine == null)
+                    return "a regular expression engine is required";
+                if (!engine.TryCompile(Utf8Text.Encode(pattern).Span, UnixRegexSyntax.Basic, textMode, false, budget,
+                    token, out var regex))
+                    return $"'{pattern}': Invalid regular expression";
+                destination.Add(regex);
+            }
+            return null;
         }
 
         async Task<int> FailAsync(string message)
@@ -91,8 +103,14 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
     {
         if (options.IgnoreBlankLines && Comparer.IsBlank(line))
             return true;
-        var content = Comparer.GetLineContent(line);
-        foreach (var pattern in _patterns)
+        return Matches(_patterns, Comparer.GetLineContent(line));
+    }
+
+    public bool MatchesFunction(ReadOnlyMemory<byte> line) => Matches(_functions, line);
+
+    private bool Matches(List<IUnixCompiledRegex> patterns, ReadOnlyMemory<byte> content)
+    {
+        foreach (var pattern in patterns)
             if (pattern.IsMatch(content.Span, token))
                 return true;
         return false;

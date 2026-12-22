@@ -10,6 +10,7 @@
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
 - `unzip -u` and `-f` select entries by destination age. Overwriting still requires `-o`.
 - `unzip` supports automatic and forced name and text conversion with `-L`, `-LL`, `-a` and `-aa`.
+- `diff -F RE` labels unified and traditional context hunks using the optional regex provider.
 - `diff --suppress-blank-empty` omits spaces and tabs before empty lines.
 - `diff` compares directories and supports `-r`, `-x` and `-X`.
 - `diff` emits RCS and ed scripts and conditional merges with `-D NAME`.
