@@ -37,12 +37,16 @@ public sealed partial class Tar
     }
     private sealed record ExclusionFile(TextInputOperand Input, Matching Matching) : Source;
     private sealed record Exclusion(FileNamePattern Pattern) : Source;
+    private enum TagMode { KeepMarker, KeepDirectory, OmitDirectory }
+    private sealed record Tag(string Name, TagMode Mode) : Source;
+    private readonly record struct Tags(IReadOnlyList<Tag> Items, int Count);
+
     private sealed record Recursion(bool Enabled) : Source;
     private sealed record ChangeDirectory(string Path) : Source;
     private sealed record FileList(TextInputOperand Input, byte Terminator, Matching Matching) : Source;
 
     private sealed record InputGroup(
-        ResolvedPath Directory, List<ResolvedPath> Paths, bool Recursive, Exclusions Excludes);
+        ResolvedPath Directory, List<ResolvedPath> Paths, bool Recursive, Exclusions Excludes, Tags Tags);
     private sealed record MemberRequest(string Name, ResolvedPath Directory, bool Recursive, Matching Matching)
     {
         private readonly FileNamePattern? _pattern = Matching.Wildcards == true
@@ -115,10 +119,17 @@ public sealed partial class Tar
         var duplicate = false;
         var recursive = true;
         var patterns = new List<FileNamePattern>();
+        var tags = new List<Tag>();
         var applied = new HashSet<Preset>();
         foreach (var source in _sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (source is Tag tag)
+            {
+                tags.Add(tag);
+                group = null;
+                continue;
+            }
             if (source is Preset preset)
             {
                 if (applied.Add(preset) && preset.Patterns.Count != 0)
@@ -212,12 +223,13 @@ public sealed partial class Tar
             ? await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false)
             : await ReadArchiveAsync(host, new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count)),
                 diagnostics, cancellationToken).ConfigureAwait(false);
-        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile or Preset)
+        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile or Preset or Tag)
         {
             var option = _sources[^1] switch
             {
                 ChangeDirectory => "-C",
                 Preset preset => preset.Option,
+                Tag => "--exclude-tag",
                 ExclusionFile => "-X",
                 Recursion recursion => recursion.Enabled ? "--recursion" : "--no-recursion",
                 _ => "--exclude"
@@ -235,7 +247,7 @@ public sealed partial class Tar
                 return;
             if (group == null)
             {
-                group = new InputGroup(directory, [], recursive, excludes);
+                group = new InputGroup(directory, [], recursive, excludes, new Tags(tags, tags.Count));
                 groups.Add(group);
             }
             group.Paths.Add(path);

@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar` creation honors `--exclude-tag`, `--exclude-tag-under` and
+  `--exclude-tag-all` before descending into marked directories.
 - `tar` accepts `-a`, `--no-auto-compress`, `--add-file`,
   `--verbatim-files-from`, `--exclude-backups` and `--exclude-vcs`.
   Creation with these switches can now replace a named archive. Automatic

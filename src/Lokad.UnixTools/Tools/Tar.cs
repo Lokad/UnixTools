@@ -50,6 +50,12 @@ public partial record TarArgs
     public string[] AddedFiles { get; init; } = [];
     [Argument("Use literal input list names (the default).", Long = "verbatim-files-from", AllowRepeated = true)]
     public bool VerbatimFilesFrom { get; init; }
+    [Argument("Keep only the directory and its marker.", Long = "exclude-tag", ConsumeNextValueVerbatim = true)]
+    public string[] TagsToKeep { get; init; } = [];
+    [Argument("Keep only the marked directory.", Long = "exclude-tag-under", ConsumeNextValueVerbatim = true)]
+    public string[] TagsToSkip { get; init; } = [];
+    [Argument("Omit the marked directory.", Long = "exclude-tag-all", ConsumeNextValueVerbatim = true)]
+    public string[] TagsToOmit { get; init; } = [];
     [Argument("Omit typical editor backups.", Long = "exclude-backups", AllowRepeated = true)]
     public bool ExcludeBackups { get; init; }
     [Argument("Omit version control files.", Long = "exclude-vcs", AllowRepeated = true)]
@@ -101,6 +107,9 @@ public sealed partial class Tar : IShellTool
               --no-auto-compress disable suffix-based compression
               --add-file=PATH insert an operand, even one starting with a dash
               --verbatim-files-from use literal file lists (default)
+              --exclude-tag=NAME keep only a marked directory and its marker
+              --exclude-tag-under=NAME keep the directory alone
+              --exclude-tag-all=NAME omit the marked directory
               --exclude-backups skip editor backups
               --exclude-vcs  skip version control files and directories
           -O, --to-stdout    write extracted file contents to stdout in archive order
@@ -233,6 +242,7 @@ public sealed partial class Tar : IShellTool
             }
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
                 [('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
+                 (null, "exclude-tag"), (null, "exclude-tag-all"), (null, "exclude-tag-under"),
                  (null, "exclude"), (null, "add-file"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<TarArgs>(textArguments);
@@ -262,6 +272,16 @@ public sealed partial class Tar : IShellTool
                 {
                     case LongArg { Name: "auto-compress" or "no-auto-compress" } compression:
                         autoCompress = compression.Name == "auto-compress";
+                        break;
+                    case LongArgWithValue { Name: "exclude-tag" or "exclude-tag-all" or "exclude-tag-under" } tag:
+                        if (!ShellPath.IsValidChildName(tag.Value) || !PathResolution.FitsPathLimits("", tag.Value))
+                            return Invalid(invocation, $"tar: --{tag.Name} requires a single file name\n");
+                        sources.Add(new Tag(tag.Value, tag.Name switch
+                        {
+                            "exclude-tag-all" => TagMode.OmitDirectory,
+                            "exclude-tag-under" => TagMode.KeepDirectory,
+                            _ => TagMode.KeepMarker
+                        }));
                         break;
                     case LongArg { Name: "exclude-vcs" }:
                         sources.Add(Preset.Vcs);
@@ -451,7 +471,7 @@ public sealed partial class Tar : IShellTool
                                 .ConfigureAwait(false))
                                 return false;
 
-                            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, FileTreeEntry entry)
+                            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, ResolvedPath path, FileTreeEntry entry)
                             {
                                 var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
                                 if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
@@ -464,8 +484,49 @@ public sealed partial class Tar : IShellTool
                                 if (group.Excludes.Count != 0 && entry.Lookup != root.Lookup
                                     && group.Excludes.Matches(name.Span, includeAncestors: false, ct))
                                     return FileTreeVisit.SkipChildren;
+                                var children = group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
+                                if (entry.IsDirectory && group.Tags.Count > 0)
+                                {
+                                    var selection = await CheckTagsAsync(path).ConfigureAwait(false);
+                                    if (selection == null)
+                                        return FileTreeVisit.SkipChildren;
+                                    children = selection;
+                                }
                                 if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
                                     return FileTreeVisit.Stop;
+                                return children;
+                            }
+
+                            // Null omits the directory itself. A failed probe must not expose
+                            // its contents. The last matching tag in effect for this root wins.
+                            async Task<FileTreeVisit?> CheckTagsAsync(ResolvedPath path)
+                            {
+                                for (var index = group.Tags.Count - 1; index >= 0; index--)
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    var tag = group.Tags.Items[index];
+                                    if (!path.TryChild(tag.Name, FileLinkFollowing.NoFollow, out var marker))
+                                    {
+                                        await SkipAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
+                                        return null;
+                                    }
+                                    var keep = group.Recursive && tag.Mode == TagMode.KeepMarker;
+                                    var result = (await host.ResolvePathsAsync([marker.Lookup],
+                                        keep ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.KindOnly,
+                                        keep ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
+                                    if (result.Error is { } error)
+                                    {
+                                        if (error.Kind == OperationErrorKind.NotFound)
+                                            continue;
+                                        await SkipAsync(marker, error).ConfigureAwait(false);
+                                        return null;
+                                    }
+                                    if (result.Info.Kind == FilePathKind.Missing)
+                                        continue;
+                                    if (tag.Mode == TagMode.OmitDirectory)
+                                        return null;
+                                    return keep ? FileTreeVisit.Only(marker, result) : FileTreeVisit.SkipChildren;
+                                }
                                 return group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
                             }
                         }

@@ -18,10 +18,28 @@ internal readonly record struct FileTreeEntry(
     FilePathLookup Lookup,
     bool IsDirectory,
     FileMetadata Metadata,
-    FileSnapshotResult Captured);
+    FileSnapshotResult Captured)
+{
+    internal static FileTreeEntry FromResolution(ResolvedPath path, FilePathResolutionResult result) =>
+        new(path.Absolute, path.Lookup, result.Info.Kind == FilePathKind.Directory, result.Info.Metadata,
+            result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
+}
 
 internal enum FileTreeOrder { Host, Name }
-internal enum FileTreeVisit { Continue, SkipChildren, Stop }
+internal sealed class FileTreeVisit
+{
+    internal static readonly FileTreeVisit Continue = new();
+    internal static readonly FileTreeVisit SkipChildren = new();
+    internal static readonly FileTreeVisit Stop = new();
+
+    // A selected child already has a paired capture and metadata. Reuse it,
+    // without listing the rest of the directory or resolving the child again.
+    internal static FileTreeVisit Only(ResolvedPath path, FilePathResolutionResult result) =>
+        new() { Selected = (path, FileTreeEntry.FromResolution(path, result)) };
+
+    internal (ResolvedPath Path, FileTreeEntry Entry)? Selected { get; private init; }
+    private FileTreeVisit() { }
+}
 
 /// <summary> Walks virtual filesystem trees through <see cref="IShellHost"/> operations in pre-order. </summary>
 internal static class FileTreeWalker
@@ -34,12 +52,13 @@ internal static class FileTreeWalker
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
         FileSizeRequest sizeRequest,
         CancellationToken cancellationToken) =>
-        WalkAsync(host, roots, onEntry, onMissingOperand, continueAfterError, sizeRequest, FileTreeOrder.Host, cancellationToken);
+        WalkAsync(host, roots, (root, _, entry) => onEntry(root, entry), onMissingOperand, continueAfterError,
+            sizeRequest, FileTreeOrder.Host, cancellationToken);
 
     public static async Task<bool> WalkAsync(
         IShellHost host,
         IReadOnlyList<ResolvedPath> roots,
-        Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
+        Func<ResolvedPath, ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
         Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
         FileSizeRequest sizeRequest,
@@ -73,16 +92,17 @@ internal static class FileTreeWalker
                         ? onMissingOperand : continueAfterError;
                     return await report(path, failure).ConfigureAwait(false);
                 }
-                var info = result.Info;
-                resolved = new FileTreeEntry(path.Absolute, path.Lookup, info.Kind == FilePathKind.Directory, info.Metadata,
-                    result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
+                resolved = FileTreeEntry.FromResolution(path, result);
             }
 
-            var visit = await onEntry(root, resolved).ConfigureAwait(false);
+            var visit = await onEntry(root, path, resolved).ConfigureAwait(false);
             if (visit == FileTreeVisit.Stop)
                 return false;
             if (visit == FileTreeVisit.SkipChildren || !resolved.IsDirectory)
                 return true;
+
+            if (visit.Selected is { } selected)
+                return await WalkEntryAsync(selected.Path, root, selected.Entry).ConfigureAwait(false);
 
             var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available, DirectorySnapshotRequest.CaptureAvailable,
                 path.Absolute == root.Absolute ? DirectoryAccessPattern.RecursiveTraversal : DirectoryAccessPattern.SingleDirectory,

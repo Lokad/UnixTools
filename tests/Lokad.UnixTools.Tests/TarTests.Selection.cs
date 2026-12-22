@@ -8,6 +8,61 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--exclude-tag=skip", "d/\nd/skip\n", true)]
+    [InlineData("--exclude-tag=skip --exclude-tag=skip", "d/\nd/skip\n", true)]
+    [InlineData("--exclude-tag-all=skip", "", false)]
+    [InlineData("--exclude-tag-under=skip", "d/\n", false)]
+    [InlineData("--exclude-tag skip --exclude-tag-under skip", "d/\n", false)]
+    [InlineData("--exclude-tag-under=skip --exclude-tag=skip", "d/\nd/skip\n", true)]
+    [InlineData("--exclude-tag=skip --exclude-tag-all=other --exclude-tag=skip", "d/\nd/skip\n", true)]
+    [InlineData("--exclude-tag=skip --exclude-tag-all=other", "", false)]
+    [InlineData("--exclude-tag=skip --no-recursion", "d/\n", false)]
+    public async Task TaggedRootsSkipListingAndNeverReadOmittedPayloads(string flags, string expected, bool keepMarker)
+    {
+        var host = new MockFileSystem { BeforeListDirectory = _ => Assert.Fail("Unexpected directory listing") };
+        host.AddFile("/d/skip", "marker");
+        host.AddFile("/d/other", "other");
+        host.AddFile("/d/a", "omitted");
+        var opened = new List<string>();
+        host.AfterReadOpen = path => { opened.Add(path.Path); return Task.CompletedTask; };
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-cf", "t", .. flags.Split(' '), "d"])));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal<string>(keepMarker ? ["/d/skip"] : [], opened);
+        if (expected.Length == 0)
+            Assert.Equal(new byte[1024], host.ReadFileBytes("/t"));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task TaggedSubtreesRespectOperandOrderAndLeaveUntaggedSiblings()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/before/tag", "before");
+        host.AddFile("/work/root/a/tag", "skipped");
+        host.AddFile("/work/root/a/payload", "skipped");
+        host.AddFile("/work/root/b/keep", "after");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "--sort=name", "before",
+            "--exclude-tag-all=tag", "-C", "work", "root")));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("before/\nbefore/tag\nroot/\nroot/b/\nroot/b/keep\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--exclude-tag=..")]
+    [InlineData("--exclude-tag-all=/outside")]
+    [InlineData("--exclude-tag-under=d/name")]
+    public void TagMustNameOneChildBeforeAnyArchiveWrite(string option) =>
+        Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", option, "d")));
+
+    [Theory]
     [InlineData("-acf", "t.tar.gz", true)]
     [InlineData("acf", "t.tgz", true)]
     [InlineData("--auto-compress -acf", "t.taz", true)]
