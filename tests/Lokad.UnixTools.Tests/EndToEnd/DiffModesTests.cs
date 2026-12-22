@@ -168,8 +168,8 @@ public sealed class DiffModesTests
     [InlineData("-B", "a\n\nx\n", "a\ny\n", 1, "2,3c2\n< \n< x\n---\n> y\n")]
     [InlineData("-qB", "a\n\nx\n", "a\ny\n", 1, "Files /a and /b differ\n")]
     [InlineData("-B", "a\n\nb\nc\nd\ne\n", "a\nb\nc\nd\nf\n", 1, "6c5\n< e\n---\n> f\n")]
-    [InlineData("-B -U1", "a\n\nb\nc\nd\ne\n", "a\nb\nc\nd\nf\n", 1, "--- /a\n+++ /b\n@@ -5,2 +4,2 @@\n d\n-e\n+f\n")]
-    [InlineData("-B -U2", "a\n\nb\nc\nd\ne\n", "a\nb\nc\nd\nf\n", 1, "--- /a\n+++ /b\n@@ -1,6 +1,5 @@\n a\n-\n b\n c\n d\n-e\n+f\n")]
+    [InlineData("-B -L/a -L/b -U1", "a\n\nb\nc\nd\ne\n", "a\nb\nc\nd\nf\n", 1, "--- /a\n+++ /b\n@@ -5,2 +4,2 @@\n d\n-e\n+f\n")]
+    [InlineData("-B -L/a -L/b -U2", "a\n\nb\nc\nd\ne\n", "a\nb\nc\nd\nf\n", 1, "--- /a\n+++ /b\n@@ -1,6 +1,5 @@\n a\n-\n b\n c\n d\n-e\n+f\n")]
     [InlineData("--ignore-case", "x\nÉté\nz\n", "y\nété\nw\n", 1, "1c1\n< x\n---\n> y\n3c3\n< z\n---\n> w\n")]
     public async Task ComparisonKeepsOriginalLineNumbersAndOnlySkipsEntireBlankChanges(
         string options, string left, string right, int code, string output)

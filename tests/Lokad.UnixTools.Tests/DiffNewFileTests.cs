@@ -6,6 +6,33 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class DiffNewFileTests
 {
+    private const string Epoch = "\t1970-01-01 00:00:00.000000000 +0000\n";
+    private const string First = "\t2023-11-14 22:13:20.000000000 +0000\n";
+    private const string Second = "\t2023-11-14 22:13:20.123456700 +0000\n";
+
+    [Theory]
+    [InlineData("-u a b", "--- a" + First + "+++ b" + Second)]
+    [InlineData("-c a b", "*** a" + First + "--- b" + Second)]
+    [InlineData("-u -Lleft a b", "--- left\n+++ b" + Second)]
+    [InlineData("-c -Lleft -Lright a b", "*** left\n--- right\n")]
+    [InlineData("-u - b", "--- -\n+++ b" + Second)]
+    [InlineData("-Nu a missing", "--- a" + First + "+++ missing" + Epoch)]
+    [InlineData("-Nu missing b", "--- missing" + Epoch + "+++ b" + Epoch)]
+    public async Task DiffHeadersUseCapturedUtcMetadataExceptOnLabelledSides(string args, string header)
+    {
+        var host = new MockFileSystem();
+        var time = DateTimeOffset.FromUnixTimeSeconds(1700000000);
+        host.AddFile("/a", "old\n", time);
+        host.AddFile("/b", "new\n", time.AddTicks(1234567).ToOffset(TimeSpan.FromHours(2)));
+        host.SetStandardInput("stdin\n");
+        var tool = Assert.IsType<Diff>(Diff.TryParse(BuildInvocation("diff", args.Split(' '))));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.StartsWith(header, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(args.Contains(" - b") ? 1 : 2, host.ResolutionBatches.Count);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("-NN missing a", 1, "0a1\n> a\n")]
     [InlineData("--new-file a missing", 1, "1d0\n< a\n")]

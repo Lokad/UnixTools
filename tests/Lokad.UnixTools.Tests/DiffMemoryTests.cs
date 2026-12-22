@@ -94,7 +94,7 @@ public sealed class DiffMemoryTests
 
     [Theory]
     [InlineData("diff -b", "180001c180001\n< old\n---\n> new\n")]
-    [InlineData("diff -u -Z --strip-trailing-cr",
+    [InlineData("diff -u -Z --strip-trailing-cr -L/left -L/right",
         "--- /left\n+++ /right\n@@ -179998,4 +179998,4 @@\n same \t\n same \t\n same \t\n-old\n+new\n")]
     [InlineData("diff -q -w", "Files /left and /right differ\n")]
     public async Task Diff_StreamsPrefixesEqualUnderComparisonOptions(string command, string expectedOutput)

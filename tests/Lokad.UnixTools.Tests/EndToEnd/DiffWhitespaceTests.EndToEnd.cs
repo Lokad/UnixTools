@@ -83,7 +83,7 @@ public sealed class DiffWhitespaceTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", "old\r\n"), ("/right", "new\n")]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
@@ -103,7 +103,7 @@ public sealed class DiffWhitespaceTestsEndToEnd
             ("/right", $"same\nnew\n{rightMiddle}\nend-new\n")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync($"diff -u {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff -u {options} -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -120,7 +120,7 @@ public sealed class DiffWhitespaceTestsEndToEnd
             ("/right", "same\nnew\nend\r")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("diff -u --strip-trailing-cr /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -u --strip-trailing-cr -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -137,7 +137,7 @@ public sealed class DiffWhitespaceTestsEndToEnd
             ("/right", "new-a\nsame\nnew-b\n")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("diff -U0 --strip-trailing-cr /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -U0 --strip-trailing-cr -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(

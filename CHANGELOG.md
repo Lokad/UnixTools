@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `diff -u` and `diff -c` append available UTC timestamps to unlabelled
+  file headers. Use two `-L` options for timestamp-free output.
 - Attached short options now keep their leading `=` in `cut`, `seq`, `column`,
   `paste`, `join`, `nl`, `stat`, `ls`, `du`, `date`, `fold`, `uniq` and `sdiff`.
   Use `cut -d= -f2` to select the second equals-separated field. For numeric

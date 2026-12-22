@@ -367,6 +367,9 @@ public sealed class Diff : IShellTool
                 "diff",
                 _args.NewFile ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report,
                 budget.Reserve,
+                (byte)'\n',
+                !_args.Brief && (_args.Unified || _args.ContextFormat) && _args.Labels.Length < 2
+                    ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly,
                 cancellationToken)
             .ConfigureAwait(false);
         if (inputs == null)
@@ -526,8 +529,6 @@ public sealed class Diff : IShellTool
             await FormatUnifiedAsync(
                     output,
                     operations,
-                    DisplayName(0),
-                    DisplayName(1),
                     originalOffset,
                     currentOffset,
                     contextCount,
@@ -551,6 +552,18 @@ public sealed class Diff : IShellTool
         ReadOnlyMemory<byte> DisplayName(int index) =>
             index < _args.Labels.Length ? Utf8Text.Encode(_args.Labels[index])
                 : _operands[index].Path?.Display ?? Utf8Text.Encode("-");
+
+        async ValueTask WriteHeaderNameAsync(int index)
+        {
+            await output.WriteAsync(DisplayName(index)).ConfigureAwait(false);
+            if (index < _args.Labels.Length || inputs[index].ModifiedAt is not { } modified)
+                return;
+            // diffutils 3.12 uses the epoch for both timestamps if the
+            // original operand is absent under -N.
+            var time = inputs[0].IsAbsent ? DateTimeOffset.UnixEpoch : modified.ToUniversalTime();
+            await output.WriteUtf8Async(time.ToString("\tyyyy-MM-dd HH:mm:ss.fffffff00 +0000",
+                CultureInfo.InvariantCulture).AsMemory()).ConfigureAwait(false);
+        }
 
         async ValueTask<int> ReportComparisonAsync(bool equal)
         {
@@ -708,9 +721,9 @@ public sealed class Diff : IShellTool
         async Task FormatContextAsync()
         {
             await output.WriteUtf8Async("*** ".AsMemory()).ConfigureAwait(false);
-            await output.WriteAsync(DisplayName(0)).ConfigureAwait(false);
+            await WriteHeaderNameAsync(0).ConfigureAwait(false);
             await output.WriteUtf8Async("\n--- ".AsMemory()).ConfigureAwait(false);
-            await output.WriteAsync(DisplayName(1)).ConfigureAwait(false);
+            await WriteHeaderNameAsync(1).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
             foreach (var range in SequenceDiff.BuildHunks(operations, contextCount, cancellationToken))
             {
@@ -786,18 +799,16 @@ public sealed class Diff : IShellTool
         async Task FormatUnifiedAsync(
             ShellOutputBuffer output,
             IReadOnlyList<SequenceDiffOperation<DelimitedRecord>> operations,
-            ReadOnlyMemory<byte> originalName,
-            ReadOnlyMemory<byte> currentName,
             int originalOffset,
             int currentOffset,
             int contextCount,
             CancellationToken cancellationToken)
         {
             await output.WriteAsync(UnifiedOriginalPrefix).ConfigureAwait(false);
-            await output.WriteAsync(originalName).ConfigureAwait(false);
+            await WriteHeaderNameAsync(0).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
             await output.WriteAsync(UnifiedCurrentPrefix).ConfigureAwait(false);
-            await output.WriteAsync(currentName).ConfigureAwait(false);
+            await WriteHeaderNameAsync(1).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
 
             var hunks = SequenceDiff.BuildHunks(

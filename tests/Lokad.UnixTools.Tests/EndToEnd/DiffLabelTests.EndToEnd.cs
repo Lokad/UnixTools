@@ -7,7 +7,7 @@ public sealed class DiffLabelTestsEndToEnd
     [InlineData("-u -Lbefore -Lafter", "before", "after")]
     [InlineData("-u --label=before --label=after", "before", "after")]
     [InlineData("-u -L before --label after", "before", "after")]
-    [InlineData("-u -Lbefore", "before", "/right")]
+    [InlineData("-u -Lbefore", "before", "/right\t1970-01-01 00:00:00.000000000 +0000")]
     [InlineData("-u --label='' --label=''", "", "")]
     [InlineData("-u --label='-old' --label='雪 after'", "-old", "雪 after")]
     [InlineData("-u --label -old --label after", "-old", "after")]
@@ -23,7 +23,7 @@ public sealed class DiffLabelTestsEndToEnd
     [InlineData("-u --label==before --label=after", "=before", "after")]
     public async Task UnifiedHeadersUseLabelsInInputOrder(string options, string leftName, string rightName)
     {
-        var tree = EndToEndHarness.BuildTree([("/left", "old\n"), ("/right", "new\n")]);
+        var tree = EndToEndHarness.BuildTree([], [("/left", "old\n", DateTimeOffset.UnixEpoch), ("/right", "new\n", DateTimeOffset.UnixEpoch)]);
 
         await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
 

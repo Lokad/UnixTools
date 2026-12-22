@@ -15,7 +15,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Diff_UnifiedIncludesContextAndHeaders()
     {
-        await using var result = await RunAsync("diff -u /old /new");
+        await using var result = await RunAsync("diff -u -L/old -L/new /old /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(
@@ -35,7 +35,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", "first\nnew\nlast\n")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n@@ -2 +2 @@\n-old\n+new\n", result.StdOut);
@@ -59,7 +59,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", "a\nb\nc\nd\nnew\ne\nf\ng\nh\n")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n" + hunk, result.StdOut);
@@ -75,7 +75,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     {
         var tree = EndToEndHarness.BuildTree([("/left", original), ("/right", current)]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("diff -U0 /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -U0 -L/left -L/right /left /right", tree);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /left\n+++ /right\n" + hunk, result.StdOut);
@@ -87,7 +87,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [InlineData("-U1", "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")]
     public async Task Diff_ContextCountReadsStandardInput(string option, string hunk)
     {
-        await using var result = await RunAsync($"cat /old | diff {option} - /new");
+        await using var result = await RunAsync($"cat /old | diff {option} -L- -L/new - /new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- -\n+++ /new\n" + hunk, result.StdOut);
@@ -166,7 +166,7 @@ public sealed class TextRelationToolsTestsEndToEnd
             ("/right", prefix + "new\n")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("diff -U2100 /left /right", tree);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -U2100 -L/left -L/right /left /right", tree);
 
         var start = prefixCount - contextCount + 1;
         var expectedContext = string.Concat(lines.TakeLast(contextCount).Select(line => " " + line));
@@ -198,7 +198,7 @@ public sealed class TextRelationToolsTestsEndToEnd
     [Fact]
     public async Task Diff_UnifiedComposesWithPipelineConsumers()
     {
-        await using var result = await RunAsync("diff -u /old /new | head -n 4");
+        await using var result = await RunAsync("diff -u -L/old -L/new /old /new | head -n 4");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("--- /old\n+++ /new\n@@ -1,2 +1,3 @@\n a\n", result.StdOut);

@@ -533,6 +533,20 @@ internal static class TextToolIO
         OpenInputsAsync(host, operands, standardInput, standardOutput, standardError, toolName,
             errorMode, reserveRecordMemory, (byte)'\n', cancellationToken);
 
+    public static Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
+        IShellHost host,
+        IReadOnlyList<TextInputOperand> operands,
+        FileDescriptor standardInput,
+        FileDescriptor standardOutput,
+        FileDescriptor standardError,
+        string toolName,
+        TextInputErrorMode errorMode,
+        Action<long> reserveRecordMemory,
+        byte terminator,
+        CancellationToken cancellationToken) =>
+        OpenInputsAsync(host, operands, standardInput, standardOutput, standardError, toolName,
+            errorMode, reserveRecordMemory, terminator, FilePathInfoRequest.KindOnly, cancellationToken);
+
     public static async Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
         IShellHost host,
         IReadOnlyList<TextInputOperand> operands,
@@ -543,6 +557,7 @@ internal static class TextToolIO
         TextInputErrorMode errorMode,
         Action<long> reserveRecordMemory,
         byte terminator,
+        FilePathInfoRequest request,
         CancellationToken cancellationToken)
     {
         var inputs = new List<TextInput>(operands.Count);
@@ -570,22 +585,24 @@ internal static class TextToolIO
 
                 FileSnapshotResult? captured = null;
                 var allowFifo = true;
-                if (errorMode == TextInputErrorMode.EmptyMissing)
+                DateTimeOffset? modifiedAt = null;
+                if (errorMode == TextInputErrorMode.EmptyMissing || request == FilePathInfoRequest.Metadata)
                 {
                     // Only a lookup can establish absence. Reuse its capture so a later
                     // open or read failure cannot turn into a successful empty comparison.
                     FilePathResolutionResult result;
                     try
                     {
-                        result = await host.ResolveFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+                        result = await host.ResolveFileAsync(path.Lookup, request, cancellationToken).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
                     {
                         await ReportFailureAsync(path, OperationError.FromException(ex)).ConfigureAwait(false);
                         return null;
                     }
-                    if (result.Error?.Kind == OperationErrorKind.NotFound ||
-                        result.Error == null && result.Info.Kind == FilePathKind.Missing)
+                    if (errorMode == TextInputErrorMode.EmptyMissing &&
+                        (result.Error?.Kind == OperationErrorKind.NotFound ||
+                         result.Error == null && result.Info.Kind == FilePathKind.Missing))
                     {
                         if (absent != null)
                         {
@@ -597,7 +614,7 @@ internal static class TextToolIO
                         }
                         absent = new TextInput(FileDescriptor.ForDevNull(FileOpenMode.Read), path.Display,
                             ownsDescriptor: false, host, reserveRecordMemory, terminator, keepBorrow: true, cancellationToken)
-                            { ReadSize = 0 };
+                            { ReadSize = 0, IsAbsent = true, ModifiedAt = DateTimeOffset.UnixEpoch };
                         inputs.Add(absent);
                         continue;
                     }
@@ -606,6 +623,8 @@ internal static class TextToolIO
                         await ReportFailureAsync(path, failure).ConfigureAwait(false);
                         return null;
                     }
+                    if (result.Info.HasMetadata)
+                        modifiedAt = result.Info.Metadata.ModifiedAt;
                     captured = result.File;
                     allowFifo = result.Info.Kind == FilePathKind.Fifo;
                 }
@@ -625,7 +644,7 @@ internal static class TextToolIO
                     reserveRecordMemory,
                     terminator,
                     keepBorrow: openedDescriptor != standardOutput && openedDescriptor != standardError,
-                    cancellationToken) { ReadSize = openedFile.ReadSize });
+                    cancellationToken) { ReadSize = openedFile.ReadSize, ModifiedAt = modifiedAt });
             }
 
             return inputs;
@@ -1421,6 +1440,10 @@ internal sealed class TextInput : IDisposable
 
     /// <summary>Size supplied by the open, if known without additional I/O.</summary>
     public long? ReadSize { get; init; }
+
+    /// <summary>Modification time from the resolution that captured this input, when requested and available.</summary>
+    public DateTimeOffset? ModifiedAt { get; init; }
+    public bool IsAbsent { get; init; }
 
     /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
     public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure
