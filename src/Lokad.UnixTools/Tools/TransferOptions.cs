@@ -116,36 +116,45 @@ internal static class TransferOptions
         {
             if (update is TransferUpdate.None or TransferUpdate.NoneFail)
                 error = "cannot combine --backup with no-clobber";
-            foreach (var variable in invocation.Environment)
-            {
-                var version = control == null && variable.Name == "VERSION_CONTROL";
-                if (!version && (suffix != null || variable.Name != "SIMPLE_BACKUP_SUFFIX"))
-                    continue;
-                if (!invocation.TryDecodeArgument(variable.Value, out var text, out var decodeError))
-                {
-                    error = Utf8Text.Decode(decodeError).TrimEnd();
-                    break;
-                }
-                if (version)
-                    control = text;
-                else
-                    suffix = text;
-            }
-            if (string.IsNullOrEmpty(suffix) || suffix.Contains('/'))
-                suffix = "~";
-            var choice = ResolveValue(string.IsNullOrEmpty(control) ? "existing" : control,
-                ["none", "off", "simple", "never", "numbered", "t", "existing", "nil"], out var problem);
-            switch (choice)
-            {
-                case "none" or "off": break;
-                case "simple" or "never": options = new(BackupMode.Simple, suffix); break;
-                case "numbered" or "t": options = new(BackupMode.Numbered, suffix); break;
-                case "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
-                default: error = $"{problem} argument '{control}' for '--backup'"; break;
-            }
+            else
+                options = ReadBackup(invocation, control, suffix, out error);
         }
         policy = new TransferPolicy(update, links, options, overwrite == Overwrite.Prompt && update is TransferUpdate.All or TransferUpdate.Older);
         return error.Length == 0;
+    }
+
+    internal static BackupOptions? ReadBackup(CommandInvocation invocation, string? control, string? suffix, out string error)
+    {
+        error = string.Empty;
+        BackupOptions? options = null;
+        foreach (var variable in invocation.Environment)
+        {
+            var version = control == null && variable.Name == "VERSION_CONTROL";
+            if (!version && (suffix != null || variable.Name != "SIMPLE_BACKUP_SUFFIX"))
+                continue;
+            if (!invocation.TryDecodeArgument(variable.Value, out var text, out var decodeError))
+            {
+                error = Utf8Text.Decode(decodeError).TrimEnd();
+                break;
+            }
+            if (version)
+                control = text;
+            else
+                suffix = text;
+        }
+        if (string.IsNullOrEmpty(suffix) || suffix.Contains('/'))
+            suffix = "~";
+        var choice = ResolveValue(string.IsNullOrEmpty(control) ? "existing" : control,
+            ["none", "off", "simple", "never", "numbered", "t", "existing", "nil"], out var problem);
+        switch (choice)
+        {
+            case "none" or "off": break;
+            case "simple" or "never": options = new(BackupMode.Simple, suffix); break;
+            case "numbered" or "t": options = new(BackupMode.Numbered, suffix); break;
+            case "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
+            default: error = $"{problem} argument '{control}' for '--backup'"; break;
+        }
+        return options;
     }
 }
 

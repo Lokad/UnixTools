@@ -32,39 +32,13 @@ internal sealed partial class CopyOperations
         var path = destination.Lookup.Path.TrimEnd('/');
         if (backup.Mode != BackupMode.Simple)
         {
-            var slash = path.LastIndexOf('/');
-            var parent = PathResolution.ResolveReadArgument(slash == 0 ? "/" : path[..slash], ShellPath.Root);
-            var listing = await host.ListDirectoryAsync(parent.Lookup, DirectoryMetadataRequest.None,
-                DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, token).ConfigureAwait(false);
-            if (listing.Error is { } error)
+            var result = await BackupNames.FindVersionAsync(host, destination, backup.Mode, token).ConfigureAwait(false);
+            if (result.Error is { } error)
             {
-                await ReportPathErrorAsync(parent, error, token).ConfigureAwait(false);
+                await ReportPathErrorAsync(result.Parent, error, token).ConfigureAwait(false);
                 return null;
             }
-            var prefix = destination.Absolute.FileName + ".~";
-            foreach (var entry in listing.Entries)
-            {
-                token.ThrowIfCancellationRequested();
-                if (entry.IsDot)
-                    continue;
-                if (!entry.HasValidName)
-                {
-                    await ReportPathErrorAsync(parent, DirectoryEntry.InvalidName, token).ConfigureAwait(false);
-                    return null;
-                }
-                var name = entry.Name;
-                if (name.Length <= prefix.Length + 1 || !name.EndsWith('~') ||
-                    !name.StartsWith(prefix, StringComparison.Ordinal))
-                    continue;
-                var digits = name.AsSpan(prefix.Length, name.Length - prefix.Length - 1);
-                if (digits[0] == '0' || digits.ContainsAnyExceptInRange('0', '9'))
-                    continue;
-                if (version == null || digits.Length > version.Length ||
-                    digits.Length == version.Length && digits.SequenceCompareTo(version) > 0)
-                    version = digits.ToString();
-            }
-            if (version == null && backup.Mode == BackupMode.Numbered)
-                version = "0";
+            version = result.Version;
         }
 
         // A losing exclusive rename can retry the next number. Bound retries in a busy directory.
@@ -72,7 +46,7 @@ internal sealed partial class CopyOperations
         {
             token.ThrowIfCancellationRequested();
             if (version != null)
-                version = Increment(version);
+                version = BackupNames.Increment(version);
             var suffix = version == null ? backup.Suffix : ".~" + version + "~";
             if (suffix.Length > PathResolution.MaximumPathCharacters - path.Length ||
                 !PathResolution.TryResolveArgument(path + suffix, ShellPath.Root, out var sibling))
@@ -113,15 +87,6 @@ internal sealed partial class CopyOperations
         static bool SameIdentity(FilePathInfo left, FilePathInfo right) =>
             left.HasMetadata && right.HasMetadata &&
             left.Metadata.Identity is { } id && id == right.Metadata.Identity;
-
-        static string Increment(string digits)
-        {
-            var index = digits.Length - 1;
-            while (index >= 0 && digits[index] == '9')
-                index--;
-            return index < 0 ? "1" + new string('0', digits.Length)
-                : digits[..index] + (char)(digits[index] + 1) + new string('0', digits.Length - index - 1);
-        }
     }
 
     // Undo the first rename only while the original slot remains free. A partial
