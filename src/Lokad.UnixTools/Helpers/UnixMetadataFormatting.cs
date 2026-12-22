@@ -1,20 +1,9 @@
 using System;
-using System.Globalization;
-
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
-
-/// <summary>Selects a deterministic Unix-style timestamp representation.</summary>
-internal enum UnixTimestampStyle
-{
-    /// <summary>Includes the complete date, time, and numeric offset.</summary>
-    Detailed,
-
-    /// <summary>Uses the stable non-recent layout used by metadata listings.</summary>
-    StableListing
-}
 
 /// <summary>Provides shared invariant metadata values and timestamp formatting.</summary>
 internal static class UnixMetadataFormatting
@@ -34,14 +23,8 @@ internal static class UnixMetadataFormatting
         _ => "special file"
     };
 
-    public static string FormatTimestamp(DateTimeOffset value, UnixTimestampStyle style) =>
-        value.ToString(GetTimestampFormat(style), CultureInfo.InvariantCulture);
+    public const string StableListingFormat = "MMM dd  yyyy";
 
-    public static string GetTimestampFormat(UnixTimestampStyle style) =>
-        style switch
-        {
-            UnixTimestampStyle.Detailed => "yyyy-MM-dd HH:mm:ss zzz",
-            UnixTimestampStyle.StableListing => "MMM dd  yyyy",
-            _ => throw new ArgumentOutOfRangeException(nameof(style), style, "Unknown Unix timestamp style.")
-        };
+    public static string FormatStatTimestamp(DateTimeOffset value) =>
+        GnuDateFormatting.Format(value, "%F %T.%N %z");
 }

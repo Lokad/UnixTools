@@ -11,6 +11,18 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class StatTests
 {
+    [Fact]
+    public async Task Stat_ModificationTimeShowsHostTicksAndOffset()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var modified = DateTimeOffset.FromUnixTimeSeconds(1700000000).AddTicks(1234567).ToOffset(TimeSpan.FromMinutes(-210));
+        var metadata = new FileMetadata(2, modified, FileAccessRights.Read, null, null, null, null, null);
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, metadata));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await Parse("-c%y", "a").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("2023-11-14 18:43:20.123456700 -0330\n", Encoding.UTF8.GetString(Assert.Single(host.Appends).Content));
+    }
+
     [Theory]
     [InlineData(false, FilePathKind.SymbolicLink, null, "symbolic link")]
     [InlineData(true, FilePathKind.File, null, "regular file")]
@@ -37,8 +49,8 @@ public sealed class StatTests
     [InlineData("-c", null, false, "-|-\n")]
     [InlineData("-c", null, true, "-|-\n")]
     [InlineData("--printf", null, true, "-|-")]
-    [InlineData("-c", 0, true, "0|1970-01-01 02:00:00 +02:00\n")]
-    [InlineData("--printf", 1, false, "1|1970-01-01 02:00:01 +02:00")]
+    [InlineData("-c", 0, true, "0|1970-01-01 02:00:00.000000000 +0200\n")]
+    [InlineData("--printf", 1, false, "1|1970-01-01 02:00:01.000000000 +0200")]
     public async Task OptionalTimes_DistinguishUnknownFromKnownEpoch(
         string option, int? seconds, bool hasOtherTime, string expected)
     {
@@ -183,7 +195,7 @@ public sealed class StatTests
 
         Assert.Equal("  File: /a\n  Size: 3\n  Type: regular file\nAccess: (-rwxrwxrwx/777)\n"
             + "Owner: lokad:lokad\nAccess: -\n"
-            + "Modify: 1970-01-01 00:00:00 +00:00\nChange: -\n",
+            + "Modify: 1970-01-01 00:00:00.000000000 +0000\nChange: -\n",
             host.GetOutput(FileDescriptor.StdOut));
     }
 

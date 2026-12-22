@@ -166,7 +166,7 @@ public sealed class StatTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
-            $"-|{modifiedAt:yyyy-MM-dd HH:mm:ss zzz}|{statusChangedAt:yyyy-MM-dd HH:mm:ss zzz}\n",
+            "-|2024-05-07 08:09:10.000000000 +0000|2024-05-06 07:08:09.000000000 +0000\n",
             result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
     }

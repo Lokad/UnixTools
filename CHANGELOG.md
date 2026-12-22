@@ -16,6 +16,8 @@
 - `nl` validates every style, pattern, width and blank-line count, even
   when a later option replaces it. Invalid values return 1. With `-ba`,
   `-l0` numbers each blank line.
+- Human-readable `stat` timestamps now show nine fractional digits and a
+  compact numeric offset such as `+0000`. Unknown timestamps still print `-`.
 - `cut -nb` and `cut --no-partial -b` select complete UTF-8 characters
   by their final byte. Use plain `-b` for raw byte selection.
 - Review `find` expressions that can change files. `-size` now rounds up to whole

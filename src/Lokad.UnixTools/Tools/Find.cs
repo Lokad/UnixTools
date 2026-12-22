@@ -515,7 +515,7 @@ public sealed partial class Find : IShellTool
                 || !metadata.ModifiedAt.TryFormat(
                     timestampChars,
                     out var timestampLength,
-                    UnixMetadataFormatting.GetTimestampFormat(UnixTimestampStyle.StableListing),
+                    UnixMetadataFormatting.StableListingFormat,
                     CultureInfo.InvariantCulture))
             {
                 throw new InvalidOperationException("Unable to format find listing metadata.");

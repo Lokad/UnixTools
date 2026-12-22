@@ -246,13 +246,13 @@ public sealed class Stat : IShellTool
                     'X' => static entry => entry.Metadata.AccessedAt is { } time
                         ? time.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture) : "-",
                     'x' => static entry => entry.Metadata.AccessedAt is { } time
-                        ? UnixMetadataFormatting.FormatTimestamp(time, UnixTimestampStyle.Detailed) : "-",
+                        ? UnixMetadataFormatting.FormatStatTimestamp(time) : "-",
                     'Y' => static entry => entry.Metadata.ModifiedAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    'y' => static entry => UnixMetadataFormatting.FormatTimestamp(entry.Metadata.ModifiedAt, UnixTimestampStyle.Detailed),
+                    'y' => static entry => UnixMetadataFormatting.FormatStatTimestamp(entry.Metadata.ModifiedAt),
                     'Z' => static entry => entry.Metadata.StatusChangedAt is { } time
                         ? time.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture) : "-",
                     'z' => static entry => entry.Metadata.StatusChangedAt is { } time
-                        ? UnixMetadataFormatting.FormatTimestamp(time, UnixTimestampStyle.Detailed) : "-",
+                        ? UnixMetadataFormatting.FormatStatTimestamp(time) : "-",
                     _ => null
                 };
                 if (directive == null)
