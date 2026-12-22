@@ -128,22 +128,14 @@ public static class EndToEndHarness
             host, ownsHost);
     }
 
-    public static IFileTreeSource BuildTree(IEnumerable<(string Path, string Content)> files)
-    {
-        var builder = new TreeBuilder();
-        foreach (var file in files)
-        {
-            builder.AddFile(file.Path, file.Content);
-        }
-
-        return builder.Build();
-    }
+    public static IFileTreeSource BuildTree(IEnumerable<(string Path, string Content)> files) =>
+        BuildTree([], files);
 
     public static IFileTreeSource BuildTree(
         IEnumerable<string> directories,
         IEnumerable<(string Path, string Content)> files)
     {
-        var builder = new TreeBuilder();
+        var builder = new TreeSourceBuilder();
         foreach (var directory in directories)
         {
             builder.AddDirectory(directory);
@@ -154,14 +146,14 @@ public static class EndToEndHarness
             builder.AddFile(file.Path, file.Content);
         }
 
-        return builder.Build();
+        return builder.BuildSource();
     }
 
     public static IFileTreeSource BuildTree(
         IEnumerable<(string Path, DateTimeOffset ModifiedAt)> directories,
         IEnumerable<(string Path, string Content, DateTimeOffset ModifiedAt)> files)
     {
-        var builder = new TreeBuilder();
+        var builder = new TreeSourceBuilder();
         foreach (var directory in directories)
         {
             builder.AddDirectory(directory.Path, directory.ModifiedAt);
@@ -172,7 +164,7 @@ public static class EndToEndHarness
             builder.AddFile(file.Path, file.Content, file.ModifiedAt);
         }
 
-        return builder.Build();
+        return builder.BuildSource();
     }
 
     public static async Task<bool> DirectoryExistsAsync(BasicShellHost host, string path)
@@ -231,165 +223,5 @@ public static class EndToEndHarness
     private static string Decode(ReadOnlyMemory<byte> content)
     {
         return content.IsEmpty ? string.Empty : Encoding.UTF8.GetString(content.Span);
-    }
-
-    private sealed class TreeBuilder
-    {
-        private readonly MutableFolder _root = new(string.Empty, DateTimeOffset.UtcNow);
-
-        public void AddDirectory(string path)
-        {
-            AddDirectory(path, DateTimeOffset.UtcNow);
-        }
-
-        public void AddDirectory(string path, DateTimeOffset modifiedAt)
-        {
-            EnsureAbsolute(path);
-            var parts = SplitPath(path);
-            var current = _root;
-            foreach (var part in parts)
-            {
-                if (!current.Children.TryGetValue(part, out var child))
-                {
-                    var created = new MutableFolder(part, modifiedAt);
-                    current.Children.Add(part, created);
-                    current = created;
-                    continue;
-                }
-
-                if (child is not MutableFolder folder)
-                {
-                    throw new InvalidOperationException("Cannot create directory over a file.");
-                }
-
-                current = folder;
-            }
-        }
-
-        public void AddFile(string path, string content)
-        {
-            AddFile(path, content, DateTimeOffset.UtcNow);
-        }
-
-        public void AddFile(string path, string content, DateTimeOffset modifiedAt)
-        {
-            EnsureAbsolute(path);
-            var parts = SplitPath(path);
-            if (parts.Count == 0)
-            {
-                throw new InvalidOperationException("File path must contain a name.");
-            }
-
-            var current = _root;
-            for (var index = 0; index < parts.Count - 1; index++)
-            {
-                var part = parts[index];
-                if (!current.Children.TryGetValue(part, out var child))
-                {
-                    var created = new MutableFolder(part, modifiedAt);
-                    current.Children.Add(part, created);
-                    current = created;
-                    continue;
-                }
-
-                if (child is not MutableFolder folder)
-                {
-                    throw new InvalidOperationException("Cannot create file under a file.");
-                }
-
-                current = folder;
-            }
-
-            var name = parts[^1];
-            current.Children[name] = new MutableFile(name, content, modifiedAt);
-        }
-
-        public IFileTreeSource Build()
-        {
-            var builder = new TreeSourceBuilder();
-            AddNodes(builder, PathUtilities.RootPath, _root);
-            return builder.BuildSource();
-        }
-
-        private static void AddNodes(TreeSourceBuilder builder, string parentPath, MutableFolder folder)
-        {
-            foreach (var child in folder.Children.Values)
-            {
-                var childPath = parentPath == PathUtilities.RootPath
-                    ? parentPath + child.Name
-                    : parentPath + "/" + child.Name;
-                switch (child)
-                {
-                    case MutableFolder childFolder:
-                        builder.AddDirectory(childPath, childFolder.ModifiedAt);
-                        AddNodes(builder, childPath, childFolder);
-                        break;
-                    case MutableFile childFile:
-                        builder.AddFile(childPath, Utf8Bytes(childFile.Content), childFile.ModifiedAt);
-                        break;
-                }
-            }
-        }
-
-        private static IReadOnlyList<string> SplitPath(string path)
-        {
-            var trimmed = path.Trim();
-            if (trimmed == "/")
-            {
-                return [];
-            }
-
-            return trimmed.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        }
-
-        private static void EnsureAbsolute(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path) || path[0] != '/')
-            {
-                throw new InvalidOperationException("Paths must be absolute.");
-            }
-        }
-
-                private static byte[] Utf8Bytes(string value)
-        {
-            return string.IsNullOrEmpty(value) ? [] : Encoding.UTF8.GetBytes(value);
-        }
-
-        private abstract class MutableNode
-        {
-            protected MutableNode(string name)
-            {
-                Name = name;
-            }
-
-            public string Name { get; }
-        }
-
-        private sealed class MutableFolder : MutableNode
-        {
-            public MutableFolder(string name, DateTimeOffset modifiedAt)
-                : base(name)
-            {
-                ModifiedAt = modifiedAt;
-            }
-
-            public Dictionary<string, MutableNode> Children { get; } = new(StringComparer.Ordinal);
-
-            public DateTimeOffset ModifiedAt { get; }
-        }
-
-        private sealed class MutableFile : MutableNode
-        {
-            public MutableFile(string name, string content, DateTimeOffset modifiedAt)
-                : base(name)
-            {
-                Content = content ?? string.Empty;
-                ModifiedAt = modifiedAt;
-            }
-
-            public string Content { get; }
-
-            public DateTimeOffset ModifiedAt { get; }
-        }
     }
 }

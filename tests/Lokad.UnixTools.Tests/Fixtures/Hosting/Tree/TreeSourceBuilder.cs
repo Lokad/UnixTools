@@ -114,14 +114,8 @@ public sealed class TreeSourceBuilder
             _ => throw new InvalidOperationException("Unsupported mutable node.")
         };
 
-    private static IReadOnlyList<string> SplitPath(string path)
-    {
-        var trimmed = path.Trim();
-        if (trimmed == "/")
-            return [];
-
-        return trimmed.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-    }
+    private static IReadOnlyList<string> SplitPath(string path) =>
+        path.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
     private static void EnsureAbsolute(string path)
     {
