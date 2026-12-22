@@ -174,7 +174,9 @@ public sealed partial class Rg
         if (_args.Heading && first)
         {
             if (separate)
-                await output.WriteAsync(_args.NullData ? LineFeed : RecordEnd).ConfigureAwait(false);
+                // ripgrep joins parallel file buffers with LF. Its serial
+                // sorted printer uses the configured record terminator.
+                await output.WriteAsync(_order == PathOrder.Discovery ? LineFeed : RecordEnd).ConfigureAwait(false);
             if (path.ShowPrefix)
             {
                 await WritePathAsync(output, path.Display).ConfigureAwait(false);

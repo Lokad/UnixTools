@@ -61,6 +61,8 @@ public sealed partial class RgTests
     [Theory]
     [InlineData("--heading -n", "d/a\n1:hit\n\nd/c\n1:hit\n")]
     [InlineData("--no-heading --heading -n0", "d/a\01:hit\n\nd/c\01:hit\n")]
+    [InlineData("--heading -n --null-data", "d/a\01:hit\n\0\0d/c\01:hit\n\0")]
+    [InlineData("--heading -n --crlf", "d/a\r\n1:hit\n\r\nd/c\r\n1:hit\n")]
     [InlineData("--heading -I", "hit\n\nhit\n")]
     [InlineData("--heading --no-heading -n", "d/a:1:hit\nd/c:1:hit\n")]
     [InlineData("--heading -n -C1 --context-separator=X", "d/a\n1:hit\n\nd/c\n1:hit\n")]
