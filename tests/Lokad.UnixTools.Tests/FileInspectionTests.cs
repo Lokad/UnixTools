@@ -9,7 +9,7 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
-public sealed class FileInspectionTests
+public sealed partial class FileInspectionTests
 {
     [Theory]
     [InlineData("-ib", "text/plain; charset=us-ascii")]

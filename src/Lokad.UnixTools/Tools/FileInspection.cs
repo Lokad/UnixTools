@@ -19,6 +19,12 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Identifies file content in the virtual filesystem.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record FileInspectionArgs
 {
+    [Argument("Inspect a gzip or zlib sample and report its wrapper.", Short = 'z', Long = "uncompress", AllowRepeated = true)]
+    public bool Uncompress { get; init; }
+
+    [Argument("Inspect a gzip or zlib sample without reporting its wrapper.", Short = 'Z', Long = "uncompress-noreport", AllowRepeated = true)]
+    public bool UncompressNoReport { get; init; }
+
     [Argument("Print the MIME type and character set.", Short = 'i', Long = "mime", AllowRepeated = true)]
     public bool Mime { get; init; }
 
@@ -80,8 +86,10 @@ public sealed partial class FileInspection : IShellTool
     [Flags]
     private enum MimeParts { None = 0, Type = 1, Encoding = 2, Both = Type | Encoding }
 
+    private enum Inspection { Raw, WithWrapper, Contents }
+
     private readonly record struct Presentation(
-        bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls, MimeParts Mime)
+        bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls, MimeParts Mime, Inspection Inspection)
     {
         public bool Pad => !Brief && !NoPad && Nuls < 2;
         public byte Terminator => Nuls < 2 ? (byte)'\n' : (byte)0;
@@ -123,7 +131,7 @@ public sealed partial class FileInspection : IShellTool
         var policy = FileLinkFollowing.NoFollow;
         var briefCount = 0;
         var lists = new List<FileList>();
-        var format = new Presentation(false, false, false, ":", 0, MimeParts.None);
+        var format = new Presentation(false, false, false, ":", 0, MimeParts.None, Inspection.Raw);
         FileInspectionArgs args;
         try
         {
@@ -147,6 +155,7 @@ public sealed partial class FileInspection : IShellTool
                     case LongArg option:
                         Apply(option.Name switch
                         {
+                            "uncompress" => 'z', "uncompress-noreport" => 'Z',
                             "mime" => 'i', "brief" => 'b', "print0" => '0', "dereference" => 'L',
                             "no-dereference" => 'h', "no-pad" => 'N', _ => default
                         });
@@ -202,6 +211,11 @@ public sealed partial class FileInspection : IShellTool
                     briefCount++;
                     format = format with { Brief = true };
                     break;
+                // libmagic fixes the inspection mode when the first list begins.
+                case 'z' when lists.Count == 0 && format.Inspection == Inspection.Raw:
+                    format = format with { Inspection = Inspection.WithWrapper };
+                    break;
+                case 'Z' when lists.Count == 0: format = format with { Inspection = Inspection.Contents }; break;
                 case 'i': format = format with { Mime = MimeParts.Both }; break;
                 case '0': format = format with { Nuls = Math.Min(2, format.Nuls + 1) }; break;
                 case 'N': format = format with { NoPad = true }; break;
@@ -229,6 +243,8 @@ public sealed partial class FileInspection : IShellTool
         // An extra byte distinguishes a complete unknown-size file from a truncated sample.
         using var sampleMemory = host.MemoryBudget.Reserve(SampleSize + 1 + 32);
         var sample = new byte[SampleSize + 1];
+        byte[]? decoded = null;
+        var budgetExhausted = false;
         var format = _presentation;
         var width = 0;
         var listOpenFailed = false;
@@ -254,7 +270,7 @@ public sealed partial class FileInspection : IShellTool
                 // permits later lists, but suppresses all positional inputs.
                 listOpenFailed = true;
             }
-            if (!output.IsOpen)
+            if (!output.IsOpen || budgetExhausted)
                 return GetExitCode();
         }
 
@@ -316,7 +332,7 @@ public sealed partial class FileInspection : IShellTool
                     }
                     if (info.Info.Kind != FilePathKind.File)
                     {
-                        await WriteDescriptionAsync(display, Classification.ForEntry(info.Info.Kind)).ConfigureAwait(false);
+                        await WriteDescriptionAsync(display, Classification.ForEntry(info.Info.Kind).Render(format.Mime)).ConfigureAwait(false);
                         continue;
                     }
 
@@ -356,8 +372,30 @@ public sealed partial class FileInspection : IShellTool
 
                 var length = sampled.BytesRead;
                 var complete = (sampled.ReachedEoF || size <= length) && length <= SampleSize;
-                var description = Identify(input.Path?.Absolute.FileName ?? "", input.IsStandardInput,
-                    sample.AsSpan(0, Math.Min(length, SampleSize)), complete);
+                length = Math.Min(length, SampleSize);
+                var bytes = sample.AsSpan(0, length);
+                var signature = FileContentDetector.Detect(bytes);
+                string description;
+                if (format.Inspection != Inspection.Raw && CompressionOf(signature, bytes) is { } wrapper)
+                {
+                    if (decoded == null)
+                    {
+                        // Reuse a single bounded output sample. Include the inflater's
+                        // window, scratch and temporary strings in the reservation.
+                        if (!sampleMemory.TryResize(sampleMemory.Bytes + 160 * 1024))
+                        {
+                            budgetExhausted = true;
+                            await ReportErrorAsync(display, new OperationError("shared memory budget exhausted\n"))
+                                .ConfigureAwait(false);
+                            return;
+                        }
+                        decoded = new byte[SampleSize + 1];
+                    }
+                    description = InspectCompressed(sample, length, complete, decoded, wrapper, format, cancellationToken);
+                }
+                else
+                    description = Identify(input.Path?.Absolute.FileName ?? "", input.IsStandardInput,
+                        bytes, signature, complete).Render(format.Mime);
                 await WriteDescriptionAsync(display, description).ConfigureAwait(false);
             }
         }
@@ -417,10 +455,10 @@ public sealed partial class FileInspection : IShellTool
             await output.WriteRepeatedByteAsync((byte)' ', padding + 1).ConfigureAwait(false);
         }
 
-        async ValueTask WriteDescriptionAsync(ReadOnlyMemory<byte> display, Classification description)
+        async ValueTask WriteDescriptionAsync(ReadOnlyMemory<byte> display, string description)
         {
             await WriteLabelAsync(display).ConfigureAwait(false);
-            await output.WriteUtf8Async(description.Render(format.Mime).AsMemory()).ConfigureAwait(false);
+            await output.WriteUtf8Async(description.AsMemory()).ConfigureAwait(false);
             await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
             await output.FlushIfFullAsync().ConfigureAwait(false);
         }

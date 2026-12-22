@@ -41,12 +41,12 @@ public sealed partial class FileInspection
         }
     }
 
-    private Classification Identify(string name, bool stdin, ReadOnlySpan<byte> sample, bool complete)
+    private Classification Identify(string name, bool stdin, ReadOnlySpan<byte> sample,
+        FileContentKind signature, bool complete)
     {
         if (sample.IsEmpty)
             return new("empty", stdin ? "application/x-empty" : "inode/x-empty", CharacterSet.Binary);
         var charset = DetectCharacterSet(sample, complete);
-        var signature = FileContentDetector.Detect(sample);
         if (signature != FileContentKind.Unknown)
         {
             return signature switch
@@ -56,7 +56,7 @@ public sealed partial class FileInspection
                 FileContentKind.Gif => new("GIF image data", "image/gif", charset),
                 FileContentKind.WebP => new("Web/P image data", "image/webp", charset),
                 FileContentKind.Pdf => new("PDF document", "application/pdf", charset),
-                FileContentKind.Gzip => new("gzip compressed data", "application/gzip", charset),
+                FileContentKind.Gzip => DescribeGzip(sample, complete),
                 FileContentKind.Bzip2 => new("bzip2 compressed data", "application/x-bzip2", charset),
                 FileContentKind.Xz => new("XZ compressed data", "application/x-xz", charset),
                 FileContentKind.Zip => new(DescribeZip(name), "application/zip", charset),

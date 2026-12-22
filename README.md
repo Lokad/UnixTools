@@ -45,6 +45,10 @@ Extensions are case-insensitive and include the leading dot. During creation, `t
 
 Use `file -ib report.txt` for `text/plain; charset=us-ascii` on ASCII text. `--mime-type` and `--mime-encoding` select either component or both. Each `-f` list uses the settings at that point. The 8 KiB sample recognizes ASCII, UTF-8, BOM-marked UTF-16, common image and document signatures, gzip, bzip2, XZ, ZIP and ustar. Text file extensions can suggest CSV, TSV, JSON, XML or HTML. No system magic database is loaded. A short signature or a misleading extension can produce a different label from Linux `file`.
 
+Use `file -bz report.gz` to identify one layer of gzip or zlib content and describe its wrapper. `-Z` omits the wrapper and takes precedence over `-z` in either order. Set the compression mode before the first `-f`. It applies to all lists and positional inputs. The long forms are `--uncompress` and `--uncompress-noreport`. `-iz` includes the wrapper’s MIME information. Each individual MIME switch describes the contents only. Other compression formats keep their ordinary labels.
+
+Both the compressed and decoded samples are bounded to 8 KiB plus a lookahead byte. A truncated member can yield a useful prefix. Malformed samples may produce a decompression error description. Use `gzip -t` to verify a complete gzip stream. Stored names are descriptive only.
+
 `file` pads names to a common display width. `-N` disables padding. `-F` changes the separator. `-0` adds a NUL after the name and `-00` terminates both the name and description with NUL. `-b` omits the label.
 
 Use `file -f names` to read LF-separated paths. Each `-f` uses the options preceding it and has its own padding width. Positional files follow all lists. If a list cannot be opened, later lists still run, positional files are skipped and the status is 1. `-f -` borrows stdin.
