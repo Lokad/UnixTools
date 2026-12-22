@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
 using Lokad.UnixTools.Hosting.Memory;
-using System.Diagnostics.CodeAnalysis;
+using Lokad.UnixTools.Helpers;
 using System.Text;
 
 namespace Lokad.UnixTools.Tools;
+
+/// <summary>A compiled expression borrowed from the script cache. An empty pattern uses the previous expression.</summary>
+internal sealed record SedRegex(IUnixCompiledRegex Compiled, int Captures);
 
 /// <summary>Prepares, compiles, and owns each distinct sed expression once per execution.</summary>
 internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine? engine, UnixRegexTextMode textMode,
@@ -12,12 +15,20 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
 {
     internal UnixRegexTextMode TextMode => textMode;
     private readonly IMemoryScope _memory = memoryBudget.CreateScope();
-    private readonly Dictionary<SedRegexCacheKey, IUnixCompiledRegex> _regexes = new();
+    private readonly Dictionary<SedRegexCacheKey, SedRegex> _regexes = new();
 
     internal bool TryGet(string pattern, UnixRegexSyntax regexMode, bool ignoreCase,
-        [NotNullWhen(true)] out IUnixCompiledRegex? regex, out SedScriptError error)
+        out SedRegex? regex, out SedScriptError error)
     {
         error = default;
+        if (pattern.Length == 0)
+        {
+            regex = null;
+            if (ignoreCase)
+                error = SedScriptError.Syntax("sed: cannot specify modifiers on empty regexp\n"u8.ToArray());
+            return !ignoreCase;
+        }
+
         var cacheKey = new SedRegexCacheKey(regexMode, pattern, ignoreCase);
         if (_regexes.TryGetValue(cacheKey, out regex))
             return true;
@@ -29,6 +40,7 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
         }
 
         var bytes = Encoding.Latin1.GetBytes(pattern);
+        IUnixCompiledRegex? compiled;
         if (ignoreCase)
         {
             if (engine is not IUnixCaseInsensitiveRegexEngine supported)
@@ -37,19 +49,20 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
                 return false;
             }
             if (!supported.TryCompileIgnoreCase(bytes, regexMode, textMode, dotMatchesNewline: true,
-                    _memory, cancellationToken, out regex))
+                    _memory, cancellationToken, out compiled))
             {
                 error = SedScriptError.Syntax(SedMessages.ErrorInvalidRegex);
                 return false;
             }
         }
         else if (!engine.TryCompile(bytes, regexMode, textMode, dotMatchesNewline: true, _memory,
-                     cancellationToken, out regex))
+                     cancellationToken, out compiled))
         {
             error = SedScriptError.Syntax(SedMessages.ErrorInvalidRegex);
             return false;
         }
 
+        regex = new SedRegex(compiled, UnixRegexGroups.Count(pattern.AsSpan(), regexMode));
         _regexes.Add(cacheKey, regex);
         return true;
     }
@@ -58,7 +71,7 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
     {
         foreach (var regex in _regexes.Values)
         {
-            regex.Dispose();
+            regex.Compiled.Dispose();
         }
         _memory.Dispose();
     }

@@ -137,8 +137,8 @@ internal static class SedScriptParser
             return false;
         }
 
-        IUnixCompiledRegex? startRegex = null;
-        IUnixCompiledRegex? endRegex = null;
+        SedRegex? startRegex = null;
+        SedRegex? endRegex = null;
         if (address.Start.Kind == SedAddressTermKind.Regex
             && !regexCache.TryGet(address.Start.Pattern, regexMode, address.Start.IgnoreCase, out startRegex, out errorMessage))
             return false;
@@ -804,7 +804,7 @@ internal static class SedScriptParser
         if (!regexCache.TryGet(pattern, regexMode, ignoreCase, out var regex, out errorMessage))
             return false;
 
-        var maxBackreference = UnixRegexGroups.Count(pattern.AsSpan(), regexMode);
+        var maxBackreference = regex?.Captures ?? 9;
         if (!SedReplacement.TryParse(replacement, maxBackreference, regexCache.TextMode, out var template))
         {
             errorMessage = SedScriptError.Syntax(SedMessages.ErrorInvalidBackreference);

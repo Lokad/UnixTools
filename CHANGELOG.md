@@ -22,7 +22,8 @@
   escapes and case controls. Addresses and patterns now decode character
   escapes too. For example, `\t` matches a tab. Check in-place scripts
   before running them. Double a backslash for a literal backslash.
-  The sample regex provider now supports `s///i` and `/pattern/I`.
+  An empty pattern now reuses the last expression evaluated and fails
+  if none is available. The sample regex provider supports `s///i` and `/pattern/I`.
 - `rg` adds ordered type filters, custom types, explicit ignore files and
   modification-time sorting. `-r` supports literal text and the whole match.
   Capture references beyond `$0` are rejected.

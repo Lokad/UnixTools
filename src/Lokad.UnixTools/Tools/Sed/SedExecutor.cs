@@ -142,7 +142,8 @@ internal static class SedExecutor
                 errorStatus = 1;
         }
 
-        var context = new SedExecutionContext(files);
+        var regexes = new SedRegexHistory();
+        var context = new SedExecutionContext(files, regexes);
         var selectorStates = CreateSelectorStates(commands.Count);
         using var outputBuffers = new SedOutputBuffers(host.MemoryBudget);
         var joinInputs = !invocation.SeparateInputs && invocation.Paths.Count > 1
@@ -174,6 +175,8 @@ internal static class SedExecutor
                 return 1;
             }
 
+            if (!regexes.Error.IsEmpty)
+                return await ReportRegexErrorAsync().ConfigureAwait(false);
             return processResult.ShouldQuit || processResult.OutputStopped ? processResult.ExitCode : 0;
         }
 
@@ -223,7 +226,7 @@ internal static class SedExecutor
 
             if (invocation.SeparateInputs && index > 0)
             {
-                context = new SedExecutionContext(files);
+                context = new SedExecutionContext(files, regexes);
                 Array.Clear(selectorStates);
             }
             context.InputName = path.Display;
@@ -250,7 +253,7 @@ internal static class SedExecutor
                             () => index + 1 < invocation.Paths.Count,
                             cancellationToken)
                         .ConfigureAwait(false);
-                    failed = processResult.Failed || files.Failed;
+                    failed = processResult.Failed || files.Failed || !regexes.Error.IsEmpty;
                 }
                 catch
                 {
@@ -274,6 +277,8 @@ internal static class SedExecutor
                         return errorStatus;
                 }
 
+                if (!regexes.Error.IsEmpty)
+                    return await ReportRegexErrorAsync().ConfigureAwait(false);
                 if (processResult.ShouldQuit || processResult.OutputStopped)
                 {
                     return errorStatus != 0 ? errorStatus : processResult.ExitCode;
@@ -356,7 +361,7 @@ internal static class SedExecutor
                         }
                     }
                     removeTemporary = writeError == null;
-                    inPlaceFailed = writeError != null || reader.ReadFailure.IsError || files.Failed;
+                    inPlaceFailed = writeError != null || reader.ReadFailure.IsError || files.Failed || !regexes.Error.IsEmpty;
                 }
                 catch (ShellDescriptorReadException) when (reader.ReadFailure.IsError)
                 {
@@ -391,6 +396,8 @@ internal static class SedExecutor
 
                 if (files.Failed)
                     return 4;
+                if (!regexes.Error.IsEmpty)
+                    return await ReportRegexErrorAsync().ConfigureAwait(false);
                 if (writeError is { } temporaryError)
                 {
                     var temporaryDisplay = ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display)
@@ -528,6 +535,13 @@ internal static class SedExecutor
                 }
             }
             return !closeResult.Closed;
+        }
+
+        async ValueTask<int> ReportRegexErrorAsync()
+        {
+            await diagnostics.WriteAsync(regexes.Error, cancellationToken).ConfigureAwait(false);
+            RecordProcessingFailure();
+            return errorStatus;
         }
 
         async ValueTask<DescriptorWriteResult> ReportProcessingErrorAsync(SedProcessResult result, ReadOnlyMemory<byte> display)
@@ -803,6 +817,8 @@ internal static class SedExecutor
                         context.SetLastLine(descriptorCompleted && next == null && !reader.ReadFailure.IsError);
                         addressMatch = MatchCommand(command, index);
                     }
+                    if (!context.Regexes.Error.IsEmpty)
+                        yield break;
                     if (addressMatch != SedAddressMatch.Matched)
                     {
                         if (command is SedCommand.Group group)
@@ -914,6 +930,8 @@ internal static class SedExecutor
                         default:
                             current = ApplyCommand(command, current, context, selectorStates[index].Range,
                                 commandOutput, appendOutput, patternMemory, invocation.Terminator, invocation.ListWidth, cancellationToken, out var substitutedLine);
+                            if (!context.Regexes.Error.IsEmpty)
+                                yield break;
                             if (substitutedLine && command is SedCommand.Substitute substitution)
                             {
                                 if (substitution.Flags.Print)
@@ -1013,10 +1031,12 @@ internal static class SedExecutor
         substitutedLine = false;
         SubstitutionResult ApplySubstitution(SedCommand.Substitute action)
         {
+            if (!context.Regexes.TrySelect(action.Regex, action.Replacement, out var regex))
+                return new SubstitutionResult(line, false);
             var replacement = new SubstitutionOutput(line.Content, action.Replacement, action.Flags, memoryBudget, cancellationToken);
             try
             {
-                action.Regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
+                regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
                 return replacement.TryFinish(out var output)
                     ? new SubstitutionResult(new SedPatternSpace(output, line.HasTerminator), true)
                     : new SubstitutionResult(line, false);
@@ -1233,7 +1253,7 @@ internal static class SedExecutor
         range = endMatch == SedAddressMatch.Matched ? SedRangeState.Closed : SedRangeState.Active;
         return SedAddressMatch.Matched;
 
-        SedAddressMatch MatchTerm(SedAddressTerm term, IUnixCompiledRegex? regex)
+        SedAddressMatch MatchTerm(SedAddressTerm term, SedRegex? regex)
         {
             if (term.Kind == SedAddressTermKind.LastLine && !lastLineKnown)
                 return SedAddressMatch.NeedsLastLine;
@@ -1243,7 +1263,7 @@ internal static class SedExecutor
                 SedAddressTermKind.Periodic => context.LineNumber >= term.Number
                     && (context.LineNumber - term.Number) % term.Step == 0,
                 SedAddressTermKind.LastLine => context.IsLastLine,
-                SedAddressTermKind.Regex => regex is { } compiledRegex
+                SedAddressTermKind.Regex => context.Regexes.TrySelect(regex, null, out var compiledRegex)
                     && compiledRegex.IsMatch(line.Span, cancellationToken),
                 _ => false,
             };

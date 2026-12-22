@@ -13,6 +13,8 @@ internal sealed class SedReplacement
     private enum Op : byte { Literal, Capture, Upper, Lower, UpperNext, LowerNext, End }
     private enum Conversion { None, Upper, Lower }
 
+    internal int HighestReference { get; private init; }
+
     private readonly Op[] _ops;
     private readonly byte[] _values;
     private readonly int _length;
@@ -34,6 +36,7 @@ internal sealed class SedReplacement
         var ops = new Op[source.Length];
         var values = new byte[source.Length];
         var count = 0;
+        var highest = 0;
         for (var index = 0; index < source.Length; index++, count++)
         {
             var c = source[index];
@@ -58,6 +61,7 @@ internal sealed class SedReplacement
                     return false;
                 }
                 ops[count] = Op.Capture;
+                highest = Math.Max(group, highest);
                 values[count] = (byte)group;
                 continue;
             }
@@ -74,7 +78,7 @@ internal sealed class SedReplacement
             // Escape results never become new instructions, even for & and \.
             values[count] = SedByteEscape.Decode(source, ref index);
         }
-        replacement = new SedReplacement(ops, values, count, mode);
+        replacement = new SedReplacement(ops, values, count, mode) { HighestReference = highest };
         return true;
     }
 

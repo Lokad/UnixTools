@@ -23,8 +23,8 @@ internal enum SedCommandKind
 
 internal readonly record struct SedSelector(
     SedAddress Address,
-    IUnixCompiledRegex? StartRegex,
-    IUnixCompiledRegex? EndRegex,
+    SedRegex? StartRegex,
+    SedRegex? EndRegex,
     bool Negated);
 
 internal readonly record struct SubstitutionFlags(long First, bool Global, bool Print);
@@ -46,6 +46,6 @@ internal abstract record SedCommand(SedSelector Selector)
     internal sealed record Translate(SedSelector Selector, SedTranslation Translation) : SedCommand(Selector);
     internal sealed record Read(SedSelector Selector, ResolvedPath Source, SedReadAction Action) : SedCommand(Selector);
     internal sealed record Write(SedSelector Selector, NamedOutput Target, bool First) : SedCommand(Selector);
-    internal sealed record Substitute(SedSelector Selector, IUnixCompiledRegex Regex,
+    internal sealed record Substitute(SedSelector Selector, SedRegex? Regex,
         SedReplacement Replacement, SubstitutionFlags Flags, NamedOutput? Target) : SedCommand(Selector);
 }

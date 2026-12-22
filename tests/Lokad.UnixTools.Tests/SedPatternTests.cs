@@ -56,6 +56,69 @@ public sealed class SedPatternTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData(@"1s/b/x/;2s//z/g", "aa\nzz\n")]
+    [InlineData(@"/\(a\)/s//<\1>/g", "<a><a>\nbb\n")]
+    [InlineData(@"s/a/x/;s//<\1>/", "x<>\nbb\n")]
+    [InlineData(@"/A/Is//X/g", "XX\nbb\n")]
+    [InlineData(@"s/\x61/x/;3s/b/q/;s//y/g", "xy\nbb\n")]
+    [InlineData(@"/b/!d;//p", "bb\nbb\n")]
+    public async Task EmptyPatternReusesLastEvaluatedExpression(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("aa\nbb\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", script)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task SeparateInputsResetLineNumbersButRememberTheExpression()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/f", "aa\nbb\n");
+        host.AddFile("/g", "aa\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-s", "2s/a/x/;$s//Y/g", "f", "g")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("aa\nbb\nYY\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("1p;2s//X/", "a\nb\n", 1, "a\n")]
+    [InlineData("//p", "a\n", 1, "")]
+    [InlineData("//p", "", 0, "")]
+    [InlineData(@"s//X/I", "", 1, "")]
+    [InlineData(@"//Ip", "", 1, "")]
+    [InlineData(@"/a/s//<\1>/", "a\n", 1, "")]
+    public async Task MissingHistoryFailsOnUseAndModifiersFailAtCompileTime(
+        string script, string input, int status, string output)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-n", script)));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status != 0, host.GetOutputBytes(FileDescriptor.StdErr).Length > 0);
+    }
+
+    [Fact]
+    public async Task FailedReuseDiscardsPartialEdit()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/f", "a\nb\n");
+        host.AddFile("/f.bak", "backup\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i.bak", "1p;2s//X/", "f")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nb\n", host.ReadFile("/f"));
+        Assert.Equal("backup\n", host.ReadFile("/f.bak"));
+        Assert.False(host.FileExists("/f.sed-tmp"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("no previous", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task NumericEscapesCanFormBasicCaptureGroups()
     {
