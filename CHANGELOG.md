@@ -126,6 +126,9 @@
   failures accompanying a match still give status 2.
 - `grep` tracks record numbers, byte offsets and match counts in 64 bits. `-m`
   accepts large decimal counts and treats negative nonzero values as unlimited.
+- A successful `rg -q` match supersedes earlier input errors. Diagnostics
+  still appear unless `--no-messages` is set. Errors on the matching input
+  and failed diagnostic writes retain status 2.
 - `rg` resolves repeated output modes in order and rejects conflicting stdin
   uses. Added `--count-matches`, `--files-without-match`, `--include-zero`,
   `--no-hidden`, `--no-text`, `-x`, `-b`, `--column` and `--null-data`.

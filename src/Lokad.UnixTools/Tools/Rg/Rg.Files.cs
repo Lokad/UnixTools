@@ -138,7 +138,8 @@ public sealed partial class Rg
             void Accept(SearchOutcome search)
             {
                 anyMatch |= search.Matched;
-                hadError |= search.HadError;
+                // Only errors preceding the winning input are superseded by -q.
+                hadError = search.HadError || hadError && !(QuietSearch && search.Matched);
                 output = search.Output;
             }
 
@@ -221,7 +222,10 @@ public sealed partial class Rg
         }
 
         if (_args.ListFiles)
-            return await ExecuteListFilesAsync().ConfigureAwait(false);
+        {
+            var status = await ExecuteListFilesAsync().ConfigureAwait(false);
+            return diagnostics.Result.IsError ? 2 : status;
+        }
 
         var patternSetLoad = await LoadPatternSetAsync().ConfigureAwait(false);
         if (patternSetLoad.ExitCode != 0)
@@ -230,7 +234,8 @@ public sealed partial class Rg
         using var patternSet = patternSetLoad.PatternSet;
         if (_args.MaxMatches == 0)
             return 1;
-        return await ExecuteSearchAsync(patternSet).ConfigureAwait(false);
+        var result = await ExecuteSearchAsync(patternSet).ConfigureAwait(false);
+        return diagnostics.Result.IsError ? 2 : result;
 
         static bool IsStandardInput(ResolvedPath path) => path.Display.Span.SequenceEqual("-"u8);
 

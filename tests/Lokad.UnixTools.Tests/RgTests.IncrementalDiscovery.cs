@@ -96,20 +96,39 @@ public sealed partial class RgTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Rg_QuietMatchKeepsEarlierDiscoveryErrorsAndSkipsLaterDirectories(bool silent)
+    public async Task Rg_QuietMatchOverridesDiscoveryErrorsAndSkipsLaterDirectories(bool silent)
     {
         var host = new MockFileSystem();
         host.AddFile("/hit", "hit\n");
         host.AddFile("/later/file", "hit\n");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
-            ["-q", .. silent ? new[] { "--no-messages" } : [], "hit", "/missing", "/hit", "/later"])));
+            ["-q", "-F", "--sort=path", .. silent ? new[] { "--no-messages" } : [], "hit", "/missing", "/hit", "/later"])));
 
-        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Empty(host.DirectoryListingBatches);
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(silent ? "" : "rg: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true, "hit")]
+    [InlineData(false, "miss")]
+    public async Task Rg_QuietSearchRetainsDiagnosticFailureOrUnresolvedInputError(bool failWrite, string pattern)
+    {
+        var files = new MockFileSystem();
+        files.AddFile("/input", "hit\n");
+        var host = new TestOperationVisitor([]) { FileHost = files, RecordAppends = true };
+        host.EnqueueAppendResult(failWrite
+            ? DescriptorWriteResult.Failure(new OperationError("write failed\n"))
+            : DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(
+            BuildInvocation("rg", "-q", "-F", pattern, "/missing", "/input")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+        Assert.Equal(0, files.OpenFileCount);
     }
 
     [Fact]

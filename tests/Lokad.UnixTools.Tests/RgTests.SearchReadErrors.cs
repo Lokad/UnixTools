@@ -54,7 +54,7 @@ public sealed partial class RgTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Rg_ReadFailureStatusSurvivesLaterQuietMatch(bool prefixWithoutMatch, bool silent)
+    public async Task Rg_QuietMatchOverridesEarlierReadFailure(bool prefixWithoutMatch, bool silent)
     {
         byte[] prefix = prefixWithoutMatch ? Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("miss\n", 256))) : [];
         var stream = new SearchReadFailureStream(prefix, new IOException("storage unavailable"));
@@ -71,7 +71,7 @@ public sealed partial class RgTests
             : BuildInvocation("rg", "-q", "x", "/input", "/next");
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(invocation));
 
-        Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
 
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(silent ? "" : "rg: /input: storage unavailable\n", fileSystem.GetOutput(FileDescriptor.StdErr));

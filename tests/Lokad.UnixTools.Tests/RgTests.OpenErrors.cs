@@ -44,7 +44,7 @@ public sealed partial class RgTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Rg_OpenErrorSurvivesLaterMatch(bool large, bool quiet)
+    public async Task Rg_OnlyQuietMatchOverridesEarlierOpenError(bool large, bool quiet)
     {
         var store = new MemoryStore();
         var blob = new ObservedBlob(store[(await store.WriteAsync("x\n"u8.ToArray(), CancellationToken.None)).Hash], delayOpen: false)
@@ -59,7 +59,7 @@ public sealed partial class RgTests
         var args = quiet ? new[] { "-q", "x", "/bad.txt", "/good.txt" } : new[] { "x", "/bad.txt", "/good.txt" };
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", args)));
 
-        Assert.Equal(2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
+        Assert.Equal(quiet ? 0 : 2, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
 
         Assert.Equal("rg: /bad.txt: gone\n", fileSystem.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(quiet ? string.Empty : "/good.txt:x\n", fileSystem.GetOutput(FileDescriptor.StdOut));

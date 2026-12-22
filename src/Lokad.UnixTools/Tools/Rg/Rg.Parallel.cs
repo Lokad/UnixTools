@@ -32,9 +32,8 @@ public sealed partial class Rg
     ///     One owner matches and writes in discovery order. Large inputs are streamed, not prefetched.
     ///     Quiet searches first inspect buffered snapshots in the current discovery batch,
     ///     because they have no ordered stdout.
-    ///     Selected open/read failures retain status 2 even after later matches, without
-    ///     discarding output or other searchable files. --no-messages suppresses only
-    ///     diagnostics; quiet success may still ignore an unselected speculative failure.
+    ///     Quiet success supersedes earlier input failures. Failures on the winning
+    ///     input still count. --no-messages suppresses only diagnostics.
     /// </remarks>
     /// <returns>Whether any file matched, any selected input failed, and stdout can accept more output.</returns>
     private async Task<SearchOutcome> SearchFilesAsync(
@@ -59,7 +58,7 @@ public sealed partial class Rg
         var output = DescriptorWriteResult.Open;
         var nextPrefetch = 0;
         // Quiet searches have no ordered stdout. Try already-buffered input before
-        // starting downloads; selected errors still survive a later match.
+        // starting downloads.
         if (QuietSearch)
         {
             foreach (var file in files)
@@ -67,8 +66,10 @@ public sealed partial class Rg
                 if (file.Snapshot?.IsBuffered != true)
                     continue;
                 var search = await SearchFileAsync(file).ConfigureAwait(false);
+                if (search.Matched)
+                    return search;
                 hadError |= search.HadError;
-                if (!search.Output.CanAcceptMore || search.Matched)
+                if (!search.Output.CanAcceptMore)
                     return search with { HadError = hadError };
             }
         }
@@ -102,10 +103,12 @@ public sealed partial class Rg
             }
             else
                 search = await SearchFileAsync(file).ConfigureAwait(false);
+            if (QuietSearch && search.Matched)
+                return search;
             anyMatch |= search.Matched;
             hadError |= search.HadError;
             output = search.Output;
-            if (!output.CanAcceptMore || QuietSearch && anyMatch)
+            if (!output.CanAcceptMore)
                 return new SearchOutcome(anyMatch, hadError, output);
         }
         return new SearchOutcome(anyMatch, hadError, output);
@@ -137,7 +140,7 @@ public sealed partial class Rg
                     ? DescriptorWriteResult.Open : diagnostics.Result);
             }
 
-            var failed = hadError;
+            var failed = hadError && !QuietSearch;
             SearchOutcome result;
             OperationError? closeError = null;
             try
@@ -177,9 +180,10 @@ public sealed partial class Rg
                 return new SearchOutcome(false, true, diagnostics.CanWriteTo(_stdOut)
                     ? DescriptorWriteResult.Open : diagnostics.Result);
             }
-            if (!hadError && content.ReadError is null)
+            var observeClose = !hadError || QuietSearch;
+            if (observeClose && content.ReadError is null)
                 content.Close.Exception?.Throw();
-            var inputError = content.ReadError ?? (!hadError ? content.Close.Error : null);
+            var inputError = content.ReadError ?? (observeClose ? content.Close.Error : null);
             if (inputError is { } readError)
             {
                 var output = await ReportReadErrorAsync(diagnostics, path.Display, readError, cancellationToken).ConfigureAwait(false);
