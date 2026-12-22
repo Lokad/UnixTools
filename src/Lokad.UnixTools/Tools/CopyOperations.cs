@@ -112,7 +112,7 @@ internal sealed partial class CopyOperations(
     {
         string? previous = null;
         var conflict = written != null && written.TryGetValue(destination.Absolute, out previous);
-        if (conflict && operation == TransferKind.Copy && previous == SourceName(source))
+        if (conflict && policy.Backup == null && operation == TransferKind.Copy && previous == SourceName(source))
         {
             await diagnostics.WriteAsync($"cp: warning: source file {UnixPathFormatting.Quote(source.Display)} specified more than once\n",
                 cancellationToken).ConfigureAwait(false);

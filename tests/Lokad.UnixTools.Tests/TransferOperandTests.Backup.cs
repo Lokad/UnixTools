@@ -7,6 +7,56 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TransferOperandTests
 {
     [Theory]
+    [InlineData("-b", "~", true)]
+    [InlineData("-b -b", "~", false)]
+    [InlineData("--backup=simple", "~", true)]
+    [InlineData("--backup=existing", "~", false)]
+    [InlineData("-S .prev", ".prev", true)]
+    [InlineData("--backup=numbered --backup=simple", "~", true)]
+    public async Task DuplicateSourceWithBackupRefusesToReplaceFreshCopy(string flags, string suffix, bool occupied)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        host.AddDirectory("/d");
+        if (occupied)
+            host.AddFile("/d/a", "old");
+        Assert.Equal(1, await RunAsync(host, "cp", [.. flags.Split(' '), "a", "a", "d"]));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("new", host.ReadFile("/d/a"));
+        if (occupied)
+            Assert.Equal("old", host.ReadFile("/d/a" + suffix));
+        else
+            Assert.False(host.FileExists("/d/a" + suffix));
+        Assert.False(host.FileExists("/d/a.~1~"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("cp: will not overwrite just-created 'd/a' with 'a'\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--backup=numbered", true)]
+    [InlineData("--backup=none", false)]
+    public async Task DuplicateSourceWithoutSimpleBackup(string flag, bool numbered)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        host.AddFile("/d/a", "old");
+        Assert.Equal(0, await RunAsync(host, "cp", flag, "a", "a", "d"));
+        Assert.Equal("new", host.ReadFile("/d/a"));
+        Assert.False(host.FileExists("/d/a~"));
+        if (numbered)
+        {
+            Assert.Equal("old", host.ReadFile("/d/a.~1~"));
+            Assert.Equal("new", host.ReadFile("/d/a.~2~"));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        }
+        else
+        {
+            Assert.False(host.FileExists("/d/a.~1~"));
+            Assert.Contains("specified more than once", host.GetOutput(FileDescriptor.StdErr));
+        }
+    }
+
+    [Theory]
     [InlineData("cp", "-S.x -S.y", ".y")]
     [InlineData("mv", "--suffix=old -S .new", ".new")]
     [InlineData("cp", "-bS=literal", "=literal")]

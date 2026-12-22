@@ -36,6 +36,7 @@
   and gzip search now participate in option order. `-U` and `--stop-on-nonmatch`
   override one another. Default line searches reject a literal newline in a pattern.
 - `cp` and `mv` add simple and numbered backups and `--strip-trailing-slashes`.
+  `cp -b` now refuses to overwrite a just-created copy on a repeated source.
   `cp -H` follows operand links and `-L` follows links recursively with cycle checks.
 - `zip -d` removes matching members. `-u` and `-f` compare source timestamps
   with ZIP’s two-second DOS time fields. New entries use UTC and round odd
