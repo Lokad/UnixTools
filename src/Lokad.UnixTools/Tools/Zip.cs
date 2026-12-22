@@ -101,6 +101,8 @@ public sealed partial class Zip : IShellTool
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
           -D, --no-dir-entries          omit directory entries, preserving file paths
+          -l, --to-crlf                 convert LF to CR LF in text
+          -ll, --from-crlf              convert CR LF to LF in text
           -n, --suffixes LIST           store files ending in these colon-separated suffixes
           -X, --strip-extra             omit optional extra fields (the default)
           -MM, --must-match             require every input operand to match
@@ -148,6 +150,7 @@ public sealed partial class Zip : IShellTool
         ResolvedPath? archive,
         ZipArgs args,
         CompressionLevel compressionLevel,
+        LineConversion conversion,
         CommandInvocation invocation,
         UnixToolOptions options)
     {
@@ -165,6 +168,7 @@ public sealed partial class Zip : IShellTool
         _displayDots = args.DisplayDots && !args.Quiet;
         _includes = args.Includes;
         _excludes = args.Excludes;
+        _conversion = conversion;
         _compressionLevel = compressionLevel;
         _suffixes = args.Suffixes.LastOrDefault() ?? ".Z:.zip:.zoo:.arc:.lzh:.arj";
         _stdOut = invocation.StdOut;
@@ -173,6 +177,7 @@ public sealed partial class Zip : IShellTool
         _namesFromStdin = args.NamesFromStdin;
     }
 
+    private readonly LineConversion _conversion;
     private readonly CompressionLevel _compressionLevel;
     private readonly string _suffixes;
 
@@ -202,13 +207,14 @@ public sealed partial class Zip : IShellTool
             return new TextToolHelp(options.DescribeArchiveHelp(HelpMessage), invocation.StdOut, failureExitCode: 1);
 
         ZipArgs args;
+        LineConversion conversion;
         int? level = null;
         var actions = 0;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            if (!TryExpandLists(textArguments, out var expanded, out var error))
+            if (!TryExpandLists(textArguments, out var expanded, out conversion, out var error))
                 return new Error(error, invocation, 16);
             var tokens = TextToolIO.TokenizeArguments<ZipArgs>(expanded);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
@@ -274,12 +280,14 @@ public sealed partial class Zip : IShellTool
             _ => CompressionLevel.Optimal
         };
 
-        return new Zip(paths, archive, args, compressionLevel, invocation, options);
+        return new Zip(paths, archive, args, compressionLevel, conversion, invocation, options);
 
         // Only a separate -i/-x value starts a list. Normalize each additional
         // pattern into one occurrence for the generated option binder.
-        static bool TryExpandLists(IReadOnlyList<string> words, out List<string> result, out ReadOnlyMemory<byte> error)
+        static bool TryExpandLists(IReadOnlyList<string> words, out List<string> result,
+            out LineConversion conversion, out ReadOnlyMemory<byte> error)
         {
+            conversion = LineConversion.None;
             error = default;
             var mustMatch = false;
             var displayDots = false;
@@ -297,7 +305,12 @@ public sealed partial class Zip : IShellTool
                 }
                 if (option == "--display-dots-")
                     continue;
-                if (option.Length > 2 && option[0] == '-' && option[1] != '-')
+                if (option is "--to-crlf" or "--from-crlf")
+                {
+                    conversion = option == "--to-crlf" ? LineConversion.ToCrlf : LineConversion.FromCrlf;
+                    continue;
+                }
+                if (option.Length > 1 && option[0] == '-' && option[1] != '-')
                 {
                     StringBuilder? remaining = null;
                     var start = 0;
@@ -310,6 +323,20 @@ public sealed partial class Zip : IShellTool
                         {
                             error = "zip: invalid '-' in short option group\n"u8.ToArray();
                             return false;
+                        }
+                        if (first == 'l')
+                        {
+                            remaining ??= new StringBuilder(option.Length);
+                            remaining.Append(option, start, i - start);
+                            if (i + 1 < option.Length && option[i + 1] == 'l')
+                            {
+                                conversion = LineConversion.FromCrlf;
+                                i++;
+                            }
+                            else
+                                conversion = LineConversion.ToCrlf;
+                            start = i + 1;
+                            continue;
                         }
                         if (i + 1 == option.Length)
                             continue;
@@ -521,7 +548,7 @@ public sealed partial class Zip : IShellTool
             }
         }
 
-        if (_displayDots && progress != null)
+        if (_conversion != LineConversion.None || _displayDots && progress != null)
         {
             const int bufferSize = 64 * 1024;
             if (!memory.TryResize(memory.Bytes + bufferSize))
@@ -825,7 +852,8 @@ public sealed partial class Zip : IShellTool
                 if (!await WriteSizeAsync(sizes, diagnostics, action, member.Name, size, ct).ConfigureAwait(false))
                     return false;
             }
-            var zipEntry = archive.CreateEntry(member.Name, MemberCompression(member.Name));
+            var level = MemberCompression(member.Name);
+            var zipEntry = archive.CreateEntry(member.Name, level);
             zipEntry.LastWriteTime = ZipTimestamp(member.ModifiedAt);
             ArchiveInputResult result;
             if (member is StandardInputMember)
@@ -857,30 +885,14 @@ public sealed partial class Zip : IShellTool
                 var readCompleted = false;
                 try
                 {
-                    if (progress == null || copyBuffer == null || !progress.Result.CanAcceptMore)
-                        await input.CopyToAsync(target, ct).ConfigureAwait(false);
-                    else
+                    if (copyBuffer == null)
                     {
-                        const int interval = 10 * 1024 * 1024;
-                        var pending = 0;
-                        var printed = false;
-                        int length;
-                        while ((length = await input.ReadAsync(copyBuffer, ct).ConfigureAwait(false)) > 0)
-                        {
-                            await target.WriteAsync(copyBuffer.AsMemory(0, length), ct).ConfigureAwait(false);
-                            pending += length;
-                            if (pending >= interval)
-                            {
-                                pending -= interval;
-                                if ((await progress.WriteAsync(".", ct).ConfigureAwait(false)).IsError)
-                                    return;
-                                printed = true;
-                            }
-                        }
-                        if (printed)
-                            await progress.WriteAsync("\n", ct).ConfigureAwait(false);
+                        await input.CopyToAsync(target, ct).ConfigureAwait(false);
+                        readCompleted = true;
                     }
-                    readCompleted = true;
+                    else
+                        readCompleted = await CopyPayloadAsync(input, target, level, copyBuffer, _displayDots ? progress : null, ct)
+                            .ConfigureAwait(false);
                 }
                 finally
                 {

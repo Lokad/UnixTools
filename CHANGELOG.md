@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `zip -l` and `-ll` now perform text conversion on incoming files and stdin. They may change member bytes. The last conversion applies.
+
 - `zip` now stores common archive suffixes without deflation by default. Override with `-n LIST` or disable with `-n :`. `-X` explicitly selects the existing omission of optional extra fields.
 
 - `tar` accepts `-H`, `--format` (ustar, posix, pax), `--posix`, `--mtime` and `--ignore-failed-read`. The last option lets creation succeed with inaccessible inputs omitted and diagnosed.

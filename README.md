@@ -218,6 +218,8 @@ Named output requires a regular input. By default an occupied destination is ski
 
 Check exclusions when using `zip -j`. Info-ZIP drops directory components of each `-i` and `-x` pattern, then matches it against the full source name. For example, `zip -jr t.zip dir -x dir/x.txt` still archives `dir/x.txt` as `x.txt`. Use `-x '*.txt'` to exclude text files throughout the tree. The same rule applies to patterns loaded with `@FILE`.
 
+`zip -l` or `--to-crlf` expands every LF in text, including an LF after CR. `-ll` or `--from-crlf` folds CR LF to LF and drops a final CR or DOS EOF byte. The last conversion wins, so `-l -l` expands while `-ll` folds. Conversion samples the first input block of each new member for binary control bytes. Interior CR and DOS EOF bytes survive arbitrary host read boundaries. Retained archive members bypass conversion.
+
 `zip -n .txt:.bin t.zip a.txt b.bin` stores matching names without deflation. The last `-n` or `--suffixes` replaces the case-sensitive default `.Z:.zip:.zoo:.arc:.lzh:.arj`. Use `-n :` to clear it. A final level 9 ignores suffixes and `-0` forces storage across later levels. `-X` or `--strip-extra` explicitly requests the default omission of optional extra fields, including on rewritten retained entries. Retained entries keep their storage method.
 
 `zip -du t.zip a` reports uncompressed sizes. `-du` or `--display-usize` is a single progress flag. The last of `-du` and `-du-` controls size reporting, and `-q` suppresses it. Sizes come from the captured metadata. Unknown file sizes appear as `?` and stdin as `0`. Separate `-d -u` actions conflict.
