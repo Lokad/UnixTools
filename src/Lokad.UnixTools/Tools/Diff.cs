@@ -18,7 +18,7 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 [Arguments("Compares two text files line by line.", AllowSingleDashLongOptions = false)]
-public partial record DiffArgs
+public partial record DiffArgs : IDiffOptions
 {
     [Argument("Emit a unified diff.", Short = 'u', Long = "unified", AllowRepeated = true)]
     public bool Unified { get; init; }
@@ -56,6 +56,12 @@ public partial record DiffArgs
     [Argument("Ignore whitespace at line ends.", Short = 'Z', Long = "ignore-trailing-space", AllowRepeated = true)]
     public bool IgnoreTrailingSpace { get; init; }
 
+    [Argument("Ignore changes where every changed line matches a pattern.", Short = 'I', Long = "ignore-matching-lines", ConsumeNextValueVerbatim = true)]
+    public string[] IgnoreMatchingLines { get; init; } = [];
+
+    [Argument("Ignore changes in tab expansion.", Short = 'E', Long = "ignore-tab-expansion", AllowRepeated = true)]
+    public bool IgnoreTabExpansion { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -92,6 +98,8 @@ public sealed class Diff : IShellTool
           -s, --report-identical-files  report identical files
           -i, --ignore-case          ignore differences in case
           -B, --ignore-blank-lines   ignore changes consisting only of blank lines
+          -I, --ignore-matching-lines=RE  ignore changes entirely covered by the supplied BREs
+          -E, --ignore-tab-expansion  ignore changes in tab expansion
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
               --strip-trailing-cr     strip a carriage return before each input newline
           -b, --ignore-space-change   ignore changes in the amount of whitespace
@@ -105,22 +113,30 @@ public sealed class Diff : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly DiffArgs _args;
+    private readonly IUnixRegexEngine? _regexEngine;
+    private readonly UnixRegexTextMode _textMode;
 
     private Diff(
         IReadOnlyList<TextInputOperand> operands,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr,
-        DiffArgs args)
+        DiffArgs args,
+        IUnixRegexEngine? regexEngine,
+        UnixRegexTextMode textMode)
     {
         _operands = operands;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        _regexEngine = regexEngine;
+        _textMode = textMode;
     }
 
-    public static IShellTool? TryParse(CommandInvocation invocation)
+    public static IShellTool? TryParse(CommandInvocation invocation) => TryParse(invocation, null, UnixRegexTextMode.Utf8);
+
+    internal static IShellTool? TryParse(CommandInvocation invocation, IUnixRegexEngine? regexEngine, UnixRegexTextMode textMode)
     {
         if (invocation.CommandName is not "diff" && !invocation.CommandName.EndsWith("/diff"))
         {
@@ -162,7 +178,7 @@ public sealed class Diff : IShellTool
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr,
-            args with { Unified = requestedContext.HasValue, Context = requestedContext });
+            args with { Unified = requestedContext.HasValue, Context = requestedContext }, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
         bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
@@ -174,7 +190,7 @@ public sealed class Diff : IShellTool
             var shortOptions = new StringBuilder();
             while (parser.TryRead(LongOptions, out var item))
             {
-                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U'))
+                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U' or (byte)'I'))
                 {
                     if (!invocation.TryChargeArgumentCopies(1, out error))
                         return false;
@@ -194,7 +210,7 @@ public sealed class Diff : IShellTool
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
                 var rawValue = item.Value;
                 var hasValue = item.HasValue;
-                if (shortOption && item.ShortName is (byte)'L' or (byte)'U')
+                if (shortOption && item.ShortName is (byte)'L' or (byte)'U' or (byte)'I')
                 {
                     hasValue = parser.TryReadShortGroupRemainder(out rawValue);
                     // Let Lokad.Cli bind standalone -U and flag groups such as -Uq to the next value.
@@ -214,7 +230,8 @@ public sealed class Diff : IShellTool
                     if (!hasValue)
                         hasValue = parser.TryReadRaw(out rawValue);
                 }
-                else if (!shortOption && !hasValue && item.LongName.Bytes.Span.SequenceEqual("label"u8))
+                else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
 
                 var value = string.Empty;
@@ -269,17 +286,17 @@ public sealed class Diff : IShellTool
         }
     }
 
-    public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+    public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
+        new DiffComparison(_args, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
+            new ShellDiagnosticWriter(host, _stdErr), rules => CompareAsync(host, rules, cancellationToken));
+
+    private async Task<int> CompareAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
     {
         var binary = false;
         if (TextToolIO.ReferToSameStandardInput(_operands))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
 
-        var whitespaceComparison = _args.IgnoreAllSpace ? TextWhitespaceComparison.IgnoreAll
-            : _args.IgnoreSpaceChange ? TextWhitespaceComparison.IgnoreChange
-            : _args.IgnoreTrailingSpace ? TextWhitespaceComparison.IgnoreTrailing
-            : TextWhitespaceComparison.Exact;
-        var comparer = new DelimitedRecordEqualityComparer(whitespaceComparison, _args.StripTrailingCr, _args.IgnoreCase);
+        var comparer = rules.Comparer;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
@@ -308,8 +325,9 @@ public sealed class Diff : IShellTool
         int? earlyExitCode;
         try
         {
-            var compareBytes = _args.Brief && whitespaceComparison == TextWhitespaceComparison.Exact
-                && !_args.StripTrailingCr && !_args.IgnoreCase && !_args.IgnoreBlankLines;
+            var compareBytes = _args.Brief && !_args.IgnoreAllSpace && !_args.IgnoreSpaceChange
+                && !_args.IgnoreTrailingSpace && !_args.IgnoreTabExpansion
+                && !_args.StripTrailingCr && !_args.IgnoreCase && !rules.CanIgnore;
             var mode = compareBytes ? DiffInputMode.CompareBytes
                 : _args.Text ? DiffInputMode.ForceText : DiffInputMode.DetectBinary;
             var comparison = await TextToolIO.TryCompareAsBytesAsync(host, inputs, mode, _stdErr, "diff",
@@ -393,7 +411,7 @@ public sealed class Diff : IShellTool
                 return await TextToolIO.ReportRecordReadFailuresAsync(
                     host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2 : 0;
 
-            if (_args.Brief && !_args.IgnoreBlankLines)
+            if (_args.Brief && !rules.CanIgnore)
                 return await TextToolIO.ReportRecordReadFailuresAsync(
                     host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false) ? 2 : 1;
 
@@ -424,7 +442,7 @@ public sealed class Diff : IShellTool
             comparer,
             cancellationToken);
 
-        if (IgnoreChanges(0, operations.Count))
+        if (rules.IgnoreChanges(operations, 0, operations.Count))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
         if (_args.Brief)
             return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
@@ -472,19 +490,6 @@ public sealed class Diff : IShellTool
                 .ConfigureAwait(false);
         }
 
-        bool IgnoreChanges(int start, int end)
-        {
-            if (!_args.IgnoreBlankLines)
-                return false;
-            for (var index = start; index < end; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (operations[index].Kind != SequenceDiffKind.Equal && !comparer.IsBlank(operations[index].Value))
-                    return false;
-            }
-            return true;
-        }
-
         static long GetContextMemoryBytes(DelimitedRecord record) =>
             record.Content.Length < DelimitedRecordReader.RawReadBufferSize
                 ? record.Content.Length
@@ -519,7 +524,7 @@ public sealed class Diff : IShellTool
                     index++;
                 }
 
-                if (IgnoreChanges(hunkStart, index))
+                if (rules.IgnoreChanges(operations, hunkStart, index))
                     continue;
 
                 var deletedCount = 0;
@@ -655,7 +660,7 @@ public sealed class Diff : IShellTool
                     break;
 
                 var end = range.Start + range.Length;
-                if (IgnoreChanges(range.Start, end))
+                if (rules.IgnoreChanges(operations, range.Start, end))
                     continue;
 
                 await output.WriteAsync(UnifiedHunkOriginalPrefix).ConfigureAwait(false);

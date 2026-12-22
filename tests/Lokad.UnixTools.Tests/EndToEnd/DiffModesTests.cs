@@ -3,6 +3,60 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class DiffModesTests
 {
     [Theory]
+    [InlineData("-I '^a' -I '^b'", 0, "")]
+    [InlineData("-I'^b' --ignore-matching-lines='^a'", 0, "")]
+    [InlineData("-I '^a' -I '^a'", 1, "1c1\n< a\n---\n> b\n")]
+    [InlineData("-I '^b'", 1, "1c1\n< a\n---\n> b\n")]
+    [InlineData("-qI '^a' -I '^b' -s", 0, "Files /a and /b are identical\n")]
+    [InlineData("-uI '^a' -I '^b'", 0, "")]
+    [InlineData("-iI '^A' -I '^B' -q", 1, "Files /a and /b differ\n")]
+    public async Task RepeatedPatternsCoverTheEntireChange(string options, int code, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "a\n"), ("/b", "b\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        Assert.Equal(code, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-B -I '^x'", "3,4c3\n< x\n< old\n---\n> new\n")]
+    [InlineData("-I '^x'", "1c1\n< \n---\n> x1\n3,4c3\n< x\n< old\n---\n> new\n")]
+    public async Task MixedChangeIsKeptIntactAndIndependentFromEarlierChange(string options, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "\nsame\nx\nold\n"), ("/b", "x1\nsame\nnew\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task MalformedLaterPatternFailsBeforeReadingOperands()
+    {
+        var tree = EndToEndHarness.BuildTree([]);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -I a -I '[' /a /b", tree);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal("diff: '[': Invalid regular expression\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-EE", "a\tb\n", "a       b\n", 0)]
+    [InlineData("--ignore-tab-expansion", "a\tb", "a       b\n", 1)]
+    [InlineData("-E", "a\tb\n", "a      b\n", 1)]
+    [InlineData("-EZ", "a\tb\n", "a       b\n", 1)]
+    [InlineData("-E", "a\tb\tc\n", "a       b       c\n", 0)]
+    public async Task IgnoreTabExpansionUsesEightColumnStops(string flags, string left, string right, int status)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", left), ("/b", right)]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff -q {flags} /a /b", tree);
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(status == 1 ? "Files /a and /b differ\n" : "", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("", 1, "Binary files /a and /b differ\n")]
     [InlineData("-ii -Lold -Lnew", 1, "Binary files old and new differ\n")]
     [InlineData("-qi", 1, "Files /a and /b differ\n")]

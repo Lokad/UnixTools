@@ -32,7 +32,7 @@ public sealed class UnixToolRegistry
         Add("cp", static invocation => Cp.TryParse(invocation));
         Add("cut", static invocation => Cut.TryParse(invocation));
         Add("date", static invocation => Date.TryParse(invocation, TimeProvider.System));
-        Add("diff", static invocation => Diff.TryParse(invocation));
+        Add("diff", invocation => Diff.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("dirname", static invocation => Dirname.TryParse(invocation));
         Add("du", static invocation => Du.TryParse(invocation));
         Add("echo", static invocation => Echo.TryParse(invocation));

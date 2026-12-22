@@ -83,6 +83,10 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `uniq -1` skips one field. Historical digits accumulate across options, so `uniq -1 -2` means `uniq -f12`. An explicit `-f` resets the historical count. `cat -u` is accepted for compatibility and leaves host writes unchanged.
 
+## Comparing files
+
+`diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
+
 ## Columns
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.

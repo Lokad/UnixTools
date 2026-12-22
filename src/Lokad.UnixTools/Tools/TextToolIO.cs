@@ -23,6 +23,7 @@ namespace Lokad.UnixTools.Tools;
 internal enum TextWhitespaceComparison
 {
     Exact,
+    IgnoreTabExpansion,
     IgnoreTrailing,
     IgnoreChange,
     IgnoreAll
@@ -41,7 +42,7 @@ internal sealed class DelimitedRecordEqualityComparer(
     {
         // GNU diff's whitespace options also ignore a missing final LF when the
         // line contents match. Actual changes still retain newline diagnostics.
-        if (whitespaceComparison == TextWhitespaceComparison.Exact
+        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTabExpansion
             && left.HasTerminator != right.HasTerminator)
             return false;
 
@@ -50,8 +51,8 @@ internal sealed class DelimitedRecordEqualityComparer(
         if (!ignoreCase && whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
             return leftContent.SequenceEqual(rightContent);
 
-        var leftIndex = 0;
-        var rightIndex = 0;
+        var leftIndex = new Cursor();
+        var rightIndex = new Cursor();
         while (true)
         {
             var leftValue = ReadComparisonValue(leftContent, ref leftIndex);
@@ -67,7 +68,7 @@ internal sealed class DelimitedRecordEqualityComparer(
     {
         var hash = new HashCode();
         var content = GetComparisonContent(record);
-        if (whitespaceComparison == TextWhitespaceComparison.Exact)
+        if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTabExpansion)
             hash.Add(record.HasTerminator);
         if (!ignoreCase && whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing)
         {
@@ -75,7 +76,7 @@ internal sealed class DelimitedRecordEqualityComparer(
         }
         else
         {
-            var index = 0;
+            var index = new Cursor();
             int value;
             while ((value = ReadComparisonValue(content, ref index)) >= 0)
                 hash.Add(value);
@@ -93,7 +94,7 @@ internal sealed class DelimitedRecordEqualityComparer(
     private ReadOnlySpan<byte> GetComparisonContent(DelimitedRecord record)
     {
         var content = GetLineContent(record).Span;
-        if (whitespaceComparison != TextWhitespaceComparison.Exact)
+        if (whitespaceComparison is not (TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTabExpansion))
         {
             while (!content.IsEmpty && AsciiByte.IsPosixWhitespace(content[^1]))
                 content = content[..^1];
@@ -103,8 +104,40 @@ internal sealed class DelimitedRecordEqualityComparer(
 
     public bool IsBlank(DelimitedRecord record) => GetComparisonContent(record).IsEmpty;
 
-    private int ReadComparisonValue(ReadOnlySpan<byte> content, ref int index)
+    private struct Cursor
     {
+        public int Index;
+        public int Column;
+        public int Spaces;
+    }
+
+    private int ReadComparisonValue(ReadOnlySpan<byte> content, ref Cursor cursor)
+    {
+        if (whitespaceComparison == TextWhitespaceComparison.IgnoreTabExpansion)
+        {
+            if (cursor.Spaces > 0)
+            {
+                cursor.Spaces--;
+                return ' ';
+            }
+            if (cursor.Index == content.Length)
+                return -1;
+            var next = content[cursor.Index];
+            if (next == '\t')
+            {
+                cursor.Index++;
+                cursor.Spaces = 7 - (cursor.Column & 7);
+                cursor.Column += cursor.Spaces + 1;
+                return ' ';
+            }
+            cursor.Column = next switch
+            {
+                (byte)'\r' => 0,
+                (byte)'\b' => Math.Max(0, cursor.Column - 1),
+                _ => cursor.Column + 1
+            };
+        }
+        ref var index = ref cursor.Index;
         while (index < content.Length)
         {
             var value = content[index++];
@@ -115,7 +148,7 @@ internal sealed class DelimitedRecordEqualityComparer(
                 index += length - 1;
                 return Rune.ToLowerInvariant(rune).Value;
             }
-            if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing
+            if (whitespaceComparison is TextWhitespaceComparison.Exact or TextWhitespaceComparison.IgnoreTrailing or TextWhitespaceComparison.IgnoreTabExpansion
                 || !AsciiByte.IsPosixWhitespace(value))
                 return ignoreCase ? AsciiByte.ToLowerAscii(value) : value;
             if (whitespaceComparison == TextWhitespaceComparison.IgnoreAll)
