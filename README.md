@@ -138,7 +138,7 @@ In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma eva
 
 `--strip-trailing-slashes` removes trailing slashes on explicit sources copied or moved into a directory. For a direct transfer, GNU `cp` keeps the directory requirement. `mv` strips when replacing an existing entry or using `-T`.
 
-`mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive copies reject symbolic links because the host cannot create them. A closed verbose output stops further mutations, preserving completed operations.
+`mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive `cp` normally rejects symbolic links because the host cannot create them. `-H` follows links in explicit source operands, while `-L` follows links throughout the walk. The last of `-H`, `-L` and `-P` wins. Logical walks detect ancestor loops by directory identity and limit link traversal to 40 per branch. A closed verbose output stops further mutations, preserving completed operations.
 
 ## Archives and compression
 

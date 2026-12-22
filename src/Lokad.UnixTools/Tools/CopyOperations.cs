@@ -15,7 +15,7 @@ namespace Lokad.UnixTools.Tools;
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
 internal sealed class CopyOperations(
     IShellHost host, ShellDiagnosticWriter diagnostics, VerboseOutput verbose, TransferKind operation,
-    TransferUpdate update, TransferOperands operands)
+    TransferPolicy policy, TransferOperands operands)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
@@ -23,8 +23,10 @@ internal sealed class CopyOperations(
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
     private FilePathInfo? _copyTarget;
+    private FileIdentity? _targetDirectoryIdentity;
     internal bool InferredMissingTarget { get; private set; }
-    private FilePathInfoRequest InfoRequest => update == TransferUpdate.Older
+    private bool FollowChildren => policy.Links == CopyLinks.Logical;
+    private FilePathInfoRequest InfoRequest => policy.Links is CopyLinks.Logical or CopyLinks.Roots || policy.Update == TransferUpdate.Older
         ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
 
     internal static OperationError UnsupportedLink => new("cannot preserve symbolic links\n");
@@ -40,7 +42,11 @@ internal sealed class CopyOperations(
         if (info == null)
             return null;
         if (info.Value.Kind == FilePathKind.Directory)
+        {
+            if (info.Value.HasMetadata)
+                _targetDirectoryIdentity = info.Value.Metadata.Identity;
             return TargetMode.Directory;
+        }
         if (operands.Mode == TargetMode.Infer)
         {
             InferredMissingTarget = info.Value.Kind == FilePathKind.Missing;
@@ -113,7 +119,7 @@ internal sealed class CopyOperations(
 
         var cached = _copyTarget.HasValue && operands.Target.Lookup == destination.Lookup ? _copyTarget : null;
         var mode = FileOverwriteMode.ReplaceExisting;
-        if (update is TransferUpdate.None or TransferUpdate.NoneFail)
+        if (policy.Update is TransferUpdate.None or TransferUpdate.NoneFail)
         {
             if (conflict)
                 return await SkipAsync().ConfigureAwait(false);
@@ -134,7 +140,7 @@ internal sealed class CopyOperations(
             }
             mode = FileOverwriteMode.RequireNewDestination;
         }
-        else if (update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
+        else if (policy.Update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
             (!conflict || operation == TransferKind.Copy))
         {
             var target = cached ?? await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
@@ -189,7 +195,7 @@ internal sealed class CopyOperations(
             ? await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath, mode, cancellationToken)
                 .ConfigureAwait(false)
             : await host.CopyFileAsync(source.Lookup, destination.Lookup, mode, cancellationToken).ConfigureAwait(false);
-        if (update is TransferUpdate.None or TransferUpdate.NoneFail &&
+        if (policy.Update is TransferUpdate.None or TransferUpdate.NoneFail &&
             error is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
             return await SkipAsync().ConfigureAwait(false);
         if (error is { } failure)
@@ -210,7 +216,7 @@ internal sealed class CopyOperations(
 
         async ValueTask<bool> SkipAsync()
         {
-            if (update == TransferUpdate.None)
+            if (policy.Update == TransferUpdate.None)
                 return true;
             await diagnostics.WriteAsync($"{_commandName}: not replacing {UnixPathFormatting.Quote(destination.Display)}\n",
                 cancellationToken).ConfigureAwait(false);
@@ -231,8 +237,14 @@ internal sealed class CopyOperations(
         source.Lookup.Path.Contains("/../", StringComparison.Ordinal) ? source.Lookup.Path : source.Absolute.Path;
 
     public async Task<bool> CopyDirectoryAsync(
-        ResolvedPath source, ResolvedPath destination, CancellationToken cancellationToken)
+        ResolvedPath source, ResolvedPath destination, DirectoryAncestor ancestors, CancellationToken cancellationToken)
     {
+        if (_targetDirectoryIdentity != null && ancestors.Contains(_targetDirectoryIdentity))
+        {
+            await ReportPathErrorAsync(source, new OperationError("cannot copy a directory into itself\n"), cancellationToken)
+                .ConfigureAwait(false);
+            return false;
+        }
         // Recursive callers still use canonical paths to reject source subtrees.
         // Keep '..' resolution consistent with those checks before creating destinations.
         var valid = destination.Lookup.HasFinalDotComponent
@@ -243,7 +255,7 @@ internal sealed class CopyOperations(
         // A partial enumeration cannot establish a recursive copy. Check it before
         // creating this destination or copying any child of the affected directory.
         var listing = await host.ListDirectoryAsync(source.Lookup,
-            update == TransferUpdate.Older ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
+            InfoRequest == FilePathInfoRequest.Metadata ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
             DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
         if (listing.Error is { } error)
         {
@@ -251,9 +263,14 @@ internal sealed class CopyOperations(
             return false;
         }
 
-        foreach (var entry in listing.Entries)
+        // Preserve the preflight guarantee for links and cycles. Keep each resolved
+        // target paired with its listing index for use after destination creation.
+        using var linkMemory = FollowChildren ? new MemoryCapacity(host.MemoryBudget, 0) : null;
+        Dictionary<int, (FilePathInfo Info, DirectoryAncestor? Branch)>? followed = null;
+        for (var index = 0; index < listing.Entries.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var entry = listing.Entries[index];
             if (entry.IsDot)
                 continue;
             if (!entry.HasValidName)
@@ -261,7 +278,28 @@ internal sealed class CopyOperations(
                 await ReportPathErrorAsync(source, DirectoryEntry.InvalidName, cancellationToken).ConfigureAwait(false);
                 return false;
             }
-            if (entry.Kind == FilePathKind.SymbolicLink)
+            if (linkMemory != null && (entry.IsDirectory || entry.Kind == FilePathKind.SymbolicLink))
+            {
+                var child = source.Child(entry.Name);
+                var result = await ancestors.ResolveChildAsync(host, child, entry, listing.Metadata?[index],
+                    FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+                if (result.Error != null || result.Info.Kind is FilePathKind.Missing or FilePathKind.SymbolicLink)
+                {
+                    await ReportPathErrorAsync(child, result.Error ?? (result.Info.Kind == FilePathKind.Missing
+                        ? new OperationError("No such file or directory\n") : UnsupportedLink), cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+                DirectoryAncestor? branch = null;
+                if (result.Info.Kind == FilePathKind.Directory && (branch = ancestors.Descend(entry, result.Info)) == null)
+                {
+                    await ReportPathErrorAsync(child, new OperationError("cannot copy cyclic symbolic link\n"),
+                        cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+                linkMemory.Grow(512);
+                (followed ??= []).Add(index, (result.Info, branch));
+            }
+            else if (entry.Kind == FilePathKind.SymbolicLink)
             {
                 await ReportPathErrorAsync(source.Child(entry.Name, FileLinkFollowing.NoFollow), UnsupportedLink,
                     cancellationToken).ConfigureAwait(false);
@@ -286,12 +324,19 @@ internal sealed class CopyOperations(
             if (entry.IsDot)
                 continue;
             // The final component can change between listing and opening.
-            var childSource = source.Child(entry.Name, FileLinkFollowing.NoFollow);
+            var childSource = source.Child(entry.Name,
+                FollowChildren && entry.Kind == FilePathKind.SymbolicLink ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow);
             var childDestination = destination.Child(entry.Name);
             var childInfo = listing.Metadata?[index] is { } metadata
                 ? new FilePathInfo(entry.Kind, metadata) : FilePathInfo.FromKind(entry.Kind);
-            var copied = entry.IsDirectory
-                ? await CopyDirectoryAsync(childSource, childDestination, cancellationToken).ConfigureAwait(false)
+            var branch = ancestors;
+            if (followed != null && followed.TryGetValue(index, out var resolved))
+            {
+                childInfo = resolved.Info;
+                branch = resolved.Branch ?? ancestors;
+            }
+            var copied = childInfo.Kind == FilePathKind.Directory
+                ? await CopyDirectoryAsync(childSource, childDestination, branch, cancellationToken).ConfigureAwait(false)
                 : await TransferAsync(childSource, childInfo, childDestination, written: null, cancellationToken).ConfigureAwait(false);
             success &= copied;
         }

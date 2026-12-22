@@ -9,15 +9,20 @@ internal enum TransferKind { Copy, Move }
 
 internal enum TransferUpdate { All, Older, None, NoneFail }
 
+internal enum CopyLinks { Default, Physical, Roots, Logical }
+
+internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links);
+
 internal static class TransferOptions
 {
     // -n overrides update modes. Only mv treats a later -f as cancelling -n.
-    internal static bool TryRead(TokenizedArguments tokens, TransferKind kind, out TransferUpdate update,
+    internal static bool TryRead(TokenizedArguments tokens, TransferKind kind, out TransferPolicy policy,
         out TokenizedArguments arguments, out string error)
     {
         var noClobber = false;
         var parsed = new List<ITokenizedArguments>();
-        update = TransferUpdate.All;
+        var update = TransferUpdate.All;
+        var links = CopyLinks.Default;
         error = string.Empty;
         while (tokens.Shift() is { } token)
         {
@@ -27,6 +32,14 @@ internal static class TransferOptions
                 case ShortArgSet flags:
                     foreach (var flag in flags.Options)
                     {
+                        if (kind == TransferKind.Copy)
+                            links = flag switch
+                            {
+                                'P' => CopyLinks.Physical,
+                                'H' => CopyLinks.Roots,
+                                'L' => CopyLinks.Logical,
+                                _ => links
+                            };
                         if (flag == 'n')
                             noClobber = true;
                         else if (flag == 'f' && kind == TransferKind.Move)
@@ -35,6 +48,8 @@ internal static class TransferOptions
                             update = TransferUpdate.Older;
                     }
                     break;
+                case LongArg { Name: "dereference" }: links = CopyLinks.Logical; break;
+                case LongArg { Name: "no-dereference" }: links = CopyLinks.Physical; break;
                 case LongArg { Name: "no-clobber" }: noClobber = true; break;
                 case LongArg { Name: "force" } when kind == TransferKind.Move: noClobber = false; break;
                 case LongArg { Name: "update" }: update = TransferUpdate.Older; break;
@@ -58,6 +73,7 @@ internal static class TransferOptions
         arguments = new TokenizedArguments(parsed);
         if (noClobber)
             update = TransferUpdate.None;
+        policy = new TransferPolicy(update, links);
         return error.Length == 0;
     }
 }

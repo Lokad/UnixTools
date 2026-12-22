@@ -10,6 +10,87 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class CpTests
 {
     [Theory]
+    [InlineData("-rH", FileLinkFollowing.Follow)]
+    [InlineData("-rPL", FileLinkFollowing.Follow)]
+    [InlineData("-rLP", FileLinkFollowing.NoFollow)]
+    [InlineData("-r --no-dereference --dereference", FileLinkFollowing.Follow)]
+    [InlineData("-rL --no-dereference", FileLinkFollowing.NoFollow)]
+    public async Task LastLinkOptionControlsRootLookupAndCopy(string options, FileLinkFollowing expected)
+    {
+        var host = new TestOperationVisitor([]);
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueueCopyResult(null);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", [.. options.Split(' '), "src", "target"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.PathInfoRequests[1].LinkFollowing);
+        Assert.Equal(expected, Assert.Single(host.CopyRequests).Source.LinkFollowing);
+    }
+
+    [Theory]
+    [InlineData("-rLH", false)]
+    [InlineData("-rHL", true)]
+    public async Task OnlyLogicalModeFollowsChildren(string flags, bool followChildren)
+    {
+        var host = new TestOperationVisitor([])
+        {
+            DirectoryCreationOverride = _ => new DirectoryCreationResult.Created()
+        };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([new("link", FilePathKind.SymbolicLink)]);
+        if (followChildren)
+        {
+            host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+            host.EnqueueCopyResult(null);
+        }
+        else
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", flags, "src", "target")));
+        Assert.Equal(followChildren ? 0 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(FileLinkFollowing.Follow, Assert.Single(host.DirectoryListingRequests).LinkFollowing);
+        if (followChildren)
+            Assert.Equal(FileLinkFollowing.Follow, Assert.Single(host.CopyRequests).Source.LinkFollowing);
+        else
+            Assert.Empty(host.DirectoryCreationRequests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LogicalCopyRejectsCyclesAndDanglingLinksBeforeCreatingTargets(bool cycle)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var root = new FilePathInfo(FilePathKind.Directory, new FileMetadata(null, DateTimeOffset.UnixEpoch,
+            FileAccessRights.Read, null, null, null, null, new FileIdentity(host, 1)));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueuePathInfo(root);
+        host.EnqueueDirectoryEntries([new("link", FilePathKind.SymbolicLink)]);
+        host.EnqueuePathInfo(cycle ? root : FilePathInfo.FromKind(FilePathKind.Missing));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "-RL", "src", "target")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains(cycle ? "cyclic" : "No such file", Encoding.UTF8.GetString(Assert.Single(host.Appends).Content));
+        Assert.Empty(host.CopyRequests);
+        Assert.Empty(host.DirectoryCreationRequests);
+    }
+
+    [Fact]
+    public async Task RootLinkToDestinationIsRejectedBeforeListingOrCreatingAnything()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var root = new FilePathInfo(FilePathKind.Directory, new FileMetadata(null, DateTimeOffset.UnixEpoch,
+            FileAccessRights.Read, null, null, null, null, new FileIdentity(host, 1)));
+        host.EnqueuePathInfo(root);
+        host.EnqueuePathInfo(root);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Cp>(Cp.TryParse(BuildInvocation("cp", "-RH", "link", "target")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.DirectoryListingRequests);
+        Assert.Empty(host.DirectoryCreationRequests);
+    }
+
+    [Theory]
     [InlineData(true, "cp: src: cannot preserve symbolic links\n")]
     [InlineData(false, "cp: src/link: cannot preserve symbolic links\n")]
     public async Task RecursiveCopyRejectsUnsupportedLinksBeforeCreatingTargets(bool rootLink, string expected)

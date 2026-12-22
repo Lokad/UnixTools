@@ -15,6 +15,12 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Copies files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record CpArgs
 {
+    [Argument("Follow symbolic links throughout the copy.", Short = 'L', Long = "dereference", AllowRepeated = true)]
+    public bool Dereference { get; init; }
+    [Argument("Follow only command-line source links.", Short = 'H', AllowRepeated = true)]
+    public bool FollowOperands { get; init; }
+    [Argument("Inspect links directly. Link creation is unavailable.", Short = 'P', Long = "no-dereference", AllowRepeated = true)]
+    public bool Physical { get; init; }
     [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
     [Argument("Preserve source paths inside an existing destination directory.", Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
@@ -42,7 +48,7 @@ public sealed class Cp : IShellTool
     /// <summary> Error prefix for directory omission when recursion is disabled. </summary>
     private static readonly ReadOnlyMemory<byte> ErrorOmitDirectory = Utf8Text.Encode("cp: omitting directory ");
     private readonly TransferOperands _operands;
-    private readonly TransferUpdate _update;
+    private readonly TransferPolicy _policy;
     /// <summary>Working directory used to resolve source traversal requirements.</summary>
     private readonly ShellPath _currentDirectory;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
@@ -53,12 +59,12 @@ public sealed class Cp : IShellTool
 
     private Cp(
         TransferOperands operands,
-        TransferUpdate update,
+        TransferPolicy policy,
         CommandInvocation invocation,
         CpArgs args)
     {
         _operands = operands;
-        _update = update;
+        _policy = policy;
         _currentDirectory = invocation.CurrentDirectory;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
@@ -81,7 +87,7 @@ public sealed class Cp : IShellTool
         }
 
         CpArgs args;
-        TransferUpdate update;
+        TransferPolicy policy;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -89,7 +95,7 @@ public sealed class Cp : IShellTool
             var tokens = TextToolIO.TokenizeArguments<CpArgs>(textArguments);
             if (Parser.IsHelpRequested<CpArgs>(tokens))
                 return TextToolHelp.FromArguments<CpArgs>("cp", invocation.StdOut, failureExitCode: 1);
-            if (!TransferOptions.TryRead(tokens, TransferKind.Copy, out update, out var parsed, out var optionError))
+            if (!TransferOptions.TryRead(tokens, TransferKind.Copy, out policy, out var parsed, out var optionError))
                 return new Error(Utf8Text.Encode($"cp: {optionError}\n"), invocation, 1);
             args = Parser.ParseTokenized<CpArgs>(parsed);
         }
@@ -101,7 +107,7 @@ public sealed class Cp : IShellTool
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, args.Parents,
                 invocation.CurrentDirectory, out var operands, out var error))
             return new Error(Utf8Text.Encode($"cp: {error}\n"), invocation, 1);
-        return new Cp(operands, update, invocation, args);
+        return new Cp(operands, policy, invocation, args);
     }
 
     /// <summary>
@@ -112,7 +118,7 @@ public sealed class Cp : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _update, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _policy, _operands);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
@@ -120,7 +126,7 @@ public sealed class Cp : IShellTool
 
         for (var index = 0; index < _operands.Sources.Count && verbose.CanContinue; index++)
         {
-            var source = _args.Recursive
+            var source = _policy.Links == CopyLinks.Physical || _args.Recursive && _policy.Links == CopyLinks.Default
                 ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)
                 : _operands.Sources[index];
             // GNU cp applies this normalization when building a child of a target directory.
@@ -262,7 +268,7 @@ public sealed class Cp : IShellTool
             }
 
             if (kind == FilePathKind.Directory)
-                return await transfers.CopyDirectoryAsync(source, target, cancellationToken).ConfigureAwait(false);
+                return await transfers.CopyDirectoryAsync(source, target, DirectoryAncestor.Root(info), cancellationToken).ConfigureAwait(false);
 
             return await transfers.TransferOperandAsync(source, info, target, cancellationToken).ConfigureAwait(false);
 

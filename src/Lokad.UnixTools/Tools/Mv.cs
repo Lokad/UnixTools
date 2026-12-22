@@ -37,7 +37,7 @@ public partial record MvArgs
 public sealed class Mv : IShellTool
 {
     private readonly TransferOperands _operands;
-    private readonly TransferUpdate _update;
+    private readonly TransferPolicy _policy;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
@@ -46,12 +46,12 @@ public sealed class Mv : IShellTool
 
     private Mv(
         TransferOperands operands,
-        TransferUpdate update,
+        TransferPolicy policy,
         CommandInvocation invocation,
         MvArgs args)
     {
         _operands = operands;
-        _update = update;
+        _policy = policy;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
         _args = args;
@@ -73,7 +73,7 @@ public sealed class Mv : IShellTool
         }
 
         MvArgs args;
-        TransferUpdate update;
+        TransferPolicy policy;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -81,7 +81,7 @@ public sealed class Mv : IShellTool
             var tokens = TextToolIO.TokenizeArguments<MvArgs>(textArguments);
             if (Parser.IsHelpRequested<MvArgs>(tokens))
                 return TextToolHelp.FromArguments<MvArgs>("mv", invocation.StdOut, failureExitCode: 1);
-            if (!TransferOptions.TryRead(tokens, TransferKind.Move, out update, out var parsed, out var optionError))
+            if (!TransferOptions.TryRead(tokens, TransferKind.Move, out policy, out var parsed, out var optionError))
                 return new Error(Utf8Text.Encode($"mv: {optionError}\n"), invocation, 1);
             args = Parser.ParseTokenized<MvArgs>(parsed);
         }
@@ -93,7 +93,7 @@ public sealed class Mv : IShellTool
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, false,
                 invocation.CurrentDirectory, out var operands, out var error))
             return new Error(Utf8Text.Encode($"mv: {error}\n"), invocation, 1);
-        return new Mv(operands, update, invocation, args);
+        return new Mv(operands, policy, invocation, args);
     }
 
     /// <summary>
@@ -104,7 +104,7 @@ public sealed class Mv : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _update, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _policy, _operands);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
