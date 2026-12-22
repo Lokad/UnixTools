@@ -12,7 +12,7 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Prints an integer sequence, one number per line.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+[Arguments("Prints an decimal sequence, one number per line.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
     AllowSingleDashLongOptions = false)]
 public partial record SeqArgs
 {
@@ -28,44 +28,41 @@ public partial record SeqArgs
     [Argument("Display help.", Long = "help", AllowRepeated = true)]
     public bool Help { get; init; }
 
-    [Argument("LAST, FIRST LAST, or FIRST INCREMENT LAST; signed 64-bit decimal integers.", Name = "number")]
+    [Argument("LAST, FIRST LAST, or FIRST INCREMENT LAST; signed decimal numbers.", Name = "number")]
     public string[] Numbers { get; init; } = [];
 }
 
-/// <summary>Streams integer sequences through the shell's bounded output buffer.</summary>
+/// <summary>Streams decimal sequences through the shell's bounded output buffer.</summary>
 public sealed class Seq : IShellTool
 {
     private static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode("""
         Usage: seq [OPTION]... LAST
            or: seq [OPTION]... FIRST LAST
            or: seq [OPTION]... FIRST INCREMENT LAST
-        Print signed 64-bit decimal integers, one per line.
+        Print signed decimal numbers, one per line.
         FIRST and INCREMENT default to 1; INCREMENT must be nonzero.
           -s, --separator=STR  separate numbers with STR instead of newline
           -f, --format=FORMAT  use one printf floating point conversion per number
           -w, --equal-width  pad numbers with zeroes to equal width
               --help         display this help and exit
-        Options precede numbers. Decimal fractions are not supported as operands.
+        Options precede numbers. Values must be in the signed 64-bit range with
+        at most 18 fractional digits after scaling. Decimal exponents are supported.
 
         """);
 
     private readonly CommandInvocation _invocation;
-    private readonly long _first;
-    private readonly long _increment;
-    private readonly long _last;
+    private readonly Sequence _range;
     private readonly int _width;
     private readonly ReadOnlyMemory<byte> _separator;
     private readonly NumberFormat? _format;
 
     private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, ShellValue Conversion, ReadOnlyMemory<byte> Suffix);
 
-    private Seq(CommandInvocation invocation, long first, long increment, long last, int width,
+    private Seq(CommandInvocation invocation, Sequence range, int width,
         ReadOnlyMemory<byte> separator, NumberFormat? format)
     {
         _invocation = invocation;
-        _first = first;
-        _increment = increment;
-        _last = last;
+        _range = range;
         _width = width;
         _separator = separator;
         _format = format;
@@ -95,7 +92,7 @@ public sealed class Seq : IShellTool
                     index++;
                     continue;
                 }
-                if (!argument.StartsWith('-') || argument is ['-', >= '0' and <= '9', ..])
+                if (!argument.StartsWith('-') || argument is ['-', '.' or >= '0' and <= '9', ..])
                 {
                     arguments.Insert(index, "--");
                     break;
@@ -116,31 +113,98 @@ public sealed class Seq : IShellTool
             if (args.Numbers.Length is < 1 or > 3)
                 return new Error(Utf8Text.Encode("seq: expected LAST, FIRST LAST, or FIRST INCREMENT LAST\n"), invocation, 1);
 
-            Span<long> numbers = stackalloc long[3];
+            Span<Operand> numbers = stackalloc Operand[3];
             for (var index = 0; index < args.Numbers.Length; index++)
             {
-                if (!Integers.TryParseNumber(args.Numbers[index], out numbers[index]))
-                    return new Error(Utf8Text.Encode("seq: expected a signed 64-bit decimal integer\n"), invocation, 1);
+                if (!Operand.TryParse(args.Numbers[index], out numbers[index]))
+                    return new Error("seq: invalid or out-of-range decimal number\n"u8.ToArray(), invocation, 1);
             }
 
-            var first = args.Numbers.Length == 1 ? 1 : numbers[0];
-            var increment = args.Numbers.Length == 3 ? numbers[1] : 1;
+            var first = args.Numbers.Length == 1 ? Operand.One : numbers[0];
+            var increment = args.Numbers.Length == 3 ? numbers[1] : Operand.One;
             var last = numbers[args.Numbers.Length - 1];
-            if (increment == 0)
-                return new Error(Utf8Text.Encode("seq: increment must be nonzero\n"), invocation, 1);
+            if (increment.Value == 0)
+                return new Error("seq: increment must be nonzero\n"u8.ToArray(), invocation, 1);
 
-            // Width uses the endpoint spellings, including leading zeroes and minus
-            // signs, but excludes an explicit plus sign and the increment's width.
+            var precision = Math.Max(first.Precision, increment.Precision);
             var width = args.EqualWidth
-                ? Math.Max(Width(args.Numbers[0]), Width(args.Numbers[^1]))
+                ? Math.Max(first.WholeWidth, last.WholeWidth) + (precision == 0 ? 0 : precision + 1)
                 : 0;
-            return new Seq(invocation, first, increment, last, width, Utf8Text.Encode(args.Separator ?? "\n"), format);
-
-            static int Width(string number) => number.Length - (number.StartsWith('+') ? 1 : 0);
+            var scale = Math.Max(precision, last.Precision);
+            var range = new Sequence(first.AtScale(scale), increment.AtScale(scale),
+                last.AtScale(scale), precision, PowerOfTen(scale - precision));
+            return new Seq(invocation, range, width, Utf8Text.Encode(args.Separator ?? "\n"), format);
         }
         catch (ParseException ex)
         {
             return new Error(Utf8Text.Encode($"seq: {ex.Message}\n"), invocation, 1);
+        }
+    }
+
+    // A more precise last operand affects the bound but never adds trailing zeros to the output.
+    private readonly record struct Sequence(Int128 First, Int128 Increment, Int128 Last, int Precision, long Divisor);
+
+    private static long PowerOfTen(int exponent)
+    {
+        long result = 1;
+        for (var i = 0; i < exponent; i++)
+            result *= 10;
+        return result;
+    }
+
+    // Scaling an Int64 by 10^18 leaves enough headroom in Int128 for a step past either endpoint.
+    private readonly record struct Operand(Int128 Value, int Precision, int WholeWidth)
+    {
+        public static Operand One => new(1, 0, 1);
+        public Int128 AtScale(int precision) => Value * PowerOfTen(precision - Precision);
+
+        public static bool TryParse(ReadOnlySpan<char> text, out Operand operand)
+        {
+            operand = default;
+            var negative = text.StartsWith("-");
+            if (negative || text.StartsWith("+"))
+                text = text[1..];
+
+            var exponent = 0;
+            var e = text.IndexOfAny('e', 'E');
+            if (e >= 0)
+            {
+                var suffix = text[(e + 1)..];
+                if (suffix.Contains('\0') || !int.TryParse(suffix, NumberStyles.AllowLeadingSign,
+                        CultureInfo.InvariantCulture, out exponent) || exponent is < -18 or > 36)
+                    return false;
+                text = text[..e];
+            }
+
+            var dot = text.IndexOf('.');
+            if (text.IsEmpty || text.SequenceEqual("."))
+                return false;
+            var whole = dot < 0 ? text.Length : dot;
+            var precision = (dot < 0 ? 0 : text.Length - dot - 1) - exponent;
+            if (precision > 18)
+                return false;
+            var limit = (negative ? -(Int128)long.MinValue : long.MaxValue) * PowerOfTen(Math.Max(precision, 0));
+            Int128 value = 0;
+            for (var index = 0; index < text.Length; index++)
+            {
+                if (index == dot)
+                    continue;
+                if (!char.IsAsciiDigit(text[index]))
+                    return false;
+                value = value * 10 + (text[index] - '0');
+                if (value > limit)
+                    return false;
+            }
+            while (precision < 0)
+            {
+                value *= 10;
+                if (value > limit)
+                    return false;
+                precision++;
+            }
+            operand = new Operand(negative ? -value : value, precision,
+                Math.Max(1, whole + Math.Max(0, exponent)) + (negative ? 1 : 0));
+            return true;
         }
     }
 
@@ -194,21 +258,39 @@ public sealed class Seq : IShellTool
         }
     }
 
+    private static int FormatValue(Int128 value, int precision, Span<byte> number)
+    {
+        if (precision == 0 && Utf8Formatter.TryFormat((long)value, number, out var length))
+            return length;
+
+        var offset = value < 0 ? 1 : 0;
+        if (offset > 0)
+            number[0] = (byte)'-';
+        if (!Int128.Abs(value).TryFormat(number[offset..], out var digits, provider: CultureInfo.InvariantCulture))
+            throw new InvalidOperationException("The decimal output buffer was too small.");
+        var point = offset + Math.Max(1, digits - precision);
+        var end = point + 1 + precision;
+        var fraction = Math.Min(precision, digits);
+        number.Slice(offset + digits - fraction, fraction).CopyTo(number[(end - fraction)..]);
+        if (digits <= precision)
+            number[offset..(end - fraction)].Fill((byte)'0');
+        number[point] = (byte)'.';
+        return end;
+    }
+
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _invocation.StdOut, cancellationToken);
-        // A signed Int64 needs at most 20 ASCII bytes, including its minus sign.
-        var number = new byte[20];
+        // A sign, 19 whole digits, a decimal point and at most 18 fractional digits.
+        var number = new byte[39];
         var emitted = false;
-        // Widen the iteration so the step past either Int64 endpoint cannot wrap.
-        for (var value = (Int128)_first;
-             output.IsOpen && (_increment > 0 ? value <= _last : value >= _last);
-             value += _increment)
+        for (var value = _range.First;
+             output.IsOpen && (_range.Increment > 0 ? value <= _range.Last : value >= _range.Last);
+             value += _range.Increment)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!Utf8Formatter.TryFormat((long)value, number, out var length))
-                throw new InvalidOperationException("The output buffer could not format a 64-bit integer.");
+            var length = FormatValue(_range.Divisor == 1 ? value : value / _range.Divisor, _range.Precision, number);
 
             if (emitted)
             {

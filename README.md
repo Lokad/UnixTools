@@ -67,6 +67,10 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `date` prints UTC and preserves up to nine fractional digits in explicit timestamps. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
 
+## Numeric sequences
+
+`seq 0 0.1 0.5` prints six values. The first number and the step determine the default decimal precision. The last operand only sets the limit. Iteration uses exact decimal arithmetic over the signed 64-bit range with at most 18 fractional digits. Decimal exponents from −18 to 36 are accepted within those bounds. `-w` pads the whole part and `-f` selects a single floating-point conversion.
+
 ## Ordering records
 
 `sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode.

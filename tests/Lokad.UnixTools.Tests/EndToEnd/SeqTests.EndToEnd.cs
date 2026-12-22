@@ -45,11 +45,39 @@ public sealed class SeqTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("seq 1.5", "1\n")]
+    [InlineData("seq 1e1 12", "10\n11\n12\n")]
+    [InlineData("seq 0 0.1 0.5", "0.0\n0.1\n0.2\n0.3\n0.4\n0.5\n")]
+    [InlineData("seq -s, 0.50 -.25 -0.5", "0.50,0.25,0.00,-0.25,-0.50\n")]
+    [InlineData("seq -w -.2 .1 .3", "-0.2\n-0.1\n00.0\n00.1\n00.2\n00.3\n")]
+    [InlineData("seq -w 01.0 1.000 3.00000", "01.000\n02.000\n03.000\n")]
+    [InlineData("seq 1e-2 2e-2 .05", "0.01\n0.03\n0.05\n")]
+    [InlineData("seq -f %.2f 1 .5 2", "1.00\n1.50\n2.00\n")]
+    [InlineData("seq 1.1 .1 1.199", "1.1\n")]
+    [InlineData("seq -1.1 .1 -1.099", "-1.1\n")]
+    [InlineData("seq 1.1 -.1 1.099", "1.1\n")]
+    [InlineData("seq 0 1e-18 1e-18", "0.000000000000000000\n0.000000000000000001\n")]
+    [InlineData("seq 9223372036854775806.9 .1 9223372036854775807", "9223372036854775806.9\n9223372036854775807.0\n")]
+    public async Task DecimalStepAndDisplayPrecision(string script, string expected)
+    {
+        await using var result = await EvaluationTestHelper.RunAsync(script);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("seq")]
     [InlineData("seq 1 2 3 4")]
     [InlineData("seq 1 0 3")]
-    [InlineData("seq 1.5")]
-    [InlineData("seq 1e3")]
+    [InlineData("seq 1.5.0")]
+    [InlineData("seq 1e9999")]
+    [InlineData("seq 0 1e-19 1")]
+    [InlineData("seq 0 -0.00 1")]
+    [InlineData("seq .")]
+    [InlineData("seq nan")]
+    [InlineData("seq inf")]
+    [InlineData("seq -9223372036854775808.1")]
     [InlineData("seq 9223372036854775808")]
     [InlineData("seq '1\r'")]
     [InlineData("seq '1\0'")]
