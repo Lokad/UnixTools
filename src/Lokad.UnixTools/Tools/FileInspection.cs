@@ -212,6 +212,7 @@ public sealed partial class FileInspection : IShellTool
         var sample = new byte[SampleSize + 1];
         var format = _presentation;
         var width = 0;
+        var listOpenFailed = false;
         foreach (var list in _lists)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -227,13 +228,19 @@ public sealed partial class FileInspection : IShellTool
             if (error is { } failure)
             {
                 if (diagnosticOutput.CanAcceptMore && (_stdErr != _stdOut || output.IsOpen))
-                    await host.WriteAsync(_stdErr, failure, cancellationToken).ConfigureAwait(false);
-                return 1;
+                    diagnosticOutput = await host.WriteAsync(_stdErr, failure.Message, cancellationToken).ConfigureAwait(false);
+                if (failure.Kind != ListFailureKind.Open || !diagnosticOutput.CanAcceptMore || !output.IsOpen)
+                    return 1;
+                // file processes each -f as encountered. A failed open still
+                // permits later lists, but suppresses all positional inputs.
+                listOpenFailed = true;
             }
             if (!output.IsOpen)
                 return GetExitCode();
         }
 
+        if (listOpenFailed)
+            return 1;
         format = _presentation;
         if (_inputs.Count != 0)
             await InspectAsync(_inputs).ConfigureAwait(false);
@@ -241,7 +248,7 @@ public sealed partial class FileInspection : IShellTool
             await output.FlushAsync().ConfigureAwait(false);
         return GetExitCode();
 
-        int GetExitCode() => hadError || output.Result.IsError ? 1 : 0;
+        int GetExitCode() => listOpenFailed || hadError || output.Result.IsError ? 1 : 0;
 
         async Task InspectAsync(IReadOnlyList<TextInputOperand?> inputs)
         {

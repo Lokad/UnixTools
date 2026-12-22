@@ -12,10 +12,13 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class FileInspection
 {
+    private enum ListFailureKind { Open, Processing }
+    private readonly record struct ListFailure(ListFailureKind Kind, string Message);
+
     // One list at a time. Alignment needs the widest name, so retain admitted
     // names across reads but release the descriptor before inspecting them.
     // A blank line has no operand and produces an empty-name description.
-    private async Task<string?> ReadListAsync(IShellHost host, FileList list, List<TextInputOperand?> inputs,
+    private async Task<ListFailure?> ReadListAsync(IShellHost host, FileList list, List<TextInputOperand?> inputs,
         MemoryCapacity memory, CancellationToken token)
     {
         var descriptor = _stdIn;
@@ -25,7 +28,7 @@ public sealed partial class FileInspection
             source = Utf8Text.Decode(path.Display);
             var opened = await host.OpenFileAsync(path.Lookup, token).ConfigureAwait(false);
             if (opened.FileDescriptor is not { } owned)
-                return $"file: Cannot open `{source}' ({opened.Error?.MessageWithoutTerminator ?? "No such file or directory"})\n";
+                return new ListFailure(ListFailureKind.Open, $"file: Cannot open `{source}' ({opened.Error?.MessageWithoutTerminator ?? "No such file or directory"})\n");
             descriptor = owned;
         }
 
@@ -41,7 +44,7 @@ public sealed partial class FileInspection
             {
                 token.ThrowIfCancellationRequested();
                 if (record.ExceedsLimit)
-                    return $"file: {source}: {PathResolution.PathLimitMessage}\n";
+                    return new ListFailure(ListFailureKind.Processing, $"file: {source}: {PathResolution.PathLimitMessage}\n");
                 if (reader.ReadFailure.IsError && !record.HasTerminator)
                     break;
                 // Include decoded strings, lookup and display paths, collection
@@ -55,7 +58,7 @@ public sealed partial class FileInspection
                     && PathResolution.TryResolveReadArgument(name, _directory, out var input))
                     inputs.Add(new TextInputOperand(input.WithLinkFollowing(list.Links)));
                 else
-                    return $"file: {source}: invalid path in file list\n";
+                    return new ListFailure(ListFailureKind.Processing, $"file: {source}: invalid path in file list\n");
                 scratch.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
             }
             if (reader.ReadFailure.Error is { } readError)
@@ -72,6 +75,6 @@ public sealed partial class FileInspection
                 await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false) is { } error)
                 failure ??= $"file: {source}: {error.Message}";
         }
-        return failure;
+        return failure == null ? null : new ListFailure(ListFailureKind.Processing, failure);
     }
 }

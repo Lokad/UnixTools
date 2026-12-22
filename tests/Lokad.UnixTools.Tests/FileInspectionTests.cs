@@ -66,6 +66,68 @@ public sealed class FileInspectionTests
         Assert.Equal(0, budget.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("-f missing -f good a", "b: ASCII text\n")]
+    [InlineData("-f missing -f good -f good", "b: ASCII text\nb: ASCII text\n")]
+    [InlineData("-f good -f missing -b -f good a", "b: ASCII text\nASCII text\n")]
+    [InlineData("-f missing -b -f good a", "ASCII text\n")]
+    public async Task File_OpenFailureAllowsLaterListsWithTheirOwnFormat(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/good", "b\n");
+        host.AddFile("/b", "B\n");
+        host.AddFile("/a", "A\n");
+        var tool = ParseFile(flags.Split(' '), FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("file: Cannot open `missing' (No such file or directory)\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task File_MergedDiagnosticsStayInListOrder()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/good", "b\n");
+        host.AddFile("/b", "B\n");
+        var tool = ParseFile(["-f", "missing", "-f", "good", "-f", "absent", "a"], FileDescriptor.StdOut);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("file: Cannot open `missing' (No such file or directory)\nb: ASCII text\n" +
+            "file: Cannot open `absent' (No such file or directory)\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task File_ListCloseFailureIsTerminalAfterCompletedNames()
+    {
+        var files = new MockFileSystem();
+        files.AddDirectory("/ok");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = files };
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("ok\n"u8.ToArray(), ByteReadResult.Success(3, true));
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = ParseFile(["-f", "names", "-f", "later", "unread"], FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ok: directory\n", Utf8Text.Decode(host.Appends[0].Content));
+        Assert.Equal("file: names: close failed\n", Utf8Text.Decode(host.Appends[1].Content));
+        Assert.Equal<FileDescriptor>([new(3)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task File_ListDiagnosticFailureStopsBeforeLaterOpens()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueFileOpenResult(FileOpenResult.Failed(new OperationError("open failed\n")));
+        host.EnqueueAppendResult(DescriptorWriteResult.WriteFailure);
+        var tool = ParseFile(["-f", "bad", "-f", "later", "unread"], FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Single(host.Appends);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
     [Fact]
     public async Task File_MissingListStopsBeforePositionalInputs()
     {

@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `file -f` continues to later lists after an open failure and skips positional files.
 - Separate `tree` output and pattern arguments from their options. Use
   `tree -o report d`. Letters following `-o`, `-I` or `-P` in a group are
   flags. Depths such as `-L1` still work.

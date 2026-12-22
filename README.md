@@ -45,7 +45,7 @@ Extensions are case-insensitive and include the leading dot. During creation, `t
 
 `file` pads names to a common display width. `-N` disables padding. `-F` changes the separator. `-0` adds a NUL after the name and `-00` terminates both the name and description with NUL. `-b` omits the label.
 
-Use `file -f names` to read LF-separated paths. Each `-f` uses the options preceding it and has its own padding width. Positional files follow all lists. `-f -` borrows stdin.
+Use `file -f names` to read LF-separated paths. Each `-f` uses the options preceding it and has its own padding width. Positional files follow all lists. If a list cannot be opened, later lists still run, positional files are skipped and the status is 1. `-f -` borrows stdin.
 
 ## Directory listings
 
