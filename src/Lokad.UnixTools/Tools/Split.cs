@@ -38,6 +38,12 @@ public partial record SplitArgs
     [Argument("Skip empty output files with --number.", Short = 'e', Long = "elide-empty-files", AllowRepeated = true)]
     public bool ElideEmpty { get; init; }
 
+    [Argument("Announce each output file.", Long = "verbose", AllowRepeated = true)]
+    public bool Verbose { get; init; }
+
+    [Argument("Send round-robin records directly to their outputs.", Short = 'u', Long = "unbuffered", AllowRepeated = true)]
+    public bool Unbuffered { get; init; }
+
     [Argument("Record separator (one byte or \\0).", Short = 't', Long = "separator", ConsumeNextValueVerbatim = true)]
     public string[] Separators { get; init; } = [];
 
@@ -85,6 +91,8 @@ public sealed partial class Split : IShellTool
           -C, --line-bytes=SIZE        fit complete records where possible within SIZE bytes
           -n, --number=CHUNKS          split into N parts or print part K/N (numbered from 1)
           -e, --elide-empty-files      skip empty outputs with -n
+          -u, --unbuffered             send round-robin records directly (already the default)
+              --verbose                announce each file creation attempt
           -t, --separator=SEP          use a single byte or \0 as the record separator
           -a, --suffix-length=N        fixed suffix width; zero restores automatic width
           -d, --numeric-suffixes[=FROM] decimal suffixes starting at FROM (default 0)
@@ -111,6 +119,7 @@ public sealed partial class Split : IShellTool
     private readonly SplitPlan _plan;
     private readonly byte _separator;
     private readonly SuffixOptions _suffixOptions;
+    private readonly bool _verbose;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -121,6 +130,7 @@ public sealed partial class Split : IShellTool
         SplitPlan plan,
         byte separator,
         SuffixOptions suffixOptions,
+        bool verbose,
         FileDescriptor stdIn,
         FileDescriptor stdOut,
         FileDescriptor stdErr)
@@ -130,6 +140,7 @@ public sealed partial class Split : IShellTool
         _plan = plan;
         _separator = separator;
         _suffixOptions = suffixOptions;
+        _verbose = verbose;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
@@ -289,6 +300,7 @@ public sealed partial class Split : IShellTool
                 plan,
                 separator ?? (byte)'\n',
                 suffixOptions,
+                args.Verbose,
                 invocation.StdIn,
                 invocation.StdOut,
                 invocation.StdErr);
@@ -423,6 +435,7 @@ public sealed partial class Split : IShellTool
 
         async Task<int> ExecuteCoreAsync(ChunkReader chunks)
         {
+            var progress = new VerboseOutput(host, "split", _stdOut, diagnostics, _verbose);
             var outputIndex = 0;
             var digits = new char[_suffixOptions.Width];
             var alphabet = Alphabet(_suffixOptions.Kind);
@@ -437,13 +450,13 @@ public sealed partial class Split : IShellTool
             {
                 if (!await WriteRoundsAsync(host, diagnostics, chunks, rounds, NextFileAsync, WriteChunkAsync, cancellationToken)
                     .ConfigureAwait(false))
-                    return 1;
+                    return StoppedStatus();
             }
             else if (_plan is Partitions partitions)
             {
                 if (!await WritePartitionsAsync(diagnostics, chunks, partitions, readSize, WriteChunkAsync, cancellationToken)
                     .ConfigureAwait(false))
-                    return 1;
+                    return StoppedStatus();
             }
             else
             {
@@ -451,7 +464,7 @@ public sealed partial class Split : IShellTool
                 while (await chunks.StartChunkAsync(limit).ConfigureAwait(false))
                 {
                     if (!await WriteChunkAsync().ConfigureAwait(false))
-                        return 1;
+                        return StoppedStatus();
                 }
             }
 
@@ -463,6 +476,9 @@ public sealed partial class Split : IShellTool
                 return 1;
             }
             return 0;
+
+            // A closed progress pipe ends the command cleanly. Other early exits report failures.
+            int StoppedStatus() => !progress.CanContinue && !progress.Failed ? 0 : 1;
 
             async Task<ChunkFile?> NextFileAsync()
             {
@@ -483,8 +499,16 @@ public sealed partial class Split : IShellTool
                 if (await TryGetCreationModeAsync(outputPath, suffix).ConfigureAwait(false) is not { } mode)
                     return null;
 
+                var name = suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional);
+                if (progress.Enabled)
+                {
+                    await progress.WriteLineAsync($"creating file {UnixPathFormatting.QuotePath(name)}", cancellationToken)
+                        .ConfigureAwait(false);
+                    if (!progress.CanContinue)
+                        return null;
+                }
                 outputIndex++;
-                return new ChunkFile(outputPath, mode, suffix.AppendTo(_prefix.Raw, _suffixOptions.Additional));
+                return new ChunkFile(outputPath, mode, name);
             }
 
             async Task<bool> WriteChunkAsync()

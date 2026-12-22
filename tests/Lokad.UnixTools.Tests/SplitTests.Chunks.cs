@@ -9,6 +9,83 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class SplitTests
 {
     [Theory]
+    [InlineData("-l2", "creating file 'xaa'\ncreating file 'xab'\n")]
+    [InlineData("-nr/2", "creating file 'xaa'\ncreating file 'xab'\n")]
+    [InlineData("-nr/4", "creating file 'xaa'\ncreating file 'xab'\ncreating file 'xac'\ncreating file 'xad'\n")]
+    [InlineData("-nr/2/2", "b\n")]
+    public async Task Verbose_AnnouncesEachAttemptOnceAndLeavesSelectionAlone(string mode, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\nb\nc\n");
+        var tool = CreateSplit("--verbose", mode, "--verbose");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-l1", false)]
+    [InlineData("-nr/2", false)]
+    [InlineData("-nr/2", true)]
+    public async Task Verbose_StopsBeforeNextOpenWhenProgressEnds(string mode, bool error)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var announcements = 0;
+        host.BeforeAppend = (descriptor, _) =>
+        {
+            if (descriptor == FileDescriptor.StdOut && ++announcements == 2)
+                host.EnqueueAppendResult(error ? DescriptorWriteResult.Failure(new OperationError("progress failed\n"))
+                    : DescriptorWriteResult.Closed);
+        };
+        host.EnqueueByteReadResult("a\nb\nc"u8.ToArray(), ByteReadResult.Success(5, true));
+
+        Assert.Equal(error ? 1 : 0, await CreateSplit(mode, "--verbose").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, announcements);
+        Assert.Single(host.WritableOpenRequests);
+        Assert.Equal("a\n", files.ReadFile("/xaa"));
+        Assert.False(files.FileExists("/xab"));
+        Assert.Equal(error ? "split: progress failed\n" : "", files.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Verbose_FailedOpenKeepsEarlierFileAndReportsOnlyAttemptedNames()
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/xab");
+        host.SetStandardInput("a\nb\nc\n");
+
+        Assert.Equal(1, await CreateSplit("-l1", "--verbose").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("creating file 'xaa'\ncreating file 'xab'\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("xab", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("a\n", host.ReadFile("/xaa"));
+        Assert.False(host.FileExists("/xac"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Unbuffered_RoundRobinDeliversBeforeReadingMore()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files, RecordAppends = true };
+        host.EnqueueByteReadResult("a\n"u8.ToArray(), ByteReadResult.Success(2, false));
+        host.EnqueueByteReadResult("b\n"u8.ToArray(), ByteReadResult.Success(2, true));
+        var reads = 0;
+        host.BeforeReadBytes = () =>
+        {
+            if (++reads == 2)
+                Assert.Equal("a\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        };
+
+        Assert.Equal(0, await CreateSplit("-unr/2", "--unbuffered").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, reads);
+        Assert.Equal("b\n", files.ReadFile("/xab"));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("ab,c", "ab,c")]
     [InlineData("ab,cd", "ab,", "cd")]
