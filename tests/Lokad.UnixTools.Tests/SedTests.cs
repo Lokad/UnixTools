@@ -14,16 +14,51 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class SedTests
 {
     [Fact]
-    public async Task Sed_InPlaceCleanupFailureNamesTheTemporaryFile()
+    public async Task Sed_InPlacePublishesTheClosedSiblingWithoutDeletingItsFormerName()
     {
-        var host = new MockFileSystem { DeleteFileError = new OperationError("cleanup denied\n") };
+        var host = new MockFileSystem { DeleteFileError = new OperationError("unexpected cleanup\n") };
         host.AddFile("/file", "old\n");
+        var renames = 0;
+        host.RenameEntryError = (source, destination, _) =>
+        {
+            Assert.Equal(0, host.OpenFileCount);
+            Assert.Equal("/file.sed-tmp", source.Path);
+            Assert.Equal("/file", destination.ResolveWithoutSymbolicLinks().Item1.Path);
+            renames++;
+            return null;
+        };
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i", "s/old/new/", "./file")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal(1, renames);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("new\n", host.ReadFile("/file"));
+        Assert.False(host.FileExists("/file.sed-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sed_InPlaceRenameFailurePreservesTheInputAndReportsCleanupErrors(bool cleanupFails)
+    {
+        var host = new MockFileSystem
+        {
+            RenameEntryError = (_, _, _) => new FileTransferError(
+                new OperationError("rename denied\n"), FileTransferOperand.Destination),
+            DeleteFileError = cleanupFails ? new OperationError("cleanup denied\n") : null
+        };
+        host.AddFile("/file", "old\n");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i.bak", "s/old/new/", "./file")));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("sed: /file.sed-tmp: cleanup denied\n", host.GetOutput(FileDescriptor.StdErr));
-        Assert.Equal("new\n", host.ReadFile("/file"));
+        Assert.Equal("sed: ./file: rename denied\n" + (cleanupFails ? "sed: /file.sed-tmp: cleanup denied\n" : ""),
+            host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("old\n", host.ReadFile("/file"));
+        Assert.Equal("old\n", host.ReadFile("/file.bak"));
+        Assert.Equal(cleanupFails, host.FileExists("/file.sed-tmp"));
         Assert.Equal(0, host.OpenFileCount);
     }
 

@@ -386,22 +386,24 @@ internal static class SedExecutor
                     }
                 }
 
-                var replaceError = await host.CopyFileAsync(
-                        new FilePathLookup(temporaryPath, FileLinkFollowing.Follow),
-                        path.Lookup,
+                var replaceError = await host.RenameEntryAsync(
+                        new FileEntryPath(temporaryPath),
+                        path.Lookup.EntryPath,
                         FileOverwriteMode.ReplaceExisting,
                         cancellationToken)
                     .ConfigureAwait(false);
-                if (replaceError is { } replaceCopyError)
+                if (replaceError is { } renameError)
                 {
                     await diagnostics.WriteAsync(
                             ShellToolErrors.FormatTransferError("sed",
-                                Utf8Text.Encode(temporaryPath.Path), path.Display, replaceCopyError),
+                                Utf8Text.Encode(temporaryPath.Path), path.Display, renameError),
                             cancellationToken)
                         .ConfigureAwait(false);
                     RecordProcessingFailure();
                     continue;
                 }
+                // The temporary name is free for other writers as soon as the rename succeeds.
+                removeTemporary = false;
             }
             catch
             {
