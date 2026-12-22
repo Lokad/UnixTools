@@ -38,10 +38,13 @@ public sealed partial class Rg
             if (input.NulOffset.HasValue)
             {
                 searchAsBinary |= !_args.JsonOutput;
-                budget.Charge(content.Length);
-                var framed = content.ToArray();
-                framed.AsSpan().Replace((byte)0, (byte)'\n');
-                content = framed;
+                if (input.Streaming)
+                {
+                    budget.Charge(content.Length);
+                    var framed = content.ToArray();
+                    framed.AsSpan().Replace((byte)0, (byte)'\n');
+                    content = framed;
+                }
             }
             return await SearchMultilineAsync(content).ConfigureAwait(false);
         }

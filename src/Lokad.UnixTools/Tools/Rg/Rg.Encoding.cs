@@ -14,10 +14,10 @@ namespace Lokad.UnixTools.Tools.Rg;
 
 public sealed partial class Rg
 {
-    private readonly record struct InputEncoding(Encoding Codec, bool DetectBom)
+    private readonly record struct InputEncoding(Encoding Codec, bool DetectBom, bool ExplicitCodec)
     {
-        internal static readonly InputEncoding Auto = new(Encoding.UTF8, true);
-        internal static readonly InputEncoding Raw = new(Encoding.UTF8, false);
+        internal static readonly InputEncoding Auto = new(Encoding.UTF8, true, false);
+        internal static readonly InputEncoding Raw = new(Encoding.UTF8, false, false);
 
         internal static bool TryParse(string name, out InputEncoding encoding)
         {
@@ -31,7 +31,7 @@ public sealed partial class Rg
             }
             if (!TextEncodingCatalog.TryGetEncoding(name, out var codec))
                 return false;
-            encoding = new InputEncoding(codec, true);
+            encoding = new InputEncoding(codec, true, true);
             return true;
         }
     }
@@ -59,6 +59,8 @@ public sealed partial class Rg
         }
     }
 
+    private enum SearchSource { StandardInput, Fifo, File }
+
     // For multiline searches the entire decoded stream is the subject. Otherwise
     // retain only the current record, using the existing LF batch path when possible.
     private sealed class SearchRecords : IDisposable
@@ -71,17 +73,18 @@ public sealed partial class Rg
         private readonly IMemoryBudget _memory;
         public long BytesSearched { get; private set; }
 
-        internal SearchRecords(EncodingLineReader input, RgArgs args, int batchSize,
+        internal SearchRecords(EncodingLineReader input, RgArgs args, SearchSource source,
             IMemoryBudget memory, CancellationToken token)
         {
             _memory = memory;
             _input = input;
             input.DetectBinary = !args.Text && !args.NullData;
+            input.Source = source;
             _token = token;
             if (!args.NullData || args.Multiline)
-                _lines = batchSize == 1
-                    ? new AsyncLineReader(input.ReadLinesAsync, token, batchSize, memory)
-                    : AsyncLineReader.CreateStreaming(input.ReadLinesAsync, token, batchSize, memory);
+                _lines = source == SearchSource.StandardInput
+                    ? new AsyncLineReader(input.ReadLinesAsync, token, 1, memory)
+                    : AsyncLineReader.CreateStreaming(input.ReadLinesAsync, token, LargeSearchBatchSize, memory);
         }
 
         public ValueTask<bool> ReachedEof() => _pending.HasValue
@@ -97,9 +100,9 @@ public sealed partial class Rg
         {
             var raw = _pending ?? _lines?.ReadLine().Raw ?? throw new InvalidOperationException("No buffered record.");
             _pending = null;
-            // In binary mode ripgrep also treats NULs as line boundaries. Return
-            // the part before the delimiter and keep the remaining slice borrowed.
-            if (_input.NulOffset.HasValue && raw.Span.IndexOf((byte)0) is var nul && nul >= 0)
+            // ripgrep replaces NUL by LF in the streaming decoder. A regular
+            // file can be searched directly, with NUL still part of the subject.
+            if (_input.Streaming && _input.NulOffset.HasValue && raw.Span.IndexOf((byte)0) is var nul && nul >= 0)
             {
                 if (nul + 1 < raw.Length)
                     _pending = raw[(nul + 1)..];
@@ -150,8 +153,15 @@ public sealed partial class Rg
         private bool _nullEnd;
         private long _position;
         private int _probedAhead;
+        internal SearchSource Source { private get; set; }
+        internal bool Streaming => Source != SearchSource.File || _inflated != null || _encoding.ExplicitCodec || _decoded != null;
         internal bool DetectBinary { private get; set; }
         internal long? NulOffset { get; private set; }
+
+        // A streamed search can publish complete lines from the initial
+        // three-byte encoding probe before the next window reveals a NUL.
+        internal bool IsBinaryAt(long consumed) =>
+            NulOffset is { } nul && (!Streaming || nul < 3 || consumed > 3);
 
         private void Probe(ReadOnlySpan<byte> bytes)
         {
@@ -324,18 +334,27 @@ public sealed partial class Rg
         private async ValueTask<OperationError?> InitializeAsync(CancellationToken cancellationToken)
         {
             var codec = _encoding.Codec;
-            if (_encoding.DetectBom)
+            // Inspect the borrowed file window, including any unterminated
+            // suffix outside the first LF batch. Only a BOM is consumed.
+            var probeFile = DetectBinary && !Streaming && codec.CodePage == Encoding.UTF8.CodePage;
+            if (_encoding.DetectBom || probeFile)
             {
                 // UTF-32 is an explicitly selected extension; auto retains rg's UTF-8/16 detection.
                 var utf32 = codec.CodePage is 12000 or 12001;
                 var minimum = 1;
                 while (true)
                 {
-                    using var prefix = await _read(new DescriptorReadRequest(minimum, utf32 ? 4 : 3), cancellationToken)
+                    using var prefix = await _read(new DescriptorReadRequest(minimum,
+                            probeFile ? DescriptorReader.BufferSize : utf32 ? 4 : 3), cancellationToken)
                         .ConfigureAwait(false);
                     if (prefix.Result.Error is { } error)
                         return error;
                     var bytes = prefix.Content.Span;
+                    if (!_encoding.DetectBom)
+                    {
+                        Probe(bytes);
+                        break;
+                    }
                     // Request another byte only while the available prefix can still be a BOM.
                     var required = bytes.Length switch
                     {
@@ -365,6 +384,8 @@ public sealed partial class Rg
                     {
                         codec = utf16Codec;
                     }
+                    if (probeFile && codec.CodePage == Encoding.UTF8.CodePage)
+                        Probe(bytes[bomLength..]);
                     prefix.Consume(bomLength);
                     break;
                 }

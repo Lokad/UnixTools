@@ -24,7 +24,7 @@ public sealed partial class Rg
         private int _lineNumber;
         private int _matches;
         private long _bytes;
-        private bool Binary => knownBinary || input.NulOffset.HasValue && !owner._args.JsonOutput;
+        private bool Binary => knownBinary || input.IsBinaryAt(_bytes) && !owner._args.JsonOutput;
         private long _retainedMemory;
         private long _queueMemory;
 

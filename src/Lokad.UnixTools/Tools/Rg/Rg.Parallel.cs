@@ -147,7 +147,8 @@ public sealed partial class Rg
             {
                 using var input = new EncodingLineReader(_inputEncoding, host, openedDescriptor,
                     ShouldDecompress(file.Path.Absolute.Path), fileBudget.MemoryBudget);
-                using var reader = new SearchRecords(input, _args, LargeSearchBatchSize, fileBudget.MemoryBudget, cancellationToken);
+                var source = file.Snapshot is null ? SearchSource.Fifo : SearchSource.File;
+                using var reader = new SearchRecords(input, _args, source, fileBudget.MemoryBudget, cancellationToken);
                 result = await SearchReaderAsync(host, diagnostics, input, reader,
                         file.Name, patternSet, fileBudget, groups, SearchAsBinary(file.Path.Absolute), cancellationToken)
                     .ConfigureAwait(false);
@@ -192,7 +193,7 @@ public sealed partial class Rg
             }
             using var input = new EncodingLineReader(_inputEncoding, content.Content,
                 ShouldDecompress(path.Absolute.Path), fileBudget.MemoryBudget);
-            using var reader = new SearchRecords(input, _args, LargeSearchBatchSize, fileBudget.MemoryBudget, cancellationToken);
+            using var reader = new SearchRecords(input, _args, SearchSource.File, fileBudget.MemoryBudget, cancellationToken);
             var result = await SearchReaderAsync(host, diagnostics, input, reader,
                     file.Name, patternSet, fileBudget, groups, SearchAsBinary(path.Absolute), cancellationToken)
                 .ConfigureAwait(false);

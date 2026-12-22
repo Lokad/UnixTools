@@ -11,6 +11,38 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("x\0a\n", "f", "-v", 1, "")]
+    [InlineData("x\0a\n", "f", "-vc", 1, "")]
+    [InlineData("x\0a\n", "f", "-vU", 1, "")]
+    [InlineData("x\0a\n", "-", "-vc", 0, "1\n")]
+    [InlineData("a\na\0a\n", "f", "-c", 0, "2\n")]
+    [InlineData("a\na\0a\n", "-", "-c", 0, "3\n")]
+    [InlineData("a\n\0", "f", "-F", 0, "binary file matches (found \"\\0\" byte around offset 2)\n")]
+    [InlineData("a\n\0", "-", "-F", 0, "binary file matches (found \"\\0\" byte around offset 2)\n")]
+    [InlineData("a\nx\0b\n", "f", "--encoding=utf-8", 0, "a\nbinary file matches (found \"\\0\" byte around offset 3)\n")]
+    [InlineData("a\nx\0b\n", "-", "-F", 0, "a\nbinary file matches (found \"\\0\" byte around offset 3)\n")]
+    [InlineData("a\nx\0b\n", "f", "-F", 0, "binary file matches (found \"\\0\" byte around offset 3)\n")]
+    [InlineData("a\nx\0b\n", "-", "-m1", 0, "a\n")]
+    [InlineData("a\nx\0b\n", "f", "--encoding=none", 0, "binary file matches (found \"\\0\" byte around offset 3)\n")]
+    [InlineData("aa\nx\0b\n", "-", "-n", 0, "1:aa\nbinary file matches (found \"\\0\" byte around offset 4)\n")]
+    [InlineData("aaa\nx\0b\n", "-", "-n", 0, "binary file matches (found \"\\0\" byte around offset 5)\n")]
+    public async Task Rg_BinarySelectionAndRenderingDependOnSource(string content, string path, string option,
+        int status, string expected)
+    {
+        var host = new MockFileSystem();
+        if (path == "-")
+            host.SetStandardInput(content);
+        else
+            host.AddFile("/f", content);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", option, "a", path)));
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("binary file matches (found \"\\0\" byte around offset 7)\n", "-F")]
     [InlineData("<stdin>: binary file matches (found \"\\0\" byte around offset 7)\n", "-H0")]
     [InlineData("binary file matches (found \"\\0\" byte around offset 7)\n", "-U")]
