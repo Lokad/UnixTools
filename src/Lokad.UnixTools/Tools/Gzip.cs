@@ -27,6 +27,9 @@ public readonly record struct GzipArguments(
     CompressionLevel CompressionLevel,
     IReadOnlyList<string> Paths)
 {
+    /// <summary>Descend into directories using physical traversal.</summary>
+    public bool Recursive { get; init; }
+
     /// <summary>Allow regular-file replacement and plain input in forced stream decoding.</summary>
     public bool Force { get; init; }
 
@@ -53,6 +56,8 @@ public partial record GzipArgs
     public bool Decompress { get; init; }
     [Argument("Check compressed data without writing output.", Short = 't', Long = "test", AllowRepeated = true)]
     public bool Test { get; init; }
+    [Argument("Process directory contents recursively.", Short = 'r', Long = "recursive", AllowRepeated = true)]
+    public bool Recursive { get; init; }
     [Argument("Replace existing regular files or pass plain input through when decoding to stdout.", Short = 'f', Long = "force", AllowRepeated = true)]
     public bool Force { get; init; }
     [Argument("Keep original files.", Short = 'k', Long = "keep", AllowRepeated = true)]
@@ -100,6 +105,7 @@ public sealed partial class Gzip : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly bool _decompress;
     private readonly bool _keepOriginal;
+    private readonly bool _recursive;
     private readonly bool _force;
     private enum OutputMode { Files, StandardOutput, Test, List }
     private enum Reporting { Normal, Quiet, Verbose }
@@ -121,6 +127,7 @@ public sealed partial class Gzip : IShellTool
         _stdErr = invocation.StdErr;
         _decompress = args.Decompress;
         _keepOriginal = args.KeepOriginal;
+        _recursive = args.Recursive;
         _force = args.Force;
         _reporting = args.Verbose ? Reporting.Verbose : args.Quiet ? Reporting.Quiet : Reporting.Normal;
         _outputMode = args.List ? OutputMode.List
@@ -218,6 +225,7 @@ public sealed partial class Gzip : IShellTool
             parsed = new GzipArguments(decompressByDefault || args.Decompress || args.Test || args.List,
                 args.KeepOriginal, args.Stdout, level, args.Paths)
             {
+                Recursive = args.Recursive,
                 Force = args.Force,
                 Test = args.Test,
                 List = args.List,
@@ -282,7 +290,7 @@ public sealed partial class Gzip : IShellTool
 
             // Only a regular file can authorize creating a sibling and removing
             // the operand. A stream-only invocation may follow a link or open a FIFO.
-            if (namedOutput)
+            if (namedOutput || _recursive)
                 path = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
             FilePathResolutionResult resolved;
             try
@@ -296,12 +304,34 @@ public sealed partial class Gzip : IShellTool
                 await ReportAsync(path.Display, OperationError.FromException(error)).ConfigureAwait(false);
                 continue;
             }
-            await ProcessFileAsync(path, resolved).ConfigureAwait(false);
+            if (_recursive && resolved is { Error: null, Info.Kind: FilePathKind.Directory })
+            {
+                await FileTreeWalker.WalkPhysicalAsync(host, path, resolved, VisitAsync, WalkErrorAsync, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+                await ProcessFileAsync(path, resolved).ConfigureAwait(false);
         }
         if (listing != null && outputOpen && diagnostics.CanWriteTo(_stdOut) && _paths.Count > 1
             && listing.Totals() is { } totals)
             await WriteListingAsync(totals).ConfigureAwait(false);
         return hadError || diagnostics.Result.IsError ? 1 : hadWarning ? 2 : 0;
+
+        async Task<FileTreeVisit> VisitAsync(ResolvedPath path, FileTreeEntry entry)
+        {
+            if (!entry.IsDirectory)
+            {
+                var result = FilePathResolutionResult.Success(entry.Info) with { File = entry.Captured };
+                await ProcessFileAsync(path, result).ConfigureAwait(false);
+            }
+            return outputOpen && diagnostics.CanWriteTo(_stdOut) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
+        }
+
+        async Task<bool> WalkErrorAsync(ResolvedPath path, OperationError error)
+        {
+            await ReportAsync(path.Display, error).ConfigureAwait(false);
+            return outputOpen && diagnostics.CanWriteTo(_stdOut);
+        }
 
         async Task ProcessFileAsync(ResolvedPath path, FilePathResolutionResult resolved)
         {
@@ -319,12 +349,12 @@ public sealed partial class Gzip : IShellTool
                     .ConfigureAwait(false);
                 return;
             }
-            if (namedOutput && kind == FilePathKind.SymbolicLink)
+            if ((namedOutput || _recursive) && kind == FilePathKind.SymbolicLink)
             {
                 await ReportAsync(path.Display, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
                 return;
             }
-            if (kind == FilePathKind.Directory || namedOutput && kind != FilePathKind.File)
+            if (kind == FilePathKind.Directory || (namedOutput || _recursive) && kind != FilePathKind.File)
             {
                 if (_reporting == Reporting.Quiet)
                     return;
@@ -334,6 +364,43 @@ public sealed partial class Gzip : IShellTool
                 await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} {reason}\n", cancellationToken)
                     .ConfigureAwait(false);
                 return;
+            }
+
+            ResolvedPath? destination = null;
+            if (namedOutput || _recursive && _outputMode is OutputMode.Test or OutputMode.List)
+            {
+                var name = path.Absolute.FileName;
+                var suffix = FindSuffix(name);
+                var showWarning = _reporting == Reporting.Verbose || !_recursive && _reporting != Reporting.Quiet;
+                if (!_decompress && !_force && suffix != null)
+                {
+                    if (showWarning)
+                        await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {suffix} suffix -- unchanged\n",
+                            cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                if (_decompress && (suffix == null || name[..^suffix.Length] is "." or ".."))
+                {
+                    if (showWarning)
+                    {
+                        hadWarning = true;
+                        await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
+                    }
+                    return;
+                }
+                if (namedOutput)
+                {
+                    var outputName = _decompress && suffix != null ? StripSuffix(name, suffix) : name + _suffix;
+                    if (path.Absolute.Parent?.TryChild(outputName) is not { } output)
+                    {
+                        await ReportAsync(path.Display, new OperationError("Invalid output name\n")).ConfigureAwait(false);
+                        return;
+                    }
+                    var display = Utf8Text.Decode(path.Display);
+                    destination = new ResolvedPath(Utf8Text.Encode(_decompress && suffix != null
+                        ? StripSuffix(display, suffix) : display + _suffix), output)
+                        .WithLinkFollowing(FileLinkFollowing.NoFollow);
+                }
             }
 
             var opened = await host.OpenInputAsync(path.Lookup, resolved.File, !namedOutput && kind == FilePathKind.Fifo,
@@ -347,44 +414,11 @@ public sealed partial class Gzip : IShellTool
             }
 
             var completed = false;
-            ResolvedPath? destination = null;
             var replacement = _force && namedOutput ? new ForcedOutput(resolved.Info) : null;
             try
             {
                 try
                 {
-                    if (namedOutput)
-                    {
-                        var name = path.Absolute.FileName;
-                        var suffix = FindSuffix(name);
-                        if (!_decompress && !_force && suffix != null)
-                        {
-                            if (_reporting == Reporting.Quiet)
-                                return;
-                            await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {suffix} suffix -- unchanged\n",
-                                cancellationToken).ConfigureAwait(false);
-                            return;
-                        }
-                        if (_decompress && (suffix == null || name[..^suffix.Length] is "." or ".."))
-                        {
-                            if (_reporting == Reporting.Quiet)
-                                return;
-                            hadWarning = true;
-                            await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
-                            return;
-                        }
-
-                        var outputName = _decompress && suffix != null ? StripSuffix(name, suffix) : name + _suffix;
-                        if (path.Absolute.Parent?.TryChild(outputName) is not { } output)
-                        {
-                            await ReportAsync(path.Display, new OperationError("Invalid output name\n")).ConfigureAwait(false);
-                            return;
-                        }
-                        var display = Utf8Text.Decode(path.Display);
-                        destination = new ResolvedPath(Utf8Text.Encode(_decompress && suffix != null
-                            ? StripSuffix(display, suffix) : display + _suffix), output)
-                            .WithLinkFollowing(FileLinkFollowing.NoFollow);
-                    }
                     var modified = resolved.Info.HasMetadata ? resolved.Info.Metadata.ModifiedAt : DateTimeOffset.UnixEpoch;
                     var outcome = await ProcessInputAsync(inputFd, path.Display, destination, replacement, modified).ConfigureAwait(false);
                     hadError |= outcome == Outcome.Failed;

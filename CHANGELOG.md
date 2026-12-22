@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
 - `unzip -u` and `-f` select entries by destination age. Overwriting still requires `-o`.
 - `unzip` supports automatic and forced name and text conversion with `-L`, `-LL`, `-a` and `-aa`.

@@ -16,12 +16,14 @@ namespace Lokad.UnixTools.Helpers;
 internal readonly record struct FileTreeEntry(
     ShellPath Path,
     FilePathLookup Lookup,
-    bool IsDirectory,
-    FileMetadata Metadata,
+    FilePathInfo Info,
     FileSnapshotResult Captured)
 {
+    public bool IsDirectory => Info.Kind == FilePathKind.Directory;
+    public FileMetadata Metadata => Info.Metadata;
+
     internal static FileTreeEntry FromResolution(ResolvedPath path, FilePathResolutionResult result) =>
-        new(path.Absolute, path.Lookup, result.Info.Kind == FilePathKind.Directory, result.Info.Metadata,
+        new(path.Absolute, path.Lookup, result.Info,
             result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
 }
 
@@ -67,14 +69,31 @@ internal static class FileTreeWalker
     {
         foreach (var root in roots)
         {
-            if (!await WalkEntryAsync(root, root, listed: null)
-                    .ConfigureAwait(false))
+            if (!await WalkRootAsync(host, root, null, FileLinkFollowing.Follow, onEntry, onMissingOperand,
+                    continueAfterError, sizeRequest, order, cancellationToken).ConfigureAwait(false))
                 return false;
         }
-
         return true;
+    }
 
-        async Task<bool> WalkEntryAsync(ResolvedPath path, ResolvedPath root, FileTreeEntry? listed)
+    /// <summary>Walks a directory already inspected by its caller. Never follow
+    /// descendant links or open special files during a physical traversal.</summary>
+    internal static Task<bool> WalkPhysicalAsync(IShellHost host, ResolvedPath root,
+        FilePathResolutionResult resolved, Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> visit,
+        Func<ResolvedPath, OperationError, Task<bool>> onError, CancellationToken token) =>
+        WalkRootAsync(host, root, FileTreeEntry.FromResolution(root, resolved), FileLinkFollowing.NoFollow,
+            (_, path, entry) => visit(path, entry), onError, onError, FileSizeRequest.KnownOnly, FileTreeOrder.Host, token);
+
+    private static Task<bool> WalkRootAsync(
+        IShellHost host, ResolvedPath root, FileTreeEntry? initial, FileLinkFollowing links,
+        Func<ResolvedPath, ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
+        Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
+        Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
+        FileSizeRequest sizeRequest, FileTreeOrder order, CancellationToken cancellationToken)
+    {
+        return WalkEntryAsync(root, initial);
+
+        async Task<bool> WalkEntryAsync(ResolvedPath path, FileTreeEntry? listed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (listed is not { } resolved)
@@ -102,7 +121,7 @@ internal static class FileTreeWalker
                 return true;
 
             if (visit.Selected is { } selected)
-                return await WalkEntryAsync(selected.Path, root, selected.Entry).ConfigureAwait(false);
+                return await WalkEntryAsync(selected.Path, selected.Entry).ConfigureAwait(false);
 
             var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available, DirectorySnapshotRequest.CaptureAvailable,
                 path.Absolute == root.Absolute ? DirectoryAccessPattern.RecursiveTraversal : DirectoryAccessPattern.SingleDirectory,
@@ -130,18 +149,22 @@ internal static class FileTreeWalker
 
             for (var position = 0; position < listing.Entries.Count; position++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var index = sorted == null ? position : sorted[position].Index;
                 var entry = listing.Entries[index];
                 if (entry.IsDot)
                     continue;
-                if (!path.TryChild(entry.Name, out var child))
+                if (!path.TryChild(entry.Name, links, out var child))
                 {
                     if (!await continueAfterError(path, DirectoryEntry.InvalidName).ConfigureAwait(false))
                         return false;
                     continue;
                 }
                 FileTreeEntry? known = null;
-                if (listing.Metadata?[index] is { } metadata && (sizeRequest == FileSizeRequest.KnownOnly || metadata.Size.HasValue))
+                if (links == FileLinkFollowing.NoFollow && entry.Kind is not (FilePathKind.Directory or FilePathKind.File))
+                    known = new FileTreeEntry(child.Absolute, child.Lookup, FilePathInfo.FromKind(entry.Kind),
+                        FileSnapshotResult.NotFile(entry.Kind));
+                else if (listing.Metadata?[index] is { } metadata && (sizeRequest == FileSizeRequest.KnownOnly || metadata.Size.HasValue))
                 {
                     var captured = entry.Kind switch
                     {
@@ -150,10 +173,10 @@ internal static class FileTreeWalker
                         _ => null
                     };
                     if (captured is not null)
-                        known = new FileTreeEntry(child.Absolute, child.Lookup, entry.IsDirectory, metadata, captured);
+                        known = new FileTreeEntry(child.Absolute, child.Lookup, new FilePathInfo(entry.Kind, metadata), captured);
                 }
                 // Missing information and followed links need a fresh pair, never a mixture of versions.
-                if (!await WalkEntryAsync(child, root, known).ConfigureAwait(false))
+                if (!await WalkEntryAsync(child, known).ConfigureAwait(false))
                     return false;
             }
 
