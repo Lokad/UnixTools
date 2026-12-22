@@ -55,7 +55,9 @@ Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identi
 
 Use `ls -A` for hidden entries without `.` and `..`. Use `ls --zero` to pass literal names to `xargs -0` from a single directory. Multiple directories and recursive listings still have LF-delimited headers. Explicit indicators such as `-F` remain active. The compact long format uses effective access, file length and an optional timestamp. The host does not supply stored permission classes or symbolic link target text.
 
-By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-F` selects the link itself. Use `-H` to follow all operand links and `-L` to follow links within directories too. Recursive listings check directory identities along the current branch and stop after 40 followed child links.
+By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-F` selects the link itself. Use `-H` to follow all operand links and `-L` to follow links within directories too. Use `-B` to skip backups and `-I PATTERN` to ignore matching entries. Repeated `--hide=PATTERN` filters apply unless `-a` or `-A` is present. `-Q` quotes names, `-b` escapes them, `-N` selects literal names and `-q` replaces control characters in literal names with question marks. `--zero` resets name formatting and changes the terminator to NUL.
+
+Recursive listings check directory identities along the current branch and stop after 40 followed child links.
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives.
 

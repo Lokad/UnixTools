@@ -7,6 +7,47 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class LsTests
 {
     [Theory]
+    [InlineData("x~\n", "--hide=a", "--hide", "b")]
+    [InlineData(".x~\na\nb\nx~\n", "--hide=a", "-A", "--hide=b")]
+    [InlineData(".x~\nb\nx~\n", "-A", "--hide=b", "-I", "a")]
+    [InlineData("a\nb\n", "-ABB")]
+    [InlineData("a\nb\n", "--ignore-backups", "-A")]
+    [InlineData(".x~\na\nb\n", "-A", "-I*~")]
+    [InlineData("x~\n", "-B", "--hide=x~", "x~")]
+    public async Task HideAndIgnoreRulesOnlyApplyToDirectoryEntries(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { ".x~", "a", "b", "x~" })
+            host.AddFile("/" + name, "");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("\"é \\302\\205\\\"\\\\\"/\n", "-QQ")]
+    [InlineData("\"é \\302\\205\\\"\\\\\"/\n", "-q", "--quote-name", "-q")]
+    [InlineData("é \u0085\"\\/\n", "-QN")]
+    [InlineData("é\\ \\302\\205\"\\\\/\n", "-Qb")]
+    [InlineData("é ?\"\\/\n", "-qqN")]
+    [InlineData("é \u0085\"\\/\n", "--hide-control-chars", "--show-control-chars")]
+    [InlineData("é \u0085\"\\/\0", "-qQ", "--zero")]
+    [InlineData("é ?\"\\/\0", "--zero", "-q")]
+    [InlineData("\"é \\302\\205\\\"\\\\\"/\0", "--zero", "-Q")]
+    public async Task NameStyleLeavesIndicatorAndRecordBoundaryOutsideQuotes(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/é \u0085\"\\");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", ["-p", .. options])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("a\nb\nc\n", FilePathInfoRequest.Metadata, "-St")]
     [InlineData("b\nc\na\n", FilePathInfoRequest.MetadataWithExactSize, "-tS")]
     [InlineData("b\nc\na\n", FilePathInfoRequest.MetadataWithExactSize, "-SS")]

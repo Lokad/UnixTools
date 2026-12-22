@@ -353,6 +353,8 @@ public sealed partial class Ls
 
     private bool Ignored(ReadOnlySpan<byte> name, CancellationToken token)
     {
+        if (_args.IgnoreBackups && name[^1] == (byte)'~')
+            return true;
         foreach (var pattern in _ignore)
             if ((name[0] != '.' || pattern.StartsWithDot) && pattern.IsMatch(name, token))
                 return true;
@@ -454,23 +456,11 @@ public sealed partial class Ls
         return buffer;
     }
 
-    private int GetDisplayLength(ReadOnlySpan<byte> value)
-    {
-        return _args.EscapeNames
-            ? UnixPathFormatting.GetEscapedListingPathLength(value)
-            : value.Length;
-    }
+    private int GetDisplayLength(ReadOnlySpan<byte> value) =>
+        UnixPathFormatting.FormatListingPath(value, _style, default);
 
-    private void WriteDisplay(ReadOnlySpan<byte> value, Span<byte> destination)
-    {
-        if (_args.EscapeNames)
-        {
-            UnixPathFormatting.WriteEscapedListingPath(value, destination);
-            return;
-        }
-
-        value.CopyTo(destination);
-    }
+    private void WriteDisplay(ReadOnlySpan<byte> value, Span<byte> destination) =>
+        UnixPathFormatting.FormatListingPath(value, _style, destination);
 
     /// <summary>Retains one immediate child's name and sort metadata, without copying its full path.</summary>
     private readonly record struct DirectoryEntryInfo(

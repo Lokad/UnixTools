@@ -32,6 +32,16 @@ public partial record LsArgs
     [Argument("One entry per line (ignored).", Short = '1', AllowRepeated = true)] public bool OnePerLine { get; init; }
     [Argument("Recursive listing.", Short = 'R', Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Escape nongraphic characters.", Short = 'b', Long = "escape", AllowRepeated = true)] public bool EscapeNames { get; init; }
+    [Argument("Hide names ending in ~.", Short = 'B', Long = "ignore-backups", AllowRepeated = true)]
+    public bool IgnoreBackups { get; init; }
+    [Argument("Hide matching entries unless -a or -A is used.", Long = "hide", ConsumeNextValueVerbatim = true)]
+    public string[] Hide { get; init; } = [];
+    [Argument("Enclose names in double quotes.", Short = 'Q', Long = "quote-name", AllowRepeated = true)]
+    public bool QuoteNames { get; init; }
+    [Argument("Replace nongraphic characters with ?.", Short = 'q', Long = "hide-control-chars", AllowRepeated = true)]
+    public bool HideControls { get; init; }
+    [Argument("Display control characters.", Long = "show-control-chars", AllowRepeated = true)]
+    public bool ShowControls { get; init; }
     [Argument("Follow links at command-line operands.", Short = 'H', Long = "dereference-command-line", AllowRepeated = true)]
     public bool FollowOperands { get; init; }
     [Argument("Follow operand links to directories.", Long = "dereference-command-line-symlink-to-dir", AllowRepeated = true)]
@@ -85,13 +95,15 @@ public sealed partial class Ls : IShellTool
     private readonly LsTimeStyle? _timeStyle;
     private readonly Order _order;
     private readonly Indicators _indicators;
+    private readonly ListingStyle _style;
     private readonly FileNamePattern[] _ignore;
     private readonly LinkMode _links;
 
     private Ls(CommandInvocation invocation, LsArgs args, LsTimeStyle? timeStyle, Order order,
-        Indicators indicators, LinkMode links)
+        Indicators indicators, LinkMode links, ListingStyle style)
     {
         _links = links;
+        _style = style;
         var policy = links is LinkMode.FollowRoots or LinkMode.FollowAll
             ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
         _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
@@ -105,7 +117,8 @@ public sealed partial class Ls : IShellTool
         _timeStyle = timeStyle;
         _order = order;
         _indicators = indicators;
-        _ignore = args.Ignore.Select(value => new FileNamePattern(value, false)).ToArray();
+        var patterns = args.IncludeDot || args.AlmostAll ? args.Ignore : args.Ignore.Concat(args.Hide);
+        _ignore = patterns.Select(value => new FileNamePattern(value, false)).ToArray();
     }
 
     /// <summary>Parses ls arguments, returning null for another command.</summary>
@@ -120,7 +133,8 @@ public sealed partial class Ls : IShellTool
         var indicators = Indicators.None;
         LinkMode? links = null;
         var includeDot = false;
-        var escape = false;
+        var style = ListingStyle.Literal;
+        var hideControls = false;
         LsArgs args;
         try
         {
@@ -149,8 +163,10 @@ public sealed partial class Ls : IShellTool
                                 case 'F': indicators = Indicators.Classify; break;
                                 case 'a': includeDot = true; break;
                                 case 'A': includeDot = false; break;
-                                case 'b': escape = true; break;
-                                case 'N': escape = false; break;
+                                case 'b': style = ListingStyle.Escape; break;
+                                case 'Q': style = ListingStyle.Quote; break;
+                                case 'N': style = ListingStyle.Literal; break;
+                                case 'q': hideControls = true; break;
                             }
                         }
                         break;
@@ -162,8 +178,12 @@ public sealed partial class Ls : IShellTool
                             case "dereference-command-line-symlink-to-dir": links = LinkMode.FollowRootDirectories; break;
                             case "all": includeDot = true; break;
                             case "almost-all": includeDot = false; break;
-                            case "zero" or "literal": escape = false; break;
-                            case "escape": escape = true; break;
+                            case "zero": style = ListingStyle.Literal; hideControls = false; break;
+                            case "literal": style = ListingStyle.Literal; break;
+                            case "escape": style = ListingStyle.Escape; break;
+                            case "quote-name": style = ListingStyle.Quote; break;
+                            case "hide-control-chars": hideControls = true; break;
+                            case "show-control-chars": hideControls = false; break;
                             case "file-type": indicators = Indicators.FileType; break;
                             case "classify": indicators = Indicators.Classify; break;
                             case "full-time": expanded.Add(new LongArgWithValue("time-style", "full-iso")); break;
@@ -216,13 +236,15 @@ public sealed partial class Ls : IShellTool
             return new Error(Utf8Text.Encode($"ls: {ex.Message}\n"), invocation, 2);
         }
 
-        args = args with { LongFormat = args.LongFormat || args.FullTime, IncludeDot = includeDot, EscapeNames = escape };
+        args = args with { LongFormat = args.LongFormat || args.FullTime, IncludeDot = includeDot };
+        if (style == ListingStyle.Literal && hideControls)
+            style = ListingStyle.Question;
         if (!TryParseTimeStyle(args.LongFormat ? args.TimeStyle : null, out var timeStyle, out var error))
             return new Error(Utf8Text.Encode(error), invocation, 2);
 
         links ??= args.DirectoryAsEntry || args.LongFormat || indicators == Indicators.Classify
             ? LinkMode.Physical : LinkMode.FollowRootDirectories;
-        return new Ls(invocation, args, timeStyle, order, indicators, links.Value);
+        return new Ls(invocation, args, timeStyle, order, indicators, links.Value, style);
 
         Error Invalid(LongArgWithValue option) =>
             new(Utf8Text.Encode($"ls: invalid argument '{option.Value}' for '--{option.Name}'\n"), invocation, 1);

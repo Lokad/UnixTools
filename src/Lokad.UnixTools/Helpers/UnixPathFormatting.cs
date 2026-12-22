@@ -1,7 +1,11 @@
 using System;
+using System.Buffers;
+using System.Text;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
+
+internal enum ListingStyle { Literal, Escape, Quote, Question }
 
 /// <summary>Formats path bytes for GNU-style diagnostic and listing output.</summary>
 internal static class UnixPathFormatting
@@ -18,78 +22,86 @@ internal static class UnixPathFormatting
         return "'" + text.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    /// <summary>Gets the GNU-style escaped length of a listing path.</summary>
-    public static int GetEscapedListingPathLength(ReadOnlySpan<byte> path)
+    public static int GetEscapedListingPathLength(ReadOnlySpan<byte> path) =>
+        FormatListingPath(path, ListingStyle.Escape, default);
+
+    public static void WriteEscapedListingPath(ReadOnlySpan<byte> path, Span<byte> destination) =>
+        FormatListingPath(path, ListingStyle.Escape, destination);
+
+    /// <summary>Measures the formatted path, also writing it when a destination is supplied.</summary>
+    internal static int FormatListingPath(ReadOnlySpan<byte> path, ListingStyle style, Span<byte> destination)
     {
-        var outputLength = path.Length;
-        foreach (var value in path)
+        if (style == ListingStyle.Literal)
         {
-            outputLength += value switch
-            {
-                (byte)' ' or (byte)'\\' or (byte)'\a' or (byte)'\b'
-                    or (byte)'\t' or (byte)'\n' or (byte)'\v' or (byte)'\f' or (byte)'\r' => 1,
-                < (byte)' ' or (byte)0x7F => 3,
-                _ => 0
-            };
+            if (!destination.IsEmpty)
+                path.CopyTo(destination);
+            return path.Length;
         }
 
-        return outputLength;
-    }
-
-    /// <summary>Writes a GNU-style escaped listing path into a sufficiently large destination.</summary>
-    public static void WriteEscapedListingPath(ReadOnlySpan<byte> path, Span<byte> destination)
-    {
+        var quoted = style == ListingStyle.Quote;
         var offset = 0;
-        foreach (var value in path)
+        if (quoted)
+            Put(destination, ref offset, (byte)'"');
+        while (!path.IsEmpty)
         {
-            switch (value)
+            var value = path[0];
+            var count = 1;
+            var control = value < 32 || value == 127;
+            if (value >= 128)
+                control = Rune.DecodeFromUtf8(path, out var rune, out count) != OperationStatus.Done || Rune.IsControl(rune);
+
+            if (style == ListingStyle.Question && control)
+                Put(destination, ref offset, (byte)'?');
+            else if (style != ListingStyle.Question &&
+                (control || value == '\\' || value == (quoted ? '"' : ' ')))
             {
-                case (byte)' ':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)' ';
-                    break;
-                case (byte)'\\':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'\\';
-                    break;
-                case (byte)'\a':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'a';
-                    break;
-                case (byte)'\b':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'b';
-                    break;
-                case (byte)'\t':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'t';
-                    break;
-                case (byte)'\n':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'n';
-                    break;
-                case (byte)'\v':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'v';
-                    break;
-                case (byte)'\f':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'f';
-                    break;
-                case (byte)'\r':
-                    destination[offset++] = (byte)'\\';
-                    destination[offset++] = (byte)'r';
-                    break;
-                case < (byte)' ' or (byte)0x7F:
-                    WriteOctalEscape(value, destination[offset..]);
-                    offset += 4;
-                    break;
-                default:
-                    destination[offset++] = value;
-                    break;
+                var escaped = control ? EscapeLetter(value) : value;
+                if (escaped != 0)
+                {
+                    Put(destination, ref offset, (byte)'\\');
+                    Put(destination, ref offset, escaped);
+                }
+                else
+                {
+                    foreach (var part in path[..count])
+                    {
+                        if (!destination.IsEmpty)
+                            WriteOctalEscape(part, destination[offset..]);
+                        offset += 4;
+                    }
+                }
             }
+            else
+            {
+                if (!destination.IsEmpty)
+                    path[..count].CopyTo(destination[offset..]);
+                offset += count;
+            }
+            path = path[count..];
+        }
+        if (quoted)
+            Put(destination, ref offset, (byte)'"');
+        return offset;
+
+        static void Put(Span<byte> output, ref int index, byte value)
+        {
+            if (!output.IsEmpty)
+                output[index] = value;
+            index++;
         }
     }
+
+    private static byte EscapeLetter(byte value) => value switch
+    {
+        (byte)'\a' => (byte)'a',
+        (byte)'\b' => (byte)'b',
+        (byte)'\t' => (byte)'t',
+        (byte)'\n' => (byte)'n',
+        (byte)'\v' => (byte)'v',
+        (byte)'\f' => (byte)'f',
+        (byte)'\r' => (byte)'r',
+        _ => 0
+    };
 
     /// <summary>Writes a backslash and three octal digits into a destination of at least four bytes.</summary>
     public static void WriteOctalEscape(byte value, Span<byte> destination)
