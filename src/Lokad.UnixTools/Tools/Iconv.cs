@@ -32,16 +32,16 @@ public partial record IconvArgs
     [Argument("Output file (default stdout).", Short = 'o', Long = "output")]
     public string? Output { get; init; }
 
-    [Argument("List supported encoding names.", Short = 'l', Long = "list")]
+    [Argument("List supported encoding names.", Short = 'l', Long = "list", AllowRepeated = true)]
     public bool List { get; init; }
 
     [Argument("Discard invalid or unrepresentable characters.", Short = 'c', AllowRepeated = true)]
     public bool Discard { get; init; }
 
-    [Argument("Accepted for GNU/Linux compatibility; has no effect.", Short = 's', Long = "silent")]
+    [Argument("Accepted for GNU/Linux compatibility; has no effect.", Short = 's', Long = "silent", AllowRepeated = true)]
     public bool Silent { get; init; }
 
-    [Argument("Print input names on stderr.", Long = "verbose")]
+    [Argument("Print input names on stderr.", Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
 
     [Argument("Display help.", Short = '?', Long = "help")]

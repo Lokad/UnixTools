@@ -28,9 +28,11 @@ public sealed class ZipTests
     }
 
     [Theory]
-    [InlineData("-@")]
-    [InlineData("-qj@")]
-    public async Task Zip_StdinCombinesLiteralNamesWithOperands(string option)
+    [InlineData("/archive.zip -@")]
+    [InlineData("/archive.zip -qj@")]
+    [InlineData("-@ /archive.zip -@")]
+    [InlineData("-q -@ -@ /archive.zip")]
+    public async Task Zip_StdinCombinesLiteralNamesWithOperands(string arguments)
     {
         var fs = new MockFileSystem();
         fs.AddFile("/explicit.txt", "explicit");
@@ -38,7 +40,7 @@ public sealed class ZipTests
         fs.AddFile("/-option", "dash");
         fs.SetStandardInput("\n space \n-option");
         var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip",
-            "/archive.zip", option, "explicit.txt")));
+            [..arguments.Split(' '), "explicit.txt"])));
 
         var exitCode = await create.ExecuteAsync(fs, CancellationToken.None);
         Assert.True(exitCode == 0, fs.GetOutput(FileDescriptor.StdErr));
@@ -57,7 +59,7 @@ public sealed class ZipTests
         var fs = new MockFileSystem();
         fs.AddFile("/archive.zip", "keep");
         fs.SetStandardInput(input);
-        var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "-@", "/archive.zip")));
+        var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "-@", "/archive.zip", "-@")));
 
         Assert.Equal(1, await create.ExecuteAsync(fs, CancellationToken.None));
         Assert.Equal("zip: Nothing to do\n", fs.GetOutput(FileDescriptor.StdErr));

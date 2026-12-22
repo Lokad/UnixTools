@@ -86,6 +86,34 @@ public sealed class IconvTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-s -s", "")]
+    [InlineData("-s --silent", "")]
+    [InlineData("--verbose --verbose", "a:\nb:\n")]
+    public async Task RepeatedFlagsProcessEachInputOnce(string options, string diagnostics)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/b", "B");
+        var command = Tool([..options.Split(' '), "a", "b"]);
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("AB", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(diagnostics, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task RepeatedListPrintsOnce()
+    {
+        var single = new MockFileSystem();
+        var repeated = new MockFileSystem();
+        Assert.Equal(0, await Tool("-l").ExecuteAsync(single, CancellationToken.None));
+        Assert.Equal(0, await Tool("-ll").ExecuteAsync(repeated, CancellationToken.None));
+        Assert.Equal(single.GetOutput(FileDescriptor.StdOut), repeated.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(repeated.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, repeated.ReadCallCount);
+    }
+
     [Fact]
     public async Task SupportsStdinAmongFilesAndDashPrefixedPaths()
     {

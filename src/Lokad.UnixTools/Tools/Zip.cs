@@ -23,7 +23,7 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record ZipArgs
 {
-    [Argument("Read newline-separated filenames from standard input.", Short = '@')]
+    [Argument("Read newline-separated filenames from standard input.", Short = '@', AllowRepeated = true)]
     public bool NamesFromStdin { get; init; }
 
     [Argument("Recurse into directories.", Short = 'r', Long = "recurse", AllowRepeated = true)]
