@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `diff -p` and `--show-c-function` add C function headings. They combine with `-F` patterns and respect explicit output styles.
+
 - `split -N` now selects a line count. The last historical count wins. Combining it with `-l`, `-b`, `-C` or `-n` fails before output creation.
 
 - A leading `tail +N`, `+Nl`, `+Nc` or `+Nb` selects a starting position in the single-input form. Use `--` before filenames resembling these options.

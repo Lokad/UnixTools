@@ -7,6 +7,33 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DiffFormattingTests
 {
     [Theory]
+    [InlineData("-p -U0")]
+    [InlineData("-U0 -p")]
+    [InlineData("-pp --show-c-function -U0")]
+    [InlineData("-F^first -p -U0")]
+    [InlineData("-p -F^first -U0")]
+    public async Task CFunctionsCompeteWithAllPatternsForTheNearestHeading(string flags) =>
+        await CheckHeadingsAsync(flags, "first\nvoid f() {\n  body\n  old\n", "first\nvoid f() {\n  body\n  new\n",
+            "--- a\n+++ b\n@@ -4 +4 @@ void f() {\n-  old\n+  new\n");
+
+    [Theory]
+    [InlineData("éclair")]
+    [InlineData("$var")]
+    [InlineData("_start")]
+    public async Task CFunctionsUseTraditionalContextByDefaultWithoutAnEngine(string heading)
+    {
+        var host = new MockFileSystem();
+        var prefix = heading + "\n#x\n2\n hi\n";
+        host.AddFile("/a", prefix + "old\n");
+        host.AddFile("/b", prefix + "new\n");
+        var tool = Assert.IsType<Diff>(Diff.TryParse(BuildInvocation("diff", "-p", "-La", "-Lb", "a", "b")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.StartsWith("*** a\n--- b\n*************** " + heading + "\n*** 2,5 ****\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-F^a", " a")]
     [InlineData("-F ^b", " b")]
     [InlineData("-F^a -F^a", " a")]
@@ -27,6 +54,7 @@ public sealed class DiffFormattingTests
     [InlineData("-U1 -F.", "--- a\n+++ b\n@@ -2,2 +2,2 @@ a\n b\n-old\n+new\n")]
     [InlineData("-C1 -F.", "*** a\n--- b\n*************** a\n*** 2,3 ****\n  b\n! old\n--- 2,3 ----\n  b\n! new\n")]
     [InlineData("-U2 -F.", Unified + " a\n b\n-old\n+new\n")]
+    [InlineData("--normal -p", "3c3\n< old\n---\n> new\n")]
     [InlineData("-F.", "3c3\n< old\n---\n> new\n")]
     public async Task FunctionHeadingsExcludeHunkContextAndDoNotSelectAStyle(string flags, string expected) =>
         await CheckHeadingsAsync(flags, "a\nb\nold\n", "a\nb\nnew\n", expected);

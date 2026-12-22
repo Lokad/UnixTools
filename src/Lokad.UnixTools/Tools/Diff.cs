@@ -86,6 +86,9 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Ignore changes where every changed line matches a pattern.", Short = 'I', Long = "ignore-matching-lines", ConsumeNextValueVerbatim = true)]
     public string[] IgnoreMatchingLines { get; init; } = [];
 
+    [Argument("Show the preceding C function in hunk headers.", Short = 'p', Long = "show-c-function", AllowRepeated = true)]
+    public bool ShowCFunction { get; init; }
+
     [Argument("Show the last preceding line matching any supplied basic regular expression in hunk headers.",
         Short = 'F', Long = "show-function-line", ConsumeNextValueVerbatim = true)]
     public string[] ShowFunctionLine { get; init; } = [];
@@ -168,6 +171,7 @@ public sealed partial class Diff : IShellTool
               --normal               select normal output
               --color[=WHEN]         accept auto or never for pipe output
               --suppress-blank-empty omit prefix whitespace on empty output lines
+          -p, --show-c-function        show the preceding C function in context or unified output
           -F, --show-function-line=RE  include the last matching line before each hunk
           -T, --initial-tab          align line contents with an initial tab
           -u, --unified[=N]  output a unified diff with N context lines (default 3)
@@ -279,6 +283,8 @@ public sealed partial class Diff : IShellTool
         var styles = (requestedContext.HasValue ? 1 : 0) + (requestedTraditional.HasValue ? 1 : 0)
             + (args.SideBySide ? 1 : 0) + (args.Normal ? 1 : 0)
             + (args.Ed ? 1 : 0) + (args.Rcs ? 1 : 0) + (args.Defines.Length != 0 ? 1 : 0);
+        if (styles == 0 && args.ShowCFunction)
+            requestedTraditional = 3;
         if (styles > 1)
             return new Error("diff: conflicting output style options\n"u8.ToArray(), invocation, 2);
         if (args.Defines.Any(define => define != args.Defines[0]))
@@ -435,7 +441,7 @@ public sealed partial class Diff : IShellTool
             new ShellDiagnosticWriter(host, _stdErr), rules => CompareAsync(host, rules, cancellationToken));
 
     // One heading per file pair. Copy just the printable prefix before the input window is reused.
-    private sealed class FunctionHeading(DiffComparison rules)
+    private sealed class FunctionHeading(DiffComparison rules, bool showCFunction, UnixRegexTextMode textMode)
     {
         private readonly byte[] _text = new byte[40];
         private int? _length;
@@ -444,7 +450,7 @@ public sealed partial class Diff : IShellTool
         public bool Consider(DelimitedRecord record)
         {
             var line = rules.Comparer.GetLineContent(record);
-            if (!rules.MatchesFunction(line))
+            if (!(showCFunction && StartsFunction(line.Span)) && !rules.MatchesFunction(line))
                 return false;
 
             var trimmed = line.Span.TrimStart(" \t\v\f\r"u8);
@@ -452,6 +458,18 @@ public sealed partial class Diff : IShellTool
             heading.CopyTo(_text);
             _length = heading.Length;
             return true;
+        }
+
+        // GNU -p looks at the first character, before trimming the heading.
+        private bool StartsFunction(ReadOnlySpan<byte> line)
+        {
+            if (line.IsEmpty)
+                return false;
+            if (line[0] < 128)
+                return line[0] is (byte)'_' or (byte)'$' || char.IsAsciiLetter((char)line[0]);
+            return textMode == UnixRegexTextMode.Utf8 &&
+                Rune.DecodeFromUtf8(line, out var first, out _) == System.Buffers.OperationStatus.Done &&
+                Rune.IsLetter(first);
         }
 
         public ReadOnlyMemory<byte>? Before(IReadOnlyList<DelimitedRecord> original, int start, CancellationToken token)
@@ -506,8 +524,8 @@ public sealed partial class Diff : IShellTool
 
         var failed = false;
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        var heading = !_args.Brief && _args.Context.HasValue && _args.ShowFunctionLine.Length > 0
-            ? new FunctionHeading(rules) : null;
+        var heading = !_args.Brief && _args.Context.HasValue && (_args.ShowCFunction || _args.ShowFunctionLine.Length > 0)
+            ? new FunctionHeading(rules, _args.ShowCFunction, _textMode) : null;
         var contextCount = _args.Brief ? 0 : _args.Context ?? 0;
         List<DelimitedRecord> original = [];
         List<DelimitedRecord> current = [];

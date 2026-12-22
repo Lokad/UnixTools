@@ -113,7 +113,7 @@ Compare directory entries with `diff d e` or descend into subdirectories with `d
 
 Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter reports an unterminated input line with status 2. `diff -D NAME` merges both texts with conditional directives and keeps unchanged lines. It retains the common prefix within the comparison budget. Repeated names must agree.
 
-`diff -U1 -F '^section' a b` adds the nearest matching line before each hunk to its header. `-F` or `--show-function-line` takes a basic regular expression. Patterns accumulate. The header uses at most 40 bytes of the original line after leading whitespace. Traditional context output also shows these headings.
+`diff -U1 -F '^section' a b` adds the nearest matching line before each hunk to its header. `-F` or `--show-function-line` takes a basic regular expression. Patterns accumulate. The header uses at most 40 bytes of the original line after leading whitespace. Traditional context output also shows these headings. `-p` or `--show-c-function` adds lines beginning with a letter, `_` or `$` to the candidates. It defaults to traditional context when no style is given and works without a regex engine.
 
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
 
