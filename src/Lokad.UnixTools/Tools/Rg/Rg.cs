@@ -47,6 +47,10 @@ public partial record RgArgs
     [Argument("Always show filename prefixes in text output.", Short = 'H', Long = "with-filename", AllowRepeated = true)] public bool WithFilename { get; init; }
     [Argument("Suppress filename prefixes in text output.", Short = 'I', Long = "no-filename", AllowRepeated = true)] public bool NoFilename { get; init; }
     [Argument("Terminate filenames with NUL instead of the usual separator.", Short = '0', Long = "null", AllowRepeated = true)] public bool Null { get; init; }
+    [Argument("Recognize CRLF line endings.", Long = "crlf", AllowRepeated = true)]
+    public bool Crlf { get; init; }
+    [Argument("Disable CRLF handling.", Long = "no-crlf", AllowRepeated = true)]
+    public bool NoCrlf { get; init; }
     [Argument("Read and print NUL-delimited records.", Long = "null-data", AllowRepeated = true)] public bool NullData { get; init; }
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
@@ -243,6 +247,8 @@ public sealed partial class Rg : IShellTool
         byte? pathSeparator = null;
         var noContextSeparator = false;
         var heading = false;
+        var crlf = false;
+        var nullData = false;
         var trim = false;
         var passthru = false;
         int? before = null, after = null, both = null;
@@ -295,6 +301,8 @@ public sealed partial class Rg : IShellTool
             SearchZip = searchZip,
             Heading = heading,
             NoContextSeparator = noContextSeparator,
+            Crlf = crlf,
+            NullData = nullData,
             Trim = trim,
             Passthru = passthru,
             BeforeContext = before,
@@ -508,6 +516,9 @@ public sealed partial class Rg : IShellTool
                         case "heading": heading = true; break;
                         case "no-heading": heading = false; break;
                         case "no-context-separator": noContextSeparator = true; break;
+                        case "crlf": crlf = true; nullData = false; break;
+                        case "no-crlf": crlf = false; break;
+                        case "null-data": nullData = true; crlf = false; break;
                         case "trim": trim = true; break;
                         case "no-trim": trim = false; break;
                         case "passthru" or "passthrough":

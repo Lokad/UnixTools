@@ -57,7 +57,11 @@ public interface IGrepMatches : IDisposable
 
 /// <summary>Matching requirements for rg, after resolving smart case.</summary>
 public readonly record struct RgRegexOptions(
-    bool UsePcre2, bool Multiline, bool CountOnlyMatching, bool IgnoreCase, bool WordMatch);
+    bool UsePcre2, bool Multiline, bool CountOnlyMatching, bool IgnoreCase, bool WordMatch)
+{
+    /// <summary>Recognize CR, LF and CRLF boundaries for anchors and dots without changing byte offsets.</summary>
+    public bool Crlf { get; init; }
+}
 
 /// <summary>How rg advances through matches, including empty matches at line boundaries.</summary>
 public enum MatchTraversal

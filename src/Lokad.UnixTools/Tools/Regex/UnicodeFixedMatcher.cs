@@ -7,14 +7,21 @@ using System.Threading;
 
 namespace Lokad.UnixTools.Tools;
 
-internal enum LiteralBoundary { None, Word, Record, Line }
+internal enum LiteralBoundary { None, Word, Record, Line, CrlfLine }
 
 internal static class LiteralBoundaries
 {
     // Test candidates before applying pattern priority, including in multiline mode.
-    public static bool IsWholeLine(ReadOnlySpan<byte> content, int start, int end) =>
-        (start == 0 || content[start - 1] == (byte)'\n')
-        && (end == content.Length || content[end] == (byte)'\n');
+    public static bool AcceptsLineBoundary(LiteralBoundary boundary, ReadOnlySpan<byte> content, int start, int end)
+    {
+        if (boundary is not (LiteralBoundary.Line or LiteralBoundary.CrlfLine))
+            return true;
+        var crlf = boundary == LiteralBoundary.CrlfLine;
+        return (start == 0 || content[start - 1] == '\n' ||
+                crlf && content[start - 1] == '\r' && (start == content.Length || content[start] != '\n'))
+            && (end == content.Length || content[end] == '\n' && (!crlf || end == 0 || content[end - 1] != '\r')
+                || crlf && content[end] == '\r');
+    }
 }
 
 internal enum LiteralSyntax { Grep, Ripgrep }
@@ -158,7 +165,7 @@ internal sealed partial class UnicodeFixedMatcher : IDisposable
         {
             if (startByte < nextAllowedStart
                 || _boundary == LiteralBoundary.Record && (startByte != 0 || endByte != content.Length)
-                || _boundary == LiteralBoundary.Line && !LiteralBoundaries.IsWholeLine(content.Span, startByte, endByte)
+                || !LiteralBoundaries.AcceptsLineBoundary(_boundary, content.Span, startByte, endByte)
                 || _boundary == LiteralBoundary.Word && !IsWholeWord(content.Span, startByte, endByte))
                 return;
             _pendingStorage.AddOrUpdateMinimum(startRune, new PendingValue(startByte, endByte, terminalIndex));

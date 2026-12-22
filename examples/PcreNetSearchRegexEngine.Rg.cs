@@ -72,7 +72,7 @@ public sealed partial class PcreNetSearchRegexEngine
             var settings = new PcreRegexSettings
             {
                 Options = options,
-                NewLine = PcreNewLine.Lf,
+                NewLine = args.Crlf ? PcreNewLine.AnyCrLf : PcreNewLine.Lf,
                 ExtraCompileOptions = args.UsePcre2 ? PcreExtraCompileOptions.None : PcreExtraCompileOptions.AsciiPosix
             };
             var regex = new PcreRegexUtf8(pattern, settings);
@@ -263,7 +263,7 @@ public sealed partial class PcreNetSearchRegexEngine
                 PcreRegexUtf8 CompileItem(string item) => new(item, new PcreRegexSettings
                 {
                     Options = options,
-                    NewLine = PcreNewLine.Lf,
+                    NewLine = settings.NewLine,
                     ExtraCompileOptions = settings.ExtraCompileOptions
                 });
             }

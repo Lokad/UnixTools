@@ -13,6 +13,9 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `rg` adds CRLF, trimming, headings, custom separators, passthrough and
+  stop-on-nonmatch. Negations for fixed strings, inversion, PCRE2, multiline
+  and gzip search now participate in option order.
 - `cp` and `mv` add simple and numbered backups and `--strip-trailing-slashes`.
   `cp -H` follows operand links and `-L` follows links recursively with cycle checks.
 - `zip -d` removes matching members. `-u` and `-f` compare source timestamps

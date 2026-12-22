@@ -15,7 +15,8 @@ public sealed partial class Rg
 {
     private static readonly ReadOnlyMemory<byte> Nul = new byte[] { 0 };
     private static readonly ReadOnlyMemory<byte> LineFeed = "\n"u8.ToArray();
-    private ReadOnlyMemory<byte> RecordEnd => _args.NullData ? Nul : LineFeed;
+    private static readonly ReadOnlyMemory<byte> CarriageReturnLineFeed = "\r\n"u8.ToArray();
+    private ReadOnlyMemory<byte> RecordEnd => _args.NullData ? Nul : _args.Crlf ? CarriageReturnLineFeed : LineFeed;
 
     private readonly record struct OutputSeparators(byte? Path, ReadOnlyMemory<byte> Match,
         ReadOnlyMemory<byte> Context, ReadOnlyMemory<byte>? Group)
@@ -148,6 +149,7 @@ public sealed partial class Rg
         {
             var start = 0;
             while (start < content.Length && content.Span[start] != Terminator &&
+                   !(_args.Crlf && content.Span[start] == '\r') &&
                    content.Span[start] is (byte)' ' or >= 9 and <= 13)
                 start++;
             content = content[start..];

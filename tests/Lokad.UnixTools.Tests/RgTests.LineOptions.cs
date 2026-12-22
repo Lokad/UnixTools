@@ -95,6 +95,26 @@ public sealed partial class RgTests
         Assert.Equal(0, host.ReadCallCount);
     }
 
+    [Theory]
+    [InlineData("--crlf -n -x", "1:a\r\n3:a\n4:a\r\r\n")]
+    [InlineData("--crlf -n -Fx", "1:a\r\n3:a\n4:a\r\r\n")]
+    [InlineData("--crlf -n -FxU", "1:a\r\n3:a\n4:a\r\r\n")]
+    [InlineData("--crlf -n -xU", "1:a\r\n3:a\n4:a\r\r\n")]
+    [InlineData("--crlf -nbo", "1:0:a\r\n3:6:a\r\n4:8:a\r\n")]
+    [InlineData("--crlf -c", "3\r\n")]
+    [InlineData("--crlf -l", "<stdin>\r\n")]
+    [InlineData("--crlf --no-crlf -nx", "3:a\n")]
+    [InlineData("--crlf --null-data -n", "1:a\r\nb\r\na\na\r\0")]
+    [InlineData("--null-data --crlf -n", "1:a\r\n3:a\n4:a\r\r\n")]
+    public Task CrlfKeepsOriginalLineEndingsAndOffsets(string flags, string expected) =>
+        CheckRecordsAsync("a\r\nb\r\na\na\r", 0, expected, [.. flags.Split(' '), "a"]);
+
+    [Theory]
+    [InlineData("-n")]
+    [InlineData("-Un")]
+    public Task CrlfRegexAnchorsUseOriginalByteRanges(string flags) =>
+        CheckRecordsAsync("a\r\nx\na\n", 0, "1:0:a\r\n3:5:a\r\n", flags, "-bo", "--crlf", "a$");
+
     private static async Task CheckRecordsAsync(string input, int status, string output, params string[] arguments)
     {
         var host = new MockFileSystem();

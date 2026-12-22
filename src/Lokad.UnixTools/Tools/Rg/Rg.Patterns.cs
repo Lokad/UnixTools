@@ -32,10 +32,17 @@ public sealed partial class Rg
         private readonly LiteralBoundary _boundary;
         private byte Terminator { get; init; } = (byte)'\n';
 
-        private ReadOnlyMemory<byte> TrimRecord(ReadOnlyMemory<byte> raw) =>
-            !raw.IsEmpty && raw.Span[^1] == Terminator ? raw[..^1] : raw;
         private readonly bool _hasEmptyBoundedPattern;
         private readonly bool _hasNonAsciiPattern;
+        private bool Crlf { get; init; }
+
+        private ReadOnlyMemory<byte> TrimRecord(ReadOnlyMemory<byte> raw)
+        {
+            if (!raw.IsEmpty && raw.Span[^1] == Terminator)
+                raw = raw[..^1];
+            return Crlf && !raw.IsEmpty && raw.Span[^1] == '\r' ? raw[..^1] : raw;
+        }
+
         private FixedStringSetMatcher? _fixedMatcher;
         private UnicodeFixedMatcher? _unicodeMatcher;
         private Action<int>? ScanProgress { get; init; }
@@ -94,7 +101,7 @@ public sealed partial class Rg
                 return PatternSetBuildResult.FromPatternSet(Empty);
             var ignoreCase = args.IgnoreCase || args.SmartCase && !hasUpperCase;
             var boundary = args.WholeLine
-                ? args.Multiline ? LiteralBoundary.Line : LiteralBoundary.Record
+                ? !args.Multiline ? LiteralBoundary.Record : args.Crlf ? LiteralBoundary.CrlfLine : LiteralBoundary.Line
                 : args.WordMatch ? LiteralBoundary.Word : LiteralBoundary.None;
             if (args.FixedString || patterns.Count == 0)
             {
@@ -104,6 +111,7 @@ public sealed partial class Rg
                         ignoreCase,
                         boundary)
                     {
+                        Crlf = args.Crlf,
                         Terminator = args.NullData ? (byte)0 : (byte)'\n',
                         MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
                         ScanProgress = scanProgress,
@@ -115,7 +123,7 @@ public sealed partial class Rg
                 return PatternSetBuildResult.FromError("rg: a regular expression engine is required\n"u8.ToArray());
 
             var options = new RgRegexOptions(args.UsePcre2, args.Multiline, args.Count && args.OnlyMatching,
-                ignoreCase, args.WordMatch);
+                ignoreCase, args.WordMatch) { Crlf = args.Crlf };
             // Apply assertions before alternatives compete, so a shorter match cannot
             // hide a whole-line alternative. Keep the provider's original capture numbers.
             var expressions = args.WholeLine ? patterns.Select(AnchorLine).ToArray() : patterns;
@@ -125,6 +133,7 @@ public sealed partial class Rg
             return PatternSetBuildResult.FromPatternSet(new PatternSet(
                 patterns, regex, ignoreCase, boundary)
             {
+                Crlf = args.Crlf,
                 Terminator = args.NullData ? (byte)0 : (byte)'\n',
                 MultilineCountsOccurrences = regex.MultilineCountsOccurrences,
                 PrintEmptyMultilineMatches = regex.PrintEmptyMultilineMatches
@@ -150,7 +159,7 @@ public sealed partial class Rg
                 return false;
 
             var line = TrimRecord(content);
-            if (_fixedString && _boundary is not (LiteralBoundary.Record or LiteralBoundary.Line) && !NeedsUnicodeFixedMatcher(line))
+            if (_fixedString && _boundary is LiteralBoundary.None or LiteralBoundary.Word && !NeedsUnicodeFixedMatcher(line))
                 return GetFixedMatcher(cancellationToken).IsMatch(line, _boundary == LiteralBoundary.Word, out _, cancellationToken);
             var matched = false;
             VisitMatches(line, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, _ =>
