@@ -49,6 +49,7 @@ public sealed partial class Rg
             return await SearchMultilineAsync(content).ConfigureAwait(false);
         }
 
+        var stop = StopState.Waiting;
         var matchingLines = 0;
         var count = 0;
         while (!await reader.ReachedEof().ConfigureAwait(false))
@@ -62,12 +63,10 @@ public sealed partial class Rg
             var occurrences = _args.OnlyMatching && !_args.InvertMatch && !QuietSearch && !ListsFilesByMatch
                 ? patterns.CountMatches(line, cancellationToken)
                 : IsLineMatch(line, patterns, cancellationToken) ? 1 : 0;
+            if (ShouldStop(ref stop, occurrences != 0, input, reader.BytesSearched))
+                break;
             if (occurrences == 0)
-            {
-                if (_args.StopOnNonmatch && matchingLines > 0)
-                    break;
                 continue;
-            }
             matchingLines++;
             if (QuietSearch || ListsFilesByMatch)
                 break;

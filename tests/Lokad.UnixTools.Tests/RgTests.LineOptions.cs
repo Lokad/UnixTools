@@ -71,6 +71,33 @@ public sealed partial class RgTests
         CheckRecordsAsync(input, 0, output, [.. flags.Split(' '), pattern]);
 
     [Theory]
+    [InlineData("-v --stop-on-nonmatch", "a\nx\na\nx\n", "2:x\n4:x\n")]
+    [InlineData("--stop-on-nonmatch -v", "a\nx\na\nx\n", "2:x\n4:x\n")]
+    [InlineData("-v --stop-on-nonmatch", "x\na\nx\na\n", "1:x\n")]
+    [InlineData("-v --stop-on-nonmatch", "xxx\na\nx\na\n", "1:xxx\n3:x\n")]
+    [InlineData("-v --stop-on-nonmatch", "a\nx\na\nx\na\nx\n", "2:x\n4:x\n")]
+    [InlineData("-v --stop-on-nonmatch", "a\nx\na\na\nx\n", "2:x\n")]
+    [InlineData("-vc --stop-on-nonmatch", "a\nx\na\nx\n", "2\n")]
+    [InlineData("-vc --stop-on-nonmatch", "x\na\nx\na\n", "1\n")]
+    [InlineData("-vP --stop-on-nonmatch", "a\nx\na\nx\n", "2:x\n")]
+    [InlineData("-vA1 --stop-on-nonmatch", "a\nx\na\nx\n", "2:x\n--\n4:x\n")]
+    [InlineData("-vB1 --stop-on-nonmatch", "a\nx\na\nx\n", "1-a\n2:x\n3-a\n4:x\n")]
+    public Task InvertedStopRespectsRunsAndTheEncodingProbe(string flags, string input, string output) =>
+        CheckRecordsAsync(input, 0, output, ["-n", .. flags.Split(' '), "a"]);
+
+    [Fact]
+    public async Task NamedFileUsesOneWindowForShortInvertedSearch()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/f", "x\na\nx\na\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-nv", "--stop-on-nonmatch", "a", "f")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("1:x\n3:x\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-n")]
     [InlineData("-Un")]
     public Task PassthruPrintsNonmatchesWithoutReportingSuccess(string flags) =>

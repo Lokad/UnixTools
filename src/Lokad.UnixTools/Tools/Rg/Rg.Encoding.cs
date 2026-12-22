@@ -160,8 +160,10 @@ public sealed partial class Rg
 
         // A streamed search can publish complete lines from the initial
         // three-byte encoding probe before the next window reveals a NUL.
+        internal bool InEncodingProbe(long consumed) => Streaming && consumed <= 3;
+
         internal bool IsBinaryAt(long consumed) =>
-            NulOffset is { } nul && (!Streaming || nul < 3 || consumed > 3);
+            NulOffset is { } nul && (nul < 3 || !InEncodingProbe(consumed));
 
         private void Probe(ReadOnlySpan<byte> bytes)
         {

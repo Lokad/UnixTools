@@ -23,6 +23,7 @@ public sealed partial class Rg
         private int _after;
         private int _lineNumber;
         private int _matches;
+        private StopState _stop;
         private long _bytes;
         private bool Binary => knownBinary || input.IsBinaryAt(_bytes) && !owner._args.JsonOutput;
         private long _retainedMemory;
@@ -55,6 +56,7 @@ public sealed partial class Rg
                 // After reaching -m, classify the remaining context normally
                 // but never extend that window when another line matches.
                 var matched = !contextOnly && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
+                var stop = owner.ShouldStop(ref _stop, matched, input, _bytes);
                 if (matched)
                 {
                     if (!trailing)
@@ -88,7 +90,7 @@ public sealed partial class Rg
                 }
                 else if (Binary)
                     return;
-                else if (_after > 0 || owner._args.Passthru)
+                else if (_after > 0 && (!owner._args.StopOnNonmatch || stop) || owner._args.Passthru)
                 {
                     await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null), null).ConfigureAwait(false);
                     if (_after > 0)
@@ -112,7 +114,7 @@ public sealed partial class Rg
                     _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null));
                 }
                 Completed = !Output.CanAcceptMore
-                    || owner._args.StopOnNonmatch && !matched && HasMatch
+                    || stop
                     || !owner._args.Passthru && owner._maxMatches > 0 && _matches >= owner._maxMatches && _after == 0;
             }
             finally
