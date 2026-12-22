@@ -17,7 +17,7 @@ internal readonly record struct SequentialTextInput(
 internal readonly record struct TextInputProcessingResult(ByteReadResult Read, DescriptorWriteResult Output);
 
 /// <summary>Retains recoverable input status while allowing a final summary to be written.</summary>
-internal readonly record struct TextInputsResult(int ExitCode, bool OutputOpen);
+internal readonly record struct TextInputsResult(int ExitCode, bool OutputOpen, OperationErrorKind? FirstOpenFailure);
 
 /// <summary>Processes inputs in order without retaining descriptors for later operands.</summary>
 internal static class SequentialTextInputs
@@ -49,11 +49,12 @@ internal static class SequentialTextInputs
         CancellationToken cancellationToken)
     {
         var hadError = false;
+        OperationErrorKind? firstOpenFailure = null;
         for (var index = 0; index < Math.Max(1, operands.Count); index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!diagnostics.CanWriteTo(standardOutput))
-                return new TextInputsResult(hadError || diagnostics.Result.IsError ? 1 : 0, false);
+                return new TextInputsResult(hadError || diagnostics.Result.IsError ? 1 : 0, false, firstOpenFailure);
             var operand = operands.Count == 0 ? TextInputOperand.StandardInput : operands[index];
             var descriptor = standardInput;
             var name = operands.Count == 0 ? ReadOnlyMemory<byte>.Empty : StandardInputName;
@@ -65,6 +66,7 @@ internal static class SequentialTextInputs
                     .ConfigureAwait(false);
                 if (opened.FileDescriptor is not { } openedDescriptor)
                 {
+                    firstOpenFailure ??= opened.Error?.Kind ?? OperationErrorKind.Unknown;
                     hadError = true;
                     // Unwritable diagnostics do not prevent useful stdout from later operands.
                     await diagnostics.WriteAsync(
@@ -107,9 +109,9 @@ internal static class SequentialTextInputs
                 }
             }
             if (!result.Output.CanAcceptMore || !diagnostics.CanWriteTo(standardOutput))
-                return new TextInputsResult(result.Output.IsError || hadError || diagnostics.Result.IsError ? 1 : 0, false);
+                return new TextInputsResult(result.Output.IsError || hadError || diagnostics.Result.IsError ? 1 : 0, false, firstOpenFailure);
         }
 
-        return new TextInputsResult(hadError || diagnostics.Result.IsError ? 1 : 0, diagnostics.CanWriteTo(standardOutput));
+        return new TextInputsResult(hadError || diagnostics.Result.IsError ? 1 : 0, diagnostics.CanWriteTo(standardOutput), firstOpenFailure);
     }
 }

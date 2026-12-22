@@ -359,6 +359,26 @@ public sealed class WcTests
         Assert.Equal("keep"u8.ToArray(), bytes);
     }
 
+    [Theory]
+    [InlineData("--total=always", "missing", "")]
+    [InlineData("--total=only", "missing", "")]
+    [InlineData("--total=always", "directory", "0 total\n")]
+    [InlineData("--total=only", "list", "3\n")]
+    public async Task Wc_TotalRequiresOpeningTheEffectiveList(string mode, string source, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/directory");
+        host.AddFile("/list", "missing\0input\0");
+        host.AddFile("/input", "abc");
+        var tool = Assert.IsType<Wc>(Wc.TryParse(BuildInvocation("wc", "-c", "--files0-from=list",
+            mode, "--files0-from=" + source)));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Wc_NamedListUsesLastSourceAndPreservesStdinAsData()
     {

@@ -164,6 +164,9 @@ public sealed class Wc : IShellTool
             var listed = await SequentialTextInputs.ProcessAsync(host, list, null, _stdIn, _stdOut, diagnostics,
                 "wc", ReadNamesAsync, cancellationToken).ConfigureAwait(false);
             hadError |= listed.ExitCode != 0;
+            // Linux can open a directory and only fails when reading names from it.
+            if (listed.FirstOpenFailure is not (null or OperationErrorKind.IsDirectory))
+                return 1;
             if (!listed.OutputOpen)
                 return hadError ? 1 : 0;
         }
