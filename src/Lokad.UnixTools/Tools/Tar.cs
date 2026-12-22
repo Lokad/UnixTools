@@ -354,10 +354,16 @@ public sealed partial class Tar : IShellTool
         if (mode == Mode.None)
             return Invalid(invocation, "tar: You must specify one of -c, -t, or -x\n");
 
-        ResolvedPath? archive = args.ArchiveFile is null || args.ArchiveFile == "-"
-            ? null
-            : mode == Mode.Create ? PathResolution.ResolveArgument(args.ArchiveFile, invocation.CurrentDirectory)
-            : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
+        ResolvedPath? archive = null;
+        if (args.ArchiveFile is { } archiveName && archiveName != "-")
+        {
+            var valid = mode == Mode.Create
+                ? PathResolution.TryResolveArgument(archiveName, invocation.CurrentDirectory, out var path)
+                : PathResolution.TryResolveReadArgument(archiveName, invocation.CurrentDirectory, out path);
+            if (!valid)
+                return Invalid(invocation, "tar: invalid archive path\n");
+            archive = path;
+        }
         if (mode != Mode.Create && archive == null && stdinList)
             return Invalid(invocation, "tar: Options '-f' and '-T' both want standard input\n");
         if (mode == Mode.Create && !sources.Any(source => source is Literal or FileList))

@@ -229,7 +229,12 @@ public sealed partial class Zip : IShellTool
         if (args.ArchiveFile is null)
             return Invalid(invocation, "zip: missing archive operand\n");
 
-        var paths = args.Delete ? [] : args.Paths.Select(path => PathResolution.ResolveArgument(path, invocation.CurrentDirectory)).ToArray();
+        // A rejected input must not turn a filtered update into an implicit
+        // update of every member. Delete operands are archive patterns.
+        var paths = args.Delete ? [] : new ResolvedPath[args.Paths.Length];
+        for (var index = 0; index < paths.Length; index++)
+            if (!PathResolution.TryResolveArgument(args.Paths[index], invocation.CurrentDirectory, out paths[index]))
+                return new Error("zip: invalid input path\n"u8.ToArray(), invocation, args.MustMatch ? 18 : 12);
         if (paths.Length == 0 && !args.NamesFromStdin && actions == 0)
             return Invalid(invocation, "zip: Nothing to do\n");
 

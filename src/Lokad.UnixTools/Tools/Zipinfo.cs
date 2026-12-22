@@ -99,8 +99,8 @@ public sealed class Zipinfo : IShellTool
             return new Error(Utf8Text.Encode($"{command}: {error}\n"), invocation, 2);
         if (parsed is null)
             return TextToolHelp.FromArgumentsWithNotes<ZipinfoArgs>("zipinfo", HelpNotes, invocation.StdOut, failureExitCode: 1);
-        ResolvedPath? archive = parsed.ArchiveFile == "-" ? null
-            : PathResolution.ResolveReadArgument(parsed.ArchiveFile, invocation.CurrentDirectory);
+        if (!ZipArchiveOperations.TryResolveInput(parsed.ArchiveFile, invocation.CurrentDirectory, out var archive))
+            return new Error(Utf8Text.Encode($"{command}: invalid archive path\n"), invocation, 9);
         return new Zipinfo(parsed.Listing, archive, invocation, command);
     }
 

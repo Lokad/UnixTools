@@ -235,12 +235,11 @@ public sealed class Unzip : IShellTool
             return Invalid(invocation, $"unzip: destination {PathResolution.PathLimitMessage}\n");
         }
 
-        ResolvedPath? archive = args.ArchiveFile == "-"
-            ? null
-            : PathResolution.ResolveReadArgument(args.ArchiveFile, invocation.CurrentDirectory);
-        var destination = args.Directory is null
-            ? ResolvedPath.FromDirectory(invocation.CurrentDirectory)
-            : PathResolution.ResolveArgument(args.Directory, invocation.CurrentDirectory);
+        if (!ZipArchiveOperations.TryResolveInput(args.ArchiveFile, invocation.CurrentDirectory, out var archive))
+            return new Error("unzip: invalid archive path\n"u8.ToArray(), invocation, 9);
+        var destination = ResolvedPath.FromDirectory(invocation.CurrentDirectory);
+        if (args.Directory != null && !PathResolution.TryResolveArgument(args.Directory, invocation.CurrentDirectory, out destination))
+            return new Error("unzip: invalid extraction directory\n"u8.ToArray(), invocation, 10);
         if (args.Test && (args.Pipe || args.ConsoleOutput) || args.Freshen && args.NeverOverwrite ||
             (args.Freshen || args.Update) && (args.Pipe || args.ConsoleOutput || args.Test))
             return new Error("unzip: conflicting operation options\n"u8.ToArray(), invocation, 10);

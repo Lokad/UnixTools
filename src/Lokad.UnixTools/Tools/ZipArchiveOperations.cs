@@ -31,6 +31,17 @@ internal static class ZipArchiveOperations
 
     private const string DefaultSuffix = ".zip";
 
+    internal static bool TryResolveInput(string name, ShellPath directory, out ResolvedPath? archive)
+    {
+        archive = null;
+        if (name == "-")
+            return true;
+        if (!PathResolution.TryResolveReadArgument(name, directory, out var path))
+            return false;
+        archive = path;
+        return true;
+    }
+
     internal static bool TryResolveOutput(string name, ShellPath directory, out ResolvedPath? archive)
     {
         archive = null;
