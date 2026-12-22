@@ -63,7 +63,7 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-r` reverses the order within each group.
 
-`tree --prune` drops branches with no visible descendants. Combine it with `--matchdirs` to keep matching empty directories. `-o FILE` opens the report after discovery finishes, so a newly created report stays out of its own listing. Both modes retain entries against the host memory budget.
+`tree --prune` drops branches with no visible descendants. Combine it with `--matchdirs` to keep matching empty directories. `-o FILE` opens the report after discovery finishes, so a newly created report stays out of its own listing. `-J` writes JSON, with compact output under `-i`. A symlink has type `link` without a target field because the host does not supply the link text. Pruning, JSON and named reports retain entries against the host memory budget.
 
 ## Dates
 

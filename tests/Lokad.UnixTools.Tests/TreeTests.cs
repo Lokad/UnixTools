@@ -15,6 +15,58 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TreeTests
 {
+    [Fact]
+    public async Task CompactJsonUsesPrunedChildrenEscapedNamesAndVisibleTotals()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/é\"a", "123");
+        host.AddDirectory("/d/empty");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "-iJJ", "--prune", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("""
+            [{"type":"directory","name":"d","contents":[{"type":"file","name":"é\"a"}]},{"type":"report","directories":1,"files":1}]
+            """ + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task JsonReportUsesFullNamesAndOmitsEmptyContentsAtDepthLimit()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/s/a", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "-JdfL1", "-oreport", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("""
+            [
+                {"type":"directory","name":"d","contents":[
+                    {"type":"directory","name":"d/s"}
+                ]}
+            ,    {"type":"report","directories":2}
+            ]
+            """.ReplaceLineEndings("\n") + "\n", host.ReadFile("/report"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-iJs", "2048")]
+    [InlineData("-iJh", "\"2.0K\"")]
+    public async Task JsonRootFileKeepsItsSizeAndErrorAnnotation(string flags, string size)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", new byte[2048]);
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", flags, "--noreport", "a")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("[{\"type\":\"file\",\"name\":\"a\",\"size\":" + size
+            + ",\"contents\":[{\"error\": \"error opening dir\"}]}]\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Theory]
     [InlineData("-P a", "d\ns\nt\na\n\n3 directories, 1 file\n")]
     [InlineData("-P s", "d\ns\nb\nt\na\n\n3 directories, 2 files\n")]

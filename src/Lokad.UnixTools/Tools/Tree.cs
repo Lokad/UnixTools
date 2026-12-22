@@ -29,6 +29,8 @@ public partial record TreeArgs
     [Argument("Ignore patterns (pipe-separated).", Short = 'I', ConsumeNextValueVerbatim = true)] public string[] IgnorePatterns { get; init; } = [];
     [Argument("Include matching files (pipe-separated).", Short = 'P', ConsumeNextValueVerbatim = true)]
     public string[] Patterns { get; init; } = [];
+    [Argument("Render the listing and summary as JSON.", Short = 'J', AllowRepeated = true)]
+    public bool Json { get; init; }
     [Argument("Remove empty branches after filtering.", Long = "prune", AllowRepeated = true)]
     public bool Prune { get; init; }
     [Argument("Write the completed listing to a file.", Short = 'o', ConsumeNextValueVerbatim = true)]
@@ -52,7 +54,7 @@ public partial record TreeArgs
 }
 
 /// <summary>Lists a directory hierarchy, counting the visible entries across all operands.</summary>
-public sealed class Tree : IShellTool
+public sealed partial class Tree : IShellTool
 {
     private enum Order { Name, Version, Size, None }
     private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, long? Size, List<Node>? Children);
@@ -171,7 +173,7 @@ public sealed class Tree : IShellTool
         var output = standard;
         using var retained = new MemoryCapacity(host.MemoryBudget, 0);
         var prune = _args.Prune && !_args.DirsOnly;
-        List<Node>? roots = prune || _destination.HasValue ? [] : null;
+        List<Node>? roots = prune || _args.Json || _destination.HasValue ? [] : null;
         var errors = 0;
         var sizesRequested = _args.HumanSize || _args.ShowSize;
         var needChildSizes = sizesRequested || _order == Order.Size;
@@ -199,7 +201,7 @@ public sealed class Tree : IShellTool
             if (roots == null)
                 await WriteEntryAsync(path.Display, size, kind != FilePathKind.Directory).ConfigureAwait(false);
             else
-                retained.Grow(256L + path.Display.Length);
+                retained.Grow(NodeBytes(path.Display));
             List<Node>? children = roots != null && kind == FilePathKind.Directory ? [] : null;
             if (kind == FilePathKind.Directory && output.IsOpen)
             {
@@ -256,8 +258,16 @@ public sealed class Tree : IShellTool
         }
         return status;
 
+        // Include scratch space for decoding each UTF-8 name for the JSON writer.
+        long NodeBytes(ReadOnlyMemory<byte> name) => 256L + (_args.Json ? 3L : 1L) * name.Length;
+
         async Task RenderAsync()
         {
+            if (_args.Json && roots != null)
+            {
+                await WriteJsonAsync(output, roots, directories, files, cancellationToken).ConfigureAwait(false);
+                return;
+            }
             if (roots != null)
                 await WriteNodesAsync(roots, true).ConfigureAwait(false);
             if (output.IsOpen && !_args.NoReport)
@@ -392,7 +402,7 @@ public sealed class Tree : IShellTool
                 if (nodes == null)
                     await WriteEntryAsync(display, size, false).ConfigureAwait(false);
                 else
-                    retained.Grow(256L + display.Length);
+                    retained.Grow(NodeBytes(display));
                 List<Node>? children = nodes != null && entry.IsDirectory ? [] : null;
                 var keep = true;
                 if (entry.IsDirectory)
@@ -483,6 +493,11 @@ public sealed class Tree : IShellTool
     {
         if (!human)
             return FormattableString.Invariant($"[{bytes,11}]  ");
+        return $"[{FormatHumanSize(bytes),4}]  ";
+    }
+
+    private static string FormatHumanSize(long bytes)
+    {
         double value = bytes;
         var unit = 0;
         while (value >= 1024)
@@ -491,10 +506,10 @@ public sealed class Tree : IShellTool
             unit++;
         }
         if (unit == 0)
-            return FormattableString.Invariant($"[{bytes,4}]  ");
+            return bytes.ToString(CultureInfo.InvariantCulture);
         var digits = value < 9.95 ? "F1" : "F0";
         var number = value.ToString(digits, CultureInfo.InvariantCulture);
-        return $"[{number,3}{" KMGTPE"[unit]}]  ";
+        return $"{number}{" KMGTPE"[unit]}";
     }
 
     private readonly record struct TreeEntry(ReadOnlyMemory<byte> Name, FilePathKind Kind, int ListingIndex, long? Size)
