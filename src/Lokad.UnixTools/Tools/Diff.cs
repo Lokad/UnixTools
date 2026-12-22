@@ -138,6 +138,12 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Format common lines.", Long = "unchanged-line-format", ConsumeNextValueVerbatim = true)]
     public string[] CommonLineFormats { get; init; } = [];
 
+    [Argument("Compare this file to every operand.", Long = "from-file", ConsumeNextValueVerbatim = true)]
+    public RawShellPath[] FromFiles { get; init; } = [];
+
+    [Argument("Compare every operand to this file.", Long = "to-file", ConsumeNextValueVerbatim = true)]
+    public RawShellPath[] ToFiles { get; init; } = [];
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -207,6 +213,8 @@ public sealed partial class Diff : IShellTool
               --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs           expand tabs to spaces
           -N, --new-file             treat one missing file as empty
+              --from-file=FILE        compare FILE to each operand
+              --to-file=FILE          compare each operand to FILE
               --line-format=FMT       format each line (%L with LF if present, %l without,
                                       %% percent, %dn line number, e.g. %03dn)
               --old-line-format=FMT   format removed lines
@@ -231,7 +239,9 @@ public sealed partial class Diff : IShellTool
     private readonly DiffLayout _layout;
     private readonly LineFormats? _formats;
     private readonly IReadOnlyList<TextInputOperand> _excludeFiles;
-    private readonly record struct CommandWords(IReadOnlyList<ShellValue> Arguments, int FirstFile, int SecondFile);
+    private readonly record struct CommandWords(IReadOnlyList<ShellValue> Arguments, IReadOnlyList<int> FileIndices);
+    private readonly record struct FixedOperand(TextInputOperand Input, bool FromFile);
+    private readonly FixedOperand? _fixedOperand;
     private readonly CommandWords _command;
     private readonly IUnixRegexEngine? _regexEngine;
     private readonly UnixRegexTextMode _textMode;
@@ -243,6 +253,7 @@ public sealed partial class Diff : IShellTool
         FileDescriptor stdErr,
         DiffArgs args,
         LineFormats? formats,
+        FixedOperand? fixedOperand,
         IReadOnlyList<TextInputOperand> excludeFiles,
         CommandWords command,
         DiffLayout layout,
@@ -255,6 +266,7 @@ public sealed partial class Diff : IShellTool
         _stdErr = stdErr;
         _args = args;
         _formats = formats;
+        _fixedOperand = fixedOperand;
         _layout = layout;
         _excludeFiles = excludeFiles;
         _command = command;
@@ -278,8 +290,7 @@ public sealed partial class Diff : IShellTool
 
         int? requestedContext = null;
         int? requestedTraditional = null;
-        var firstFile = -1;
-        var secondFile = -1;
+        var fileIndices = new List<int>();
         DiffArgs args;
         try
         {
@@ -317,7 +328,16 @@ public sealed partial class Diff : IShellTool
         if (args.Labels.Length > 2)
             return new Error(Utf8Text.Encode("diff: too many file label options\n"), invocation, 2);
 
-        if (args.Files.Length != 2)
+        FixedOperand? fixedOperand = null;
+        if (args.FromFiles.Length != 0 || args.ToFiles.Length != 0)
+        {
+            var from = args.FromFiles.Length != 0;
+            var files = from ? args.FromFiles : args.ToFiles;
+            if (from && args.ToFiles.Length != 0 || files.Any(path => path.Raw != files[0].Raw))
+                return new Error("diff: conflicting --from-file or --to-file options\n"u8.ToArray(), invocation, 2);
+            fixedOperand = new FixedOperand(TextToolIO.ResolveOperands([files[0]], invocation.CurrentDirectory)[0], from);
+        }
+        else if (args.Files.Length != 2)
         {
             return new Error(Utf8Text.Encode("diff: expected exactly two file operands\n"), invocation, 2);
         }
@@ -333,8 +353,8 @@ public sealed partial class Diff : IShellTool
                 Unified = requestedContext.HasValue,
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
-            }, formats, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
-            new CommandWords(invocation.Arguments, firstFile, secondFile),
+            }, formats, fixedOperand, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
+            new CommandWords(invocation.Arguments, fileIndices),
             layout, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
@@ -366,8 +386,7 @@ public sealed partial class Diff : IShellTool
                     // Preserve original option words for the directory diff preamble.
                     if (tokens.Count == 0 || tokens[^1] is not ShortArgSet flags || !flags.Options.Contains('U'))
                     {
-                        firstFile = secondFile;
-                        secondFile = parser.ArgumentsConsumed - 1;
+                        fileIndices.Add(parser.ArgumentsConsumed - 1);
                     }
                     tokens.Add(new ValueArg(operand));
                     continue;
@@ -400,6 +419,8 @@ public sealed partial class Diff : IShellTool
                     || item.LongName.Bytes.Span.SequenceEqual("exclude"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude-from"u8)
                     || item.LongName.Bytes.Span.EndsWith("line-format"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("from-file"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("to-file"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ifdef"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);

@@ -55,15 +55,68 @@ public sealed partial class Diff
 
         using var output = new ShellOutputBuffer(host, _stdOut, token);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        var status = 0;
         var request = _args.Recursive || (!_args.Brief && (_args.Unified || _args.ContextFormat) && _args.Labels.Length < 2)
             ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
-        var inputs = _operands.ToArray();
-        for (var index = 0; index < inputs.Length; index++)
+        if (_fixedOperand is not { } fixedOperand)
+            return await ComparePairAsync(_operands[0], _operands[1]).ConfigureAwait(false);
+        if (_operands.Count == 0)
+            return 0;
+
+        // A regular file snapshot is immutable and can open independent cursors.
+        // Borrowed stdin and live FIFOs have no repeatable snapshot.
+        var common = await CaptureAsync(fixedOperand.Input).ConfigureAwait(false);
+        var status = 0;
+        for (var index = 0; index < _operands.Count && output.IsOpen && diagnostics.CanWriteTo(_stdOut); index++)
         {
-            if (inputs[index].Path is { } path)
-                inputs[index] = new TextInputOperand(path, await ResolveAsync(path, request).ConfigureAwait(false));
+            token.ThrowIfCancellationRequested();
+            if (index != 0 && (common.IsStandardInput || common.Resolution is { Error: null, Info.Kind: FilePathKind.Fifo }))
+            {
+                await diagnostics.WriteAsync("diff: cannot reuse a stream as a fixed input\n"u8.ToArray(), output, token)
+                    .ConfigureAwait(false);
+                return 2;
+            }
+            var other = _operands[index];
+            var result = fixedOperand.FromFile
+                ? await ComparePairAsync(common, other).ConfigureAwait(false)
+                : await ComparePairAsync(other, common).ConfigureAwait(false);
+            status = Math.Max(status, result);
         }
+        return status;
+
+        async ValueTask<TextInputOperand> CaptureAsync(TextInputOperand input)
+        {
+            if (input.Resolution != null || input.Path is not { } path)
+                return input;
+            return new TextInputOperand(path, await ResolveAsync(host, path, request, token).ConfigureAwait(false));
+        }
+
+        async Task<int> ComparePairAsync(TextInputOperand left, TextInputOperand right)
+        {
+            var inputs = new[] { await CaptureAsync(left).ConfigureAwait(false), await CaptureAsync(right).ConfigureAwait(false) };
+            return await CompareResolvedAsync(host, rules, inputs, request, patterns, output, diagnostics, token)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<FilePathResolutionResult> ResolveAsync(
+        IShellHost host, ResolvedPath path, FilePathInfoRequest info, CancellationToken token)
+    {
+        try
+        {
+            return await host.ResolveFileAsync(path.Lookup, info, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
+        {
+            return FilePathResolutionResult.Failure(OperationError.FromException(ex));
+        }
+    }
+
+    private async Task<int> CompareResolvedAsync(IShellHost host, DiffComparison rules, TextInputOperand[] inputs,
+        FilePathInfoRequest request, IReadOnlyList<FileNamePattern> patterns, ShellOutputBuffer output,
+        ShellDiagnosticWriter diagnostics, CancellationToken token)
+    {
+        using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+        var status = 0;
         var dir = Array.FindIndex(inputs, input => input.Resolution is { Error: null, Info.Kind: FilePathKind.Directory });
         if (dir < 0)
             return await CompareFilesAsync(host, rules, inputs, output, default, token).ConfigureAwait(false);
@@ -88,7 +141,7 @@ public sealed partial class Diff
             }
             // With a single directory, compare the other file to its namesake there.
             var child = directory.Child(other.Absolute.FileName);
-            inputs[dir] = new TextInputOperand(child, await ResolveAsync(child, request).ConfigureAwait(false));
+            inputs[dir] = new TextInputOperand(child, await ResolveAsync(host, child, request, token).ConfigureAwait(false));
             return await CompareFilesAsync(host, rules, inputs, output, default, token).ConfigureAwait(false);
         }
         if (_args.Defines.Length != 0 || _formats != null)
@@ -98,11 +151,15 @@ public sealed partial class Diff
         command.Append("diff"u8);
         if (!_args.Brief)
         {
+            var operand = 0;
             for (var index = 0; index < _command.Arguments.Count; index++)
             {
                 token.ThrowIfCancellationRequested();
-                if (index == _command.FirstFile || index == _command.SecondFile)
+                if (operand < _command.FileIndices.Count && index == _command.FileIndices[operand])
+                {
+                    operand++;
                     continue;
+                }
                 var option = _command.Arguments[index].Bytes;
                 command.Append((byte)' ').Append(UnixPathFormatting.ListingName(option, ListingStyle.Shell, false));
             }
@@ -185,18 +242,6 @@ public sealed partial class Diff
             return new DirectorySide(input.Path.GetValueOrDefault(), DirectoryAncestor.Root(info), info.Kind == FilePathKind.Missing);
         }
 
-        async Task<FilePathResolutionResult> ResolveAsync(ResolvedPath path, FilePathInfoRequest info)
-        {
-            try
-            {
-                return await host.ResolveFileAsync(path.Lookup, info, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
-            {
-                return FilePathResolutionResult.Failure(OperationError.FromException(ex));
-            }
-        }
-
         async Task PushAsync(DirectorySide left, DirectorySide right, long mark)
         {
             memory.Grow(512);
@@ -232,7 +277,7 @@ public sealed partial class Diff
                     }
                     memory.Grow(320L + 6L * entry.Name.Length);
                     var name = Utf8Text.Encode(entry.Name);
-                    if (patterns.Exists(pattern => pattern.IsMatch(name.Span, token)))
+                    if (patterns.Any(pattern => pattern.IsMatch(name.Span, token)))
                         continue;
                     if (!byName.TryGetValue(name, out var pair))
                     {
@@ -268,7 +313,7 @@ public sealed partial class Diff
                     File = child.Entry.Snapshot is { } snapshot ? FileSnapshotResult.Success(snapshot) : null
                 };
             }
-            var resolved = await ResolveAsync(path, FilePathInfoRequest.Metadata).ConfigureAwait(false);
+            var resolved = await ResolveAsync(host, path, FilePathInfoRequest.Metadata, token).ConfigureAwait(false);
             if (resolved.Error == null && resolved.Info.Kind != FilePathKind.Missing)
                 return resolved;
             await ReportAsync(path, resolved.Error ?? Missing).ConfigureAwait(false);

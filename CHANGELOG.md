@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `diff --from-file` and `--to-file` accept multiple comparisons per command. A repeated regular file is captured once.
+
 - `diff` supports bounded per-line formats, including unmodified line endings with `%L`. Conflicting formats and unsupported directives return status 2.
 
 - `file` checks bounded JSON, table structure, XML and HTML markup and the PNG header before assigning these descriptions and MIME types. Misleading extensions and truncated data may receive different classifications.
