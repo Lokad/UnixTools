@@ -13,6 +13,9 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `zip -d` removes matching members. `-u` and `-f` compare source timestamps
+  with ZIP’s two-second DOS time fields. New entries use UTC and round odd
+  seconds up. Repeated or conflicting actions fail before writing.
 - `tar` reads repeated `-X` exclusion files, honors positional wildcard and
   case flags, selects occurrences, sorts directory children with `--sort=name`
   and supports relative `--one-top-level` extraction.

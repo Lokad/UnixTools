@@ -53,6 +53,12 @@ public sealed class ZipUpdateTests
 
     [Theory]
     [InlineData("-d -d t.zip a")]
+    [InlineData("-uf t.zip a")]
+    [InlineData("-ff t.zip a")]
+    [InlineData("-u --update t.zip a")]
+    [InlineData("--freshen --delete t.zip a")]
+    [InlineData("-f - a")]
+    [InlineData("-u - a")]
     [InlineData("--delete --delete t.zip a")]
     [InlineData("-d - a")]
     public async Task InvalidArchiveActionsAreRejectedBeforeOpeningAnything(string arguments)
@@ -63,6 +69,99 @@ public sealed class ZipUpdateTests
         Assert.Equal(16, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
         Assert.Empty(host.ResolutionBatches);
+    }
+
+    private static readonly DateTimeOffset Stored = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData("-u t a d/b.txt d/c.txt added", true, true, true)]
+    [InlineData("--freshen t a d/b.txt d/c.txt added", true, true, false)]
+    [InlineData("-f t", true, true, false)]
+    [InlineData("--update t", true, true, false)]
+    [InlineData("-u t -i d/*", false, true, false)]
+    [InlineData("-u t d/* added", false, true, true)]
+    [InlineData("-f t a d/* -x d/b.txt", true, false, false)]
+    public async Task OnlyNewerSourcesReplaceEntriesInTheirOriginalPositions(string args, bool updateA, bool updateB, bool add)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.AddFile("/a", "new a", Stored.AddSeconds(1));
+        host.AddFile("/d/b.txt", "new b", Stored.AddDays(1));
+        host.AddFile("/d/c.txt", "older", Stored.AddSeconds(-2));
+        host.AddFile("/added", "addition", Stored);
+        Assert.Equal(0, await RunAsync(host, args.Split(' ')));
+        using var updated = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
+        Assert.Equal(add ? ["a", "d/b.txt", "d/c.txt", "added"] : new[] { "a", "d/b.txt", "d/c.txt" },
+            updated.Entries.Select(e => e.FullName));
+        var contents = new List<string>();
+        foreach (var member in updated.Entries)
+        {
+            using var reader = new StreamReader(await member.OpenAsync(CancellationToken.None));
+            contents.Add(await reader.ReadToEndAsync());
+        }
+        Assert.Equal(updateA ? "new a" : "old a", contents[0]);
+        Assert.Equal(updateB ? "new b" : "old d/b.txt", contents[1]);
+        Assert.Equal("old d/c.txt", contents[2]);
+        if (add)
+            Assert.Equal("addition", contents[3]);
+        if (updateA)
+            Assert.Equal(Stored.AddSeconds(2).DateTime, updated.Entries[0].LastWriteTime.DateTime);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/t.zip.zip-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-f t added")]
+    [InlineData("-f t a")]
+    [InlineData("-u t a")]
+    [InlineData("-u t")]
+    [InlineData("-f missing a")]
+    [InlineData("-u missing")]
+    public async Task NothingNewerDoesNotReplaceAnyArchive(string args)
+    {
+        var host = new MockFileSystem();
+        var original = ExistingArchive();
+        host.AddFile("/t.zip", original);
+        host.AddFile("/a", "changed size", Stored);
+        host.AddFile("/added", "new", Stored.AddDays(1));
+        host.BeforeWritableOpen = path => Assert.Equal("/t.zip", path.Path);
+        Assert.Equal(12, await RunAsync(host, args.Split(' ')));
+        Assert.Equal(original, host.ReadFileBytes("/t.zip"));
+        Assert.False(host.FileExists("/missing.zip"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task UpdateCanCreateAnArchiveAndRepeatingItWithTheSameSourceIsANoOp()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new", Stored.AddSeconds(1));
+        Assert.Equal(0, await RunAsync(host, "-u", "new", "a"));
+        var original = host.ReadFileBytes("/new.zip");
+        Assert.Equal(12, await RunAsync(host, "-u", "new", "a"));
+        Assert.Equal(original, host.ReadFileBytes("/new.zip"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task AnImplicitUpdateRejectsTraversalBeforeResolvingAnyMember()
+    {
+        var host = new MockFileSystem();
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, true))
+        {
+            archive.CreateEntry("ordinary");
+            archive.CreateEntry("../outside");
+        }
+        var original = buffer.ToArray();
+        host.AddFile("/t.zip", original);
+        Assert.Equal(1, await RunAsync(host, "-f", "t.zip"));
+        Assert.Equal(original, host.ReadFileBytes("/t.zip"));
+        Assert.Equal("/t.zip", Assert.Single(Assert.Single(host.ResolutionBatches)).Path);
+        Assert.Contains("unsafe member", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -271,7 +370,9 @@ public sealed class ZipUpdateTests
         {
             foreach (var name in new[] { "a", "d/b.txt", "d/c.txt" })
             {
-                using var output = archive.CreateEntry(name).Open();
+                var entry = archive.CreateEntry(name);
+                entry.LastWriteTime = Stored;
+                using var output = entry.Open();
                 output.Write(System.Text.Encoding.UTF8.GetBytes("old " + name));
             }
         }

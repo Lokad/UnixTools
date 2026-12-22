@@ -148,6 +148,8 @@ In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma eva
 
 `zip` selects inputs before opening the output. It skips unmatched operands by default. Use `-MM` to require every operand to exist, or `-rD` to store a tree without directory entries. Conflicting member names, including collisions under `-j`, fail even during updates. A read or write failure can leave partial output on stdout or in a new file.
 
+`zip -u t.zip a b` adds missing names and replaces entries whose source is newer. `-f` only replaces existing names. With no file operands, both check the archive’s relative names beneath the working directory. Pattern operands select existing archive names. Unchanged archives return 12. Timestamps use UTC DOS fields with two-second precision. Odd seconds round up.
+
 `zip -d t.zip 'logs/*'` removes matching archive members without reading source files. A directory name alone removes its entry. Quote wildcards to select its children. No matches leave the archive untouched and return 12.
 
 `zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.

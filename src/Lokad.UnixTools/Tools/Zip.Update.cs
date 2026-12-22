@@ -23,6 +23,7 @@ public sealed partial class Zip
         MemoryCapacity memory,
         Dictionary<string, SourceMember> members,
         Deletion? deletion,
+        Func<ZipArchive, Task<int>>? prepareUpdates,
         Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
         CancellationToken ct)
     {
@@ -33,9 +34,10 @@ public sealed partial class Zip
         // read a different archive or wait on a FIFO for an update.
         var existing = archivePath.WithLinkFollowing(FileLinkFollowing.NoFollow);
         var resolved = await host.ResolveFileAsync(existing.Lookup, ct).ConfigureAwait(false);
-        if (deletion != null && resolved.Error == null && resolved.Info.Kind == FilePathKind.Missing)
+        if ((deletion != null || prepareUpdates != null) && resolved.Error == null && resolved.Info.Kind == FilePathKind.Missing)
         {
-            await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
+            if (deletion != null)
+                await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
             return 12;
         }
         if (resolved.Error != null || resolved.Info.Kind != FilePathKind.File || resolved.File?.Snapshot == null)
@@ -93,6 +95,13 @@ public sealed partial class Zip
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
             ShellDiagnosticWriter writer, ReadOnlyMemory<byte> archiveName, CancellationToken token)
         {
+            if (prepareUpdates != null)
+            {
+                var status = await prepareUpdates(original).ConfigureAwait(false);
+                if (status != 0)
+                    return status;
+            }
+
             // Match against archive names only. A no-op never opens a replacement.
             bool[]? remove = null;
             if (deletion != null)

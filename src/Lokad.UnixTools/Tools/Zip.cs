@@ -23,6 +23,11 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record ZipArgs
 {
+    [Argument("Replace newer files and add new names.", Short = 'u', Long = "update", AllowRepeated = true)]
+    public bool Update { get; init; }
+    [Argument("Replace newer files already in the archive.", Short = 'f', Long = "freshen", AllowRepeated = true)]
+    public bool Freshen { get; init; }
+
     [Argument("Delete matching members from an existing archive.", Short = 'd', Long = "delete", AllowRepeated = true)]
     public bool Delete { get; init; }
 
@@ -76,6 +81,8 @@ public sealed partial class Zip : IShellTool
         Usage: zip [OPTION]... ARCHIVE [FILE]...
         Creates or updates ZIP archives.
 
+          -u, --update                  update newer members and add new names
+          -f, --freshen                 update newer members only
           -d, --delete                  delete selected archive members without reading source files
           -r, --recurse                 recurse into directories
           -q, --quiet                   suppress creation progress (the default)
@@ -89,6 +96,7 @@ public sealed partial class Zip : IShellTool
                                          compression level from 0 (store) to 9 (best)
               --help                    display this help and exit
 
+        Without file operands, -u and -f check existing names relative to the working directory.
         Missing inputs are skipped by default. Conflicting names fail before creation.
         Pattern lists end at the next option or a separate @. Attached patterns
         take one value. @FILE loads LF-delimited patterns. Wildcards may match
@@ -96,6 +104,8 @@ public sealed partial class Zip : IShellTool
         Use - as ARCHIVE to write the archive to standard output.
         """);
 
+    private enum Action { Add, Update, Freshen, Delete }
+    private readonly Action _action;
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly IReadOnlyList<string>? _deletePatterns;
     private readonly ResolvedPath? _archive;
@@ -122,6 +132,7 @@ public sealed partial class Zip : IShellTool
         UnixToolOptions options)
     {
         _options = options;
+        _action = args.Update ? Action.Update : args.Freshen ? Action.Freshen : args.Delete ? Action.Delete : Action.Add;
         _paths = paths;
         _deletePatterns = args.Delete ? args.Paths : null;
         _archive = archive;
@@ -167,8 +178,8 @@ public sealed partial class Zip : IShellTool
             {
                 actions += token switch
                 {
-                    ShortArgSet set => set.Options.Count(flag => flag == 'd'),
-                    LongArg { Name: "delete" } => 1,
+                    ShortArgSet set => set.Options.Count(flag => flag is 'd' or 'u' or 'f'),
+                    LongArg { Name: "delete" or "update" or "freshen" } => 1,
                     _ => 0
                 };
                 if (actions > 1)
@@ -197,20 +208,21 @@ public sealed partial class Zip : IShellTool
             return Invalid(invocation, $"zip: {ex.Message}\n");
         }
 
-        if ((args.ArchiveFile == null || args.Paths.Length == 0 && !args.NamesFromStdin)
+        var newer = args.Update || args.Freshen;
+        if ((args.ArchiveFile == null || args.Paths.Length == 0 && !args.NamesFromStdin && !newer)
             && (args.Includes.Length != 0 || args.Excludes.Length != 0))
             return new Error("zip: nothing to select from\n"u8.ToArray(), invocation, 16);
         if (args.ArchiveFile is null)
             return Invalid(invocation, "zip: missing archive operand\n");
 
         var paths = args.Delete ? [] : args.Paths.Select(path => PathResolution.ResolveArgument(path, invocation.CurrentDirectory)).ToArray();
-        if (paths.Length == 0 && !args.NamesFromStdin && !args.Delete)
+        if (paths.Length == 0 && !args.NamesFromStdin && actions == 0)
             return Invalid(invocation, "zip: Nothing to do\n");
 
         if (!ZipArchiveOperations.TryResolveOutput(args.ArchiveFile, invocation.CurrentDirectory, out var archive))
             return Invalid(invocation, "zip: invalid archive path\n");
-        if (args.Delete && archive == null)
-            return new Error("zip: deletion requires a named archive\n"u8.ToArray(), invocation, 16);
+        if (actions != 0 && (archive == null || archive.Value.Absolute.Equals(FileDescriptor.DevNullPath)))
+            return new Error("zip: action requires a named archive\n"u8.ToArray(), invocation, 16);
         var compressionLevel = level switch
         {
             0 => CompressionLevel.NoCompression,
@@ -290,6 +302,9 @@ public sealed partial class Zip : IShellTool
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var newer = _action is Action.Update or Action.Freshen;
+        var matchExisting = newer && _paths.Count == 0 && !_namesFromStdin;
+        var memberPatterns = new List<string>();
         IReadOnlyList<ResolvedPath> paths;
         try
         {
@@ -306,7 +321,20 @@ public sealed partial class Zip : IShellTool
                     return 1;
                 inputs = listedPaths;
             }
-            if (inputs.Count == 0 && _deletePatterns == null)
+            if (newer && inputs.Count > 0)
+            {
+                var literals = new List<ResolvedPath>(inputs.Count);
+                foreach (var input in inputs)
+                {
+                    if (input.Display.Span.IndexOfAny((byte)'*', (byte)'?', (byte)'[') >= 0)
+                        memberPatterns.Add(Utf8Text.Decode(input.Display));
+                    else
+                        literals.Add(input);
+                }
+                inputs = literals;
+                matchExisting = memberPatterns.Count > 0;
+            }
+            if (inputs.Count == 0 && _deletePatterns == null && !matchExisting)
                 return await NothingSelectedAsync().ConfigureAwait(false);
 
             // A nonrecursive directory never covers an explicit child. Strict
@@ -366,7 +394,7 @@ public sealed partial class Zip : IShellTool
             if (names.Count == 0)
                 return await NothingSelectedAsync().ConfigureAwait(false);
             var deletion = new Deletion(new ZipMemberSelection(names, [], false, ct), filters);
-            return await UpdateAsync(host, original, diagnostics, memory, prepared, deletion, WriteEntryAsync, ct)
+            return await UpdateAsync(host, original, diagnostics, memory, prepared, deletion, null, WriteEntryAsync, ct)
                 .ConfigureAwait(false);
 
             string? AddPattern(string pattern)
@@ -383,19 +411,20 @@ public sealed partial class Zip : IShellTool
         var failureStatus = 1;
         try
         {
-            if (!await PrepareInputsAsync().ConfigureAwait(false))
+            if (!await PrepareInputsAsync(paths, _recursive, fromArchive: false).ConfigureAwait(false))
                 return failureStatus;
         }
         catch (Exception error) when (error is IOException or InvalidDataException)
         {
             return await ReportAsync($"zip: {error.Message}\n", ct).ConfigureAwait(false);
         }
-        if (prepared.Count == 0 && !allowEmptyArchive)
+        if (prepared.Count == 0 && !matchExisting && (!allowEmptyArchive || newer))
             return await NothingSelectedAsync().ConfigureAwait(false);
 
         async Task<int> NothingSelectedAsync()
         {
-            await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
+            if (!newer)
+                await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
             return 12;
         }
 
@@ -427,6 +456,10 @@ public sealed partial class Zip : IShellTool
         var descriptor = _stdOut;
         if (_archive is { } archivePath)
         {
+            if (_action == Action.Freshen || matchExisting && prepared.Count == 0)
+                return await UpdateAsync(host, archivePath, diagnostics, memory, prepared, null,
+                    PrepareUpdatesAsync, WriteEntryAsync, ct).ConfigureAwait(false);
+
             // New files must be claimed exclusively. Open an existing archive for
             // reading only, then build its replacement in a separate sibling.
             var device = archivePath.Absolute.Equals(FileDescriptor.DevNullPath);
@@ -439,7 +472,7 @@ public sealed partial class Zip : IShellTool
                 {
                     if (prepared.Count == 0)
                         return await NothingSelectedAsync().ConfigureAwait(false);
-                    return await UpdateAsync(host, archivePath, diagnostics, memory, prepared, null, WriteEntryAsync, ct)
+                    return await UpdateAsync(host, archivePath, diagnostics, memory, prepared, null, newer ? PrepareUpdatesAsync : null, WriteEntryAsync, ct)
                         .ConfigureAwait(false);
                 }
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, opened.Error), ct).ConfigureAwait(false);
@@ -471,12 +504,61 @@ public sealed partial class Zip : IShellTool
             }
         }
 
-        async Task<bool> PrepareInputsAsync()
+        async Task<int> PrepareUpdatesAsync(ZipArchive original)
         {
-            var members = new ArchiveMemberSelector(paths, _currentDirectory, _recursive, _archive?.Absolute,
+            if (matchExisting)
+            {
+                var selected = memberPatterns.Count > 0 ? new ZipMemberSelection(memberPatterns, [], false, ct) : null;
+                var candidates = new List<ResolvedPath>();
+                foreach (var entry in original.Entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var name = entry.FullName;
+                    if (prepared.ContainsKey(name) || selected != null && !selected.Select(name, ct)
+                        || filters != null && !filters.Select(name, ct))
+                        continue;
+                    // Archive names are untrusted. Never turn absolute paths or parent
+                    // traversals into host requests, even for an implicit update.
+                    if (!PathResolution.FitsPathLimits(_currentDirectory.Path, name)
+                        || ArchiveMemberPath.TryResolveMember(name, _currentDirectory) is not { } absolute
+                        || absolute.Equals(_currentDirectory))
+                        return await ReportAsync($"zip: unsafe member name {name}\n", ct).ConfigureAwait(false);
+                    if (absolute.Equals(_archive?.Absolute))
+                        continue;
+                    memory.Grow(256L + 10L * absolute.Path.Length);
+                    candidates.Add(new ResolvedPath(Utf8Text.Encode(name), absolute)
+                        .WithLinkFollowing(FileLinkFollowing.NoFollow));
+                }
+                if (_mustMatch && selected != null && await selected.ReportMissingAsync("zip", diagnostics, ct).ConfigureAwait(false))
+                    return 18;
+                if (!await PrepareInputsAsync(candidates, recursive: false, fromArchive: true).ConfigureAwait(false))
+                    return failureStatus;
+            }
+
+            // Compare DOS wall-clock fields in UTC, independent of the local offset
+            // that ZipArchive attaches when reading a timestamp.
+            foreach (var entry in original.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (prepared.TryGetValue(entry.FullName, out var source)
+                    && ZipTimestamp(source.Entry.Metadata.ModifiedAt).DateTime <= entry.LastWriteTime.DateTime)
+                    prepared.Remove(entry.FullName);
+            }
+            if (_action == Action.Freshen)
+            {
+                foreach (var name in prepared.Keys)
+                    if (original.GetEntry(name) == null)
+                        prepared.Remove(name);
+            }
+            return prepared.Count == 0 ? 12 : 0;
+        }
+
+        async Task<bool> PrepareInputsAsync(IReadOnlyList<ResolvedPath> roots, bool recursive, bool fromArchive)
+        {
+            var members = new ArchiveMemberSelector(roots, _currentDirectory, recursive, _archive?.Absolute,
                 _junkPaths ? ArchiveMemberNaming.FileNamesOnly : ArchiveMemberNaming.PreservePaths);
 
-            return await FileTreeWalker.WalkAsync(host, paths, VisitAsync, MissingAsync, StopAsync, FileSizeRequest.KnownOnly, ct)
+            return await FileTreeWalker.WalkAsync(host, roots, VisitAsync, MissingAsync, StopAsync, FileSizeRequest.KnownOnly, ct)
                 .ConfigureAwait(false);
 
             Task<bool> MissingAsync(ResolvedPath path, OperationError error)
@@ -501,20 +583,20 @@ public sealed partial class Zip : IShellTool
             {
                 if (!await AddEntryAsync(root, entry).ConfigureAwait(false))
                     return FileTreeVisit.Stop;
-                return _recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
+                return recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
             }
 
             async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry)
             {
                 var sourceName = ArchiveMemberPath.GetArchiveName(root, entry.Path, _currentDirectory);
                 // Omitted directory members must still bound recursive traversal.
-                if (_omitDirectories && _recursive && entry.IsDirectory
+                if (_omitDirectories && recursive && entry.IsDirectory
                     && !PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, sourceName.Span))
                     return await RejectAsync($"input {PathResolution.PathLimitMessage}").ConfigureAwait(false);
                 if (_omitDirectories && entry.IsDirectory)
                     return true;
                 string? selectedName = null;
-                if (filters != null && !sourceName.IsEmpty)
+                if (!fromArchive && filters != null && !sourceName.IsEmpty)
                 {
                     selectedName = entry.IsDirectory ? string.Concat(sourceName.Span, "/") : sourceName.ToString();
                     if (!filters.Select(selectedName, ct))
@@ -539,6 +621,10 @@ public sealed partial class Zip : IShellTool
                 var nameBytes = sizeof(char) * (name.Length + suffixLength) + encodedNameBytes;
                 var memberName = !_junkPaths && selectedName != null ? selectedName
                     : entry.IsDirectory ? string.Concat(name.Span, "/") : name.ToString();
+                // Implicit sources were derived from untrusted archive names. A
+                // changed kind or -j must not introduce a different stored name.
+                if (fromArchive && (entry.IsDirectory != root.Display.Span.EndsWith("/"u8) || _junkPaths && root.Display.Span.Contains((byte)'/')))
+                    return true;
                 if (prepared.TryGetValue(memberName, out var previous))
                 {
                     if (entry.IsDirectory || previous.Entry.Lookup == entry.Lookup
@@ -573,11 +659,7 @@ public sealed partial class Zip : IShellTool
         {
             var (name, root, entry) = member;
             var zipEntry = archive.CreateEntry(name, _compressionLevel);
-            zipEntry.LastWriteTime = entry.Metadata.ModifiedAt < ZipArchiveOperations.ZipEpoch
-                ? ZipArchiveOperations.ZipEpoch
-                : entry.Metadata.ModifiedAt > ZipArchiveOperations.ZipMaximumTimestamp
-                    ? ZipArchiveOperations.ZipMaximumTimestamp
-                    : entry.Metadata.ModifiedAt;
+            zipEntry.LastWriteTime = ZipTimestamp(entry.Metadata.ModifiedAt);
             if (entry.IsDirectory)
                 return true;
 
@@ -604,6 +686,17 @@ public sealed partial class Zip : IShellTool
             await diagnostics.WriteAsync(message, token).ConfigureAwait(false);
             return 1;
         }
+    }
+
+    // Info-ZIP rounds an odd whole second up to the next DOS two-second unit.
+    private static DateTimeOffset ZipTimestamp(DateTimeOffset modified)
+    {
+        if (modified <= ZipArchiveOperations.ZipEpoch)
+            return ZipArchiveOperations.ZipEpoch;
+        if (modified >= ZipArchiveOperations.ZipMaximumTimestamp)
+            return ZipArchiveOperations.ZipMaximumTimestamp;
+        var seconds = modified.ToUnixTimeSeconds();
+        return DateTimeOffset.FromUnixTimeSeconds(seconds + (seconds & 1));
     }
 
     private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);
