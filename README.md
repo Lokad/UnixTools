@@ -131,6 +131,8 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 Use `column -s : -K` to read the first row as headings. Repeating `-K` still consumes just one row across all inputs. Alternatively, `column -t -C name=Key -C name=Value,right` defines successive columns. `hidden` suppresses a column. Choose one source of headings from `-K`, `-N` and `-C`.
 
+`column -t -m -c80` distributes spare cells across visible columns and pads through the last column. `--table-maxout` is equivalent to `-m`. Plain cells remain unstyled with `--color=auto`, `never` or `always`.
+
 Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` hides columns, `-R` right-aligns them and `-O` places selected columns first. Each option accepts names or one-based positions in the original table. Its last occurrence wins. `-d` hides the heading row. `-T LIST` truncates selected columns to fit the output width, and `-W LIST` wraps them. `-E LIST` or `--table-noextreme=LIST` keeps long left-aligned cells intact and moves following columns to the next line when space runs out. The corresponding `-C` attributes are `trunc`, `wrap` and `noextremes`. Repeated lists replace earlier selections. Use `--wrap-separator=STRING` to break at a literal string. JSON keeps the full cell. Widths count display cells, including combining marks and wide characters. `-J` requires column names and emits JSON, with `null` for empty cells. `-n` sets the JSON table name.
 
 ## Apparent disk usage

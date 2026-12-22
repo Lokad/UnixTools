@@ -39,8 +39,23 @@ public sealed partial class Column
             total += widths[index];
         }
         var excess = total - _outputWidth;
-        if (_outputWidth == 0 || excess <= 0)
+        if (_outputWidth == 0 || order.IsEmpty)
             return;
+        if (excess <= 0)
+        {
+            if (_args.MaxOut)
+            {
+                // Divide unused cells evenly. Remainders go to the rightmost visible columns.
+                var spare = (int)-excess;
+                for (var position = 0; position < order.Length; position++)
+                {
+                    var extra = spare / (order.Length - position);
+                    widths[order[position]] += extra;
+                    spare -= extra;
+                }
+            }
+            return;
+        }
 
         // libsmartcols gives the most variable column priority. The final
         // column can give up alignment space even if its text is not clipped.
@@ -183,9 +198,11 @@ public sealed partial class Column
                     if (right)
                         await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
                     await output.WriteUtf8Async(text).ConfigureAwait(false);
-                    if (column + 1 == visible)
+                    var last = column + 1 == visible;
+                    if (last && !_args.MaxOut)
                         continue;
-                    if (!right && used > width && (style & Style.Flexible) == Style.NoExtreme)
+                    if (!right && used > width && ((style & Style.Flexible) == Style.NoExtreme ||
+                        last && (style & Style.Flexible) == 0))
                     {
                         // An outlier keeps its full text. Repeat the empty cells,
                         // including custom separators, up to the following column.
@@ -194,13 +211,15 @@ public sealed partial class Column
                         {
                             token.ThrowIfCancellationRequested();
                             await output.WriteRepeatedByteAsync((byte)' ', widths[order[previous]]).ConfigureAwait(false);
-                            await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
+                            if (previous + 1 != visible)
+                                await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
                         }
                         continue;
                     }
                     if (!right)
                         await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
-                    await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
+                    if (!last)
+                        await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
                 }
                 await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
                 await output.FlushIfFullAsync().ConfigureAwait(false);

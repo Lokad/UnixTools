@@ -24,6 +24,12 @@ public partial record ColumnArgs
     [Argument("Split fields and align them as a table.", Short = 't', Long = "table", AllowRepeated = true)]
     public bool Table { get; init; }
 
+    [Argument("Fill the available table width, including trailing spaces.", Short = 'm', Long = "table-maxout", AllowRepeated = true)]
+    public bool MaxOut { get; init; }
+
+    [Argument("Color policy for unstyled cells (auto, never or always).", Long = "color")]
+    public IReadOnlyList<OptionalValue<string>> ColorModes { get; init; } = [];
+
     [Argument("Keep empty input lines.", Short = 'L', Long = "keep-empty-lines", AllowRepeated = true)]
     public bool KeepEmptyLines { get; init; }
 
@@ -169,6 +175,9 @@ public sealed partial class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
+        foreach (var color in args.ColorModes)
+            if (color.TryGetValue(out var mode) && mode is not ("never" or "auto" or "always"))
+                return new Error(Utf8Text.Encode($"column: unsupported color mode: {mode}\n"), invocation, 1);
         var definitions = args.Definitions.Length > 0;
         if (args.HeaderAsColumns && (definitions || args.Names != null) || definitions && args.Names != null)
             return new Error("column: -K, -C and -N cannot be combined\n"u8.ToArray(), invocation, 1);

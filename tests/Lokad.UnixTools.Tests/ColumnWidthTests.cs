@@ -10,6 +10,40 @@ public sealed class ColumnWidthTests
     private const string FullWidth = "a             1\nabcdefghijkl  2\nc             3\n";
 
     [Theory]
+    [InlineData("-m -c16", "1   0   root    \n2   1   first   \n3   1   second  \n")]
+    [InlineData("-c16 -mm -c20", "1    0     root     \n2    1     first    \n3    1     second   \n")]
+    [InlineData("-c20 --table-maxout -c16", "1   0   root    \n2   1   first   \n3   1   second  \n")]
+    [InlineData("-m -c16 -c20 -c16", "1   0   root    \n2   1   first   \n3   1   second  \n")]
+    [InlineData("-m -H2 -c16", "1     root      \n2     first     \n3     second    \n")]
+    [InlineData("-m -R3 -c16", "1   0       root\n2   1      first\n3   1     second\n")]
+    [InlineData("-m -c0", "1  0  root  \n2  1  first \n3  1  second\n")]
+    public Task MaxOutUsesLastWidthAndPadsVisibleCells(string flags, string expected) =>
+        CheckAsync(flags, "1:0:root\n2:1:first\n3:1:second\n", expected);
+
+    [Theory]
+    [InlineData("-m -W2", "a   界    \nbb  123456\n    78    \nz   k     \n")]
+    [InlineData("-m -T2", "a   界    \nbb  123456\nz   k     \n")]
+    [InlineData("-m -o,", "a ,界     \nbb,12345678\n  ,       \nz ,k      \n")]
+    public Task MaxOutPreservesWideCellsAndPadsContinuations(string flags, string expected) =>
+        CheckAsync(flags, "a:界\nbb:12345678\nz:k\n", expected);
+
+    [Theory]
+    [InlineData("--color=never --color=never")]
+    [InlineData("--color=always --color=auto")]
+    [InlineData("--color=always --color=never")]
+    public Task UnstyledCellsStayPlain(string flags) => CheckAsync(flags, "a:b\n", "a  b\n");
+
+    [Fact]
+    public async Task InvalidEarlierColorFailsBeforeReading()
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Column.TryParse(BuildInvocation("column", "--color=bad", "--color=never")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("bad", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData("-E1", Outlier)]
     [InlineData("-E1 -E1", Outlier)]
     [InlineData("-E2", FullWidth)]

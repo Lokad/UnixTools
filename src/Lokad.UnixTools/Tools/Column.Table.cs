@@ -108,7 +108,7 @@ public sealed partial class Column
 
         if (!_args.Json)
         {
-            if (styles.Any(style => (style & Style.Flexible) != 0))
+            if (_args.MaxOut || styles.Any(style => (style & Style.Flexible) != 0))
             {
                 try
                 {

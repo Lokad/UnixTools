@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `column -m` and `--table-maxout` pad table output to the selected width. `--color` accepts auto, never and always for unstyled cells.
+
 - `diff -p` and `--show-c-function` add C function headings. They combine with `-F` patterns and respect explicit output styles.
 
 - `split -N` now selects a line count. The last historical count wins. Combining it with `-l`, `-b`, `-C` or `-n` fails before output creation.
