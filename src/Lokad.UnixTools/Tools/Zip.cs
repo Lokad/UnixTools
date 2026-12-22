@@ -55,6 +55,12 @@ public partial record ZipArgs
     [Argument("Store files by basename, without directory entries.", Short = 'j', Long = "junk-paths", AllowRepeated = true)]
     public bool JunkPaths { get; init; }
 
+    [Argument("Store the given suffixes without deflation.", Short = 'n', Long = "suffixes", ConsumeNextValueVerbatim = true)]
+    public string[] Suffixes { get; init; } = [];
+
+    [Argument("Omit optional extra fields (already the default).", Short = 'X', Long = "strip-extra", AllowRepeated = true)]
+    public bool StripExtra { get; init; }
+
     [Argument("Select compression level.", ShortNames = new[] { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' },
         AllowRepeated = true)]
     public bool NumericLevel { get; init; }
@@ -95,6 +101,8 @@ public sealed partial class Zip : IShellTool
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
           -D, --no-dir-entries          omit directory entries, preserving file paths
+          -n, --suffixes LIST           store files ending in these colon-separated suffixes
+          -X, --strip-extra             omit optional extra fields (the default)
           -MM, --must-match             require every input operand to match
           -i, --include PATTERN...      include only matching members
           -x, --exclude PATTERN...      exclude matching members
@@ -158,6 +166,7 @@ public sealed partial class Zip : IShellTool
         _includes = args.Includes;
         _excludes = args.Excludes;
         _compressionLevel = compressionLevel;
+        _suffixes = args.Suffixes.LastOrDefault() ?? ".Z:.zip:.zoo:.arc:.lzh:.arj";
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _stdIn = invocation.StdIn;
@@ -165,6 +174,21 @@ public sealed partial class Zip : IShellTool
     }
 
     private readonly CompressionLevel _compressionLevel;
+    private readonly string _suffixes;
+
+    private CompressionLevel MemberCompression(string name)
+    {
+        if (_compressionLevel is CompressionLevel.NoCompression or CompressionLevel.SmallestSize)
+            return _compressionLevel;
+        var suffixes = _suffixes.AsSpan();
+        foreach (var range in suffixes.SplitAny(":;"))
+        {
+            var suffix = suffixes[range];
+            if (!suffix.IsEmpty && name.AsSpan().EndsWith(suffix, StringComparison.Ordinal))
+                return CompressionLevel.NoCompression;
+        }
+        return _compressionLevel;
+    }
 
     public static IShellTool? TryParse(CommandInvocation invocation) =>
         TryParse(invocation, UnixToolOptions.Default);
@@ -277,7 +301,7 @@ public sealed partial class Zip : IShellTool
                 {
                     StringBuilder? remaining = null;
                     var start = 0;
-                    for (var i = 1; i < option.Length && option[i] is not ('i' or 'x'); i++)
+                    for (var i = 1; i < option.Length && option[i] is not ('i' or 'x' or 'n'); i++)
                     {
                         var first = option[i];
                         // Removing a prefix must never turn a malformed group
@@ -320,7 +344,10 @@ public sealed partial class Zip : IShellTool
                         result.Add(words[index]);
                     break;
                 }
-                if (option == "--compression-level" && index + 1 < words.Count)
+                var valueIndex = option.Length > 1 && option[0] == '-' && option[1] != '-'
+                    ? option.AsSpan(1).IndexOfAny('i', 'x', 'n') : -1;
+                if ((option is "--compression-level" or "--suffixes" ||
+                    valueIndex >= 0 && valueIndex == option.Length - 2 && option[^1] == 'n') && index + 1 < words.Count)
                 {
                     result.Add(words[++index]);
                     continue;
@@ -329,8 +356,7 @@ public sealed partial class Zip : IShellTool
                 {
                     "--include" => "-i",
                     "--exclude" => "-x",
-                    _ when option.Length > 1 && option[0] == '-' && option[1] != '-'
-                        && option.AsSpan(1).IndexOfAny('i', 'x') == option.Length - 2
+                    _ when valueIndex >= 0 && valueIndex == option.Length - 2 && option[^1] != 'n'
                         => option[^1] == 'i' ? "-i" : "-x",
                     _ => null
                 };
@@ -799,7 +825,7 @@ public sealed partial class Zip : IShellTool
                 if (!await WriteSizeAsync(sizes, diagnostics, action, member.Name, size, ct).ConfigureAwait(false))
                     return false;
             }
-            var zipEntry = archive.CreateEntry(member.Name, _compressionLevel);
+            var zipEntry = archive.CreateEntry(member.Name, MemberCompression(member.Name));
             zipEntry.LastWriteTime = ZipTimestamp(member.ModifiedAt);
             ArchiveInputResult result;
             if (member is StandardInputMember)

@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `zip` now stores common archive suffixes without deflation by default. Override with `-n LIST` or disable with `-n :`. `-X` explicitly selects the existing omission of optional extra fields.
+
 - `tar` accepts `-H`, `--format` (ustar, posix, pax), `--posix`, `--mtime` and `--ignore-failed-read`. The last option lets creation succeed with inaccessible inputs omitted and diagnosed.
 
 - `tar --keep-newer-files` now compares member and host modification times before extraction. It conflicts with `-k` and `--skip-old-files`.

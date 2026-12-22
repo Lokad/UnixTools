@@ -218,6 +218,8 @@ Named output requires a regular input. By default an occupied destination is ski
 
 Check exclusions when using `zip -j`. Info-ZIP drops directory components of each `-i` and `-x` pattern, then matches it against the full source name. For example, `zip -jr t.zip dir -x dir/x.txt` still archives `dir/x.txt` as `x.txt`. Use `-x '*.txt'` to exclude text files throughout the tree. The same rule applies to patterns loaded with `@FILE`.
 
+`zip -n .txt:.bin t.zip a.txt b.bin` stores matching names without deflation. The last `-n` or `--suffixes` replaces the case-sensitive default `.Z:.zip:.zoo:.arc:.lzh:.arj`. Use `-n :` to clear it. A final level 9 ignores suffixes and `-0` forces storage across later levels. `-X` or `--strip-extra` explicitly requests the default omission of optional extra fields, including on rewritten retained entries. Retained entries keep their storage method.
+
 `zip -du t.zip a` reports uncompressed sizes. `-du` or `--display-usize` is a single progress flag. The last of `-du` and `-du-` controls size reporting, and `-q` suppresses it. Sizes come from the captured metadata. Unknown file sizes appear as `?` and stdin as `0`. Separate `-d -u` actions conflict.
 
 `zip -u t.zip a b` adds missing names and replaces entries whose source is newer. `-f` only replaces existing names. With no file operands, both check the archive’s relative names beneath the working directory. Pattern operands select existing archive names. Unchanged archives return 12. Timestamps use UTC DOS fields with two-second precision. Odd seconds round up.
