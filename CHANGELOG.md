@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- After the archive operand, `unzip` and `zipinfo` treat `--` as a member pattern.
+  Use `[-]x` to match `-x`. A trailing `--` no longer selects the entire archive.
+  In `unzip` a destination after `-x` terminates the exclusions.
 - `file -z` and `-Z` inspect bounded gzip and zlib samples. `-Z` always
   suppresses the wrapper description, including after another `-z`.
   Gzip descriptions include available header and size details. The first

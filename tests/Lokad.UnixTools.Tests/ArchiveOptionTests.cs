@@ -30,10 +30,11 @@ public sealed class ArchiveOptionTests
     }
 
     [Theory]
+    [InlineData("-o t.zip -d", 10)]
     [InlineData("-o -q -d first -d second t.zip", 10)]
     [InlineData("-qdfirst -d first t.zip", 10)]
     [InlineData("--directory=first -dsecond t.zip", 10)]
-    public async Task RepeatedExtractionDirectoryCannotCreateOrOverwrite(string arguments, int status)
+    public async Task InvalidExtractionDirectoryCannotCreateOrOverwrite(string arguments, int status)
     {
         var host = new MockFileSystem
         {
@@ -58,6 +59,8 @@ public sealed class ArchiveOptionTests
     [InlineData("t.zip -o")]
     [InlineData("-q t.zip -o")]
     [InlineData("-o t.zip -o")]
+    [InlineData("-qqo t.zip --")]
+    [InlineData("-o -- t.zip --")]
     public async Task AbsentDashMemberCannotAuthorizeExtraction(string arguments)
     {
         var host = new MockFileSystem
@@ -191,7 +194,7 @@ public sealed class ArchiveOptionTests
         var host = new MockFileSystem();
         host.AddFile("/t.zip", MemberZip("-d"));
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip",
-            "-oo", "-d", "-d", "t.zip", "--", "-d")));
+            "-oo", "-d", "-d", "t.zip", "-d")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("X", host.ReadFile("/-d/-d"));
@@ -209,6 +212,49 @@ public sealed class ArchiveOptionTests
         Assert.Equal("X", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.False(host.FileExists("/a"));
+    }
+
+    [Theory]
+    [InlineData("unzip", "-qqo t.zip --", "", true)]
+    [InlineData("unzip", "-p t.zip --", "X", false)]
+    [InlineData("unzip", "-Z1 t.zip --", "--\n", false)]
+    [InlineData("zipinfo", "-1 t.zip --", "--\n", false)]
+    [InlineData("zipinfo", "-1 t.zip -- -o", "--\n-o\n", false)]
+    [InlineData("unzip", "-p -- t.zip [-]x", "X", false)]
+    public async Task LiteralDoubleDashSelectsOnlyRequestedMembers(string name, string args, string stdout, bool extract)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", MemberZip("a", "--", "-o", "-x"));
+        host.AddFile("/a", "old");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories[name];
+        Assert.Equal(0, await factory(ZipTestHelpers.Invocation(name, args.Split(' '))).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(stdout, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("old", host.ReadFile("/a"));
+        Assert.Equal(extract, host.FileExists("/--"));
+        Assert.False(host.FileExists("/-o"));
+        Assert.False(host.FileExists("/-x"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-x a -d o b", true)]
+    [InlineData("-x a -do -x b", true)]
+    [InlineData("-x a b -d o", false)]
+    [InlineData("-d o -x a b", false)]
+    public async Task DestinationEndsExclusions(string options, bool includesB)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", MemberZip("a", "b", "c"));
+        var command = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["unzip"](
+            ZipTestHelpers.Invocation("unzip", ["-qqo", "t.zip", ..options.Split(' ')]));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.False(host.FileExists("/o/a"));
+        Assert.Equal(includesB, host.FileExists("/o/b"));
+        Assert.Equal("X", host.ReadFile("/o/c"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private static byte[] MemberZip(params string[] names)

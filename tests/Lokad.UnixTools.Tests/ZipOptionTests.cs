@@ -232,13 +232,13 @@ public sealed class ZipOptionTests
     }
 
     [Fact]
-    public async Task Exclusions_RespectLiteralOptionBoundary()
+    public async Task Exclusions_FollowDoubleDashMember()
     {
         var host = NestedMembers();
         var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "-p", "t.zip", "--", "-x", "d/z/*")));
         Assert.Equal(11, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("Z", host.GetOutput(FileDescriptor.StdOut));
-        Assert.Contains("filename not matched: -x", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("filename not matched: --", host.GetOutput(FileDescriptor.StdErr));
     }
 
     private static MockFileSystem NestedMembers()

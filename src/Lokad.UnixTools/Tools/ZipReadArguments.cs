@@ -6,6 +6,8 @@ internal sealed record ZipReadArguments(
     IReadOnlyList<string> Members,
     IReadOnlyList<string>? Exclusions)
 {
+    internal bool MissingDirectory { get; private init; }
+
     internal static ZipReadArguments Split(IReadOnlyList<string> words, bool unzip)
     {
         var command = new List<string>();
@@ -17,11 +19,10 @@ internal sealed record ZipReadArguments(
         for (var index = 0; index < words.Count; index++)
         {
             var word = words[index];
-            if (!literal && word == "--" && exclusions == null)
+            if (!hasArchive && !literal && word == "--")
             {
                 literal = true;
-                if (!hasArchive)
-                    command.Add(word);
+                command.Add(word);
                 continue;
             }
 
@@ -46,14 +47,23 @@ internal sealed record ZipReadArguments(
 
             // Only the first -d can name a directory. Further occurrences after
             // ARCHIVE, including their apparent values, are member patterns.
-            if (unzip && !literal && !hasDirectory && word.StartsWith("-d", StringComparison.Ordinal))
+            if (unzip && !hasDirectory && word.StartsWith("-d", StringComparison.Ordinal))
             {
                 hasDirectory = true;
                 command.Add(word);
-                if (word == "-d" && index + 1 < words.Count)
-                    command.Add(words[++index]);
+                if (word == "-d")
+                {
+                    if (++index == words.Count)
+                        return new ZipReadArguments(command, members, exclusions) { MissingDirectory = true };
+                    command.Add(words[index]);
+                }
+
+                // Info-ZIP terminates the current pattern list at the destination.
+                // A new exclusion list may still follow a completed member list.
+                if (exclusions != null || members.Count != 0 && (index + 1 == words.Count || words[index + 1] != "-x"))
+                    break;
             }
-            else if (!literal && exclusions == null && word == "-x")
+            else if (exclusions == null && word == "-x")
                 exclusions = [];
             else
                 (exclusions ?? members).Add(word);

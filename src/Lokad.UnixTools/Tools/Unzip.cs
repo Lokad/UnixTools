@@ -102,6 +102,7 @@ public sealed class Unzip : IShellTool
 
         By default, skip occupied paths with a warning and return status 1.
         Put options before ARCHIVE. Only -x and the first -d are special after it.
+        After ARCHIVE, -- names a literal member. Use [-]x to select the member -x.
         FILE patterns match whole member names. Wildcards can match across directories.
         Use - as ARCHIVE to read the archive from standard input.
         """);
@@ -183,6 +184,8 @@ public sealed class Unzip : IShellTool
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             operands = ZipReadArguments.Split(textArguments, unzip: true);
+            if (operands.MissingDirectory)
+                return new Error("unzip: -d requires a directory\n"u8.ToArray(), invocation, 10);
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, operands.Command, [('d', "directory")],
                     out var command, out decodeError))
                 return new Error(decodeError, invocation, 2);
