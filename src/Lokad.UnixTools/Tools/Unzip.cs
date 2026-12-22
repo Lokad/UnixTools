@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -194,10 +193,16 @@ public sealed class Unzip : IShellTool
             {
                 if (token is ShortArgSet flags)
                 {
-                    quiet += flags.Options.Count(flag => flag == 'q');
-                    lists += flags.Options.Count(flag => flag == 'l');
-                    lowercase += flags.Options.Count(flag => flag == 'L');
-                    text += flags.Options.Count(flag => flag == 'a');
+                    foreach (var flag in flags.Options)
+                    {
+                        switch (flag)
+                        {
+                            case 'q': quiet++; break;
+                            case 'l': lists++; break;
+                            case 'L': lowercase++; break;
+                            case 'a': text++; break;
+                        }
+                    }
                 }
                 else if (token is LongArg { Name: "list" })
                     lists++;

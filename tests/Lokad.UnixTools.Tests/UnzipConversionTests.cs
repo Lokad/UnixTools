@@ -23,6 +23,19 @@ public sealed class UnzipConversionTests
     }
 
     [Theory]
+    [InlineData("-qLaL", "mix", "a\r\n")]
+    [InlineData("-qaLa", "MiX", "a\n")]
+    [InlineData("-qLa -aL", "mix", "a\n")]
+    public async Task InterleavedFlagsAdvanceOnlyTheirOwnConversionLevel(string flags, string name, string expected)
+    {
+        var host = Archive("MiX", "a\r\n"u8, 3, false);
+        Assert.Equal(0, await RunAsync(host, flags, "*"));
+        Assert.Equal(expected, host.ReadFile("/" + name));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-qlL", "MiX")]
     [InlineData("-qqlLL", "^mix")]
     [InlineData("-qqvLL", "^mix")]
