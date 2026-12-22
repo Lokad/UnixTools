@@ -40,7 +40,7 @@ public sealed class ArchivePipelineTestsEndToEnd
     }
 
     [Fact]
-    public async Task Closed_stdout_preserves_zip_failure_during_archive_disposal()
+    public async Task Closed_stdout_does_not_hide_unmatched_zip_operands()
     {
         var host = new BasicShellHost(TreeSource.Empty(), StandardShellTools.Registry, store: new MemoryStore(), ShellCaptureLimits.Standard, new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
         var pipe = Assert.IsType<PipeDescriptors>((await host.CreatePipeAsync(lifetimeToken: CancellationToken.None, CancellationToken.None)).Descriptors);
@@ -49,9 +49,9 @@ public sealed class ArchivePipelineTestsEndToEnd
 
         var result = await host.RunCommandAsync(invocation, CommandLaunchFailureReporting.Host, CancellationToken.None);
 
-        Assert.Equal(1, result.ShellExitCode);
+        Assert.Equal(12, result.ShellExitCode);
         Assert.Empty(host.StandardOutput.TextContent);
-        Assert.Equal("zip: /missing.bin: Cannot stat\n", host.StandardError.TextContent);
+        Assert.Equal("zip: Nothing to do\n", host.StandardError.TextContent);
     }
 
     private static IFileTreeSource CreateInputTree()

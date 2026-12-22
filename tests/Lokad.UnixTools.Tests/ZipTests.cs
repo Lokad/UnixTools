@@ -61,7 +61,7 @@ public sealed class ZipTests
         fs.SetStandardInput(input);
         var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "-@", "/archive.zip", "-@")));
 
-        Assert.Equal(1, await create.ExecuteAsync(fs, CancellationToken.None));
+        Assert.Equal(12, await create.ExecuteAsync(fs, CancellationToken.None));
         Assert.Equal("zip: Nothing to do\n", fs.GetOutput(FileDescriptor.StdErr));
         Assert.Equal("keep", fs.ReadFile("/archive.zip"));
     }
@@ -203,12 +203,11 @@ public sealed class ZipTests
             : ["-j", "/archive.zip", "/input/left/shared.txt", "/input/right/shared.txt"];
         var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", arguments)));
 
-        Assert.Equal(1, await create.ExecuteAsync(fs, CancellationToken.None));
+        Assert.Equal(16, await create.ExecuteAsync(fs, CancellationToken.None));
         Assert.Contains("conflicting archive member: shared.txt", fs.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, fs.OpenFileCount);
-        Assert.Equal(1, fs.ReadCallCount);
-        using var archive = new ZipArchive(new MemoryStream(fs.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
-        Assert.Equal("shared.txt", Assert.Single(archive.Entries).FullName);
+        Assert.Equal(0, fs.ReadCallCount);
+        Assert.False(fs.FileExists("/archive.zip"));
     }
 
     [Theory]

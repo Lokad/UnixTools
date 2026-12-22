@@ -8,6 +8,9 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ZipCreationFilterTests
 {
     [Theory]
+    [InlineData("-rDq t.zip d -i *.txt", "d/a.txt d/b.txt d/z/a.txt")]
+    [InlineData("-rq --no-dir-entries t.zip d", "d/a.txt d/b.txt d/other d/z/a.txt d/z/c")]
+    [InlineData("-q t.zip d d/a.txt", "d/ d/a.txt")]
     [InlineData("-rq t.zip d -i *.txt -x */z/*", "d/a.txt d/b.txt")]
     [InlineData("-rq t.zip d -i *.txt -i */c", "d/a.txt d/b.txt d/z/a.txt d/z/c")]
     [InlineData("-rq t.zip d -i *.txt */c -x */z/* */a.txt", "d/b.txt")]
@@ -31,6 +34,58 @@ public sealed class ZipCreationFilterTests
         Assert.Equal(names.Split(' ', StringSplitOptions.RemoveEmptyEntries),
             archive.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-q t.zip q missing d/a.txt", false)]
+    [InlineData("-q - q missing d/a.txt", true)]
+    [InlineData("-qMM t.zip q d/a.txt", false)]
+    [InlineData("-MM -MM -q - q d/a.txt", true)]
+    public async Task SelectionRetainsEachReadableInputOnce(string arguments, bool stdout)
+    {
+        var host = Inputs();
+        Assert.Equal(0, await RunAsync(host, arguments));
+        Assert.Equal(!stdout, host.FileExists("/t.zip"));
+        var data = stdout ? host.GetOutputBytes(FileDescriptor.StdOut) : host.ReadFileBytes("/t.zip");
+        using var archive = new ZipArchive(new MemoryStream(data));
+        Assert.Equal(["q", "d/a.txt"], archive.Entries.Select(e => e.FullName));
+        var contents = new List<string>();
+        foreach (var member in archive.Entries)
+        {
+            using var reader = new StreamReader(await member.OpenAsync(CancellationToken.None));
+            contents.Add(await reader.ReadToEndAsync());
+        }
+        Assert.Equal(["Q", "A"], contents);
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-q t.zip missing", 12)]
+    [InlineData("-q - missing", 12)]
+    [InlineData("-qD t.zip d", 12)]
+    [InlineData("-qMM t.zip q missing d/a.txt", 18)]
+    [InlineData("-q --must-match - q missing d/a.txt", 18)]
+    [InlineData("-qrMM t.zip d d/missing", 18)]
+    [InlineData("-jq - d/a.txt d/z/a.txt", 16)]
+    [InlineData("-q t.zip q q/child", 1)]
+    public async Task DiscoveryFailuresDoNotOpenPayloadsOrOutput(string arguments, int status)
+    {
+        var host = Inputs();
+        host.BeforeWritableOpen = _ => throw new InvalidOperationException("unexpected output");
+        Assert.Equal(status, await RunAsync(host, arguments));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task LateSourceErrorCanLeaveAnEarlierEntryOnStdout()
+    {
+        var host = Inputs();
+        host.AddReadOpenError("/bad", "source unavailable\n");
+        Assert.Equal(1, await RunAsync(host, "-q - q bad"));
+        Assert.Contains("source unavailable", host.GetOutput(FileDescriptor.StdErr));
+        Assert.True(host.GetOutputBytes(FileDescriptor.StdOut).AsSpan().StartsWith("PK"u8));
     }
 
     [Fact]

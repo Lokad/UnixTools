@@ -27,6 +27,7 @@ internal static class FileTreeWalker
         IShellHost host,
         IReadOnlyList<ResolvedPath> roots,
         Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
+        Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
         FileSizeRequest sizeRequest,
         CancellationToken cancellationToken)
@@ -49,11 +50,16 @@ internal static class FileTreeWalker
                     ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.Metadata;
                 var result = (await host.ResolvePathsAsync([path.Lookup], request, FileSnapshotRequest.Capture,
                     cancellationToken).ConfigureAwait(false))[0];
-                if (result.Error is { } failure)
-                    return await continueAfterError(path, failure).ConfigureAwait(false);
+                if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
+                {
+                    var failure = result.Error ?? new OperationError("Cannot stat\n") { Kind = OperationErrorKind.NotFound };
+                    // A disappearing child or failed listing is an I/O failure,
+                    // even when an unmatched explicit operand may be skipped.
+                    var report = path.Lookup == root.Lookup && failure.Kind == OperationErrorKind.NotFound
+                        ? onMissingOperand : continueAfterError;
+                    return await report(path, failure).ConfigureAwait(false);
+                }
                 var info = result.Info;
-                if (info.Kind == FilePathKind.Missing)
-                    return await continueAfterError(path, new OperationError("Cannot stat\n")).ConfigureAwait(false);
                 resolved = new FileTreeEntry(path.Absolute, path.Lookup, info.Kind == FilePathKind.Directory, info.Metadata,
                     result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
             }

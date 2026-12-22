@@ -27,6 +27,7 @@ public sealed class FileTreeWalkerTests
                 return Task.FromResult(FileTreeVisit.Continue);
             },
             (_, _) => Task.FromResult(false),
+            (_, _) => Task.FromResult(false),
             FileSizeRequest.KnownOnly,
             CancellationToken.None);
 
@@ -56,7 +57,7 @@ public sealed class FileTreeWalkerTests
             Assert.Equal("/missing", path.Absolute.Path);
             Assert.Contains("Cannot stat", error.Message);
             return Task.FromResult(recover);
-        }, FileSizeRequest.KnownOnly, CancellationToken.None);
+        }, (_, error) => throw new InvalidOperationException(error.Message), FileSizeRequest.KnownOnly, CancellationToken.None);
 
         Assert.Equal(recover, walked);
         Assert.Equal(recover ? ["/input", "/after"] : new[] { "/input" }, visits);
@@ -82,7 +83,8 @@ public sealed class FileTreeWalkerTests
                 if (cancel)
                     cancellation.Cancel();
                 return Task.FromResult(cancel ? FileTreeVisit.Continue : FileTreeVisit.Stop);
-            }, (_, error) => throw new InvalidOperationException(error.Message), FileSizeRequest.KnownOnly, cancellation.Token);
+            }, (_, error) => throw new InvalidOperationException(error.Message),
+            (_, error) => throw new InvalidOperationException(error.Message), FileSizeRequest.KnownOnly, cancellation.Token);
 
         if (cancel)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => walk);

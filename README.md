@@ -74,6 +74,8 @@ existing directory. A lone `*` or a bare `-i` disables backups. The last `-i` wi
 
 `tar` detects gzip in named archives. Use `-z` for compressed stdin. Repeated `-C` options change the base directory for subsequent operands. The archive and list filenames remain relative to the caller’s working directory. File lists are literal, with `--null` selecting NUL as the delimiter for subsequent lists.
 
+`zip` selects inputs before opening the output. It skips unmatched operands by default. Use `-MM` to require every operand to exist, or `-rD` to store a tree without directory entries. Conflicting member names, including collisions under `-j`, fail even during updates. A read or write failure can leave partial output on stdout or in a new file.
+
 `zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.
 
 ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. By default, `unzip` skips occupied destinations, warns and returns 1 while continuing with other members. Use `-o` to replace files or `-n` to skip them silently. This also applies when `-j` maps several members to the same name. The command never reads answers to prompts. For tar, use `--skip-old-files` to skip occupied destinations.

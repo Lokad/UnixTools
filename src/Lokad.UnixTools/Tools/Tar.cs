@@ -313,7 +313,7 @@ public sealed partial class Tar : IShellTool
                         {
                             var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
                                 _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
-                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, FileSizeRequest.Exact, ct)
+                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, ct)
                                 .ConfigureAwait(false))
                                 return false;
 

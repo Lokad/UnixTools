@@ -120,6 +120,18 @@ public sealed partial class ArchiveLookupTests
             ShellPath.Root, [], null, null, null);
         var tool = Assert.IsAssignableFrom<IShellTool>(command == "tar" ? Tar.TryParse(invocation) : Zip.TryParse(invocation));
 
+        if (sameFile && command == "zip")
+        {
+            // The test owns the descriptor because discovery rejected the only
+            // candidate before attempting to open an archive.
+            Assert.Equal(12, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Empty(host.ClosedDescriptors);
+            Assert.DoesNotContain(host.Appends, append => append.Descriptor == output.FileDescriptor);
+            await files.CloseDescriptorAsync(Assert.IsType<FileDescriptor>(output.FileDescriptor));
+            Assert.Equal(0, files.OpenFileCount);
+            return;
+        }
+
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
 
         var contents = await ReadContentsAsync(command, host.Appends
@@ -207,7 +219,7 @@ public sealed partial class ArchiveLookupTests
             new ShellPath("/work"), [], null, null, null);
         var tool = Assert.IsAssignableFrom<IShellTool>(command == "tar" ? Tar.TryParse(invocation) : Zip.TryParse(invocation));
 
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(command == "zip" ? 16 : 1, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("/alias2/../dir/input", host.PathInfoRequests[^1].Path);
         Assert.Contains("conflicting archive member: dir/input", string.Concat(host.Appends

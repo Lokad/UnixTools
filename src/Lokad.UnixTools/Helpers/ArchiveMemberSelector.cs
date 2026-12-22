@@ -26,7 +26,6 @@ internal sealed class ArchiveMemberSelector
     private readonly Dictionary<string, List<ResolvedPath>> _roots = new(StringComparer.Ordinal);
     private readonly string[] _sortedRoots = [];
     private readonly Dictionary<FilePathLookup, int> _rootOrder = [];
-    private readonly Dictionary<string, FileIdentity?>? _flatFiles;
 
     public ArchiveMemberSelector(
         IReadOnlyList<ResolvedPath> roots, ShellPath currentDirectory, bool recursive, ShellPath? output,
@@ -35,13 +34,9 @@ internal sealed class ArchiveMemberSelector
         _recursive = recursive;
         _preserveOccurrences = naming == ArchiveMemberNaming.PreserveOccurrences;
         _output = output;
+        // ZIP checks flattened names in its retained input dictionary.
         if (naming == ArchiveMemberNaming.FileNamesOnly)
-        {
-            // Disjoint source roots can collide after flattening, even below one directory.
-            // ZIP admits this index alongside its retained archive entries.
-            _flatFiles = new(StringComparer.Ordinal);
             return;
-        }
         if (roots.Count < 2)
             return;
         // Under one canonical base, ZIP has already pruned duplicates and TAR
@@ -98,17 +93,6 @@ internal sealed class ArchiveMemberSelector
         }
         if (name.IsEmpty)
             return ArchiveMemberSelection.Skip;
-        if (_flatFiles is { } files)
-        {
-            if (entry.IsDirectory)
-                return ArchiveMemberSelection.Skip;
-            var key = name.ToString();
-            if (files.TryGetValue(key, out var identity))
-                return identity is not null && identity == entry.Metadata.Identity
-                    ? ArchiveMemberSelection.Skip : ArchiveMemberSelection.Conflict;
-            files.Add(key, entry.Metadata.Identity);
-            return ArchiveMemberSelection.Include;
-        }
         if (_roots.Count == 0)
             return ArchiveMemberSelection.Include;
 

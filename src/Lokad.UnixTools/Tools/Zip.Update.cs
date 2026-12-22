@@ -19,7 +19,7 @@ public sealed partial class Zip
         ResolvedPath archivePath,
         ShellDiagnosticWriter diagnostics,
         MemoryCapacity memory,
-        Func<Task<Dictionary<string, SourceMember>?>> prepareInputs,
+        Dictionary<string, SourceMember> members,
         Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
         CancellationToken ct)
     {
@@ -83,14 +83,6 @@ public sealed partial class Zip
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
             ShellDiagnosticWriter writer, CancellationToken token)
         {
-            // Complete discovery before creating the temporary file, including for
-            // recursive walks from root. Retain snapshots and names, never file data.
-            var members = await prepareInputs().ConfigureAwait(false);
-            if (members == null)
-                return 1;
-            if (members.Count == 0)
-                return await FailAsync("Nothing to do").ConfigureAwait(false);
-
             const int MaxAttempts = 32;
             for (var index = 0; index < MaxAttempts; index++)
             {

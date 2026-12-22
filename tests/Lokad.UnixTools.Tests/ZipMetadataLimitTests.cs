@@ -102,7 +102,8 @@ public sealed class ZipMetadataLimitTests
             .Append("\u00e9" + new string('z', 1705 - suffixLength))
             .ToArray();
         const long RefusedAllowanceBytes = 4L * 1024 * 1024;
-        const long AcceptedAllowanceBytes = 8L * 1024 * 1024;
+        // Success includes the retained path snapshots and the encoded archive names.
+        const long AcceptedAllowanceBytes = 12L * 1024 * 1024;
         var host = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(
             exceedsLimit ? RefusedAllowanceBytes : AcceptedAllowanceBytes) };
         foreach (var name in names)
@@ -121,20 +122,18 @@ public sealed class ZipMetadataLimitTests
         Assert.Equal(exceedsLimit ? 1 : 0, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
-        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
-        if (exceedsLimit)
-            Assert.InRange(archive.Entries.Count, 1, names.Length - 1);
-        else
-            Assert.Equal(names.Length, archive.Entries.Count);
-        Assert.Equal(directory ? 0 : archive.Entries.Count, host.ReadCallCount);
         if (exceedsLimit)
         {
             Assert.Contains("shared memory budget exhausted", host.GetOutput(errorDescriptor));
-            Assert.Null(archive.GetEntry(names[^1] + (directory ? "/" : "")));
+            Assert.False(host.FileExists("/archive.zip"));
+            Assert.Equal(0, host.ReadCallCount);
+            return;
         }
-        else
-            Assert.Empty(host.GetOutput(errorDescriptor));
 
+        Assert.Empty(host.GetOutput(errorDescriptor));
+        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
+        Assert.Equal(names.Length, archive.Entries.Count);
+        Assert.Equal(directory ? 0 : names.Length, host.ReadCallCount);
         var extracted = await ExtractAsync(host.ReadFileBytes("/archive.zip"));
         foreach (var name in names.Take(archive.Entries.Count))
         {
@@ -164,9 +163,9 @@ public sealed class ZipMetadataLimitTests
 
         Assert.Equal(expectedStatus, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(0, host.OpenFileCount);
-        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
         if (expectedStatus == 0)
         {
+            using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
             Assert.Equal(name + (directory ? "/" : ""), Assert.Single(archive.Entries).FullName);
             Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
             var extracted = await ExtractAsync(host.ReadFileBytes("/archive.zip"));
@@ -178,7 +177,7 @@ public sealed class ZipMetadataLimitTests
         }
         else
         {
-            Assert.Empty(archive.Entries);
+            Assert.False(host.FileExists("/archive.zip"));
             Assert.Contains("4096-character", host.GetOutput(FileDescriptor.StdErr));
             Assert.Equal(0, host.ReadCallCount);
         }
@@ -208,20 +207,20 @@ public sealed class ZipMetadataLimitTests
         {
             Assert.Contains("64-component limit", host.GetOutput(FileDescriptor.StdErr));
             Assert.Equal(0, host.ReadCallCount);
+            Assert.False(host.FileExists("/archive.zip"));
+            return;
         }
-        else
-            Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
 
         var extracted = await ExtractAsync(host.ReadFileBytes("/archive.zip"));
         var info = await extracted.GetPathInfoAsync(new FilePathLookup(new ShellPath(path), FileLinkFollowing.Follow), FilePathInfoRequest.Metadata, CancellationToken.None);
-        Assert.Equal(expectedStatus != 0 ? FilePathKind.Missing
-            : directory ? FilePathKind.Directory : FilePathKind.File, info.Kind);
-        if (expectedStatus == 0 && !directory)
+        Assert.Equal(directory ? FilePathKind.Directory : FilePathKind.File, info.Kind);
+        if (!directory)
             Assert.Equal("payload", extracted.ReadFile(path));
     }
 
     [Theory]
-    [InlineData(64, 0)]
+    [InlineData(64, 12)]
     [InlineData(65, 1)]
     public async Task JunkPaths_BoundsTraversalThroughOmittedDirectories(int depth, int expectedStatus)
     {
@@ -231,18 +230,17 @@ public sealed class ZipMetadataLimitTests
             "zip", "-rj", "/archive.zip", "/a")));
 
         Assert.Equal(expectedStatus, await command.ExecuteAsync(host, CancellationToken.None));
-        if (expectedStatus == 0)
-            Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        if (expectedStatus == 12)
+            Assert.Contains("Nothing to do", host.GetOutput(FileDescriptor.StdErr));
         else
             Assert.Contains("64-component limit", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, host.ReadCallCount);
-        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
-        Assert.Empty(archive.Entries);
+        Assert.False(host.FileExists("/archive.zip"));
     }
 
     [Fact]
-    public async Task LimitError_SurvivesClosedStdoutDuringFinalization()
+    public async Task LimitError_PrecedesAnyWriteToClosedStdout()
     {
         var name = new string('x', 4096);
         var host = new MockFileSystem { AppendRemainsOpen = false };

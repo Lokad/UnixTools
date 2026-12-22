@@ -104,7 +104,7 @@ public sealed class ArchiveCreationTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create} {operands}", tree);
 
-        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(create.StartsWith("zip ", StringComparison.Ordinal) ? 16 : 1, result.ExitCode);
         Assert.Contains("conflicting archive member", result.StdErr);
     }
 
@@ -139,7 +139,7 @@ public sealed class ArchiveCreationTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync($"cd /work && {create}", tree);
 
-        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(create.StartsWith("zip ", StringComparison.Ordinal) ? 16 : 1, result.ExitCode);
         Assert.Contains("conflicting archive member: d/nested/file", result.StdErr);
     }
 

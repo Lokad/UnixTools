@@ -24,6 +24,47 @@ public sealed class ZipUpdateTests
     }
 
     [Fact]
+    public async Task MissingOperandDoesNotSuppressOtherUpdates()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.AddFile("/a", "new");
+        host.AddFile("/b", "added");
+        Assert.Equal(0, await RunAsync(host, "t.zip", "a", "missing", "b"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        using var updated = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
+        Assert.Equal(["a", "d/b.txt", "d/c.txt", "b"], updated.Entries.Select(e => e.FullName));
+        var contents = new List<string>();
+        foreach (var member in updated.Entries)
+        {
+            using var reader = new StreamReader(await member.OpenAsync(CancellationToken.None));
+            contents.Add(await reader.ReadToEndAsync());
+        }
+        Assert.Equal(["new", "old d/b.txt", "old d/c.txt", "added"], contents);
+    }
+
+    [Theory]
+    [InlineData("-MM t.zip a missing b", 18)]
+    [InlineData("-j t.zip a d/a", 16)]
+    [InlineData("t.zip a bad b", 1)]
+    public async Task AmbiguousOrFailedUpdatePreservesOriginalBytes(string arguments, int status)
+    {
+        var host = new MockFileSystem();
+        var original = ExistingArchive();
+        host.AddFile("/t.zip", original);
+        host.AddFile("/a", "first");
+        host.AddFile("/d/a", "second");
+        host.AddFile("/b", "added");
+        host.AddReadOpenError("/bad", "unavailable\n");
+        Assert.Equal(status, await RunAsync(host, arguments.Split(' ')));
+        Assert.Equal(original, host.ReadFileBytes("/t.zip"));
+        Assert.False(host.FileExists("/t.zip.zip-tmp"));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task LateArrivalIsNeverTruncated()
     {
         var host = new MockFileSystem();
