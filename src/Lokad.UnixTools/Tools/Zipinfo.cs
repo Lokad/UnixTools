@@ -71,7 +71,7 @@ public sealed class Zipinfo : IShellTool
         Short, medium, and long listings include summaries unless members are specified.
         Member patterns support *, ?, and bracket expressions. Literal directory filters include descendants.
         Negative options --h, --t, and --h-t suppress the header, totals, or both.
-        The last listing format wins. Use -- before operands beginning with -.
+        Put options before ARCHIVE. The last format wins. Use -- before a dash-prefixed archive.
         Everything after -x is an exclusion pattern. Use - as ARCHIVE to read standard input.
         """;
 
@@ -109,6 +109,7 @@ public sealed class Zipinfo : IShellTool
     {
         parsed = null;
         error = "";
+        var operands = ZipReadArguments.Split(arguments, unzip: false);
         var tokens = new List<ITokenizedArguments>();
         ZipinfoArgs args;
         try
@@ -132,10 +133,8 @@ public sealed class Zipinfo : IShellTool
 
         ZipinfoFormat? format = null;
         bool? header = null, totals = null;
-        var paths = new List<string>();
-        var exclusions = new List<string>();
-        var excluding = false;
-        var seenArchive = false;
+        var paths = operands.Members;
+        var exclusions = operands.Exclusions ?? [];
         foreach (var token in tokens)
         {
             if (token is ShortArgSet flags)
@@ -151,28 +150,14 @@ public sealed class Zipinfo : IShellTool
                     };
                     if (option == 'h') header = true;
                     if (option == 't') totals = true;
-                    if (option == 'x')
-                    {
-                        if (!seenArchive)
-                        {
-                            error = "-x must follow the archive operand";
-                            return false;
-                        }
-                        excluding = true;
-                    }
                 }
             }
             else if (token is LongArg { Name: "no-header" }) header = false;
             else if (token is LongArg { Name: "no-totals" }) totals = false;
-            else if (token is ValueArg value)
-            {
-                if (!seenArchive) seenArchive = true;
-                else (excluding ? exclusions : paths).Add(value.Value);
-            }
         }
-        if (args.Exclude && exclusions.Count == 0)
+        if (args.Exclude || operands.Exclusions is { Count: 0 })
         {
-            error = "-x requires a member pattern";
+            error = args.Exclude ? "-x must follow the archive operand" : "-x requires a member pattern";
             return false;
         }
 
@@ -191,14 +176,8 @@ public sealed class Zipinfo : IShellTool
         {
             tokenError = "";
             var literal = false;
-            var excludedSuffix = false;
-            foreach (var argument in arguments)
+            foreach (var argument in operands.Command)
             {
-                if (excludedSuffix)
-                {
-                    tokens.Add(new ValueArg(argument));
-                    continue;
-                }
                 if (!literal && argument == "--")
                 {
                     literal = true;
@@ -237,7 +216,6 @@ public sealed class Zipinfo : IShellTool
                         if (flags.Length == 0) return;
                         var options = flags.ToString();
                         tokens.Add(new ShortArgSet(options));
-                        excludedSuffix |= options.Contains('x');
                         flags.Clear();
                     }
                 }
@@ -245,11 +223,7 @@ public sealed class Zipinfo : IShellTool
                 {
                     var cursor = TextToolIO.TokenizeArguments<ZipinfoArgs>([argument]);
                     while (cursor.Shift() is { } token)
-                    {
                         tokens.Add(token);
-                        if (token is ShortArgSet flags && flags.Options.Contains('x'))
-                            excludedSuffix = true;
-                    }
                 }
             }
             return true;

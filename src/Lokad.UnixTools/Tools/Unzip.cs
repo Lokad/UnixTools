@@ -86,6 +86,7 @@ public sealed class Unzip : IShellTool
               --help       display this help and exit
 
         By default, skip occupied paths with a warning and return status 1.
+        Put options before ARCHIVE. Only -x and the first -d are special after it.
         FILE patterns match whole member names. Wildcards can match across directories.
         Use - as ARCHIVE to read the archive from standard input.
         """);
@@ -111,7 +112,7 @@ public sealed class Unzip : IShellTool
         Mode mode,
         UnzipArgs args,
         int quiet,
-        IReadOnlyList<string> exclusions,
+        ZipReadArguments operands,
         ResolvedPath? archive,
         ResolvedPath destination,
         CommandInvocation invocation)
@@ -127,8 +128,8 @@ public sealed class Unzip : IShellTool
         _quiet = quiet;
         _junkPaths = args.JunkPaths;
         _ignoreCase = args.IgnoreCase;
-        _memberFilters = args.Paths;
-        _exclusions = exclusions;
+        _memberFilters = operands.Members;
+        _exclusions = operands.Exclusions ?? [];
         _archive = archive;
         _destination = destination;
         _stdIn = invocation.StdIn;
@@ -150,14 +151,14 @@ public sealed class Unzip : IShellTool
         UnzipArgs args;
         var quiet = 0;
         var lists = 0;
-        var exclusions = new List<string>();
+        ZipReadArguments operands;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            var tokens = TextToolIO.TokenizeArguments<UnzipArgs>(SeparateExclusions(textArguments, exclusions));
-            var arguments = new List<ITokenizedArguments>(textArguments.Count);
-            var hasArchive = false;
+            operands = ZipReadArguments.Split(textArguments, unzip: true);
+            var tokens = TextToolIO.TokenizeArguments<UnzipArgs>(operands.Command);
+            var arguments = new List<ITokenizedArguments>(operands.Command.Count);
             var hasDestination = false;
             while (tokens.Shift() is { } token)
             {
@@ -168,15 +169,10 @@ public sealed class Unzip : IShellTool
                 }
                 else if (token is LongArg { Name: "list" })
                     lists++;
-                if (token is ValueArg)
-                    hasArchive = true;
                 if (token is ShortArgWithValue { Name: 'd' } or LongArgWithValue { Name: "directory" })
                 {
-                    // After ARCHIVE, Info-ZIP treats a second -d as a member pattern.
-                    // Refuse ambiguous destinations before creating any directories.
                     if (hasDestination)
-                        return new Error("unzip: -d option used more than once\n"u8.ToArray(), invocation,
-                            hasArchive ? 11 : 10);
+                        return new Error("unzip: -d option used more than once\n"u8.ToArray(), invocation, 10);
                     hasDestination = true;
                 }
                 arguments.Add(token);
@@ -212,50 +208,7 @@ public sealed class Unzip : IShellTool
             : args.ConsoleOutput ? Mode.Console
             : args.Verbose || lists > 1 ? Mode.DetailedList
             : args.List ? Mode.List : Mode.Extract;
-        return new Unzip(mode, args, quiet, exclusions, archive, destination, invocation);
-
-        // Info-ZIP treats the suffix after -x as literal member patterns (even
-        // another -x), except for the extraction directory. Preserve -- and
-        // dash-prefixed -d values when locating that boundary.
-        static IReadOnlyList<string> SeparateExclusions(IReadOnlyList<string> words, List<string> exclusions)
-        {
-            var archiveSeen = false;
-            for (var index = 0; index < words.Count; index++)
-            {
-                var word = words[index];
-                if (word == "--")
-                    break;
-                if (word == "--directory" || word.Length > 1 && word[0] == '-' && word[1] != '-'
-                    && word.IndexOf('d') == word.Length - 1)
-                {
-                    index++;
-                    continue;
-                }
-                if (word == "-x" && archiveSeen)
-                {
-                    var prefix = new List<string>(index + 2);
-                    for (var i = 0; i < index; i++)
-                        prefix.Add(words[i]);
-                    for (var i = index + 1; i < words.Count; i++)
-                    {
-                        var pattern = words[i];
-                        if (pattern.StartsWith("-d", StringComparison.Ordinal)
-                            || pattern == "--directory" || pattern.StartsWith("--directory=", StringComparison.Ordinal))
-                        {
-                            prefix.Add(pattern);
-                            if (pattern is "-d" or "--directory" && i + 1 < words.Count)
-                                prefix.Add(words[++i]);
-                        }
-                        else
-                            exclusions.Add(pattern);
-                    }
-                    return prefix;
-                }
-                if (word.Length < 2 || word[0] != '-')
-                    archiveSeen = true;
-            }
-            return words;
-        }
+        return new Unzip(mode, args, quiet, operands, archive, destination, invocation);
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)

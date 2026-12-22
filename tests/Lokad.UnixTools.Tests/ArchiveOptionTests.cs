@@ -33,9 +33,6 @@ public sealed class ArchiveOptionTests
     [InlineData("-o -q -d first -d second t.zip", 10)]
     [InlineData("-qdfirst -d first t.zip", 10)]
     [InlineData("--directory=first -dsecond t.zip", 10)]
-    [InlineData("-d first t.zip -d second", 11)]
-    [InlineData("t.zip -d first -d second", 11)]
-    [InlineData("t.zip -dfirst -dfirst", 11)]
     public async Task RepeatedExtractionDirectoryCannotCreateOrOverwrite(string arguments, int status)
     {
         var host = new MockFileSystem
@@ -43,7 +40,7 @@ public sealed class ArchiveOptionTests
             CreateDirectoryOverride = _ => throw new InvalidOperationException("Unexpected directory creation"),
             BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation")
         };
-        host.AddFile("/t.zip", SingleMemberZip("a"));
+        host.AddFile("/t.zip", MemberZip("a"));
         host.AddFile("/second/a", "OLD");
         var command = Unzip.TryParse(ZipTestHelpers.Invocation("unzip", arguments.Split(' ')));
 
@@ -52,6 +49,77 @@ public sealed class ArchiveOptionTests
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("OLD", host.ReadFile("/second/a"));
         Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
+    [InlineData("-d first t.zip -d second")]
+    [InlineData("t.zip -d first -d second")]
+    [InlineData("t.zip -dfirst -dfirst")]
+    [InlineData("t.zip -o")]
+    [InlineData("-q t.zip -o")]
+    [InlineData("-o t.zip -o")]
+    public async Task AbsentDashMemberCannotAuthorizeExtraction(string arguments)
+    {
+        var host = new MockFileSystem
+        {
+            BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation")
+        };
+        host.AddFile("/t.zip", MemberZip("a"));
+        host.AddFile("/a", "keep");
+        host.AddFile("/second/a", "old");
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", arguments.Split(' '))));
+        Assert.Equal(11, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("filename not matched: -", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("keep", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/second/a"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-d first t.zip -d second")]
+    [InlineData("t.zip -d first -d second")]
+    [InlineData("-qdfirst t.zip -d second")]
+    public async Task SecondDirectoryAfterArchiveSelectsTwoMembersInFirstDirectory(string arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", MemberZip("a", "-d", "second"));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", arguments.Split(' '))));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("X", host.ReadFile("/first/-d"));
+        Assert.Equal("X", host.ReadFile("/first/second"));
+        Assert.False(host.FileExists("/first/a"));
+        Assert.False(host.FileExists("/second/a"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("unzip", "-q t.zip -o", "", "/-o")]
+    [InlineData("unzip", "-q t.zip -d out -o", "", "/out/-o")]
+    [InlineData("unzip", "-p t.zip -o", "X", "")]
+    [InlineData("unzip", "-p t.zip -t", "X", "")]
+    [InlineData("unzip", "-p t.zip -x a -x -o -t", "X", "")]
+    [InlineData("unzip", "-Z1 t.zip -1", "-1\n", "")]
+    [InlineData("zipinfo", "-1 t.zip -1", "-1\n", "")]
+    [InlineData("zipinfo", "-1 t.zip -o", "-o\n", "")]
+    public async Task MemberSelectionCannotEnableOptions(string tool, string arguments, string stdout, string written)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", MemberZip("a", "-o", "-t", "-x", "-1"));
+        host.AddFile("/a", "keep");
+        var invocation = ZipTestHelpers.Invocation(tool, arguments.Split(' '));
+        var command = Assert.IsAssignableFrom<IShellTool>(tool == "unzip" ? Unzip.TryParse(invocation) : Zipinfo.TryParse(invocation));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(stdout, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("keep", host.ReadFile("/a"));
+        Assert.False(host.FileExists("/-t"));
+        Assert.False(host.FileExists("/out/a"));
+        if (written.Length != 0)
+            Assert.Equal("X", host.ReadFile(written));
+        else
+            Assert.False(host.FileExists("/-o"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -77,7 +145,7 @@ public sealed class ArchiveOptionTests
     public async Task UnzipDashPrefixedDirectoryAndMemberAreLiteral()
     {
         var host = new MockFileSystem();
-        host.AddFile("/t.zip", SingleMemberZip("-d"));
+        host.AddFile("/t.zip", MemberZip("-d"));
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip",
             "-oo", "-d", "-d", "t.zip", "--", "-d")));
 
@@ -90,7 +158,7 @@ public sealed class ArchiveOptionTests
     public async Task RepeatedPipeFlagWritesEachMemberOnce()
     {
         var host = new MockFileSystem();
-        host.AddFile("/t.zip", SingleMemberZip("a"));
+        host.AddFile("/t.zip", MemberZip("a"));
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-pp", "t.zip")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
@@ -99,12 +167,17 @@ public sealed class ArchiveOptionTests
         Assert.False(host.FileExists("/a"));
     }
 
-    private static byte[] SingleMemberZip(string name)
+    private static byte[] MemberZip(params string[] names)
     {
         using var buffer = new MemoryStream();
         using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
-        using (var output = archive.CreateEntry(name).Open())
-            output.Write("X"u8);
+        {
+            foreach (var name in names)
+            {
+                using var output = archive.CreateEntry(name).Open();
+                output.Write("X"u8);
+            }
+        }
         return buffer.ToArray();
     }
 }

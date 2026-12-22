@@ -67,16 +67,17 @@
   require every input. Conflicting names fail before any archive is written.
   `unzip` and `zipinfo` match entire names. Use `dir/*` for descendants and
   `[*]`, `[?]` or `[[]` for literal wildcards.
-- Add `-o` to scripts that rely on `unzip` replacing existing files. With no
+- Put `-o` before the archive to allow `unzip` to replace files. With no
   overwrite option, `unzip` skips collisions, warns and returns 1. Use `-n`
   for silent skips. The `-q` option only controls progress reporting.
 - For names alone, replace `unzip -l` with `unzip -Z1` or `zipinfo -1`.
   `-l` prints a table, and `-ll` adds compression details and CRCs.
   `unzip -t` reports tested files. Use `-tqq` for silent success.
-- `tar` rejects repeated archive names (`-f`) and `unzip` rejects repeated
-  destinations (`-d`) before writing, including identical names and ambiguous
-  `-d` arguments after the ZIP archive name. A bare `sed -i` clears an earlier
-  backup suffix.
+- `unzip` and `zipinfo` treat dash-prefixed words after the archive as member
+  patterns, except for `-x` and the first `unzip -d DIR`. Two `-d` options
+  before the archive fail. A second `-d` after it now selects members in
+  the first directory. `tar` rejects repeated archive names (`-f`).
+  A bare `sed -i` clears an earlier backup suffix.
 - `gzip` and `gunzip` require a regular input for named output. They refuse to
   replace occupied destinations (status 2), remove failed outputs they created
   and check all members before deleting a decompressed input. The decoder

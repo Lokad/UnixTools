@@ -160,6 +160,8 @@ Backup and replacement are separate host operations. The tool renames the old en
 
 `zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.
 
+Put operation and overwrite options before the archive name. In `unzip -o data.zip`, `-o` enables replacement. In `unzip data.zip -o` it selects the member named `-o`. Both `unzip` and `zipinfo` recognize `-x` after the archive to begin exclusions. The first `-d DIR` for `unzip` may also follow the archive. A subsequent `-d` there and the word after it are patterns. Use `--` for literal patterns such as `-x`.
+
 ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. By default, `unzip` skips occupied destinations, warns and returns 1 while continuing with other members. Use `-o` to replace files or `-n` to skip them silently. This also applies when `-j` maps several members to the same name. The command never reads answers to prompts. For tar, use `--skip-old-files` to skip occupied destinations.
 
 Use `unzip -Z1` or `zipinfo -1` for one member name per line. `unzip -l` prints a table and `-ll` or `-v` adds methods, compressed sizes and checksums. `unzip -c` prints member names and contents, while `-p` emits only the bytes.
