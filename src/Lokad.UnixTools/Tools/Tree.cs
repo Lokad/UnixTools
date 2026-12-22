@@ -51,6 +51,7 @@ public partial record TreeArgs
     [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
     [Argument("Match -I and -P patterns without ASCII case distinctions.", Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Skip directories with more than N visible entries (zero disables).", Long = "filelimit", ConsumeNextValueVerbatim = true)] public string? FileLimit { get; init; }
+    [Argument("Build a tree from LF-delimited paths in files, or stdin for the default operand.", Long = "fromfile", AllowRepeated = true)] public bool FromFile { get; init; }
     [Argument("Files first.", Long = "filesfirst", AllowRepeated = true)] public bool FilesFirst { get; init; }
     [Argument("Enclose names in double quotes.", Short = 'Q', AllowRepeated = true)] public bool Quote { get; init; }
     [Argument("Append file type indicators.", Short = 'F', AllowRepeated = true)] public bool Classify { get; init; }
@@ -77,7 +78,8 @@ public sealed partial class Tree : IShellTool
 
     private string? Annotation(Node node, bool root)
     {
-        if (root && (node.Kind != FilePathKind.Directory || Prune && node.SkippedEntries.HasValue))
+        if (root && (_args.FromFile ? node.Kind == FilePathKind.Missing :
+                node.Kind != FilePathKind.Directory || Prune && node.SkippedEntries.HasValue))
             return "error opening dir";
         return node.SkippedEntries is { } count
             ? FormattableString.Invariant($"{count} entries exceeds filelimit, not opening dir") : null;
@@ -90,6 +92,7 @@ public sealed partial class Tree : IShellTool
     private readonly Order _order;
     private readonly TreeArgs _args;
     private readonly ResolvedPath[] _paths;
+    private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly Pattern[] _exclude;
@@ -102,6 +105,7 @@ public sealed partial class Tree : IShellTool
         _fileLimit = ParseLimit(args.FileLimit);
         _order = order;
         _destination = destination;
+        _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
@@ -296,12 +300,12 @@ public sealed partial class Tree : IShellTool
         var output = standard;
         using var retained = new MemoryCapacity(host.MemoryBudget, 0);
         var prune = Prune;
-        List<Node>? roots = prune || _args.Json || _destination.HasValue ? [] : null;
+        List<Node>? roots = _args.FromFile || prune || _args.Json || _destination.HasValue ? [] : null;
         var errors = 0;
         var now = _args.ShowTime && _args.TimeFormat == null ? TimeProvider.System.GetUtcNow() : default;
         var ascii = _args.Charset is { } charset && !charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase)
             && !charset.Equals("utf8", StringComparison.OrdinalIgnoreCase);
-        var attributes = _args.ShowTime || _args.Classify && !_args.Json;
+        var attributes = _args.ShowTime || _args.Classify && !_args.Json && !_args.DirsOnly;
         var rootRequest = ShowSize ? FilePathInfoRequest.MetadataWithExactSize :
             attributes ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
         var childRequest = ShowSize || _order == Order.Size ? FilePathInfoRequest.MetadataWithExactSize :
@@ -313,6 +317,19 @@ public sealed partial class Tree : IShellTool
         {
             if (!output.IsOpen)
                 break;
+            if (_args.FromFile && roots != null)
+            {
+                var list = await ReadPathListAsync(host, path, retained, cancellationToken).ConfigureAwait(false);
+                if (list.Error is { } listError)
+                    await DiagnoseAsync(path, listError).ConfigureAwait(false);
+                if (list.Root.Kind == FilePathKind.Missing)
+                    status = 2;
+                retained.Grow(NodeBytes(path.Display));
+                roots.Add(list.Root);
+                directories += list.Directories;
+                files += list.Files;
+                continue;
+            }
             var result = (await host.ResolvePathsAsync([path.Lookup],
                 rootRequest,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
@@ -422,6 +439,8 @@ public sealed partial class Tree : IShellTool
 
         async Task WriteNodesAsync(List<Node> nodes, bool root)
         {
+            if (_args.FromFile && ancestors.Count > 0 && ancestors.Count % 128 == 0)
+                await Task.Yield();
             for (var index = 0; index < nodes.Count && output.IsOpen; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -638,7 +657,7 @@ public sealed partial class Tree : IShellTool
             await WriteNameAsync(node.Name).ConfigureAwait(false);
             if (_args.Quote)
                 await output.WriteByteAsync((byte)'"').ConfigureAwait(false);
-            if (_args.Classify)
+            if (_args.Classify && !_args.DirsOnly)
             {
                 var indicator = node.Kind switch
                 {
@@ -660,27 +679,25 @@ public sealed partial class Tree : IShellTool
 
         async ValueTask WriteNameAsync(ReadOnlyMemory<byte> name)
         {
-            // ShellPath rejects C0 and DEL. C1 control characters are valid and
-            // tree prints their code point as a three-digit octal escape.
+            // A path list can contain controls and malformed bytes that are
+            // never valid host paths. Print those as three-digit octal.
             var start = 0;
-            while (!_args.Literal && output.IsOpen)
+            while (!_args.Literal && start < name.Length && output.IsOpen)
             {
-                var offset = name.Span[start..].IndexOf((byte)0xc2);
-                if (offset < 0 || start + offset + 1 >= name.Length)
-                    break;
-                var index = start + offset;
-                var value = name.Span[index + 1];
-                if (value is < 0x80 or >= 0xa0)
+                var status = System.Text.Rune.DecodeFromUtf8(name.Span[start..], out var rune, out var length);
+                var malformed = status != System.Buffers.OperationStatus.Done;
+                if (!malformed && !System.Text.Rune.IsControl(rune))
                 {
-                    start = index + 2;
+                    start += length;
                     continue;
                 }
-                await output.WriteAsync(name[..index]).ConfigureAwait(false);
+                var value = malformed ? name.Span[start] : (byte)rune.Value;
+                await output.WriteAsync(name[..start]).ConfigureAwait(false);
                 await output.WriteByteAsync((byte)'\\').ConfigureAwait(false);
-                await output.WriteByteAsync((byte)'2').ConfigureAwait(false);
+                await output.WriteByteAsync((byte)('0' + (value >> 6))).ConfigureAwait(false);
                 await output.WriteByteAsync((byte)('0' + ((value >> 3) & 7))).ConfigureAwait(false);
                 await output.WriteByteAsync((byte)('0' + (value & 7))).ConfigureAwait(false);
-                name = name[(index + 2)..];
+                name = name[(start + (malformed ? 1 : length))..];
                 start = 0;
             }
             await output.WriteAsync(name).ConfigureAwait(false);

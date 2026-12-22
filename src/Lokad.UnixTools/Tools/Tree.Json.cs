@@ -40,6 +40,8 @@ public sealed partial class Tree
 
         async Task WriteEntriesAsync(IReadOnlyList<Node> entries, int depth)
         {
+            if (_args.FromFile && depth % 128 == 0)
+                await Task.Yield();
             for (var index = 0; index < entries.Count && output.IsOpen; index++)
             {
                 token.ThrowIfCancellationRequested();
@@ -61,7 +63,7 @@ public sealed partial class Tree
                     _ => "unknown"
                 }).ConfigureAwait(false);
                 await WriteAsync("\",\"name\":").ConfigureAwait(false);
-                await output.WriteJsonStringAsync(Utf8Text.Decode(node.Name).AsMemory()).ConfigureAwait(false);
+                await output.WriteJsonStringAsync(System.Text.Encoding.UTF8.GetString(node.Name.Span).AsMemory()).ConfigureAwait(false);
                 if (ShowSize && node.Details.Size is { } size)
                 {
                     await WriteAsync(",\"size\":").ConfigureAwait(false);

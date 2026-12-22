@@ -69,6 +69,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `tree -Q` encloses names in double quotes. `-F` adds type indicators including `*` for files with effective execute access. `--charset=ASCII` selects plain branches. `-D` shows UTC modification times. `--timefmt=%s` shows Unix seconds, including in the JSON `time` field.
 
+`tree --fromfile` reads LF-delimited path lists from the named operands. With no operand or with `.`, it reads stdin. Only the list file is opened. Components such as `..` remain names in the displayed tree. Each distinct entry is retained against the host memory budget. Sizes are zero and synthetic entries have Unix epoch timestamps. As in tree 2.3.2, `--filelimit` applies to live listings.
+
 `tree --filelimit N` skips descent when a directory has more than N visible entries after filtering. The last limit wins, and zero disables it. In ordinary listings, a skipped root succeeds and a skipped child sets status 2. The host memory budget still applies.
 
 `tree --prune` drops branches with no visible descendants. Combine it with `--matchdirs` to keep matching empty directories. `-o FILE` opens the report after discovery finishes, so a newly created report stays out of its own listing. `-J` writes JSON, with compact output under `-i`. A symlink has type `link` without a target field because the host does not supply the link text. Pruning, JSON and named reports retain entries against the host memory budget.
