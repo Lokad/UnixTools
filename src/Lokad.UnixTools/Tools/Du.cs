@@ -39,6 +39,10 @@ public partial record DuArgs
     public bool CountLinks { get; init; }
     [Argument("Exclude matching paths from traversal.", Long = "exclude", ConsumeNextValueVerbatim = true)]
     public string[] Exclude { get; init; } = [];
+    [Argument("Read exclusion patterns, one per line.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
+    public string[] ExclusionFiles { get; init; } = [];
+    [Argument("Read NUL-terminated paths from a file or - for stdin.", Long = "files0-from", ConsumeNextValueVerbatim = true)]
+    public string[] PathLists { get; init; } = [];
     [Argument("Follow all symlinks.", Short = 'L', Long = "dereference", AllowRepeated = true)] public bool FollowAllSymlinks { get; init; }
     [Argument("Inspect links themselves (default).", Short = 'P', Long = "no-dereference", AllowRepeated = true)]
     public bool Physical { get; init; }
@@ -106,7 +110,10 @@ public sealed class Du : IShellTool
 
     private readonly Units _units;
     private readonly Threshold _threshold;
-    private readonly FileNamePattern[] _exclude;
+    private readonly IReadOnlyList<TextInputOperand> _exclusionFiles;
+    private readonly TextInputOperand? _pathList;
+    private readonly ShellPath _directory;
+    private readonly FileDescriptor _stdIn;
     private readonly record struct Usage(long Bytes, bool IsDirectory);
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
@@ -118,20 +125,24 @@ public sealed class Du : IShellTool
     private Du(
         IReadOnlyList<ResolvedPath> paths,
         LinkMode links,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr,
+        CommandInvocation invocation,
+        IReadOnlyList<TextInputOperand> exclusionFiles,
+        TextInputOperand? pathList,
         DuArgs args,
         Units units,
         Threshold threshold)
     {
         _paths = paths;
         _links = links;
-        _stdOut = stdOut;
-        _stdErr = stdErr;
+        _stdOut = invocation.StdOut;
+        _stdErr = invocation.StdErr;
+        _stdIn = invocation.StdIn;
+        _directory = invocation.CurrentDirectory;
+        _exclusionFiles = exclusionFiles;
+        _pathList = pathList;
         _args = args;
         _units = units;
         _threshold = threshold;
-        _exclude = args.Exclude.Select(pattern => new FileNamePattern(pattern, false)).ToArray();
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -226,16 +237,27 @@ public sealed class Du : IShellTool
             return new Error(Utf8Text.Encode($"du: summarizing conflicts with --max-depth={args.MaxDepth}\n"), invocation, 1);
 
         var currentDirectory = invocation.CurrentDirectory;
-        var paths = args.Paths
-            .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
-            .ToList();
-        if (paths.Count == 0)
-            paths.Add(PathResolution.ResolveReadArgument(".", currentDirectory));
+        if (args.PathLists.Length != 0 && args.Paths.Length != 0)
+            return new Error("du: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 1);
+        try
+        {
+            var paths = args.Paths.Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory)).ToList();
+            TextInputOperand? list = args.PathLists.Length == 0 ? null : ResolveList(args.PathLists[^1]);
+            if (list == null && paths.Count == 0)
+                paths.Add(PathResolution.ResolveReadArgument(".", currentDirectory));
+            // Preserve the established byte default. Explicit --apparent-size,
+            // like GNU du, uses 1 KiB blocks in the absence of a unit option.
+            units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
+            return new Du(paths, links, invocation, args.ExclusionFiles.Select(ResolveList).ToArray(),
+                list, args, units.Value, threshold);
+        }
+        catch (ShellPathException error)
+        {
+            return new Error(Utf8Text.Encode($"du: {error.Message}\n"), invocation, 1);
+        }
 
-        // Preserve the established byte default. Explicit --apparent-size, like GNU du,
-        // uses 1 KiB blocks in the absence of a unit option.
-        units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
-        return new Du(paths, links, invocation.StdOut, invocation.StdErr, args, units.Value, threshold);
+        TextInputOperand ResolveList(string name) => name == "-" ? TextInputOperand.StandardInput
+            : new TextInputOperand(PathResolution.ResolveReadArgument(name, currentDirectory));
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -250,45 +272,99 @@ public sealed class Du : IShellTool
         var counted = new HashSet<FileIdentity>();
         var hadError = false;
         long grandTotal = 0;
+        var exclusions = new List<FileNamePattern>();
+        var overflow = false;
         try
         {
-            foreach (var operand in _paths)
+            foreach (var pattern in _args.Exclude)
             {
-                if (!output.IsOpen)
-                    break;
-                if (Excluded(operand.Display.Span))
-                    continue;
-                var path = operand.WithLinkFollowing(_links == LinkMode.Physical
-                    ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
-                var usage = await ResolveAndVisitAsync(path, 0, 0, null).ConfigureAwait(false);
-                if (usage == null)
-                {
-                    hadError = true;
-                    continue;
-                }
-                if (_args.Total)
-                {
-                    if (usage.Value.Bytes > long.MaxValue - grandTotal)
-                    {
-                        await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
-                        return 1;
-                    }
-                    grandTotal += usage.Value.Bytes;
-                }
+                memory.Grow(128 + 6L * pattern.Length);
+                exclusions.Add(new FileNamePattern(pattern, false));
             }
+            foreach (var source in _exclusionFiles)
+            {
+                var loaded = await SequentialTextInputs.ProcessAsync(host, [source], null, _stdIn, _stdOut, diagnostics,
+                    "du", LoadExclusionsAsync, cancellationToken).ConfigureAwait(false);
+                if (loaded.ExitCode != 0 || !loaded.OutputOpen)
+                    return loaded.ExitCode;
+            }
+            if (_pathList is { } list)
+            {
+                var result = await SequentialTextInputs.ProcessAsync(host, [list], null, _stdIn, _stdOut, diagnostics,
+                    "du", ReadListAsync, cancellationToken).ConfigureAwait(false);
+                if (result.ExitCode != 0 || !result.OutputOpen)
+                    return hadError ? 1 : result.ExitCode;
+            }
+            else
+                foreach (var operand in _paths)
+                {
+                    if (!CanContinue())
+                        break;
+                    await VisitRootAsync(operand).ConfigureAwait(false);
+                }
         }
         catch (MemoryBudgetExceededException)
         {
             await diagnostics.WriteAsync("du: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
             return 1;
         }
-        if (_args.Total && output.IsOpen)
+        if (_args.Total && CanContinue())
             await WriteLineAsync(output, grandTotal, "total"u8.ToArray()).ConfigureAwait(false);
-        return hadError || output.Result.IsError ? 1 : 0;
+        return hadError || output.Result.IsError || diagnostics.Result.IsError ? 1 : 0;
+
+        bool CanContinue() => !overflow && output.IsOpen && diagnostics.CanWriteTo(_stdOut);
+
+        async Task<TextInputProcessingResult> LoadExclusionsAsync(SequentialTextInput input)
+        {
+            using var scratch = new MemoryCapacity(host.MemoryBudget, 0);
+            using var reader = new DelimitedRecordReader(host, input.Descriptor, (byte)'\n',
+                DelimitedRecordStorage.Reusable, scratch.Grow, keepBorrow: true, cancellationToken);
+            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                memory.Grow(128 + 2L * record.Content.Length);
+                exclusions.Add(new FileNamePattern(record.Content.Span, false));
+            }
+            return new TextInputProcessingResult(reader.ReadFailure, output.Result);
+        }
+
+        async Task<TextInputProcessingResult> ReadListAsync(SequentialTextInput input)
+        {
+            using var reader = new NulPathReader(host, input, _stdOut, _stdErr, _directory, diagnostics,
+                "du", NulPathPolicy.LiteralFromNamedList, cancellationToken);
+            while (CanContinue() && await reader.ReadNextAsync().ConfigureAwait(false) is { Path: { } path })
+                await VisitRootAsync(path).ConfigureAwait(false);
+            hadError |= reader.HadInvalidPath;
+            return new TextInputProcessingResult(reader.ReadFailure, output.Result);
+        }
+
+        async Task VisitRootAsync(ResolvedPath operand)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Excluded(operand.Display.Span))
+                return;
+            var path = operand.WithLinkFollowing(_links == LinkMode.Physical
+                ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+            var usage = await ResolveAndVisitAsync(path, 0, 0, null).ConfigureAwait(false);
+            if (usage == null)
+            {
+                hadError = true;
+                return;
+            }
+            if (!_args.Total)
+                return;
+            if (usage.Value.Bytes > long.MaxValue - grandTotal)
+            {
+                overflow = hadError = true;
+                await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            grandTotal += usage.Value.Bytes;
+        }
 
         bool Excluded(ReadOnlySpan<byte> path)
         {
-            foreach (var pattern in _exclude)
+            foreach (var pattern in exclusions)
                 if (pattern.MatchesPathSuffix(path, cancellationToken))
                     return true;
             return false;
@@ -362,7 +438,7 @@ public sealed class Du : IShellTool
                 if (listing.Error is { } error)
                     return await FailAsync(path, error).ConfigureAwait(false);
                 var success = true;
-                using var selectionMemory = _exclude.Length > 0 && listing.Entries.Count > 0
+                using var selectionMemory = exclusions.Count > 0 && listing.Entries.Count > 0
                     ? host.MemoryBudget.Reserve((long)listing.Entries.Count * sizeof(int)) : null;
                 IReadOnlyList<int>? order = selectionMemory == null ? null : SelectEntries(path, listing.Entries);
                 IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;

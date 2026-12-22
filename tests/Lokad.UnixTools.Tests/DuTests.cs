@@ -13,6 +13,79 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DuTests
 {
     [Theory]
+    [InlineData("--files0-from=list", 0, "2\t-\n3\tb\n5\ttotal\n")]
+    [InlineData("--files0-from=-", 1, "3\tb\n3\ttotal\n")]
+    public async Task Du_ListsDistinguishLiteralDashFromBorrowedInput(string option, int status, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.AddFile("/-", "ab");
+        host.AddFile("/b", "abc");
+        host.AddFile("/list", "-\0b");
+        host.SetStandardInput("-\0b");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--files0-from=missing", option)));
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 1, host.GetOutput(FileDescriptor.StdErr).Contains("no file name of '-' allowed"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("a\0\0b\0", 1, "1\ta\0", "2\tb\0", "3\ttotal\0")]
+    [InlineData("", 0, "", "", "0\ttotal\0")]
+    public async Task Du_EmptyRecordCountsAsAnErrorButEmptyListDoesNotVisitWorkingDirectory(
+        string names, int status, string first, string last, string total)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "1");
+        host.AddFile("/b", "22");
+        host.AddFile("/list", names);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc0", "--files0-from=list")));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(first + last + total, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 1 ? "du: list:2: invalid zero-length file name\n" : "", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-Xone", "--exclude-from=two")]
+    [InlineData("--exclude-from=two", "-Xone")]
+    public async Task Du_ExclusionsAccumulateBeforeResolvingListedNames(string first, string last)
+    {
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/one", "a*\n");
+        host.AddFile("/two", "b");
+        host.AddFile("/list", "absent\0b\0c\0d\0");
+        host.AddFile("/d", "four");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--files0-from=list",
+            first, "--exclude=c", last)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("4\td\n4\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("--files0-from=missing")]
+    [InlineData("-Xmissing")]
+    public async Task Du_FailedListStopsBeforeSummary(string option)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", option)));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public void Du_CannotCombineListAndPositionalNames() =>
+        Assert.IsType<Error>(Du.TryParse(BuildInvocation("du", "--files0-from=list", "a")));
+
+    [Theory]
     [InlineData("-b -B2 -B4", "1\tfile\n")]
     [InlineData("-b -B4 --block-size=2", "2\tfile\n")]
     [InlineData("-b -B0x2", "2\tfile\n")]

@@ -10,11 +10,14 @@ internal sealed class FileNamePattern
     private readonly bool _ignoreCase;
     private readonly bool _danglingEscape;
 
-    internal FileNamePattern(string pattern, bool ignoreCase)
+    internal FileNamePattern(string pattern, bool ignoreCase) : this(Encoding.UTF8.GetBytes(pattern), ignoreCase) { }
+
+    internal FileNamePattern(ReadOnlySpan<byte> pattern, bool ignoreCase) : this(pattern.ToArray(), ignoreCase) { }
+
+    private FileNamePattern(byte[] bytes, bool ignoreCase)
     {
         _ignoreCase = ignoreCase;
-        var bytes = Encoding.UTF8.GetBytes(pattern);
-        if (!pattern.Contains('\\'))
+        if (!bytes.AsSpan().Contains((byte)'\\'))
         {
             _pattern = bytes;
             return;

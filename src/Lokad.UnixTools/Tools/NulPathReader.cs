@@ -14,6 +14,7 @@ namespace Lokad.UnixTools.Tools;
 internal enum NulPathPolicy
 {
     Literal,
+    LiteralFromNamedList,
     AllowStandardInputFromNamedList,
     RequireFilesAndStopOnError
 }
@@ -70,7 +71,8 @@ internal sealed class NulPathReader : IDisposable
                 reason = "invalid zero-length file name";
             else if (!Utf8.IsValid(record.Content.Span))
                 reason = "invalid UTF-8 in file name";
-            else if (_policy != NulPathPolicy.Literal && record.Content.Span.SequenceEqual("-"u8))
+            else if (_policy != NulPathPolicy.Literal && (_policy != NulPathPolicy.LiteralFromNamedList || _source == "-")
+                && record.Content.Span.SequenceEqual("-"u8))
             {
                 if (_policy == NulPathPolicy.AllowStandardInputFromNamedList && _source != "-")
                     return TextInputOperand.StandardInput;
