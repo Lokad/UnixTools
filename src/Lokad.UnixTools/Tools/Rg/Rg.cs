@@ -340,6 +340,8 @@ public sealed partial class Rg : IShellTool
             return new Error(Utf8Text.Encode($"rg: {ex.Message}\n"), invocation, 2);
         }
 
+        if (args.Color is "always" or "ansi")
+            return new Error("rg: forced color is not supported\n"u8.ToArray(), invocation, 2);
         showColumn ??= args.VimGrep;
         if (args.VimGrep && filenameMode == FilenameMode.Default)
             filenameMode = FilenameMode.Show;
@@ -541,8 +543,8 @@ public sealed partial class Rg : IShellTool
                         }
                         usePcre2 = engine.Value == "pcre2";
                         break;
-                    case LongArgWithValue { Name: "color" } color when color.Value is not ("never" or "auto"):
-                        error = $"rg: unsupported --color choice '{color.Value}' (expected auto or never)\n";
+                    case LongArgWithValue { Name: "color" } color when color.Value is not ("never" or "auto" or "always" or "ansi"):
+                        error = $"rg: invalid --color choice '{color.Value}'\n";
                         return false;
                     case ShortArgWithValue { Name: 'g' or 'G' } glob:
                         globs.Add(new(glob.Value, glob.Name == 'G'));
