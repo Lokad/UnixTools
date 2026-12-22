@@ -29,6 +29,9 @@
 - `zip` updates an existing regular archive, preserving unselected members.
   `unzip` and `zipinfo` match entire names. Use `dir/*` for descendants and
   `[*]`, `[?]` or `[[]` for literal wildcards.
+- Add `-o` to scripts that rely on `unzip` replacing existing files. With no
+  overwrite option, `unzip` skips collisions, warns and returns 1. Use `-n`
+  for silent skips. The `-q` option only controls progress reporting.
 - `tar` rejects repeated archive names (`-f`) and `unzip` rejects repeated
   destinations (`-d`) before writing, including identical names and ambiguous
   `-d` arguments after the ZIP archive name. A bare `sed -i` clears an earlier

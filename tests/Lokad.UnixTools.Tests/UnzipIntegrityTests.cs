@@ -68,7 +68,7 @@ public sealed class UnzipIntegrityTests
         host.AddFile("/t.zip", archive);
         host.AddFile("/a", "old");
 
-        Assert.Equal(2, await RunAsync(host, "-q"));
+        Assert.Equal(2, await RunAsync(host, "-qo"));
         Assert.Equal("old", host.ReadFile("/a"));
         Assert.Equal(0, host.OpenFileCount);
     }

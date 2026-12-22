@@ -57,6 +57,44 @@ public sealed class ZipOptionTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("-q")]
+    [InlineData("-qq")]
+    public async Task QuietnessDoesNotAuthorizeOverwrite(string options)
+    {
+        var host = TwoMembers();
+        host.AddFile("/out/a", "old");
+        host.SetStandardInput("y\n");
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip",
+            [..options.Split(' ', StringSplitOptions.RemoveEmptyEntries), "t.zip", "-d", "out"])));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("old", host.ReadFile("/out/a"));
+        Assert.Equal("B", host.ReadFile("/out/b"));
+        Assert.Equal("unzip: /out/a already exists, skipping (use -o to overwrite)\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task DefaultExtractionPreservesLateArrivalsAndReportsMissingPatterns()
+    {
+        var host = TwoMembers();
+        host.BeforeWritableOpen = path =>
+        {
+            if (path.Path == "/a")
+                host.AddFile("/a", "new arrival");
+        };
+        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", "t.zip", "*", "missing")));
+        Assert.Equal(11, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("new arrival", host.ReadFile("/a"));
+        Assert.Equal("B", host.ReadFile("/b"));
+        Assert.Contains("already exists", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Contains("filename not matched: missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-nnq", false)]
     [InlineData("-on", true)]
     [InlineData("-no", true)]
@@ -100,14 +138,17 @@ public sealed class ZipOptionTests
     }
 
     [Theory]
-    [InlineData("-jo", "Z")]
-    [InlineData("-jjn", "A")]
-    [InlineData("-j", "Z")]
-    public async Task JunkPaths_FlattensFilesInArchiveOrderWithTheSelectedOverwritePolicy(string flags, string expected)
+    [InlineData("-jo", "Z", 0)]
+    [InlineData("-jjn", "A", 0)]
+    [InlineData("-j", "A", 1)]
+    [InlineData("-qj", "A", 1)]
+    public async Task JunkPaths_FlattensFilesInArchiveOrderWithTheSelectedOverwritePolicy(
+        string flags, string expected, int status)
     {
         var host = NestedMembers();
         var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", flags, "t.zip", "-d", "out")));
-        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status == 1, host.GetOutput(FileDescriptor.StdErr).Contains("/out/a.txt already exists", StringComparison.Ordinal));
         Assert.Equal(expected, host.ReadFile("/out/a.txt"));
         Assert.Equal("B", host.ReadFile("/out/b.txt"));
         Assert.False(host.FileExists("/out/d/a.txt"));

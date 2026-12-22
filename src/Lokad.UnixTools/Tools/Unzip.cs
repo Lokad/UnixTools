@@ -30,11 +30,10 @@ public partial record UnzipArgs
     [Argument("Write extracted data to standard output.", Short = 'p', Long = "pipe", AllowRepeated = true)]
     public bool Pipe { get; init; }
 
-    // Extraction already runs quietly and overwrites without prompting.
     [Argument("Suppress extraction progress (the default).", Short = 'q', AllowRepeated = true)]
     public bool Quiet { get; init; }
 
-    [Argument("Overwrite existing files without prompting (the default).", Short = 'o', AllowRepeated = true)]
+    [Argument("Overwrite existing files without prompting.", Short = 'o', AllowRepeated = true)]
     public bool Overwrite { get; init; }
 
     [Argument("Skip existing files.", Short = 'n', AllowRepeated = true)]
@@ -71,13 +70,14 @@ public sealed class Unzip : IShellTool
           -p, --pipe       write extracted data to standard output
           -q               suppress progress, repeat to suppress the test summary
           -n               skip existing files, including when -o is also specified
-          -o               overwrite existing files without prompting (the default)
+          -o               overwrite existing files without prompting
           -x PATTERN...    exclude matching members after the archive name
           -j               extract by basename, ignoring directory entries
           -C               ignore case in member patterns
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
 
+        By default, skip occupied paths with a warning and return status 1.
         FILE patterns match whole member names. Wildcards can match across directories.
         Use - as ARCHIVE to read the archive from standard input.
         """);
@@ -85,7 +85,7 @@ public sealed class Unzip : IShellTool
     private enum Mode { Extract, List, Test, Pipe }
 
     private readonly Mode _mode;
-    private enum Replacement { Overwrite, Skip, SkipWithWarning }
+    private enum Replacement { WarnOnCollision, Overwrite, Skip, IgnoreOverwriteFlag }
 
     private readonly Replacement _replacement;
     private readonly bool _testSummary;
@@ -109,8 +109,13 @@ public sealed class Unzip : IShellTool
         CommandInvocation invocation)
     {
         _mode = mode;
-        _replacement = !args.NeverOverwrite ? Replacement.Overwrite :
-            args.Overwrite ? Replacement.SkipWithWarning : Replacement.Skip;
+        _replacement = (args.NeverOverwrite, args.Overwrite) switch
+        {
+            (true, true) => Replacement.IgnoreOverwriteFlag,
+            (true, false) => Replacement.Skip,
+            (false, true) => Replacement.Overwrite,
+            (false, false) => Replacement.WarnOnCollision
+        };
         _testSummary = mode == Mode.Test && quiet == 1;
         _junkPaths = args.JunkPaths;
         _ignoreCase = args.IgnoreCase;
@@ -263,7 +268,7 @@ public sealed class Unzip : IShellTool
         IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         var extract = _mode == Mode.Extract;
-        if (_replacement == Replacement.SkipWithWarning)
+        if (_replacement == Replacement.IgnoreOverwriteFlag)
             await diagnostics.WriteAsync("unzip: both -n and -o specified, ignoring -o\n", ct).ConfigureAwait(false);
         var skip = _replacement != Replacement.Overwrite;
         if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
@@ -286,6 +291,7 @@ public sealed class Unzip : IShellTool
         var selection = new ZipMemberSelection(_memberFilters, _exclusions, _ignoreCase, ct);
         var root = extract ? _destination.Absolute : ShellPath.Root;
         var status = 0;
+        var skippedExisting = false;
         var selected = 0;
         for (var index = 0; index < archive.Entries.Count; index++)
         {
@@ -335,7 +341,16 @@ public sealed class Unzip : IShellTool
                 var writeError = await host.WriteFileContentAsync(lookup, CopyAsync,
                     skip ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
                 if (skip && writeError is { AlreadyExists: true })
+                {
+                    if (_replacement == Replacement.WarnOnCollision)
+                    {
+                        await diagnostics.WriteAsync(
+                            $"unzip: {destination.Path} already exists, skipping (use -o to overwrite)\n", ct)
+                            .ConfigureAwait(false);
+                        skippedExisting = true;
+                    }
                     continue;
+                }
                 if (writeError is { Error: var failure })
                     return await ReportMemberErrorAsync(entry, failure).ConfigureAwait(false);
 
@@ -381,7 +396,11 @@ public sealed class Unzip : IShellTool
             await using var summary = diagnostics.CreateOutputStream(_stdOut, ct);
             await summary.WriteAsync(Utf8Text.Encode(message), ct).ConfigureAwait(false);
         }
-        return status == 0 && (missing || filtered && selected == 0) ? 11 : status;
+        if (status != 0)
+            return status;
+        if (missing || filtered && selected == 0)
+            return 11;
+        return skippedExisting ? 1 : 0;
 
         async Task<int> ReportMemberErrorAsync(ZipArchiveEntry entry, OperationError failure)
         {

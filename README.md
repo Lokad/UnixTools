@@ -76,7 +76,9 @@ existing directory. A lone `*` or a bare `-i` disables backups. The last `-i` wi
 
 `zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.
 
-ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. Use `unzip -n` or `tar --skip-old-files` to skip occupied destinations during extraction. A failed integrity check can occur after some bytes have reached the destination. Use `unzip -t` to verify an archive before extraction.
+ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. By default, `unzip` skips occupied destinations, warns and returns 1 while continuing with other members. Use `-o` to replace files or `-n` to skip them silently. This also applies when `-j` maps several members to the same name. The command never reads answers to prompts. For tar, use `--skip-old-files` to skip occupied destinations.
+
+A failed integrity check can occur after some bytes have reached the destination. Use `unzip -t` to verify an archive before extraction.
 
 ## Live FIFO inputs
 

@@ -199,13 +199,11 @@ public sealed class UnzipTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("-q")]
     [InlineData("-o")]
     [InlineData("-qo")]
     [InlineData("-oq")]
     [InlineData("-q -o")]
-    public async Task Unzip_DirectoryExtractsQuietlyAndOverwritesSelectedFiles(string options)
+    public async Task Unzip_ExplicitOverwriteReplacesOnlySelectedFiles(string options)
     {
         var source = new MockFileSystem();
         source.AddFile("/input/a.txt", "alpha\n");
