@@ -32,7 +32,7 @@ public partial record UniqArgs
     public bool NumericSkipFields { get; init; }
     [Argument("Skip this many fields before comparing.", Short = 'f', Long = "skip-fields", ConsumeNextValueVerbatim = true)]
     public string[] SkipFields { get; init; } = [];
-    [Argument("Skip this many characters after the fields.", Short = 's', Long = "skip-chars", ConsumeNextValueVerbatim = true)]
+    [Argument("Skip this many characters after the fields (also +N).", Short = 's', Long = "skip-chars", ConsumeNextValueVerbatim = true)]
     public string[] SkipCharacters { get; init; } = [];
     [Argument("Compare at most this many characters.", Short = 'w', Long = "check-chars", ConsumeNextValueVerbatim = true)]
     public string[] CheckCharacters { get; init; } = [];
@@ -90,9 +90,10 @@ public sealed class Uniq : IShellTool
 
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
-                [('f', "skip-fields"), ('s', "skip-chars"), ('w', "check-chars")],
-                out var text, out var error))
+            if (!invocation.TryGetTextArguments(out var words, out var error)
+                || !TextToolIO.TryNormalizeOptions(invocation, words,
+                    [('f', "skip-fields"), ('s', "skip-chars"), ('w', "check-chars")],
+                    plusCountOption: 's', out var text, out error))
                 return new Error(error, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);

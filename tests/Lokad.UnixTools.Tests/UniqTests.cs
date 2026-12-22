@@ -12,6 +12,55 @@ namespace Lokad.UnixTools.Tests;
 public sealed class UniqTests
 {
     [Theory]
+    [InlineData("+1 a", "01\n02\n")]
+    [InlineData("a +1", "01\n02\n")]
+    [InlineData("+1 -- a", "01\n02\n")]
+    [InlineData("+1 +2", "01\n")]
+    [InlineData("+01 +2 +1", "01\n02\n")]
+    [InlineData("+1 +1", "01\n02\n")]
+    [InlineData("-s1 +2", "01\n")]
+    [InlineData("+2 -s1", "01\n02\n")]
+    [InlineData("--skip-chars=2 +1", "01\n02\n")]
+    [InlineData("-s +2 a", "01\n")]
+    [InlineData("+18446744073709551616", "01\n")]
+    [InlineData("-- +1", "one\n")]
+    [InlineData("./+1", "one\n")]
+    [InlineData("+1x", "literal\n")]
+    public async Task HistoricalCharacterSkipsDoNotRedirectOutput(string arguments, string expected)
+    {
+        const string input = "01\n11\n02\n";
+        var host = new MockFileSystem { BeforeWritableOpen = _ => Assert.Fail("Unexpected output file") };
+        host.SetStandardInput(input);
+        host.AddFile("/a", input);
+        host.AddFile("/+1", "one\n");
+        host.AddFile("/+2", "two\n");
+        host.AddFile("/+1x", "literal\n");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["uniq"];
+        var tool = factory(BuildInvocation("uniq", arguments.Split(' ')));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(input, host.ReadFile("/a"));
+        Assert.Equal("two\n", host.ReadFile("/+2"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("+1 a out", "/out", "01\n02\n")]
+    [InlineData("a -- +1", "/+1", "01\n11\n02\n")]
+    public async Task HistoricalCharacterSkipsRespectExplicitOutput(string arguments, string path, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "01\n11\n02\n");
+        var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", arguments.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.ReadFile(path));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-1", "a x\nc y\n")]
     [InlineData("-1 -f0", "a x\nb x\nc y\n")]
     [InlineData("-f0 -1", "a x\nc y\n")]

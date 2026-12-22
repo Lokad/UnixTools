@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- `uniq +N` now skips characters like `-s N`. Use `--` before filenames
+  such as `+1` to keep them literal, including output paths.
+
 - After the archive operand, `unzip` and `zipinfo` treat `--` as a member pattern.
   Use `[-]x` to match `-x`. A trailing `--` no longer selects the entire archive.
   In `unzip` a destination after `-x` terminates the exclusions.

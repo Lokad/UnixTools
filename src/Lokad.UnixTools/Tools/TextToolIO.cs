@@ -274,6 +274,12 @@ internal static class TextToolIO
     /// <summary>Apply after command-specific expansion and only to words eligible for option parsing.</summary>
     internal static bool TryPreserveAttachedEquals(CommandInvocation invocation, IReadOnlyList<string> words,
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
+        out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error) =>
+        TryNormalizeOptions(invocation, words, valueOptions, plusCountOption: null, out decoded, out error);
+
+    /// <summary>Normalize attached values and historical +N before tokenization removes --.</summary>
+    internal static bool TryNormalizeOptions(CommandInvocation invocation, IReadOnlyList<string> words,
+        IReadOnlyList<(char? Short, string? Long)> valueOptions, char? plusCountOption,
         out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
     {
         decoded = words;
@@ -288,6 +294,15 @@ internal static class TextToolIO
                 var word = decoded[index];
                 if (word == "--")
                     break;
+                if (plusCountOption is { } option && word is ['+', _, ..]
+                    && word.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0)
+                {
+                    if (!invocation.TryChargeArgumentCopies(word.Length + 2L, out error))
+                        return false;
+                    normalized ??= System.Linq.Enumerable.ToArray(decoded);
+                    normalized[index] = $"-{option}{word}";
+                    continue;
+                }
                 if (word.StartsWith("--", StringComparison.Ordinal))
                 {
                     if (!word.Contains('=') && TakesValue(valueOptions, null, word.AsSpan(2)))
