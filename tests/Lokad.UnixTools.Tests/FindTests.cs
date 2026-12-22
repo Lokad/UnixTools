@@ -15,6 +15,34 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FindTests
 {
     [Theory]
+    [InlineData("-false , -true", "a\n")]
+    [InlineData("-true -o -false , -false", "")]
+    [InlineData("-true -or -false , -false -and -true", "")]
+    [InlineData("-false , -false -o -true", "a\n")]
+    [InlineData("-false , -printf X , -print", "Xa\n")]
+    [InlineData("-true , -quit , -print", "")]
+    [InlineData("! ( -true , -false )", "a\n")]
+    public async Task CommaHasLowestPrecedenceAndRespectsQuit(string expression, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "x");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", ["a", .. expression.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task CommaBeforeTheExpressionIsAnOperand()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/,", "x");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", ",", "-print")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(",\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("--help")]
     [InlineData("/missing", "--help")]
     [InlineData("/input", "-delete", "--help")]

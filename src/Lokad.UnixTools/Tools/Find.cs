@@ -48,6 +48,7 @@ public sealed partial class Find : IShellTool
           ( EXPR ), ! TEST, -not TEST
           EXPR -a EXPR              AND; also implied between adjacent predicates
           EXPR -o EXPR              OR; evaluated with short-circuiting
+          EXPR , EXPR               evaluate both in order and use the second result
         Quote glob patterns and escape parentheses from the shell.
 
         Actions:
@@ -797,29 +798,15 @@ public sealed partial class Find : IShellTool
             !await operand.EvaluateAsync(find, context).ConfigureAwait(false);
     }
 
-    private sealed class AndNode(ExpressionNode left, ExpressionNode right) : ExpressionNode
+    private sealed class BinaryNode(ExpressionNode left, ExpressionTokenKind operation, ExpressionNode right) : ExpressionNode
     {
         public override async Task<bool> EvaluateAsync(Find find, EvaluationContext context)
         {
-            if (!await left.EvaluateAsync(find, context).ConfigureAwait(false)
-                || context.Control != TraversalControl.Continue)
-            {
-                return false;
-            }
-
-            return await right.EvaluateAsync(find, context).ConfigureAwait(false);
-        }
-    }
-
-    private sealed class OrNode(ExpressionNode left, ExpressionNode right) : ExpressionNode
-    {
-        public override async Task<bool> EvaluateAsync(Find find, EvaluationContext context)
-        {
-            if (await left.EvaluateAsync(find, context).ConfigureAwait(false)
-                || context.Control != TraversalControl.Continue)
-            {
-                return true;
-            }
+            var result = await left.EvaluateAsync(find, context).ConfigureAwait(false);
+            if (context.Control != TraversalControl.Continue
+                || operation == ExpressionTokenKind.And && !result
+                || operation == ExpressionTokenKind.Or && result)
+                return result;
 
             return await right.EvaluateAsync(find, context).ConfigureAwait(false);
         }
@@ -830,6 +817,7 @@ public sealed partial class Find : IShellTool
         Term,
         And,
         Or,
+        Comma,
         Not,
         OpenParen,
         CloseParen
@@ -853,7 +841,7 @@ public sealed partial class Find : IShellTool
 
         public static ExpressionToken AndToken() => new(ExpressionTokenKind.And, default);
 
-        public static ExpressionToken OrToken() => new(ExpressionTokenKind.Or, default);
+        public static ExpressionToken Operator(ExpressionTokenKind kind) => new(kind, default);
 
         public static ExpressionToken OpenParenToken() => new(ExpressionTokenKind.OpenParen, default);
 
@@ -1203,6 +1191,12 @@ public sealed partial class Find : IShellTool
                     case CommandLineOptionKind.Argument:
                         if (!_invocation.TryDecodeArgument(item.ArgumentValue, out var argument, out _error))
                             return BuildErrorTool();
+                        // GNU accepts a literal comma as a starting path before the expression.
+                        if (argument == "," && !_parsingPaths)
+                        {
+                            AddOperator(ExpressionTokenKind.Comma);
+                            continue;
+                        }
                         if (IsNegationToken(argument))
                         {
                             _parsingPaths = false;
@@ -1412,6 +1406,10 @@ public sealed partial class Find : IShellTool
             }
             switch (name)
             {
+                case "and":
+                case "or":
+                    AddOperator(name == "and" ? ExpressionTokenKind.And : ExpressionTokenKind.Or);
+                    return true;
                 case "not":
                     AddExpressionToken(ExpressionToken.NotToken());
                     return true;
@@ -1687,9 +1685,7 @@ public sealed partial class Find : IShellTool
 
         private void AddOperator(ExpressionTokenKind kind)
         {
-            _expressionTokens.Add(kind == ExpressionTokenKind.Or
-                ? ExpressionToken.OrToken()
-                : ExpressionToken.AndToken());
+            _expressionTokens.Add(ExpressionToken.Operator(kind));
             _lastExpressionToken = kind;
         }
 
@@ -1742,10 +1738,11 @@ public sealed partial class Find : IShellTool
                         break;
                     case ExpressionTokenKind.And:
                     case ExpressionTokenKind.Or:
+                    case ExpressionTokenKind.Comma:
                         if (needsOperand)
                             return false;
                         while (operators.TryPeek(out var top) && top != ExpressionTokenKind.OpenParen
-                            && (top != ExpressionTokenKind.Or || token.Kind == ExpressionTokenKind.Or))
+                            && Precedence(top) >= Precedence(token.Kind))
                             Reduce();
                         operators.Push(token.Kind);
                         needsOperand = true;
@@ -1773,6 +1770,15 @@ public sealed partial class Find : IShellTool
             expression = nodes.Pop();
             return true;
 
+            static int Precedence(ExpressionTokenKind kind) => kind switch
+            {
+                ExpressionTokenKind.Not => 4,
+                ExpressionTokenKind.And => 3,
+                ExpressionTokenKind.Or => 2,
+                ExpressionTokenKind.Comma => 1,
+                _ => throw new InvalidOperationException()
+            };
+
             void Reduce()
             {
                 var kind = operators.Pop();
@@ -1782,7 +1788,7 @@ public sealed partial class Find : IShellTool
                 else
                 {
                     var left = nodes.Pop();
-                    nodes.Push(kind == ExpressionTokenKind.Or ? new OrNode(left, right) : new AndNode(left, right));
+                    nodes.Push(new BinaryNode(left, kind, right));
                 }
             }
         }
