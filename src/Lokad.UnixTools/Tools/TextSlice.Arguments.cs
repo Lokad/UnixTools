@@ -34,6 +34,14 @@ internal sealed partial class TextSlice
             {
                 if (!invocation.TryDecodeArgument(item.ArgumentValue, out var path, out var error))
                     return new Error(error, invocation, 2);
+                if (!head && initial && parser.ParsingOptions && path.StartsWith('+') &&
+                    AllowsCompactTail(invocation.Arguments) && TryCompactStart(path.AsSpan(1), out var start, out var fromUnit))
+                {
+                    selection = Selection.FromStart;
+                    count = start;
+                    unit = fromUnit;
+                    continue;
+                }
                 // Preserve the position of a rejected name for headers and partial output.
                 inputs.Add(TextInputOperand.TryResolve(path, invocation.CurrentDirectory, out var input) ? input : null);
                 continue;
@@ -114,7 +122,7 @@ internal sealed partial class TextSlice
             }
             if (!ScaledCount.TryParse(magnitude, saturate: true, out count))
                 return Failure("invalid count");
-            count = count > long.MaxValue / multiplier ? long.MaxValue : count * multiplier;
+            count = Multiply(count, multiplier);
         }
 
         return new TextSlice(invocation, inputs, selection, unit, count, delimiter,
@@ -141,6 +149,23 @@ internal sealed partial class TextSlice
             if (name.SequenceEqual("zero-terminated"u8)) return 'z';
             if (name.SequenceEqual("follow"u8)) return 'f';
             return '\0';
+        }
+
+        static long Multiply(long value, int factor) =>
+            value > long.MaxValue / factor ? long.MaxValue : value * factor;
+
+        static bool TryCompactStart(ReadOnlySpan<char> word, out long start, out Unit unit)
+        {
+            var suffix = !word.IsEmpty && word[^1] is 'l' or 'c' or 'b' ? word[^1] : '\0';
+            var digits = suffix == '\0' ? word : word[..^1];
+            unit = suffix is 'c' or 'b' ? Unit.Bytes : Unit.Lines;
+            start = 10;
+            if (!digits.IsEmpty && (digits.IndexOfAnyExceptInRange('0', '9') >= 0 ||
+                !ScaledCount.TryParse(digits, saturate: true, out start)))
+                return false;
+            if (suffix == 'b')
+                start = Multiply(start, 512);
+            return true;
         }
 
         static bool AllowsCompactTail(IReadOnlyList<ShellValue> args) =>

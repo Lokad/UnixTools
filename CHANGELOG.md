@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- A leading `tail +N`, `+Nl`, `+Nc` or `+Nb` selects a starting position in the single-input form. Use `--` before filenames resembling these options.
+
 - `cmp --print-chars` is accepted as an alias of `--print-bytes`.
 
 - `sed` file writes share a stream only for identical filename spellings. Writing to both `out` and `./out` can now overwrite bytes, as in GNU sed. Use identical spellings to concatenate writes.

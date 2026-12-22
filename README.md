@@ -81,6 +81,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## Dates
 
+`tail +2` starts at line two, `tail +2c` at byte two. The historical count must come first and allows at most one file, optionally after `--`. Use `tail -- +2` to read a file named `+2`.
+
 `cmp --print-chars`, `--print-bytes` and `-b` show the differing byte values and their character representations. Add `-l` to list every difference.
 
 `stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.

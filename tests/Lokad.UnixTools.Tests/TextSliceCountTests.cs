@@ -9,6 +9,41 @@ namespace Lokad.UnixTools.Tests;
 public sealed class TextSliceCountTests
 {
     [Theory]
+    [InlineData("two\n", "+2")]
+    [InlineData("two\n", "+2l", "-")]
+    [InlineData("ne\ntwo\n", "+2c", "a")]
+    [InlineData("two\n", "+2", "--", "a")]
+    [InlineData("one\ntwo\n", "+0", "a")]
+    [InlineData("literal\n", "--", "+2")]
+    [InlineData("literal\n", "+1", "+2")]
+    [InlineData("==> a <==\none\ntwo\n\n==> +2 <==\nliteral\n", "a", "+2")]
+    [InlineData("==> +2 <==\nliteral\n\n==> a <==\none\ntwo\n\n==> b <==\nlast\n", "+2", "a", "b")]
+    [InlineData("==> +2k <==\nother\n\n==> a <==\none\ntwo\n", "+2k", "a")]
+    public async Task TailRecognizesCompactStartsOnlyInTheHistoricalPosition(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("one\ntwo\n");
+        host.AddFile("/a", "one\ntwo\n");
+        host.AddFile("/b", "last\n");
+        host.AddFile("/+2", "literal\n");
+        host.AddFile("/+2k", "other\n");
+
+        Assert.Equal(0, await Parse("tail", arguments).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task TailCompactBlockStartIsOneBased()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(new string('x', 511) + "keep");
+        Assert.Equal(0, await Parse("tail", "+1b").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("keep", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("head", 6, 2)]
     [InlineData("tail", 6, 2)]
     [InlineData("head", 7, 0)]
