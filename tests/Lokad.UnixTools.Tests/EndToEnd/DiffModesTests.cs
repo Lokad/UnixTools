@@ -3,6 +3,35 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class DiffModesTests
 {
     [Theory]
+    [InlineData("-ci")]
+    [InlineData("-i --context=1")]
+    [InlineData("-iC1 -C0")]
+    [InlineData("-iC0 -C 1")]
+    public async Task ContextStyleRetainsBothOriginalSpellingsAndLargestRadius(string flags)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "One\na\nTwo\n"), ("/b", "one\nb\ntwo\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {flags} -Lold -Lnew /a /b", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("*** old\n--- new\n***************\n*** 1,3 ****\n  One\n! a\n  Two\n"
+            + "--- 1,3 ----\n  one\n! b\n  two\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-c", "1\n2\n", "0\n1\n2\n3\n", "*** 1,2 ****\n--- 1,4 ----\n+ 0\n  1\n  2\n+ 3\n")]
+    [InlineData("-C0", "1\n2\n", "0\n1\n2\n3\n", "*** 0 ****\n--- 1 ----\n+ 0\n***************\n*** 2 ****\n--- 4 ----\n+ 3\n")]
+    [InlineData("--context", "1\n2\n", "", "*** 1,2 ****\n- 1\n- 2\n--- 0 ----\n")]
+    [InlineData("-C0", "a", "b\n", "*** 1 ****\n! a\n\\ No newline at end of file\n--- 1 ----\n! b\n")]
+    public async Task ContextHeadersAndEmptySides(string flags, string left, string right, string body)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", left), ("/b", right)]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {flags} -Lold -Lnew /a /b", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("*** old\n--- new\n***************\n" + body, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-y -W30", "one\t\tone\nx\t      |\ty\na\tb     |\ta\tc\n")]
     [InlineData("-yyW30 --width 030 --suppress-common-lines", "x\t      |\ty\na\tb     |\ta\tc\n")]
     [InlineData("--side-by-side --width=30 --left-column", "one\t      (\nx\t      |\ty\na\tb     |\ta\tc\n")]
@@ -29,6 +58,10 @@ public sealed class DiffModesTests
     }
 
     [Theory]
+    [InlineData("-cu", "conflicting output style")]
+    [InlineData("-U1 -C3", "conflicting output style")]
+    [InlineData("-yc", "conflicting output style")]
+    [InlineData("-Cbad -C0", "invalid context length")]
     [InlineData("-yu", "conflicting output style")]
     [InlineData("-U0 -y", "conflicting output style")]
     [InlineData("-yW30 -W20", "conflicting width")]

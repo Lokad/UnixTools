@@ -85,6 +85,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## Comparing files
 
+Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Default headers use the operand names without filesystem timestamps.
+
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
 
 `sdiff` shares these filters and supports `-i`, `-b`, `-Z` and `--strip-trailing-cr`. Its `-W` ignores all whitespace and `-w` sets the width. `-l` prints just the left column on common rows and `-s` omits them. Use `diff -y -W30` for the same layout at width 30. With `diff`, the corresponding common-row options are `--left-column` and `--suppress-common-lines`. Both commands expand output tabs with `-t`.
