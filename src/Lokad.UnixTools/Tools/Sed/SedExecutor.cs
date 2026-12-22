@@ -466,7 +466,7 @@ internal static class SedExecutor
 
         DelimitedRecordReader CreateInputReader(FileDescriptor descriptor) =>
             new(host, descriptor, invocation.Terminator, DelimitedRecordStorage.Reusable, outputBuffers.ReadMemory.Grow,
-                keepBorrow: descriptor != invocation.StdOut && descriptor != invocation.StdErr, cancellationToken);
+                keepBorrow: !invocation.Unbuffered && descriptor != invocation.StdOut && descriptor != invocation.StdErr, cancellationToken);
 
         async ValueTask<FileOpenResult> OpenInputAsync(ResolvedPath input)
         {
@@ -686,6 +686,12 @@ internal static class SedExecutor
                 SedOutputChunkKind.PartialRecord => false,
                 _ => !chunk.Content.IsEmpty && chunk.Content.Span[^1] != (byte)'\n' && chunk.Content.Span[^1] != invocation.Terminator
             };
+            if (invocation.Unbuffered && buffers.OutputBatch is { Length: > 0 } ready)
+            {
+                reader.ReleaseBorrow();
+                yield return ready.ToMemory();
+                ready.Truncate(0);
+            }
         }
 
         if (buffers.OutputBatch is { Length: > 0 } finalBatch)
@@ -723,9 +729,11 @@ internal static class SedExecutor
                 buffers.CurrentLine.Append(inputLine.Content);
                 var current = new SedPatternSpace(buffers.CurrentLine.ToMemory(), inputLine.HasTerminator);
                 buffers.ReadMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
-                next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
+                // In -u mode do not consume the next record until an address or command needs it.
+                var nextKnown = !invocation.Unbuffered;
+                next = nextKnown ? await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false) : null;
                 // Failure ends this input, but is not successful EOF for '$' or separator insertion.
-                var descriptorCompleted = next == null && !reader.ReadFailure.IsError;
+                var descriptorCompleted = (nextKnown || !current.HasTerminator) && next == null && !reader.ReadFailure.IsError;
                 context.StartLine(invocation.SuppressAutoPrint, isLastInput && descriptorCompleted && !reader.CanAdvance);
                 commandOutput.Truncate(0);
                 appendOutput.Truncate(0);
@@ -745,6 +753,9 @@ internal static class SedExecutor
                     {
                         yield return SedOutputChunk.Flush;
                         next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
+                        if (!nextKnown)
+                            descriptorCompleted = next == null && !reader.ReadFailure.IsError;
+                        nextKnown = true;
                         context.SetLastLine(descriptorCompleted && next == null && !reader.ReadFailure.IsError);
                         addressMatch = MatchCommand(command, index);
                     }
@@ -808,7 +819,7 @@ internal static class SedExecutor
                                 yield return appendOutput.ToMemory();
                                 appendOutput.Truncate(0);
                             }
-                            if (next == null && reader.CanAdvance)
+                            if (!nextKnown || next == null && reader.CanAdvance)
                             {
                                 yield return SedOutputChunk.Flush;
                                 next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
@@ -828,8 +839,9 @@ internal static class SedExecutor
                             // Both patterns now live in CurrentLine; reuse scratch credit for the next read.
                             patternMemory.Resize(0);
                             buffers.ReadMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
-                            next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
-                            descriptorCompleted = next == null && !reader.ReadFailure.IsError;
+                            nextKnown = !invocation.Unbuffered;
+                            next = nextKnown ? await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false) : null;
+                            descriptorCompleted = (nextKnown || !current.HasTerminator) && next == null && !reader.ReadFailure.IsError;
                             context.StartLine(invocation.SuppressAutoPrint, isLastInput && descriptorCompleted && !reader.CanAdvance);
                             break;
                         default:
@@ -870,6 +882,9 @@ internal static class SedExecutor
                     yield break;
                 }
 
+                if (!nextKnown)
+                    next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
+
                 SedOutputChunk PrintCurrentPattern()
                 {
                     // GNU q terminates automatic output even for an unterminated record.
@@ -886,7 +901,7 @@ internal static class SedExecutor
                     var selector = command.Selector;
                     ref var state = ref selectorStates[position];
                     var match = MatchesAddress(selector, current.Content, context,
-                        lastLineKnown: next != null || !reader.CanAdvance,
+                        lastLineKnown: nextKnown && (next != null || !reader.CanAdvance),
                         ref state, cancellationToken);
                     if (!selector.Negated || match == SedAddressMatch.NeedsLastLine)
                         return match;

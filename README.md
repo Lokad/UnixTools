@@ -113,7 +113,7 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `split --verbose` announces each file creation attempt on stdout. If the progress pipe closes, splitting stops before opening another file. `split -n r/N` already writes directly to each output as records arrive and accepts `-u`. Selecting a single partition with `-n r/K/N` keeps stdout for its data.
 
-`sed -n F` prints the current input spelling, including `-` for stdin. `sed -n -l 40 l` wraps escaped records at 40 columns. The default width is 70. Use `-l 0` to disable wrapping or supply a width on an individual `l` command.
+`sed -u` flushes each output action and reads ahead only when the script requires it, for example to test `$`. `sed -n F` prints the current input spelling, including `-` for stdin. `sed -n -l 40 l` wraps escaped records at 40 columns. The default width is 70. Use `-l 0` to disable wrapping or supply a width on an individual `l` command.
 
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
 

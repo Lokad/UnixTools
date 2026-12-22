@@ -12,6 +12,48 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SedOutputTests
 {
     [Theory]
+    [InlineData("-u")]
+    [InlineData("--unbuffered")]
+    public async Task UnbufferedQuitLeavesTheFollowingInputForTheNextReader(string flag)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("one\ntwo\n");
+        Assert.Equal(0, await Tool(flag, "q").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("one\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, await Tool("s/two/remaining/").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("one\nremaining\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task UnbufferedPrintStopsBeforeReadingAgainWhenThePipeCloses()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueReadResult(ReadResult.Success("one\n"u8.ToArray(), [], false));
+        host.EnqueueAppendResult(DescriptorWriteResult.Closed);
+        Assert.Equal(0, await Tool("-un", "p;n;p").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("one\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData("$p", "c")]
+    [InlineData("1,$p", "a\nb\nc")]
+    [InlineData("n;p", "b\n")]
+    [InlineData("N;p", "a\nb\n")]
+    [InlineData("p", "a\nb\nc")]
+    public async Task UnbufferedLookaheadIsDrivenByTheCurrentCommand(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.AddFile("/b", "b\nc");
+        Assert.Equal(0, await Tool("-uun", script, "a", "b").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("auto", 0)]
     [InlineData("auto", 23)]
     [InlineData("print", 0)]
