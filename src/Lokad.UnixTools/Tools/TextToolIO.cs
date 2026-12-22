@@ -238,21 +238,31 @@ internal static class TextToolIO
         return Rune.DecodeFromUtf8(bytes[..(length + 1)], out rune, out _) == OperationStatus.Done;
     }
 
-    private static bool TakesValue(IReadOnlyList<(char Short, string Long)> valueOptions, char? shortName, string? longName)
+    private static bool TakesValue(IReadOnlyList<(char? Short, string? Long)> valueOptions, char? shortName, ReadOnlySpan<char> longName)
     {
         foreach (var option in valueOptions)
-            if (option.Short == shortName || option.Long == longName)
+            if (shortName.HasValue ? option.Short == shortName : option.Long != null && longName.SequenceEqual(option.Long))
                 return true;
         return false;
     }
 
     /// <summary>Preserves an attached '=' for options with required arguments.</summary>
     internal static bool TryGetUnixArguments(CommandInvocation invocation,
-        IReadOnlyList<(char Short, string Long)> valueOptions,
+        IReadOnlyList<(char? Short, string? Long)> valueOptions,
         out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
     {
         if (!invocation.TryGetTextArguments(out decoded, out error))
             return false;
+        return TryPreserveAttachedEquals(invocation, decoded, valueOptions, out decoded, out error);
+    }
+
+    /// <summary>Apply after command-specific expansion and only to words eligible for option parsing.</summary>
+    internal static bool TryPreserveAttachedEquals(CommandInvocation invocation, IReadOnlyList<string> words,
+        IReadOnlyList<(char? Short, string? Long)> valueOptions,
+        out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
+    {
+        decoded = words;
+        error = default;
         // Lokad.Cli consumes an optional '=' after an attached short
         // option. Unix tools keep it as the first byte of the value.
         if (valueOptions.Count != 0)
@@ -265,7 +275,7 @@ internal static class TextToolIO
                     break;
                 if (word.StartsWith("--", StringComparison.Ordinal))
                 {
-                    if (!word.Contains('=') && TakesValue(valueOptions, null, word[2..]))
+                    if (!word.Contains('=') && TakesValue(valueOptions, null, word.AsSpan(2)))
                         index++;
                     continue;
                 }
@@ -362,7 +372,7 @@ internal static class TextToolIO
     /// <summary>Tokenizes flags and required values while retaining byte-valued option errors.
     /// Value options use attached short syntax and consume the next word verbatim.</summary>
     internal static bool TryTokenizeOptions<TArgs>(CommandInvocation invocation, string commandName,
-        IReadOnlyList<(char Short, string Long)> valueOptions,
+        IReadOnlyList<(char? Short, string? Long)> valueOptions,
         out IReadOnlyList<ITokenizedArguments> arguments, out FlagError error)
         where TArgs : ICliParsed<TArgs>
     {

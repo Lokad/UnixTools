@@ -70,6 +70,30 @@ public sealed class IconvTests
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [InlineData("-o=out", "/=out")]
+    [InlineData("-so=out", "/=out")]
+    [InlineData("-o =out", "/=out")]
+    [InlineData("-o out -o=out", "/=out")]
+    [InlineData("-o=out -o out", "/out")]
+    [InlineData("--output=out", "/out")]
+    [InlineData("-f=UTF-8 -t=UTF-8 -o=out", "/=out")]
+    [InlineData("-o -o=out", "/-o=out")]
+    public async Task OutputPathPreservesAttachedEquals(string flags, string changed)
+    {
+        var host = new MockFileSystem();
+        string[] paths = ["/out", "/=out", "/-o=out"];
+        foreach (var path in paths)
+            host.AddFile(path, "keep");
+        host.AddFile("/-o=source", "new");
+        var tool = Tool([.. flags.Split(' '), "--", "-o=source"]);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        foreach (var path in paths)
+            Assert.Equal(path == changed ? "new" : "keep", host.ReadFile(path));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task ResetsByteOrderAndWritesEachFilesPreamble()
     {

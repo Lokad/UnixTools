@@ -4,6 +4,11 @@
 
 ### Upgrading from 0.2.0
 
+- Check paths in `iconv -o`, `tar -f`, `-C`, `-T`, `-X` and `unzip -d`.
+  A directly attached `=` now belongs to the path. Separate the value
+  with a space to avoid changing which file is read or overwritten.
+  `split -l=1` now fails without writing files. Use `-l1` or `--lines=1`.
+
 - On an unmatched quote, `xargs -L` and `xargs -x` discard the unfinished
   batch. Completed batches still run. Use `-0` for NUL-delimited paths.
 - `sed -i` publishes each completed edit by renaming a closed sibling. Editing

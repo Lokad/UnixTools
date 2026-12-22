@@ -122,6 +122,50 @@ public sealed class ArchiveOptionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-cf=out -C=d a")]
+    [InlineData("cf =out -C=d a")]
+    [InlineData("-c -f =out -C =d a")]
+    [InlineData("--create --file==out --directory==d a")]
+    public async Task TarPreservesEqualsInArchiveAndDirectory(string arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/out", "keep");
+        host.AddFile("/d/a", "wrong");
+        host.AddFile("/=d/a", "right");
+        var command = Assert.IsType<Tar>(Tar.TryParse(ZipTestHelpers.Invocation("tar", arguments.Split(' '))));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("keep", host.ReadFile("/out"));
+        await using var reader = new TarReader(new MemoryStream(host.ReadFileBytes("/=out")));
+        var entry = await reader.GetNextEntryAsync();
+        Assert.NotNull(entry);
+        Assert.Equal("a", entry.Name);
+        Assert.NotNull(entry.DataStream);
+        using var data = new StreamReader(entry.DataStream);
+        Assert.Equal("right", await data.ReadToEndAsync());
+        Assert.Null(await reader.GetNextEntryAsync());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-qo -d=d t.zip")]
+    [InlineData("-qod=d t.zip")]
+    [InlineData("-qo t.zip -d=d")]
+    [InlineData("-qo t.zip -d =d")]
+    [InlineData("-qo --directory==d t.zip")]
+    public async Task UnzipPreservesEqualsInExtractionDirectory(string arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", MemberZip("a"));
+        host.AddFile("/d/a", "keep");
+        host.AddFile("/=d/a", "replace");
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", arguments.Split(' '))));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("keep", host.ReadFile("/d/a"));
+        Assert.Equal("X", host.ReadFile("/=d/a"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task TarDashPrefixedOptionValuesAndOperandsAreLiteral()
     {

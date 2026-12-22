@@ -212,6 +212,10 @@ public sealed partial class Tar : IShellTool
                     expanded.Add(textArguments[index++]);
                 textArguments = expanded;
             }
+            if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
+                [('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
+                 (null, "exclude"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
+                return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<TarArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             var hasArchive = false;

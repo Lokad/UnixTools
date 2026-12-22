@@ -157,7 +157,10 @@ public sealed class Unzip : IShellTool
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             operands = ZipReadArguments.Split(textArguments, unzip: true);
-            var tokens = TextToolIO.TokenizeArguments<UnzipArgs>(operands.Command);
+            if (!TextToolIO.TryPreserveAttachedEquals(invocation, operands.Command, [('d', "directory")],
+                    out var command, out decodeError))
+                return new Error(decodeError, invocation, 2);
+            var tokens = TextToolIO.TokenizeArguments<UnzipArgs>(command);
             var arguments = new List<ITokenizedArguments>(operands.Command.Count);
             var hasDestination = false;
             while (tokens.Shift() is { } token)

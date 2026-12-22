@@ -166,7 +166,12 @@ public sealed partial class Split : IShellTool
                     return new Error(decodeError, invocation, 2);
                 arguments.Add(text);
             }
-            var tokens = TextToolIO.TokenizeArguments<SplitArgs>(arguments);
+            if (!TextToolIO.TryPreserveAttachedEquals(invocation, arguments,
+                [('l', "lines"), ('b', "bytes"), ('C', "line-bytes"), ('n', "number"),
+                 ('t', "separator"), ('a', "suffix-length"), (null, "additional-suffix")],
+                out var normalized, out var copyError))
+                return new Error(copyError, invocation, 2);
+            var tokens = TextToolIO.TokenizeArguments<SplitArgs>(normalized);
             var parsed = new List<ITokenizedArguments>(arguments.Count);
             while (tokens.Shift() is { } token)
             {

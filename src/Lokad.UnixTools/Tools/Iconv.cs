@@ -20,16 +20,17 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Converts text between character encodings.")]
+[Arguments("Converts text between character encodings.",
+    ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record IconvArgs
 {
-    [Argument("Source encoding (default UTF-8).", Short = 'f', Long = "from-code")]
+    [Argument("Source encoding (default UTF-8).", Short = 'f', Long = "from-code", ConsumeNextValueVerbatim = true)]
     public string? FromCode { get; init; }
 
-    [Argument("Destination encoding (default UTF-8).", Short = 't', Long = "to-code")]
+    [Argument("Destination encoding (default UTF-8).", Short = 't', Long = "to-code", ConsumeNextValueVerbatim = true)]
     public string? ToCode { get; init; }
 
-    [Argument("Output file (default stdout).", Short = 'o', Long = "output")]
+    [Argument("Output file (default stdout).", Short = 'o', Long = "output", ConsumeNextValueVerbatim = true)]
     public string? Output { get; init; }
 
     [Argument("List supported encoding names.", Short = 'l', Long = "list", AllowRepeated = true)]
@@ -124,7 +125,8 @@ public sealed class Iconv : IShellTool
             return null;
         try
         {
-            if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation, [('f', "from-code"), ('t', "to-code"), ('o', "output")],
+                    out var arguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
             var args = Parser.Parse<IconvArgs>(arguments);
             if (args.Help || args.Usage)
@@ -134,8 +136,9 @@ public sealed class Iconv : IShellTool
             if (args.List)
                 return new TextToolHelp(Utf8Text.Encode(string.Join("\n", TextEncodingCatalog.Names.Order(StringComparer.Ordinal)) + "\n"), invocation.StdOut, failureExitCode: 1);
 
-            var fromName = args.FromCode ?? "UTF-8";
-            var toName = args.ToCode ?? "UTF-8";
+            // glibc ignores '=' in codec names. Keep the output path byte-for-byte literal.
+            var fromName = args.FromCode?.TrimStart('=') ?? "UTF-8";
+            var toName = args.ToCode?.TrimStart('=') ?? "UTF-8";
             var ignore = toName.EndsWith("//IGNORE", StringComparison.OrdinalIgnoreCase);
             if (ignore)
                 toName = toName[..^8];

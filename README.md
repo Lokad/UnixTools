@@ -111,6 +111,8 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 ## File operations
 
+For `iconv`, `tar`, `unzip` and `split` a required short option takes the entire remaining word. For example, `iconv -o=out a` writes to `=out`. Use `iconv -o out a` or `iconv --output=out a` for `out`. Likewise `tar -cf out.tar a` writes `out.tar` and `split -l1 a x` splits at each line.
+
 `split --verbose` announces each file creation attempt on stdout. If the progress pipe closes, splitting stops before opening another file. `split -n r/N` already writes directly to each output as records arrive and accepts `-u`. Selecting a single partition with `-n r/K/N` keeps stdout for its data.
 
 `sed -u` flushes each output action and reads ahead only when the script requires it, for example to test `$`. `sed -n F` prints the current input spelling, including `-` for stdin. `sed -n -l 40 l` wraps escaped records at 40 columns. The default width is 70. Use `-l 0` to disable wrapping or supply a width on an individual `l` command.

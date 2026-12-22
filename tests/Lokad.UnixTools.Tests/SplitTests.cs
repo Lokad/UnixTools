@@ -15,6 +15,44 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class SplitTests
 {
     [Theory]
+    [InlineData("-l=1")]
+    [InlineData("-dl=1")]
+    [InlineData("-b=1")]
+    [InlineData("-n=2")]
+    [InlineData("-C=2")]
+    [InlineData("-a=2")]
+    public async Task InvalidAttachedCountsLeaveExistingOutputsAlone(string option)
+    {
+        var host = new MockFileSystem
+        {
+            BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation")
+        };
+        host.AddFile("/input", "a\nb\n");
+        host.AddFile("/xaa", "keep");
+        var tool = Assert.IsType<Error>(Split.TryParse(BuildInvocation("split", option, "input")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("keep", host.ReadFile("/xaa"));
+        Assert.False(host.FileExists("/xab"));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-t=")]
+    [InlineData("-t =")]
+    [InlineData("--separator==")]
+    public async Task AttachedEqualsCanSeparateRecords(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "a=b=");
+        var tool = CreateSplit([..flags.Split(' '), "-l1", "input"]);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a=", host.ReadFile("/xaa"));
+        Assert.Equal("b=", host.ReadFile("/xab"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("xaa", "x", false)]
     [InlineData("./xaa", "x", false)]
     [InlineData("xaa", "dir/../x", false)]
