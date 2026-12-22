@@ -115,12 +115,12 @@ public sealed class ZipArchiveInput : IDisposable
     // The .NET 11 ZIP reader can throw on a CRC mismatch before returning its final
     // chunk. Read stored and deflated payloads through a bounded cursor so that
     // verification runs after delivery on every runtime. One active member at a time.
-    internal async ValueTask<Stream> OpenPayloadAsync(
-        int index, ZipArchiveEntry entry, Memory<byte> scratch, CancellationToken ct)
+    internal async ValueTask<(Stream Content, long? ModifiedSeconds)> OpenPayloadAsync(
+        int index, ZipArchiveEntry entry, Memory<byte> scratch, bool readTimestamp, CancellationToken ct)
     {
         var method = Entries[index].CompressionMethod;
         if (entry.IsEncrypted || method is not (0 or 8))
-            return await entry.OpenAsync(ct).ConfigureAwait(false);
+            return (await entry.OpenAsync(ct).ConfigureAwait(false), null);
 
         const int HeaderSize = 30;
         var offset = _directory.Offsets[index];
@@ -134,16 +134,43 @@ public sealed class ZipArchiveInput : IDisposable
             || BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[8..]) != method)
             throw InvalidMember();
 
-        var variableLength = BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[26..])
-            + BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[28..]);
+        var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[26..]);
+        var extraLength = BinaryPrimitives.ReadUInt16LittleEndian(scratch.Span[28..]);
+        var variableLength = nameLength + extraLength;
         var remaining = entry.CompressedLength;
         if (remaining < 0 || remaining > _directory.Start - Stream.Position - variableLength
             || (method == 0 && remaining != entry.Length))
             throw InvalidMember();
 
-        Stream.Position += variableLength;
+        long? modified = null;
+        Stream.Position += nameLength;
+        if (readTimestamp && extraLength > 0)
+        {
+            // Info-ZIP consults the local header for extraction. Both callers
+            // supply a 64 KiB copy buffer, enough for the largest extra field.
+            await Stream.ReadExactlyAsync(scratch[..extraLength], ct).ConfigureAwait(false);
+            modified = ReadModificationTime(scratch.Span[..extraLength]);
+        }
+        else
+            Stream.Position += extraLength;
         var payload = new HostDescriptorReadStream(ReadPayloadAsync, ct);
-        return method == 0 ? payload : new DeflateStream(payload, CompressionMode.Decompress);
+        return (method == 0 ? payload : new DeflateStream(payload, CompressionMode.Decompress), modified);
+
+        static long? ReadModificationTime(ReadOnlySpan<byte> fields)
+        {
+            while (fields.Length >= 4)
+            {
+                var tag = BinaryPrimitives.ReadUInt16LittleEndian(fields);
+                var size = BinaryPrimitives.ReadUInt16LittleEndian(fields[2..]);
+                fields = fields[4..];
+                if (size > fields.Length)
+                    break;
+                if (tag == 0x5455 && size >= 5 && (fields[0] & 1) != 0)
+                    return BinaryPrimitives.ReadInt32LittleEndian(fields[1..]);
+                fields = fields[size..];
+            }
+            return null;
+        }
 
         InvalidDataException InvalidMember() => new($"invalid ZIP member {entry.FullName}");
 

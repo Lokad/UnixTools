@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `unzip -u` and `-f` select entries by destination age. Overwriting still requires `-o`.
 - `unzip` supports automatic and forced name and text conversion with `-L`, `-LL`, `-a` and `-aa`.
 - `diff` compares directories and supports `-r`, `-x` and `-X`.
 - `diff` emits RCS and ed scripts and conditional merges with `-D NAME`.

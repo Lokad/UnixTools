@@ -18,6 +18,14 @@ namespace Lokad.UnixTools.Tools;
 /// <summary> Shared host and path operations used by the ZIP tools. </summary>
 internal static class ZipArchiveOperations
 {
+    // A DOS timestamp represents an even second. Ignore subsecond precision
+    // and round odd seconds up before comparing or writing the local header.
+    internal static long DosSeconds(DateTimeOffset modified)
+    {
+        var seconds = modified.ToUnixTimeSeconds();
+        return seconds + (seconds & 1);
+    }
+
     public static readonly DateTimeOffset ZipEpoch = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
     public static readonly DateTimeOffset ZipMaximumTimestamp = new(2107, 12, 31, 23, 59, 58, TimeSpan.Zero);
 

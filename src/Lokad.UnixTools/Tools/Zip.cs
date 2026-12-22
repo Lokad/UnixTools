@@ -759,8 +759,7 @@ public sealed partial class Zip : IShellTool
             return ZipArchiveOperations.ZipEpoch;
         if (modified >= ZipArchiveOperations.ZipMaximumTimestamp)
             return ZipArchiveOperations.ZipMaximumTimestamp;
-        var seconds = modified.ToUnixTimeSeconds();
-        return DateTimeOffset.FromUnixTimeSeconds(seconds + (seconds & 1));
+        return DateTimeOffset.FromUnixTimeSeconds(ZipArchiveOperations.DosSeconds(modified));
     }
 
     private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);
