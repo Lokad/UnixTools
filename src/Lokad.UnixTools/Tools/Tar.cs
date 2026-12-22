@@ -209,7 +209,6 @@ public sealed partial class Tar : IShellTool
         var verbosity = 0;
         var autoCompress = false;
         var sources = new List<Source>();
-        var separator = (byte)'\n';
         var stdinList = false;
         var matching = new Matching();
         try
@@ -318,8 +317,9 @@ public sealed partial class Tar : IShellTool
                             return new Error(wildcardError, invocation, 2);
                         sources.Add(new Literal(name, matching));
                         break;
-                    case LongArg { Name: "null" }: separator = 0; break;
-                    case LongArg { Name: "no-null" }: separator = (byte)'\n'; break;
+                    case LongArg { Name: "null" or "no-null" } delimiter:
+                        sources.Add(new FileListDelimiter(delimiter.Name == "null"));
+                        break;
                     case ShortArgWithValue { Name: 'X' or 'T' } or LongArgWithValue { Name: "files-from" or "exclude-from" }:
                         var exclusions = token is ShortArgWithValue { Name: 'X' } or LongArgWithValue { Name: "exclude-from" };
                         var raw = token is ShortArgWithValue option ? option.Value : ((LongArgWithValue)token).Value;
@@ -334,7 +334,7 @@ public sealed partial class Tar : IShellTool
                             return Invalid(invocation, "tar: Options '-T' and '-T' both want standard input\n");
                         else
                             stdinList = true;
-                        sources.Add(exclusions ? new ExclusionFile(list, matching) : new FileList(list, separator, matching));
+                        sources.Add(exclusions ? new ExclusionFile(list, matching) : new FileList(list, matching));
                         break;
                 }
                 arguments.Add(token);

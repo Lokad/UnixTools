@@ -130,6 +130,32 @@ public sealed partial class TarTests
         Assert.Equal("original", host.ReadFile("/t"));
     }
 
+    [Theory]
+    [InlineData(2, "a\n", "a", "--null")]
+    [InlineData(2, "a\n", "-Tp", "--null", "--null")]
+    [InlineData(2, "a\n", "--null", "-Tz", "--no-null")]
+    [InlineData(0, "a\nb\n", "-Tp", "--null", "b")]
+    [InlineData(0, "a\nb\n", "--null", "-Tz", "--no-null", "-Tq")]
+    public async Task Tar_ListDelimiterAfterFinalSourceIsDiagnosedAfterWriting(
+        int status, string members, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "first");
+        host.AddFile("/b", "second");
+        host.AddFile("/p", "a\n");
+        host.AddFile("/z", "a\0");
+        host.AddFile("/q", "b\n");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-cf", "t", .. arguments])));
+
+        Assert.Equal(status, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status == 0 ? "" : $"tar: {arguments[^1]} has no effect after the last input path\n",
+            host.GetOutput(FileDescriptor.StdErr));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(members, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Tar_FileLists_KeepPositionAndDelimiterAlongsideLiteralOperands()
     {

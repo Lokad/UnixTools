@@ -43,7 +43,8 @@ public sealed partial class Tar
 
     private sealed record Recursion(bool Enabled) : Source;
     private sealed record ChangeDirectory(string Path) : Source;
-    private sealed record FileList(TextInputOperand Input, byte Terminator, Matching Matching) : Source;
+    private sealed record FileListDelimiter(bool Nul) : Source;
+    private sealed record FileList(TextInputOperand Input, Matching Matching) : Source;
 
     private sealed record InputGroup(
         ResolvedPath Directory, List<ResolvedPath> Paths, bool Recursive, Exclusions Excludes, Tags Tags);
@@ -118,12 +119,18 @@ public sealed partial class Tar
         var lists = new HashSet<string>(StringComparer.Ordinal);
         var duplicate = false;
         var recursive = true;
+        var separator = (byte)'\n';
         var patterns = new List<FileNamePattern>();
         var tags = new List<Tag>();
         var applied = new HashSet<Preset>();
         foreach (var source in _sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (source is FileListDelimiter delimiter)
+            {
+                separator = delimiter.Nul ? (byte)0 : (byte)'\n';
+                continue;
+            }
             if (source is Tag tag)
             {
                 tags.Add(tag);
@@ -208,7 +215,7 @@ public sealed partial class Tar
                 duplicate = true;
                 continue;
             }
-            if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, list.Terminator, (name, path) =>
+            if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, separator, (name, path) =>
                 {
                     if (_mode == Mode.Create)
                         Append(path);
@@ -223,10 +230,11 @@ public sealed partial class Tar
             ? await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false)
             : await ReadArchiveAsync(host, new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count)),
                 diagnostics, cancellationToken).ConfigureAwait(false);
-        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile or Preset or Tag)
+        if (status == 0 && _mode == Mode.Create && _sources[^1] is not (Literal or FileList))
         {
             var option = _sources[^1] switch
             {
+                FileListDelimiter delimiter => delimiter.Nul ? "--null" : "--no-null",
                 ChangeDirectory => "-C",
                 Preset preset => preset.Option,
                 Tag => "--exclude-tag",
