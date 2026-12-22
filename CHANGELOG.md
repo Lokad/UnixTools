@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- Recursive `rg` now applies `.git/info/exclude` under visited repositories, below `.gitignore` in precedence. Use `--no-ignore-exclude` for the previous behavior. `--no-ignore-messages` silences missing explicit ignore file warnings independently of ordinary input errors.
+
 - `ls --hyperlink=never` or `auto`, `tree -n` and `rg --no-ignore-global` explicitly select existing pipe and host defaults.
 
 - `column -m` and `--table-maxout` pad table output to the selected width. `--color` accepts auto, never and always for unstyled cells.

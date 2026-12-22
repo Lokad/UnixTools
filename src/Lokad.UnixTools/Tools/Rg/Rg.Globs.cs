@@ -203,7 +203,7 @@ public sealed partial class Rg
         if (!entry.IsDirectory && globs.HasIncludes)
             return false;
         var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git)
-            ?? Match(globs.ExplicitIgnores, directory, 0);
+            ?? MatchLocal(ignore.Exclude) ?? Match(globs.ExplicitIgnores, directory, 0);
         if (local == RgGlobAction.Exclude)
             return false;
         if (!entry.IsDirectory && globs.Types.Count > 0)

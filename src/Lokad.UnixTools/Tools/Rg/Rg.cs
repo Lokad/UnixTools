@@ -158,7 +158,15 @@ public partial record RgArgs
     [Argument("Use local ignore files.", Long = "ignore", AllowRepeated = true)] public bool Ignore { get; init; }
     [Argument("Skip .ignore and .rgignore.", Long = "no-ignore-dot", AllowRepeated = true)] public bool NoIgnoreDot { get; init; }
     [Argument("Read .ignore and .rgignore.", Long = "ignore-dot", AllowRepeated = true)] public bool IgnoreDot { get; init; }
-    [Argument("Skip .gitignore.", Long = "no-ignore-vcs", AllowRepeated = true)] public bool NoIgnoreVcs { get; init; }
+    [Argument("Skip repository-local .git/info/exclude.", Long = "no-ignore-exclude", AllowRepeated = true)]
+    public bool NoIgnoreExclude { get; init; }
+    [Argument("Read repository-local .git/info/exclude.", Long = "ignore-exclude", AllowRepeated = true)]
+    public bool IgnoreExclude { get; init; }
+    [Argument("Suppress missing ignore file warnings.", Long = "no-ignore-messages", AllowRepeated = true)]
+    public bool NoIgnoreMessages { get; init; }
+    [Argument("Restore ignore file warnings.", Long = "ignore-messages", AllowRepeated = true)]
+    public bool IgnoreMessages { get; init; }
+    [Argument("Skip .gitignore and .git/info/exclude.", Long = "no-ignore-vcs", AllowRepeated = true)] public bool NoIgnoreVcs { get; init; }
     [Argument("Read .gitignore.", Long = "ignore-vcs", AllowRepeated = true)] public bool IgnoreVcs { get; init; }
     [Argument("Apply .gitignore outside Git trees.", Long = "no-require-git", AllowRepeated = true)] public bool NoRequireGit { get; init; }
     [Argument("Require a .git marker for .gitignore.", Long = "require-git", AllowRepeated = true)] public bool RequireGit { get; init; }
@@ -315,6 +323,8 @@ public sealed partial class Rg : IShellTool
         var skipExplicit = false;
         var skipDot = false;
         var skipVcs = false;
+        var skipExclude = false;
+        var noIgnoreMessages = false;
         var requireGit = true;
         bool? showLineNumbers = null;
         bool? showColumn = null;
@@ -395,6 +405,8 @@ public sealed partial class Rg : IShellTool
             NoIgnore = skipDot && skipVcs,
             NoIgnoreDot = skipDot,
             NoIgnoreVcs = skipVcs,
+            NoIgnoreExclude = skipExclude,
+            NoIgnoreMessages = noIgnoreMessages,
             NoRequireGit = !requireGit,
             Text = binaryMode == RgBinaryMode.Text,
             Binary = binaryMode == RgBinaryMode.Binary,
@@ -609,7 +621,7 @@ public sealed partial class Rg : IShellTool
                                 error = "rg: -u can only be repeated up to 3 times\n";
                                 return false;
                             }
-                            if (unrestrictedCount == 1) skipDot = skipVcs = true;
+                            if (unrestrictedCount == 1) skipDot = skipVcs = skipExclude = true;
                             if (unrestrictedCount == 2) includeHidden = true;
                             if (unrestrictedCount == 3) binaryMode = RgBinaryMode.Binary;
                         }
@@ -675,8 +687,12 @@ public sealed partial class Rg : IShellTool
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
                         case "no-ignore-files": skipExplicit = true; break;
                         case "ignore-files": skipExplicit = false; break;
-                        case "no-ignore": skipDot = skipVcs = true; break;
-                        case "ignore": skipDot = skipVcs = false; break;
+                        case "no-ignore": skipDot = skipVcs = skipExclude = true; break;
+                        case "ignore": skipDot = skipVcs = skipExclude = false; break;
+                        case "no-ignore-exclude": skipExclude = true; break;
+                        case "ignore-exclude": skipExclude = false; break;
+                        case "no-ignore-messages": noIgnoreMessages = true; break;
+                        case "ignore-messages": noIgnoreMessages = false; break;
                         case "no-ignore-dot": skipDot = true; break;
                         case "ignore-dot": skipDot = false; break;
                         case "no-ignore-vcs": skipVcs = true; break;

@@ -12,11 +12,12 @@ namespace Lokad.UnixTools.Tools.Rg;
 public sealed partial class Rg
 {
     // Each directory owns its compiled additions until all descendants return.
-    // The three chains give file type priority over depth, then nearest rule first.
+    // Separate chains give file type priority over depth, then nearest rule first.
     private sealed record IgnoreList(int Start, IReadOnlyList<RgGlob> Rules, IgnoreList? Parent);
-    private readonly record struct IgnoreRules(IgnoreList? Ripgrep, IgnoreList? Dot, IgnoreList? Git, bool Repository)
+    private readonly record struct IgnoreRules(IgnoreList? Ripgrep, IgnoreList? Dot, IgnoreList? Git,
+        IgnoreList? Exclude, bool Repository)
     {
-        public bool HasRules => Ripgrep != null || Dot != null || Git != null;
+        public bool HasRules => Ripgrep != null || Dot != null || Git != null || Exclude != null;
     }
 
     private async Task<(IgnoreRules? Rules, bool CanContinue)> ReadIgnoreRulesAsync(
@@ -25,6 +26,7 @@ public sealed partial class Rg
         CancellationToken cancellationToken)
     {
         var rules = inherited;
+        var readExclude = false;
         DirectoryEntry? ripgrep = null, dot = null, git = null;
         foreach (var entry in entries)
         {
@@ -33,6 +35,7 @@ public sealed partial class Rg
             {
                 case ".git" when entry.Kind is FilePathKind.File or FilePathKind.Directory:
                     rules = rules with { Repository = true };
+                    readExclude = entry.Kind == FilePathKind.Directory && !_args.NoIgnoreVcs && !_args.NoIgnoreExclude;
                     break;
                 case ".gitignore" when !_args.NoIgnoreVcs: git = entry; break;
                 case ".ignore" when !_args.NoIgnoreDot: dot = entry; break;
@@ -41,7 +44,7 @@ public sealed partial class Rg
         }
         if (!rules.Repository && !_args.NoRequireGit)
             git = null;
-        if (ripgrep == null && dot == null && git == null)
+        if (ripgrep == null && dot == null && git == null && !readExclude)
             return (rules, true);
         if (!await flushFiles().ConfigureAwait(false))
             return (null, false);
@@ -73,6 +76,33 @@ public sealed partial class Rg
                 ".ignore" => rules with { Dot = new IgnoreList(start, compiled, rules.Dot) },
                 _ => rules with { Git = new IgnoreList(start, compiled, rules.Git) }
             };
+        }
+        if (readExclude)
+        {
+            // Only descend into actual directories observed under this search root.
+            // Never interpret gitdir pointers, chase control links or open a FIFO.
+            if (!directory.TryChild(".git", FileLinkFollowing.NoFollow, out var marker) ||
+                !marker.TryChild("info", FileLinkFollowing.NoFollow, out var info) ||
+                !info.TryChild("exclude", FileLinkFollowing.NoFollow, out var exclude))
+                return (null, await onError(directory, DirectoryEntry.InvalidName).ConfigureAwait(false));
+            var parent = (await host.ResolvePathsAsync([info.Lookup], FilePathInfoRequest.KindOnly,
+                FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+            if (parent.Error is { } infoError)
+                return (null, await onError(info, infoError).ConfigureAwait(false));
+            if (parent.Info.Kind != FilePathKind.Directory)
+                return (rules, true);
+            var file = await host.ResolveFileAsync(exclude.Lookup, cancellationToken).ConfigureAwait(false);
+            if (file.Error is { } excludeError)
+                return (null, await onError(exclude, excludeError).ConfigureAwait(false));
+            if (file.Info.Kind == FilePathKind.File)
+            {
+                var (compiled, failure) = await LoadIgnoreFileAsync(host, exclude, file.File,
+                    _args.IgnoreFileCaseInsensitive, memory, cancellationToken).ConfigureAwait(false);
+                if (failure.HasValue)
+                    return (null, await onError(exclude, failure).ConfigureAwait(false));
+                if (compiled.Count != 0)
+                    rules = rules with { Exclude = new IgnoreList(start, compiled, rules.Exclude) };
+            }
         }
         return (rules, true);
     }

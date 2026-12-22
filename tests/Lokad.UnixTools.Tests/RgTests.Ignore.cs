@@ -8,6 +8,117 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(true, "--no-ignore-parent", "--no-ignore-global")]
+    [InlineData(true, "--no-ignore-exclude", "--ignore-exclude")]
+    [InlineData(false, "--ignore-exclude", "--no-ignore-exclude")]
+    [InlineData(false, "--no-ignore-exclude", "--ignore-exclude", "--no-ignore-exclude")]
+    [InlineData(false, "--no-ignore-vcs", "--ignore-exclude")]
+    [InlineData(false, "--no-ignore-exclude", "--ignore-vcs")]
+    [InlineData(false, "--no-ignore", "--ignore-exclude")]
+    [InlineData(false, "--no-ignore", "--ignore-vcs")]
+    [InlineData(false, "-u", "--ignore-vcs")]
+    [InlineData(true, "--no-ignore", "--ignore-vcs", "--ignore-exclude")]
+    [InlineData(true, "--no-ignore-exclude", "--ignore")]
+    public async Task RepositoryExcludesAreRootRelativeAndLowerPriorityThanGitIgnore(bool active, params string[] options)
+    {
+        var memory = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/.git/info/exclude", "b\n");
+        host.AddFile("/d/.git/info/exclude", "keep\nlog\n/sub/drop\n");
+        host.AddFile("/d/.gitignore", "!keep\n");
+        foreach (var name in new[] { "b", "keep", "log", "sub/drop" })
+            host.AddFile("/d/" + name, "data");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", "--sort=path", .. options, "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(active ? "d/b\nd/keep\n" : "d/b\nd/keep\nd/log\nd/sub/drop\n", host.GetOutput(FileDescriptor.StdOut));
+        var probes = host.ResolutionBatches.SelectMany(batch => batch).Where(path => path.Path.EndsWith("/exclude", StringComparison.Ordinal));
+        Assert.Equal(active ? ["/d/.git/info/exclude"] : Array.Empty<string>(), probes.Select(path => path.Path));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(0, FilePathKind.SymbolicLink)]
+    [InlineData(0, FilePathKind.File)]
+    [InlineData(1, FilePathKind.SymbolicLink)]
+    [InlineData(2, FilePathKind.SymbolicLink)]
+    [InlineData(2, FilePathKind.Fifo)]
+    public async Task ImplicitExcludesDoNotFollowControlLinksOrOpenStreams(int depth, FilePathKind kind)
+    {
+        var files = new MockFileSystem { AfterReadOpen = _ => throw new InvalidOperationException("Unexpected open") };
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([new DirectoryEntry(".git", depth == 0 ? kind : FilePathKind.Directory),
+            new DirectoryEntry("data", FilePathKind.File)]);
+        if (depth >= 1)
+            host.EnqueuePathInfo(FilePathInfo.FromKind(depth == 1 ? kind : FilePathKind.Directory));
+        if (depth >= 2)
+            host.EnqueuePathInfo(FilePathInfo.FromKind(kind));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d/data\n", files.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(depth + 1, host.PathInfoRequests.Count);
+        Assert.All(host.PathInfoRequests.Skip(1), lookup => Assert.Equal(FileLinkFollowing.NoFollow, lookup.LinkFollowing));
+    }
+
+    [Theory]
+    [InlineData(true, "--ignore-messages")]
+    [InlineData(false, "--no-ignore-messages")]
+    [InlineData(true, "--no-ignore-messages", "--ignore-messages")]
+    [InlineData(false, "--no-ignore-messages", "--ignore-messages", "--no-ignore-messages")]
+    [InlineData(false, "--no-ignore-messages", "--messages")]
+    public async Task IgnoreWarningsAreIndependentOfInputErrors(bool warning, params string[] flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/.ignore", "d/data\n");
+        host.AddFile("/d/data", "");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", "--ignore-file=missing", .. flags, "d", "absent"])));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d/data\n", host.GetOutput(FileDescriptor.StdOut));
+        var errors = host.GetOutput(FileDescriptor.StdErr);
+        Assert.Equal(warning, errors.Contains("missing", StringComparison.Ordinal));
+        Assert.Contains("absent", errors);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--no-messages", "--ignore-messages")]
+    [InlineData("--ignore-messages", "--no-messages")]
+    public async Task GeneralSilenceOverridesRequestedIgnoreWarnings(string first, string last)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "--files", "--ignore-file=missing", first, last, "a")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task FailedExcludeReadSkipsSubtreeAndReleasesResources()
+    {
+        var memory = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/d/.git/info/exclude", "secret\n");
+        host.AddReadOpenError("/d/.git/info/exclude", "denied\n");
+        host.AddFile("/d/secret", "private");
+        host.AddFile("/other", "data");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "d", "other")));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("other\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("d/.git/info/exclude", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("d/c.log\n", "--no-ignore-parent")]
     [InlineData("d/c.log\n", "--no-ignore-parent", "--no-ignore-parent")]
     [InlineData("d/c.log\n", "--ignore", "--no-ignore-parent")]

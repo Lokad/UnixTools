@@ -68,6 +68,8 @@ public sealed partial class Rg
                     .ConfigureAwait(false);
                 if (failure is { } error)
                 {
+                    if (_args.NoIgnoreMessages && error.Kind == OperationErrorKind.NotFound)
+                        continue;
                     await ReportFileErrorAsync(diagnostics, ShellToolErrors.FormatPathError("rg", file.Display, error),
                         cancellationToken).ConfigureAwait(false);
                     if (error.Kind != OperationErrorKind.NotFound || diagnostics.Result.IsError)
