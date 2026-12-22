@@ -128,6 +128,46 @@ public sealed class NlTests
             fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
+    [Theory]
+    [InlineData("-w0 --number-width=1", "number width")]
+    [InlineData("-nBAD -nrz", "number format")]
+    [InlineData("-bX -ba", "body numbering")]
+    [InlineData("--header-numbering=X -ha", "header numbering")]
+    [InlineData("-fX -fa", "footer numbering")]
+    [InlineData("-l-1 -l1", "blank line count")]
+    [InlineData("-bp[ -ba", "invalid regular expression")]
+    [InlineData("-hp[ --number-width=0", "invalid regular expression")]
+    [InlineData("-w0 -bp[", "number width")]
+    [InlineData("-fa -fp[", "invalid regular expression")]
+    public async Task InvalidEarlierOptionCannotBeOverridden(string options, string diagnostic)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsAssignableFrom<IShellTool>(Nl.TryParse(
+            BuildInvocation("nl", [..options.Split(' '), "missing"]), Examples.PcreNetUnixRegexEngine.Instance));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains(diagnostic, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.ResolutionBatches);
+    }
+
+    [Theory]
+    [InlineData("-bpfoo -ba -l0", "1\ta\n2\t\n")]
+    [InlineData("-ba --body-numbering=p^$", "  a\n1\t\n")]
+    [InlineData("-bpa -bpb -bpa", "1\ta\n  \n")]
+    [InlineData("-w2 -nrz --number-width=1", "1\ta\n  \n")]
+    public async Task LastValidStyleAppliesAndReleasesSupersededMatchers(string options, string output)
+    {
+        var budget = new MemoryGovernor(Examples.PcreNetUnixRegexEngine.WorkspaceBytes + 256 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.SetStandardInput("a\n\n");
+        var tool = Assert.IsType<Nl>(Nl.TryParse(BuildInvocation("nl", ["-w1", ..options.Split(' ')]),
+            Examples.PcreNetUnixRegexEngine.Instance));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Fact]
     public async Task Nl_InvalidPatternReleasesPreviouslyCompiledMatchers()
     {
@@ -137,7 +177,7 @@ public sealed class NlTests
         fileSystem.SetStandardInput("a\n");
         var tool = Assert.IsType<Nl>(Nl.TryParse(BuildInvocation("nl", "-bpa", "-hp["), Examples.PcreNetUnixRegexEngine.Instance));
 
-        Assert.Equal(2, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
 
         Assert.Contains("invalid regular expression", fileSystem.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdOut));
@@ -296,7 +336,7 @@ public sealed class NlTests
         var fileSystem = new MockFileSystem();
         var tool = Assert.IsType<Error>(Nl.TryParse(BuildInvocation("nl", "--number-width=" + width)));
 
-        Assert.Equal(2, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(fileSystem, CancellationToken.None));
         Assert.Equal("nl: number width must be positive\n", fileSystem.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdOut));
     }

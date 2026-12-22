@@ -13,6 +13,9 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `nl` validates every style, pattern, width and blank-line count, even
+  when a later option replaces it. Invalid values return 1. With `-ba`,
+  `-l0` numbers each blank line.
 - Review `find` expressions that can change files. `-size` now rounds up to whole
   512-byte blocks by default. Use `-size 2c` for exactly two bytes. Other units
   are `b`, `w`, `k`, `M` and `G`. By default and with `-P`, the command inspects
