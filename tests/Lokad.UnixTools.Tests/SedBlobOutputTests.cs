@@ -11,6 +11,26 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class SedBlobOutputTests
 {
+    [Theory]
+    [InlineData("out", "A1234\nB\n", "A1234\nB\n")]
+    [InlineData("./out", "A1234\nB\n", "A1234\n")]
+    [InlineData("d/../out", "A1234\nB\n", "A1234\n")]
+    [InlineData("./out", "A\nB1234\n", "A\n234\n")]
+    [InlineData("d/../out", "A\nB1234\n", "A\n234\n")]
+    public async Task ScriptOutputsKeepIndependentOffsetsBySpelling(string other, string input, string expected)
+    {
+        // A mock which publishes whole files on close cannot exercise overlapping offsets.
+        await using var host = new BasicShellHost(
+            TreeSource.Source(TreeSource.Directory("d"), TreeSource.File("input", input)),
+            StandardShellTools.Registry, new MemoryStore(), ShellCaptureLimits.Standard,
+            new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
+        var tool = Tool("-n", "-e", "1w out", "-e", "2W " + other, "input");
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(expected), await EndToEndHarness.ReadFileBytesAsync(host, "/out"));
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
     [Fact]
     public async Task InPlace_PublishesCompletedEditsAsBlobsWithoutReuploadingBackups()
     {

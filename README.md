@@ -151,7 +151,7 @@ A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\
 
 `sed` queues `r FILE` after the current pattern and streams the file when the queue drains. `0r FILE` inserts it before the first record. `R FILE` queues one record per execution, sharing a cursor across commands for the same path. `-s` restarts that cursor for each input. A file that cannot be opened is treated as empty. A failed read after opening retains partial data and reports an error.
 
-`sed` opens `w FILE`, `W FILE` and `s///w FILE` destinations once before reading data, even when no record matches. `W` writes only the first pattern-space record. The filename extends to the end of the script line. Use separate `-e` arguments for following commands. `--sandbox` disables script file commands. Write commands reject direct input and backup name collisions. Use distinct files because host aliases may be invisible to the command.
+`sed` opens `w FILE`, `W FILE` and `s///w FILE` destinations once per filename spelling before reading data, even when no record matches. `W` writes only the first pattern-space record. The filename extends to the end of the script line. Use separate `-e` arguments for following commands. `--sandbox` disables script file commands. Write commands reject direct input and backup name collisions. Different spellings of the same lexical path use independent offsets. Pending 4 KiB blocks flush in reverse order before completion and before each in-place replacement. Use distinct files because host aliases may be invisible to the command.
 
 A directory encountered as a regular `sed` input stops the command with status 4. Earlier edits remain in place. A missing input sets status 2 and later inputs are still processed.
 

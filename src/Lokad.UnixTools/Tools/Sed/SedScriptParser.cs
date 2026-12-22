@@ -311,7 +311,7 @@ internal static class SedScriptParser
         {
             if (!commands.TryFile(commandText[1..], out var destination, out errorMessage))
                 return false;
-            commands.Add(new SedCommand.Write(selector, new NamedOutput(destination), commandText[0] == 'W'));
+            commands.Add(new SedCommand.Write(selector, NamedOutput.BySpelling(destination), commandText[0] == 'W'));
             return true;
         }
 
@@ -790,7 +790,7 @@ internal static class SedScriptParser
             {
                 if (!commands.TryFile(script[index..], out var file, out errorMessage))
                     return false;
-                target = new NamedOutput(file);
+                target = NamedOutput.BySpelling(file);
                 break;
             }
             if (flag is 'i' or 'I')

@@ -119,8 +119,12 @@ internal static class SedExecutor
         try
         {
             if (await files.OpenAsync(commands, cancellationToken).ConfigureAwait(false))
+            {
                 status = await ProcessInputsAsync(host, invocation, diagnostics, commands, files, cancellationToken)
                     .ConfigureAwait(false);
+                if (!await files.FlushAliasesAsync(cancellationToken).ConfigureAwait(false))
+                    status = 4;
+            }
         }
         finally
         {
@@ -432,7 +436,8 @@ internal static class SedExecutor
 
                 if (inPlaceFailed)
                     continue;
-                if (!await files.RewindAsync(cancellationToken).ConfigureAwait(false))
+                if (!await files.FlushAliasesAsync(cancellationToken).ConfigureAwait(false) ||
+                    !await files.RewindAsync(cancellationToken).ConfigureAwait(false))
                 {
                     inPlaceFailed = true;
                     return 4;

@@ -6,6 +6,43 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class SedFileTests
 {
+    [Fact]
+    public async Task AliasesFlushInReverseAndReportTheFirstCloseFailure()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueOpenFileDescriptor(4);
+        host.EnqueueReadResult(ReadResult.Success("a\n"u8.ToArray(), [], true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptorResult(new OperationError("first close failed\n"));
+        host.EnqueueCloseDescriptorResult(new OperationError("second close failed\n"));
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-n", "-e", "w out", "-e", "w ./out")));
+
+        Assert.Equal(4, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal([new FileDescriptor(4), new FileDescriptor(3), FileDescriptor.StdErr],
+            host.Appends.Select(write => write.Descriptor));
+        Assert.Equal([new FileDescriptor(3), new FileDescriptor(4)], host.ClosedDescriptors);
+        Assert.Equal("sed: out: first close failed\n", System.Text.Encoding.UTF8.GetString(host.Appends[^1].Content));
+    }
+
+    [Fact]
+    public async Task AliasedWriteFailurePreventsInstallingAnEdit()
+    {
+        var host = new MockFileSystem { FailOpenFileAppends = true };
+        host.AddFile("/input", "source");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-ni.bak",
+            "-e", "w out", "-e", "s/s/S/w ./out", "input")));
+
+        Assert.Equal(4, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("source", host.ReadFile("/input"));
+        Assert.False(host.FileExists("/input.bak"));
+        Assert.False(host.FileExists("/input.sed-tmp"));
+        Assert.Contains("./out", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("w out", "a\nb\nc")]
     [InlineData("2w out", "b\n")]

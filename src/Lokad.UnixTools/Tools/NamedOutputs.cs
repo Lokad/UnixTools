@@ -6,14 +6,17 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-internal sealed record NamedOutput(ResolvedPath Path)
+internal sealed record NamedOutput(ResolvedPath Path, string Key)
 {
     // Preserve directory requirements and parent traversals in the sharing key.
-    internal string Key { get; } = Path.Lookup.Path.EndsWith('/') || Path.Lookup.Path.EndsWith("/.", StringComparison.Ordinal)
-        ? Path.Lookup.Path : PathResolution.GetTraversalKey(Path.Lookup, Path.Absolute);
+    internal NamedOutput(ResolvedPath path) : this(path,
+        path.Lookup.Path.EndsWith('/') || path.Lookup.Path.EndsWith("/.", StringComparison.Ordinal)
+            ? path.Lookup.Path : PathResolution.GetTraversalKey(path.Lookup, path.Absolute)) { }
+
+    internal static NamedOutput BySpelling(ResolvedPath path) => new(path, Utf8Text.Decode(path.Display));
 }
 
-/// <summary>Truncating outputs opened once per traversal key in script order.</summary>
+/// <summary>Truncating outputs opened once per selected key in script order.</summary>
 /// <remarks>Each action borrows the shared buffer until it flushes and disposes its writer.
 /// Always call CloseAsync, including after a partial open. Standard streams belong to the caller.</remarks>
 internal sealed class NamedOutputs(IShellHost host)
