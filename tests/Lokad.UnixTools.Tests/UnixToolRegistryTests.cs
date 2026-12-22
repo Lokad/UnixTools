@@ -93,6 +93,7 @@ public sealed class UnixToolRegistryTests
     [InlineData("nl", "-bpinput")]
     [InlineData("expr", "a", ":", "a")]
     [InlineData("diff", "-Ia", "a", "b")]
+    [InlineData("sdiff", "-Ia", "a", "b")]
     public async Task RegexOperationsRequireAnEngine(string name, params string[] arguments)
     {
         var host = new MockFileSystem();

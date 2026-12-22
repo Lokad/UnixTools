@@ -87,6 +87,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
 
+`sdiff` shares these filters and supports `-i`, `-b`, `-Z` and `--strip-trailing-cr`. Its `-W` ignores all whitespace and `-w` sets the width. `-l` prints just the left column on common rows and `-s` omits them.
+
 ## Columns
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.

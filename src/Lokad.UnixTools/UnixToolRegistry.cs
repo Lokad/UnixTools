@@ -56,7 +56,7 @@ public sealed class UnixToolRegistry
         Add("rg", invocation => Tools.Rg.Rg.TryParse(invocation, options));
         Add("rm", static invocation => Rm.TryParse(invocation));
         Add("rmdir", static invocation => Rmdir.TryParse(invocation));
-        Add("sdiff", static invocation => Sdiff.TryParse(invocation));
+        Add("sdiff", invocation => Sdiff.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("sed", invocation => Sed.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("seq", static invocation => Seq.TryParse(invocation));
         Add("sort", static invocation => Sort.TryParse(invocation));
