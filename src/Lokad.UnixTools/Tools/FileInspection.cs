@@ -146,10 +146,10 @@ public sealed partial class FileInspection : IShellTool
                         foreach (var flag in flags.Options)
                             Apply(flag);
                         break;
-                    case LongArg { Name: "mime-type" }:
+                    case LongArg { Name: "mime-type" } when lists.Count == 0:
                         format = format with { Mime = format.Mime | MimeParts.Type };
                         break;
-                    case LongArg { Name: "mime-encoding" }:
+                    case LongArg { Name: "mime-encoding" } when lists.Count == 0:
                         format = format with { Mime = format.Mime | MimeParts.Encoding };
                         break;
                     case LongArg option:
@@ -216,7 +216,7 @@ public sealed partial class FileInspection : IShellTool
                     format = format with { Inspection = Inspection.WithWrapper };
                     break;
                 case 'Z' when lists.Count == 0: format = format with { Inspection = Inspection.Contents }; break;
-                case 'i': format = format with { Mime = MimeParts.Both }; break;
+                case 'i' when lists.Count == 0: format = format with { Mime = MimeParts.Both }; break;
                 case '0': format = format with { Nuls = Math.Min(2, format.Nuls + 1) }; break;
                 case 'N': format = format with { NoPad = true }; break;
                 case 'E': format = format with { FailOnMissing = true }; break;
@@ -225,8 +225,8 @@ public sealed partial class FileInspection : IShellTool
             }
         }
 
-        // file processes each list using options in force at -f, before
-        // applying the final options to the positional operands.
+        // file fixes the classifier (MIME and decompression) on the first -f.
+        // Label formatting still changes between lists and positional inputs.
         void AddList(string name)
         {
             var operand = name == "-" ? TextInputOperand.StandardInput

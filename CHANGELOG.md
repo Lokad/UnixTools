@@ -7,7 +7,8 @@
 - `file -z` and `-Z` inspect bounded gzip and zlib samples. `-Z` always
   suppresses the wrapper description, including after another `-z`.
   Gzip descriptions include available header and size details. The first
-  `-f` fixes the compression mode for the command.
+  `-f` fixes both compression and MIME settings for the command. Labels
+  can still change between lists.
 - `seq` accepts hexadecimal integers and `printf` accepts binary integers.
 - `date` and `find -newermt` accept English month names and slash-separated dates.
 - `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.

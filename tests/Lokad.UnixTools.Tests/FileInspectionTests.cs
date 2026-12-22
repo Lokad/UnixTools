@@ -52,19 +52,23 @@ public sealed partial class FileInspectionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task MimeFormattingIsCapturedAtEachFileList()
+    [Theory]
+    [InlineData("-flist --mime-type -flist --mime-encoding", "ASCII text\nASCII text\nASCII text\n", 0)]
+    [InlineData("--mime-type -flist --mime-encoding -flist", "text/plain\ntext/plain\ntext/plain\n", 0)]
+    [InlineData("--mime-encoding -flist -i -flist", "us-ascii\nus-ascii\nus-ascii\n", 0)]
+    [InlineData("-i -flist -flist", "text/plain; charset=us-ascii\ntext/plain; charset=us-ascii\ntext/plain; charset=us-ascii\n", 0)]
+    [InlineData("-fempty -i -flist", "ASCII text\nASCII text\n", 0)]
+    [InlineData("-fmissing -i -flist", "ASCII text\n", 1)]
+    public async Task FirstFileListFixesMimeSelectionForLaterInputs(string flags, string expected, int status)
     {
         var host = new MockFileSystem();
         host.AddFile("/a", "text\n");
         host.AddFile("/list", "a\n");
-        host.AddDirectory("/dir");
-        var tool = ParseFile(["-b", "-flist", "--mime-type", "-flist", "--mime-encoding", "-flist", "dir", "-"],
-            FileDescriptor.StdErr);
-        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("ASCII text\ntext/plain\ntext/plain; charset=us-ascii\ninode/directory; charset=binary\n" +
-            "application/x-empty; charset=binary\n", host.GetOutput(FileDescriptor.StdOut));
-        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        host.AddFile("/empty", "");
+        var tool = ParseFile(["-b", .. flags.Split(' '), "a"], FileDescriptor.StdErr);
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status != 0, host.GetOutputBytes(FileDescriptor.StdErr).Length > 0);
         Assert.Equal(0, host.OpenFileCount);
     }
 
