@@ -65,7 +65,7 @@ public static partial class PrintfFormatting
                 {
                     var zero = new ExtendedFloatingPoint(false, FloatingPointClass.Finite, 0, 0);
                     if (input.Length == 0)
-                        return new FloatingPointParseResult(zero, false, false, false);
+                        return new FloatingPointParseResult(zero, true, false, false);
 
                     if (TryParseCharacterConstant(input, out var character))
                     {

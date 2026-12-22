@@ -10,9 +10,6 @@ public static partial class PrintfFormatting
     {
         private long ParseSigned(string argument)
         {
-            if (argument.Length == 0)
-                return 0;
-
             if (TryParseCharacterConstant(argument, out var character))
                 return character;
 
@@ -24,8 +21,6 @@ public static partial class PrintfFormatting
 
         private ulong ParseUnsigned(string argument)
         {
-            if (argument.Length == 0)
-                return 0;
             if (TryParseCharacterConstant(argument, out var character))
                 return (ulong)character;
 

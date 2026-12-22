@@ -362,7 +362,7 @@ public static partial class PrintfFormatting
                     case 'd':
                     case 'i':
                         {
-                            var value = ParseSigned(GetValueArgument().ToUtf8String());
+                            var value = ParseSigned(GetNumericArgument());
                             var negative = value < 0;
                             var magnitude = negative ? unchecked((ulong)(-(value + 1)) + 1) : (ulong)value;
                             var digits = magnitude.ToString(Culture);
@@ -383,7 +383,7 @@ public static partial class PrintfFormatting
                     case 'x':
                     case 'X':
                         {
-                            var value = ParseUnsigned(GetValueArgument().ToUtf8String());
+                            var value = ParseUnsigned(GetNumericArgument());
                             var digits = specification.Conversion switch
                             {
                                 'o' => ConvertUnsigned(value, 8, uppercase: false),
@@ -442,7 +442,7 @@ public static partial class PrintfFormatting
                     case 'g':
                     case 'G':
                         {
-                            var argument = GetValueArgument().ToUtf8String();
+                            var argument = GetNumericArgument();
                             var result = new FloatingPointFormatResult(
                                 argument,
                                 specification.Conversion,
@@ -536,6 +536,11 @@ public static partial class PrintfFormatting
                         : quotedSpecification;
                     ApplyText(adjusted, quoted.ToMemory(), ignorePrecision: false);
                 }
+
+                // Bash defaults an omitted number to zero. An explicit empty
+                // argument still goes through conversion and gets a diagnostic.
+                string GetNumericArgument() =>
+                    TryGetArgument(out var argument) ? argument.ToUtf8String() : "0";
 
                 ShellValue GetValueArgument() =>
                     TryGetArgument(out var argument) ? argument : ShellValue.Empty;

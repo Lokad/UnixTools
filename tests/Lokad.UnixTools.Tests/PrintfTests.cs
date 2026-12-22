@@ -7,6 +7,34 @@ namespace Lokad.UnixTools.Tests;
 public sealed class PrintfTests
 {
     [Theory]
+    [InlineData("102", "%d", "1", "", "2")]
+    [InlineData("0", "%x", "")]
+    [InlineData("0", "%u", "")]
+    [InlineData("0.000000", "%f", "")]
+    [InlineData("a", "%*s", "", "a")]
+    [InlineData("", "%.*s", "", "a")]
+    [InlineData("0", "%(%s)T", "")]
+    public async Task EmptyNumericArgumentWarnsAndContinues(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        Assert.Equal(1, await Parse(arguments).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("printf: : invalid number\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("0:0:0.000000", "%d:%x:%f")]
+    [InlineData("1:23:0", "%d:%d", "1", "2", "3")]
+    [InlineData("", "%*.*s")]
+    public async Task MissingNumericArgumentDefaultsToZero(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        Assert.Equal(0, await Parse(arguments).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("%d", "9223372036854775808", "9223372036854775807")]
     [InlineData("%i", "-9223372036854775809", "-9223372036854775808")]
     [InlineData("%d", "0x8000000000000000", "9223372036854775807")]
