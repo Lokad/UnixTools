@@ -30,6 +30,7 @@ public sealed partial class Find : IShellTool
           -files0-from FILE         read literal NUL-delimited starting points, - for stdin
           -depth                    evaluate directories after their children
           -type f,d,b,c,p,s,l       match any listed type, e.g. -type f,d
+          -xtype f,d,b,c,p,s,l      test the complementary link policy
           -true, -false             constant predicates
           -name GLOB, -iname GLOB    match basenames; -iname ignores case
           -path GLOB, -ipath GLOB    match paths, ignoring case with -ipath
@@ -261,6 +262,7 @@ public sealed partial class Find : IShellTool
                 new OperationError("Too many levels of symbolic links\n"), cancellationToken).ConfigureAwait(false);
 
         FilePathInfo info;
+        var dangling = false;
         if (listed is { } known && !followChild
             && (!logical || known.Kind != FilePathKind.Directory || known.HasMetadata))
         {
@@ -276,6 +278,7 @@ public sealed partial class Find : IShellTool
             info = result.Info;
             if (info.Kind == FilePathKind.Missing && path.Lookup.LinkFollowing == FileLinkFollowing.Follow)
             {
+                dangling = true;
                 // A dangling link is still an entry. Use its own metadata for later predicates.
                 path = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
                 var link = (await host.ResolvePathsAsync([path.Lookup], request,
@@ -293,7 +296,12 @@ public sealed partial class Find : IShellTool
 
         var kind = info.Kind;
         var isDirectory = kind == FilePathKind.Directory;
-        var metadata = new VisitCache(path, facts);
+        var metadata = new VisitCache(path, facts)
+        {
+            // A logical child already has its physical kind from the directory listing.
+            PhysicalKind = path.Lookup.LinkFollowing == FileLinkFollowing.Follow ? listed?.Kind : kind,
+            Target = dangling ? FilePathInfo.FromKind(FilePathKind.Missing) : null
+        };
         if (info.HasMetadata)
         {
             metadata.Metadata = info.Metadata;
@@ -489,7 +497,8 @@ public sealed partial class Find : IShellTool
         if (term.CanMutate)
         {
             context.VisitCache.Listing = null;
-            context.VisitCache.TargetAccess = null;
+            context.VisitCache.Target = null;
+            context.VisitCache.PhysicalKind = null;
         }
 
         // A later size consumer must see the same file as earlier timestamp/permission checks.
@@ -709,7 +718,8 @@ public sealed partial class Find : IShellTool
                 {
                     AccessTerm access => await HasAccessAsync(access.Required).ConfigureAwait(false),
                     ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
-                    TypeTerm type => type.Kinds.Contains(context.Kind),
+                    TypeTerm type => type.Kinds.Contains(type.Complementary
+                        ? await ComplementaryKindAsync().ConfigureAwait(false) : context.Kind),
                     PatternTerm pattern => pattern.Pattern.IsMatch(
                         pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, context.CancellationToken),
                     TimeTerm time => await MatchesTimeAsync(context.Host, context.VisitCache, time,
@@ -725,20 +735,46 @@ public sealed partial class Find : IShellTool
 
             return result;
 
+            async Task<FilePathKind> ComplementaryKindAsync()
+            {
+                var visit = context.VisitCache;
+                if (visit.Path.Lookup.LinkFollowing == FileLinkFollowing.Follow)
+                {
+                    if (visit.PhysicalKind is { } known)
+                        return known;
+                    var physical = visit.Path.WithLinkFollowing(FileLinkFollowing.NoFollow);
+                    var kind = await context.Host.GetPathKindAsync(physical.Lookup, context.CancellationToken).ConfigureAwait(false);
+                    visit.PhysicalKind = kind;
+                    return kind;
+                }
+                if (context.Kind != FilePathKind.SymbolicLink)
+                    return context.Kind;
+                var target = await TargetAsync().ConfigureAwait(false);
+                return target.Kind == FilePathKind.Missing ? FilePathKind.SymbolicLink : target.Kind;
+            }
+
+            async ValueTask<FilePathInfo> TargetAsync()
+            {
+                var visit = context.VisitCache;
+                if (visit.Target is { } target)
+                    return target;
+                var followed = visit.Path.WithLinkFollowing(FileLinkFollowing.Follow);
+                var result = (await context.Host.ResolvePathsAsync([followed.Lookup], FilePathInfoRequest.Metadata,
+                    FileSnapshotRequest.None, context.CancellationToken).ConfigureAwait(false))[0];
+                if (result.Error is { Kind: not OperationErrorKind.NotFound } error)
+                    throw new ShellPathInfoException(followed.Lookup, error);
+                var info = result.Error == null ? result.Info : FilePathInfo.FromKind(FilePathKind.Missing);
+                visit.Target = info;
+                return info;
+            }
+
             async Task<bool> HasAccessAsync(FileAccessRights required)
             {
                 var visit = context.VisitCache;
                 if (context.Kind == FilePathKind.SymbolicLink)
                 {
-                    // GNU access tests follow the final link even in a physical walk.
-                    if (visit.TargetAccess == null)
-                    {
-                        var followed = visit.Path.WithLinkFollowing(FileLinkFollowing.Follow);
-                        var target = await context.Host.GetPathInfoAsync(followed.Lookup, FilePathInfoRequest.Metadata,
-                            context.CancellationToken).ConfigureAwait(false);
-                        visit.TargetAccess = target.HasMetadata ? target.Metadata.EffectiveAccess : FileAccessRights.None;
-                    }
-                    return (visit.TargetAccess.Value & required) != 0;
+                    var target = await TargetAsync().ConfigureAwait(false);
+                    return target.HasMetadata && (target.Metadata.EffectiveAccess & required) != 0;
                 }
                 await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
                     .ConfigureAwait(false);
@@ -853,7 +889,8 @@ public sealed partial class Find : IShellTool
     {
         public SearchFacts Facts { get; } = facts;
         public ResolvedPath Path { get; } = path;
-        public FileAccessRights? TargetAccess { get; set; }
+        public FilePathInfo? Target { get; set; }
+        public FilePathKind? PhysicalKind { get; set; }
 
         public DirectoryListingResult? Listing { get; set; }
 
@@ -1110,7 +1147,7 @@ public sealed partial class Find : IShellTool
     private sealed record AccessTerm(FileAccessRights Required) : Term;
     private enum ReferenceTest { Newer, SameFile }
     private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
-    private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds) : Term;
+    private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds, bool Complementary) : Term;
     private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term
     {
         public bool Matches(TimeSpan age)
@@ -1381,7 +1418,8 @@ public sealed partial class Find : IShellTool
                         path.WithLinkFollowing(policy)));
                     return true;
                 case "type":
-                    return ParseType(parser, value, hasValue);
+                case "xtype":
+                    return ParseType(parser, value, hasValue, name == "xtype");
                 case "name":
                 case "iname":
                     return ParsePattern(parser, value, hasValue, PatternSubject.Name, name == "iname");
@@ -1494,7 +1532,7 @@ public sealed partial class Find : IShellTool
         /// <summary>
         /// Parses -type predicates into a term.
         /// </summary>
-        private bool ParseType(CommandLineOptionParser parser, string value, bool hasValue)
+        private bool ParseType(CommandLineOptionParser parser, string value, bool hasValue, bool complementary)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {
@@ -1526,7 +1564,7 @@ public sealed partial class Find : IShellTool
                 }
             }
 
-            AddTerm(new TypeTerm(kinds));
+            AddTerm(new TypeTerm(kinds, complementary));
             return true;
         }
 

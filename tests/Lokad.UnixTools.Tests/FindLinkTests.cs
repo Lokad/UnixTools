@@ -8,6 +8,51 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FindLinkTests
 {
     [Theory]
+    [InlineData("-P", FilePathKind.SymbolicLink, FilePathKind.File, "l", "f")]
+    [InlineData("-P", FilePathKind.SymbolicLink, FilePathKind.Missing, "l", "l")]
+    [InlineData("-L", FilePathKind.File, FilePathKind.SymbolicLink, "f", "l")]
+    [InlineData("-H", FilePathKind.File, FilePathKind.File, "f", "f")]
+    [InlineData("-L", FilePathKind.Missing, FilePathKind.SymbolicLink, "l", "l")]
+    public async Task XtypeComplementsTheActualRootPolicyAndCachesTheResult(string option,
+        FilePathKind first, FilePathKind second, string type, string xtype)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(first));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(second));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, option, "link", "-type", type, "-xtype", xtype, "-xtype", xtype + ",d"));
+        Assert.Equal("link\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal(2, host.PathInfoRequests.Count);
+        Assert.NotEqual(host.PathInfoRequests[0].LinkFollowing, host.PathInfoRequests[1].LinkFollowing);
+    }
+
+    [Fact]
+    public async Task XtypeUsesTheListedLinkKindDuringALogicalWalk()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(DirectoryWithIdentity(new FileIdentity(host, 1)));
+        host.EnqueueDirectoryEntries([new DirectoryEntry("child", FilePathKind.SymbolicLink)]);
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, "-L", "d", "-mindepth", "1", "-type", "f", "-xtype", "l"));
+        Assert.Equal("d/child\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal(2, host.PathInfoRequests.Count);
+    }
+
+    [Fact]
+    public async Task XtypeAndAccessShareTheLinkTarget()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.SymbolicLink));
+        host.EnqueuePathInfo(DirectoryWithIdentity(null));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, "link", "-xtype", "d", "-readable"));
+        Assert.Equal("link\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal(2, host.PathInfoRequests.Count);
+        Assert.Empty(host.DirectoryListingRequests);
+    }
+
+    [Theory]
     [InlineData]
     [InlineData("-P")]
     [InlineData("-L", "-P")]
