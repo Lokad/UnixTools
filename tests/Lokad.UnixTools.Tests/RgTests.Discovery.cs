@@ -33,6 +33,38 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData("--sortr=path", "cba")]
+    [InlineData("--sort=path", "cab")]
+    [InlineData("--sort=path --sortr=path", "cba")]
+    [InlineData("--sortr=path --sort=path", "cab")]
+    [InlineData("--sortr=path --sortr=path", "cba")]
+    [InlineData("--sortr=path --sort=path --sortr=path", "cba")]
+    public async Task ReversePathSortAlsoOrdersExplicitOperands(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in "abc")
+            host.AddFile("/" + name, "a\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            [.. flags.Split(' '), "a", "c", "a", "b"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(string.Concat(expected.Select(name => $"{name}:a\n")), host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task ReverseListingKeepsDuplicateRootsAndTraversesSortedSiblings()
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a", "d/b", "d/c", "z" })
+            host.AddFile("/" + name, "a\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "--files", "--sortr", "path", "a", "d", "z", "a")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("z\nd/c\nd/b\na\na\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData(false, "--sort=path")]
     [InlineData(false, "--sortr", "path", "--sort-files")]
     [InlineData(true, "--sort=path", "--sortr=path")]

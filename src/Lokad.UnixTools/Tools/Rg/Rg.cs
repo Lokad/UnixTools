@@ -436,6 +436,11 @@ public sealed partial class Rg : IShellTool
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
             .ToList();
 
+        // Only reverse path order sorts the explicit roots. Sort this
+        // invocation's private list once, retaining repeated operands.
+        if (order == PathOrder.Descending)
+            paths.Sort(static (left, right) => ByteMemoryComparer.Compare(right.Display.Span, left.Display.Span));
+
         Replacement? replacement = null;
         if (args.Replace is { } template)
         {
