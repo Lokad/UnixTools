@@ -16,11 +16,22 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Identifies file content in the virtual filesystem.", AllowSingleDashLongOptions = false)]
+[Arguments("Identifies file content in the virtual filesystem.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record FileInspectionArgs
 {
     [Argument("Omit file names. Twice selects brief output only for a single operand.", Short = 'b', Long = "brief", AllowRepeated = true)]
     public bool Brief { get; init; }
+
+    [Argument("Terminate names with NUL. Twice also terminates descriptions with NUL.",
+        Short = '0', Long = "print0", AllowRepeated = true)]
+    public bool PrintZero { get; init; }
+
+    [Argument("Separate the name and description with this string.",
+        Short = 'F', Long = "separator", ConsumeNextValueVerbatim = true)]
+    public string[] Separators { get; init; } = [];
+
+    [Argument("Do not pad names.", Short = 'N', Long = "no-pad", AllowRepeated = true)]
+    public bool NoPad { get; init; }
 
     [Argument("Fail for absent paths or non-directory ancestors.", Short = 'E', AllowRepeated = true)]
     public bool FailOnMissing { get; init; }
@@ -50,8 +61,13 @@ public sealed class FileInspection : IShellTool
     private static readonly ReadOnlyMemory<byte> StdinName = "/dev/stdin"u8.ToArray();
     private readonly IReadOnlyList<TextInputOperand> _inputs;
     private readonly FileDescriptor _stdIn;
-    private readonly bool _brief;
-    private readonly bool _failOnMissing;
+    private readonly record struct Presentation(bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls)
+    {
+        public bool Pad => !Brief && !NoPad && Nuls < 2;
+        public byte Terminator => Nuls < 2 ? (byte)'\n' : (byte)0;
+    }
+
+    private readonly Presentation _presentation;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
 
@@ -60,14 +76,12 @@ public sealed class FileInspection : IShellTool
     private FileInspection(
         IReadOnlyList<TextInputOperand> inputs,
         CommandInvocation invocation,
-        bool brief,
-        bool failOnMissing,
+        Presentation presentation,
         UnixToolOptions options)
     {
         _options = options;
         _inputs = inputs;
-        _brief = brief;
-        _failOnMissing = failOnMissing;
+        _presentation = presentation;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
@@ -85,10 +99,12 @@ public sealed class FileInspection : IShellTool
 
         var policy = FileLinkFollowing.NoFollow;
         var briefCount = 0;
+        var nuls = 0;
         FileInspectionArgs args;
         try
         {
-            if (!TextToolIO.TryTokenizeFlags<FileInspectionArgs>(invocation, "file", out var arguments, out var error))
+            if (!TextToolIO.TryTokenizeOptions<FileInspectionArgs>(invocation, "file", [('F', "separator")],
+                out var arguments, out var error))
                 return new Error(error.Message, invocation, error.InvalidOption ? 1 : 2);
             foreach (var token in arguments)
             {
@@ -97,6 +113,7 @@ public sealed class FileInspection : IShellTool
                     foreach (var flag in flags.Options)
                     {
                         if (flag == 'b') briefCount++;
+                        if (flag == '0') nuls = Math.Min(2, nuls + 1);
                         if (flag == 'L') policy = FileLinkFollowing.Follow;
                         if (flag == 'h') policy = FileLinkFollowing.NoFollow;
                     }
@@ -104,6 +121,7 @@ public sealed class FileInspection : IShellTool
                 else if (token is LongArg option)
                 {
                     if (option.Name == "brief") briefCount++;
+                    if (option.Name == "print0") nuls = Math.Min(2, nuls + 1);
                     if (option.Name == "dereference") policy = FileLinkFollowing.Follow;
                     if (option.Name == "no-dereference") policy = FileLinkFollowing.NoFollow;
                 }
@@ -134,7 +152,9 @@ public sealed class FileInspection : IShellTool
         }
 
         var brief = briefCount == 2 ? inputs.Count == 1 : args.Brief;
-        return new FileInspection(inputs, invocation, brief, args.FailOnMissing, options);
+        var presentation = new Presentation(brief, args.FailOnMissing, args.NoPad,
+            args.Separators.Length == 0 ? ":" : args.Separators[^1], nuls);
+        return new FileInspection(inputs, invocation, presentation, options);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -146,9 +166,15 @@ public sealed class FileInspection : IShellTool
         using var sampleMemory = host.MemoryBudget.Reserve(SampleSize + 1 + 32);
         var sample = new byte[SampleSize + 1];
         var paths = new PathLookupBatch<FilePathLookup>();
+        var format = _presentation;
+        var width = 0;
         foreach (var input in _inputs)
+        {
             if (input.Path is { } path)
                 paths.Add(path.Lookup);
+            if (format.Pad)
+                width = Math.Max(width, NameWidth(input.Path?.Display ?? StdinName));
+        }
         IReadOnlyList<FilePathResolutionResult> infos = paths.Paths.Count == 0 ? []
             : await host.ResolvePathsAsync(paths.Paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture,
                 cancellationToken).ConfigureAwait(false);
@@ -170,13 +196,14 @@ public sealed class FileInspection : IShellTool
                     // These lookup failures describe the operand. Preserve other
                     // host errors, including errors opening a selected snapshot.
                     var reason = info.Error?.Kind == OperationErrorKind.NotDirectory
-                        ? "' (Not a directory)\n" : "' (No such file or directory)\n";
-                    hadError |= _failOnMissing;
+                        ? "' (Not a directory)" : "' (No such file or directory)";
+                    hadError |= format.FailOnMissing;
                     await WriteLabelAsync(display).ConfigureAwait(false);
-                    await output.WriteUtf8Async((_failOnMissing ? "ERROR: cannot stat `" : "cannot open `").AsMemory())
+                    await output.WriteUtf8Async((format.FailOnMissing ? "ERROR: cannot stat `" : "cannot open `").AsMemory())
                         .ConfigureAwait(false);
                     await output.WriteAsync(display).ConfigureAwait(false);
                     await output.WriteUtf8Async(reason.AsMemory()).ConfigureAwait(false);
+                    await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
                     await output.FlushIfFullAsync().ConfigureAwait(false);
                     continue;
                 }
@@ -249,21 +276,40 @@ public sealed class FileInspection : IShellTool
             return read.Result;
         }
 
+        static int NameWidth(ReadOnlyMemory<byte> display)
+        {
+            if (display.Equals(StdinName))
+                return 1; // The original operand was "-".
+            var width = 0;
+            var bytes = display.Span;
+            while (!bytes.IsEmpty)
+            {
+                var status = Rune.DecodeFromUtf8(bytes, out var rune, out var consumed);
+                width += status == OperationStatus.Done ? TextDisplayWidth.GetWidth(rune) : 1;
+                bytes = bytes[Math.Max(1, consumed)..];
+            }
+            return width;
+        }
+
         async ValueTask WriteLabelAsync(ReadOnlyMemory<byte> display)
         {
-            if (!_brief)
-            {
-                await output.WriteAsync(display).ConfigureAwait(false);
-                await output.WriteByteAsync((byte)':').ConfigureAwait(false);
-                await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
-            }
+            if (format.Brief)
+                return;
+            await output.WriteAsync(display).ConfigureAwait(false);
+            if (format.Nuls > 0)
+                await output.WriteByteAsync(0).ConfigureAwait(false);
+            if (format.Nuls == 2)
+                return;
+            await output.WriteUtf8Async(format.Separator.AsMemory()).ConfigureAwait(false);
+            var padding = format.Pad ? width - NameWidth(display) : 0;
+            await output.WriteRepeatedByteAsync((byte)' ', padding + 1).ConfigureAwait(false);
         }
 
         async ValueTask WriteDescriptionAsync(ReadOnlyMemory<byte> display, string description)
         {
             await WriteLabelAsync(display).ConfigureAwait(false);
             await output.WriteUtf8Async(description.AsMemory()).ConfigureAwait(false);
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
             await output.FlushIfFullAsync().ConfigureAwait(false);
         }
 

@@ -18,6 +18,8 @@
   `-l0` numbers each blank line.
 - Human-readable `stat` timestamps now show nine fractional digits and a
   compact numeric offset such as `+0000`. Unknown timestamps still print `-`.
+- `file` aligns names by default. Use `-N` for unpadded names, `-F` to
+  customize the separator, or `-00` for NUL-terminated names and descriptions.
 - Plain `column` now separates entries with tabs. Use `-t` for aligned
   tables with space padding. A failed open still gets a diagnostic and
   returns 1 when no input contributes a row.

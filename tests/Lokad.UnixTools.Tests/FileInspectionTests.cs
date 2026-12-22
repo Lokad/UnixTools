@@ -367,7 +367,7 @@ public sealed class FileInspectionTests
         var diagnostic = Assert.Single(host.Appends, append => append.Descriptor == standardError);
         Assert.Equal("file: ./bad: provider detail\r \n"u8.ToArray(), diagnostic.Content);
         if (!merged)
-            Assert.Equal("./good: ASCII text\n"u8.ToArray(),
+            Assert.Equal("./good:     ASCII text\n"u8.ToArray(),
                 Assert.Single(host.Appends, append => append.Descriptor == FileDescriptor.StdOut).Content);
         Assert.Equal<FileDescriptor>(merged ? [new(3)] : [new(3), new(4)], host.ClosedDescriptors);
         Assert.Single(host.ResolutionBatches);

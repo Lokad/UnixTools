@@ -24,17 +24,40 @@ public sealed class FileInspectionTestsEndToEnd
             tree);
 
         Assert.Equal(
-            "/image.png: PNG image data\n"
-            + "/table.csv: CSV text\n"
-            + "/renamed.xlsx: Zip archive data, Microsoft Excel .xlsx extension\n"
+            "/image.png:     PNG image data\n"
+            + "/table.csv:     CSV text\n"
+            + "/renamed.xlsx:  Zip archive data, Microsoft Excel .xlsx extension\n"
             + "/binary.sample: data\n"
-            + "/text.sample: ASCII text\n"
-            + "/utf8-bom: Unicode text, UTF-8 text\n"
-            + "/folder: directory\n"
-            + "/missing: cannot open `/missing' (No such file or directory)\n",
+            + "/text.sample:   ASCII text\n"
+            + "/utf8-bom:      Unicode text, UTF-8 text\n"
+            + "/folder:        directory\n"
+            + "/missing:       cannot open `/missing' (No such file or directory)\n",
             result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("-0 a", "a\0: ASCII text\n")]
+    [InlineData("-00 a", "a\0ASCII text\0")]
+    [InlineData("-0 --print0 -0 a", "a\0ASCII text\0")]
+    [InlineData("-b0 a", "ASCII text\n")]
+    [InlineData("-b00 a", "ASCII text\0")]
+    [InlineData("-F= a", "a= ASCII text\n")]
+    [InlineData("-F= -F/ a", "a/ ASCII text\n")]
+    [InlineData("-F/ --separator== a", "a= ASCII text\n")]
+    [InlineData("-0N -F/ a long", "a\0/ ASCII text\nlong\0/ ASCII text\n")]
+    [InlineData("--no-pad a long", "a: ASCII text\nlong: ASCII text\n")]
+    [InlineData("a 界 long", "a:    ASCII text\n界:   ASCII text\nlong: ASCII text\n")]
+    [InlineData("-bb00 a long", "a\0ASCII text\0long\0ASCII text\0")]
+    [InlineData("-00 missing", "missing\0cannot open `missing' (No such file or directory)\0")]
+    public async Task PresentationOptionsSeparateLabelsPaddingAndRecordTerminators(string args, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "abc\n"), ("/long", "def\n"), ("/界", "ghi\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync("file " + args, tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
     }
 
     [Theory]

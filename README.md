@@ -41,6 +41,10 @@ Register the selected `Factories` with the host under their bare command names. 
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
+## Identifying files
+
+`file` pads names to a common display width. `-N` disables padding. `-F` changes the separator. `-0` adds a NUL after the name and `-00` terminates both the name and description with NUL. `-b` omits the label.
+
 ## Directory listings
 
 Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identify children but cannot enumerate the whole directory. An overload accepts aligned metadata. `HasListing` indicates whether entries are available. `IsComplete` indicates whether the caller can rely on absent names. Both incomplete listings and failures carry a diagnostic in `Error`.
