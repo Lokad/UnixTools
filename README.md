@@ -65,7 +65,9 @@ Recursive listings check directory identities along the current branch and stop 
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives. Give `-I`, `-P` and `-o` their values as separate words. In `tree -oi report d`, `i` suppresses indentation and `report` names the output file.
 
-`tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-r` reverses the order within each group.
+`tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `--ignore-case` for ASCII case-insensitive patterns. The last of `--dirsfirst` and `--filesfirst` selects grouping. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-t` or `--sort=mtime` orders by oldest modification time first. `-r` reverses the order within each group.
+
+`tree -Q` encloses names in double quotes. `-F` adds type indicators including `*` for files with effective execute access. `--charset=ASCII` selects plain branches. `-D` shows UTC modification times. `--timefmt=%s` shows Unix seconds, including in the JSON `time` field.
 
 `tree --prune` drops branches with no visible descendants. Combine it with `--matchdirs` to keep matching empty directories. `-o FILE` opens the report after discovery finishes, so a newly created report stays out of its own listing. `-J` writes JSON, with compact output under `-i`. A symlink has type `link` without a target field because the host does not supply the link text. Pruning, JSON and named reports retain entries against the host memory budget.
 

@@ -10,7 +10,7 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Tree
 {
     private async Task WriteJsonAsync(ShellOutputBuffer output, IReadOnlyList<Node> roots,
-        long directories, long files, CancellationToken token)
+        long directories, long files, DateTimeOffset now, CancellationToken token)
     {
         var newline = _args.NoIndent ? "" : "\n";
         await WriteAsync("[").ConfigureAwait(false);
@@ -62,13 +62,19 @@ public sealed partial class Tree
                 }).ConfigureAwait(false);
                 await WriteAsync("\",\"name\":").ConfigureAwait(false);
                 await output.WriteJsonStringAsync(Utf8Text.Decode(node.Name).AsMemory()).ConfigureAwait(false);
-                if (node.Size is { } size)
+                if (ShowSize && node.Details.Size is { } size)
                 {
                     await WriteAsync(",\"size\":").ConfigureAwait(false);
                     if (_args.HumanSize)
                         await output.WriteJsonStringAsync(FormatHumanSize(size).AsMemory()).ConfigureAwait(false);
                     else
                         await output.WriteIntegerAsync(size).ConfigureAwait(false);
+                }
+
+                if (_args.ShowTime && node.Kind != FilePathKind.Missing)
+                {
+                    await WriteAsync(",\"time\":").ConfigureAwait(false);
+                    await output.WriteJsonStringAsync(FormatTime(node.Details.ModifiedAt, now).AsMemory()).ConfigureAwait(false);
                 }
 
                 var failedRoot = depth == 1 && node.Kind != FilePathKind.Directory;

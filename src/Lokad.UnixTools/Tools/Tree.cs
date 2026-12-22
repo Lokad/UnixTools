@@ -41,7 +41,7 @@ public partial record TreeArgs
     public bool Reverse { get; init; }
     [Argument("Use version order.", Short = 'v', AllowRepeated = true)]
     public bool Version { get; init; }
-    [Argument("Sort by name, version, size or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
+    [Argument("Sort by name, version, size, mtime or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
     public string? Sort { get; init; }
     [Argument("Print control characters literally.", Short = 'N', AllowRepeated = true)] public bool Literal { get; init; }
     [Argument("Omit indentation and branches.", Short = 'i', AllowRepeated = true)] public bool NoIndent { get; init; }
@@ -49,6 +49,14 @@ public partial record TreeArgs
     [Argument("Show sizes in bytes.", Short = 's', AllowRepeated = true)] public bool ShowSize { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
     [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
+    [Argument("Match -I and -P patterns without ASCII case distinctions.", Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
+    [Argument("Files first.", Long = "filesfirst", AllowRepeated = true)] public bool FilesFirst { get; init; }
+    [Argument("Enclose names in double quotes.", Short = 'Q', AllowRepeated = true)] public bool Quote { get; init; }
+    [Argument("Append file type indicators.", Short = 'F', AllowRepeated = true)] public bool Classify { get; init; }
+    [Argument("Show modification times in UTC.", Short = 'D', AllowRepeated = true)] public bool ShowTime { get; init; }
+    [Argument("Format modification times with strftime.", Long = "timefmt", ConsumeNextValueVerbatim = true)] public string? TimeFormat { get; init; }
+    [Argument("Use UTF-8 or ASCII branches.", Long = "charset", ConsumeNextValueVerbatim = true)] public string? Charset { get; init; }
+    [Argument("Sort by modification time, oldest first.", Short = 't', AllowRepeated = true)] public bool SortTime { get; init; }
     [Argument("Directories first.", Long = "dirsfirst", AllowRepeated = true)] public bool DirsFirst { get; init; }
     [Argument("Paths to list.", Name = "path")] public RawShellPath[] Paths { get; init; } = [];
 }
@@ -56,8 +64,13 @@ public partial record TreeArgs
 /// <summary>Lists a directory hierarchy, counting the visible entries across all operands.</summary>
 public sealed partial class Tree : IShellTool
 {
-    private enum Order { Name, Version, Size, None }
-    private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, long? Size, List<Node>? Children);
+    private enum Order { Name, Version, Size, Modified, None }
+    private readonly record struct Details(long? Size, DateTimeOffset ModifiedAt, FileAccessRights Access)
+    {
+        public Details(FileMetadata metadata) : this(metadata.Size, metadata.ModifiedAt, metadata.EffectiveAccess) { }
+    }
+    private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, Details Details, List<Node>? Children);
+    private bool ShowSize => _args.ShowSize || _args.HumanSize;
     private readonly ResolvedPath? _destination;
     private readonly Order _order;
     private readonly TreeArgs _args;
@@ -112,6 +125,7 @@ public sealed partial class Tree : IShellTool
                 return TextToolHelp.FromArguments<TreeArgs>("tree", invocation.StdOut, failureExitCode: 1);
 
             var order = Order.Name;
+            var filesFirst = false;
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             while (tokens.Shift() is { } token)
             {
@@ -119,13 +133,19 @@ public sealed partial class Tree : IShellTool
                     (!int.TryParse(level.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
                         out var depth) || depth <= 0))
                     return new Error(Utf8Text.Encode("tree: Invalid level, must be greater than 0.\n"), invocation, 1);
-                if (token is ShortArgSet flags && flags.Options.Contains('v'))
-                    order = Order.Version;
+                if (token is ShortArgSet flags)
+                {
+                    foreach (var flag in flags.Options)
+                        order = flag switch { 'v' => Order.Version, 't' => Order.Modified, _ => order };
+                }
+                if (token is LongArg { Name: "dirsfirst" or "filesfirst" } grouping)
+                    filesFirst = grouping.Name == "filesfirst";
                 if (token is LongArgWithValue { Name: "sort" } sort)
                 {
                     switch (sort.Value)
                     {
                         case "name": order = Order.Name; break;
+                        case "mtime": order = Order.Modified; break;
                         case "size": order = Order.Size; break;
                         case "version": order = Order.Version; break;
                         case "none": order = Order.None; break;
@@ -135,6 +155,14 @@ public sealed partial class Tree : IShellTool
                 arguments.Add(token);
             }
             var args = Parser.ParseTokenized<TreeArgs>(new TokenizedArguments(arguments));
+            args = args with
+            {
+                DirsFirst = !filesFirst && args.DirsFirst,
+                FilesFirst = filesFirst,
+                ShowTime = args.ShowTime || args.TimeFormat != null
+            };
+            if (args.TimeFormat is "")
+                return new Error("tree: missing time format\n"u8.ToArray(), invocation, 1);
             ResolvedPath? destination = null;
             if (args.Output is { } output)
             {
@@ -167,7 +195,7 @@ public sealed partial class Tree : IShellTool
                 if (word.Length < 2 || word[0] != '-' || word[1] == '-')
                 {
                     expanded.Add(word);
-                    if (word == "--sort" && index + 1 < words.Count)
+                    if (word is "--sort" or "--charset" or "--timefmt" && index + 1 < words.Count)
                         expanded.Add(words[++index]);
                     continue;
                 }
@@ -240,8 +268,14 @@ public sealed partial class Tree : IShellTool
         var prune = _args.Prune && !_args.DirsOnly;
         List<Node>? roots = prune || _args.Json || _destination.HasValue ? [] : null;
         var errors = 0;
-        var sizesRequested = _args.HumanSize || _args.ShowSize;
-        var needChildSizes = sizesRequested || _order == Order.Size;
+        var now = _args.ShowTime && _args.TimeFormat == null ? TimeProvider.System.GetUtcNow() : default;
+        var ascii = _args.Charset is { } charset && !charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase)
+            && !charset.Equals("utf8", StringComparison.OrdinalIgnoreCase);
+        var attributes = _args.ShowTime || _args.Classify && !_args.Json;
+        var rootRequest = ShowSize ? FilePathInfoRequest.MetadataWithExactSize :
+            attributes ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
+        var childRequest = ShowSize || _order == Order.Size ? FilePathInfoRequest.MetadataWithExactSize :
+            attributes || _order == Order.Modified ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
         var ancestors = new List<bool>();
         long files = 0, directories = 0;
         var status = 0;
@@ -250,7 +284,7 @@ public sealed partial class Tree : IShellTool
             if (!output.IsOpen)
                 break;
             var result = (await host.ResolvePathsAsync([path.Lookup],
-                sizesRequested ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.KindOnly,
+                rootRequest,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
             if (result.Error is { } error)
             {
@@ -262,12 +296,12 @@ public sealed partial class Tree : IShellTool
             var missing = kind == FilePathKind.Missing;
             if (missing)
                 status = 2;
-            long? size = sizesRequested && !missing ? result.Info.Metadata.GetRequiredSize() : null;
+            List<Node>? children = roots != null && kind == FilePathKind.Directory ? [] : null;
+            var node = new Node(path.Display, kind, result.Info.HasMetadata ? new Details(result.Info.Metadata) : default, children);
             if (roots == null)
-                await WriteEntryAsync(path.Display, size, kind != FilePathKind.Directory).ConfigureAwait(false);
+                await WriteEntryAsync(node, kind != FilePathKind.Directory).ConfigureAwait(false);
             else
                 retained.Grow(NodeBytes(path.Display));
-            List<Node>? children = roots != null && kind == FilePathKind.Directory ? [] : null;
             if (kind == FilePathKind.Directory && output.IsOpen)
             {
                 await VisitAsync(path, MatchesDirectory(path), children).ConfigureAwait(false);
@@ -276,7 +310,7 @@ public sealed partial class Tree : IShellTool
             }
             else if (!missing)
                 files++;
-            roots?.Add(new Node(path.Display, kind, size, children));
+            roots?.Add(node);
         }
 
         if (_destination is not { } target)
@@ -330,7 +364,7 @@ public sealed partial class Tree : IShellTool
         {
             if (_args.Json && roots != null)
             {
-                await WriteJsonAsync(output, roots, directories, files, cancellationToken).ConfigureAwait(false);
+                await WriteJsonAsync(output, roots, directories, files, now, cancellationToken).ConfigureAwait(false);
                 return;
             }
             if (roots != null)
@@ -359,7 +393,7 @@ public sealed partial class Tree : IShellTool
                 var node = nodes[index];
                 if (!root)
                     ancestors.Add(index + 1 < nodes.Count);
-                await WriteEntryAsync(node.Name, node.Size, root && node.Kind != FilePathKind.Directory).ConfigureAwait(false);
+                await WriteEntryAsync(node, root && node.Kind != FilePathKind.Directory).ConfigureAwait(false);
                 if (node.Children is { Count: > 0 } descendants && output.IsOpen)
                     await WriteNodesAsync(descendants, false).ConfigureAwait(false);
                 if (!root)
@@ -384,7 +418,7 @@ public sealed partial class Tree : IShellTool
             if (ancestors.Count >= _args.MaxDepth)
                 return;
             var listing = await host.ListDirectoryAsync(path.Lookup,
-                needChildSizes ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
+                childRequest != FilePathInfoRequest.KindOnly ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
                 DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken)
                 .ConfigureAwait(false);
             if (listing.Error is { } error)
@@ -421,25 +455,26 @@ public sealed partial class Tree : IShellTool
                     continue;
 
                 listingMemory.Grow(192L + name.Length);
-                listed.Add(new TreeEntry(name, entry.Kind, index, listing.Metadata?[index]?.Size));
+                var details = listing.Metadata?[index] is { } metadata ? new Details(metadata) : (Details?)null;
+                listed.Add(new TreeEntry(name, entry.Kind, index, details));
             }
 
-            // Size order requires all visible sibling sizes before the first child is emitted.
-            // Other orders keep the bounded, traversal-order fallback for -s and -h.
-            if (_order != Order.Size)
+            // Only metadata sort keys need all visible siblings before the first
+            // child. Other orders keep the bounded traversal-order fallback.
+            var sortMetadata = _order is Order.Size or Order.Modified;
+            if (!sortMetadata)
                 listed.SortWithCancellation(Compare, cancellationToken);
-            var order = needChildSizes ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
-            IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;
-            if (_order == Order.Size)
+            var order = childRequest != FilePathInfoRequest.KindOnly ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
+            IReadOnlyDictionary<int, FilePathResolutionResult>? batch = null;
+            if (sortMetadata)
             {
                 for (var index = 0; index < listed.Count && output.IsOpen; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = listed[index];
-                    if (entry.Size == null)
-                        listed[index] = entry with { Size = await ReadSizeAsync(entry, index).ConfigureAwait(false) };
+                    listed[index] = entry with { Details = await ReadDetailsAsync(entry, index).ConfigureAwait(false) };
                 }
-                listed.RemoveAll(static entry => entry.Size == null);
+                listed.RemoveAll(static entry => entry.Details == null);
                 listed.SortWithCancellation(Compare, cancellationToken);
             }
 
@@ -451,12 +486,12 @@ public sealed partial class Tree : IShellTool
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = listed[index];
                 var name = entries[entry.ListingIndex].Name;
-                long? size = null;
-                if (sizesRequested)
+                var details = entry.Details.GetValueOrDefault();
+                if (!sortMetadata && (ShowSize || _args.ShowTime || attributes && entry.Kind == FilePathKind.File))
                 {
-                    size = entry.Size ?? await ReadSizeAsync(entry, index).ConfigureAwait(false);
-                    if (size == null)
+                    if (await ReadDetailsAsync(entry, index).ConfigureAwait(false) is not { } resolved)
                         continue;
+                    details = resolved;
                 }
 
                 var child = entry.IsDirectory || _args.FullPath
@@ -464,11 +499,12 @@ public sealed partial class Tree : IShellTool
                 var display = _args.FullPath ? child.Display : entry.Name;
                 var checkpoint = retained.Bytes;
                 ancestors.Add(index + 1 < listed.Count);
+                List<Node>? children = nodes != null && entry.IsDirectory ? [] : null;
+                var node = new Node(display, entry.Kind, details, children);
                 if (nodes == null)
-                    await WriteEntryAsync(display, size, false).ConfigureAwait(false);
+                    await WriteEntryAsync(node, false).ConfigureAwait(false);
                 else
                     retained.Grow(NodeBytes(display));
-                List<Node>? children = nodes != null && entry.IsDirectory ? [] : null;
                 var keep = true;
                 if (entry.IsDirectory)
                 {
@@ -484,19 +520,21 @@ public sealed partial class Tree : IShellTool
                 else
                     files++;
                 if (keep)
-                    nodes?.Add(new Node(display, entry.Kind, size, children));
+                    nodes?.Add(node);
                 else
                     retained.Resize(checkpoint);
                 ancestors.RemoveAt(ancestors.Count - 1);
             }
 
-            async ValueTask<long?> ReadSizeAsync(TreeEntry entry, int index)
+            async ValueTask<Details?> ReadDetailsAsync(TreeEntry entry, int index)
             {
-                if (sizes == null || !sizes.TryGetValue(entry.ListingIndex, out var result))
+                if (entry.Details is { } supplied && (childRequest != FilePathInfoRequest.MetadataWithExactSize || supplied.Size != null))
+                    return supplied;
+                if (batch == null || !batch.TryGetValue(entry.ListingIndex, out var result))
                 {
-                    sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, index,
-                        followLinks: false, cancellationToken).ConfigureAwait(false);
-                    result = sizes[entry.ListingIndex];
+                    batch = await DirectoryMetadataBatch.ResolveAsync(host, path, listing, order, index,
+                        followLinks: false, childRequest, cancellationToken).ConfigureAwait(false);
+                    result = batch[entry.ListingIndex];
                 }
                 if (result.Error is { } failure)
                 {
@@ -504,21 +542,54 @@ public sealed partial class Tree : IShellTool
                     await DiagnoseAsync(child, failure).ConfigureAwait(false);
                     return null;
                 }
-                return result.Info.Kind == FilePathKind.Missing ? 0 : result.Info.Metadata.GetRequiredSize();
+                return result.Info.Kind == FilePathKind.Missing
+                    ? new Details(0, DateTimeOffset.UnixEpoch, FileAccessRights.None)
+                    : new Details(result.Info.Metadata);
             }
         }
 
-        async ValueTask WriteEntryAsync(ReadOnlyMemory<byte> name, long? size, bool failed)
+        async ValueTask WriteEntryAsync(Node node, bool failed)
         {
             if (!_args.NoIndent && ancestors.Count > 0)
             {
+                var bar = ascii ? "|   " : "│\u00a0\u00a0 ";
                 for (var index = 0; index < ancestors.Count - 1 && output.IsOpen; index++)
-                    await output.WriteUtf8Async(ancestors[index] ? "│\u00a0\u00a0 ".AsMemory() : "    ".AsMemory()).ConfigureAwait(false);
-                await output.WriteUtf8Async(ancestors[^1] ? "├── ".AsMemory() : "└── ".AsMemory()).ConfigureAwait(false);
+                    await output.WriteUtf8Async((ancestors[index] ? bar : "    ").AsMemory()).ConfigureAwait(false);
+                var branch = ancestors[^1] ? ascii ? "|-- " : "├── " : ascii ? "`-- " : "└── ";
+                await output.WriteUtf8Async(branch.AsMemory()).ConfigureAwait(false);
             }
-            if (size is { } bytes)
-                await output.WriteUtf8Async(FormatSize(bytes, _args.HumanSize).AsMemory()).ConfigureAwait(false);
-            await WriteNameAsync(name).ConfigureAwait(false);
+            if (node.Kind != FilePathKind.Missing && (ShowSize || _args.ShowTime))
+            {
+                await output.WriteByteAsync((byte)'[').ConfigureAwait(false);
+                if (ShowSize && node.Details.Size is { } bytes)
+                    await output.WriteUtf8Async(FormatSize(bytes, _args.HumanSize).AsMemory()).ConfigureAwait(false);
+                if (_args.ShowTime)
+                {
+                    if (ShowSize)
+                        await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
+                    await output.WriteUtf8Async(FormatTime(node.Details.ModifiedAt, now).AsMemory()).ConfigureAwait(false);
+                }
+                await output.WriteUtf8Async("]  ".AsMemory()).ConfigureAwait(false);
+            }
+            if (_args.Quote)
+                await output.WriteByteAsync((byte)'"').ConfigureAwait(false);
+            await WriteNameAsync(node.Name).ConfigureAwait(false);
+            if (_args.Quote)
+                await output.WriteByteAsync((byte)'"').ConfigureAwait(false);
+            if (_args.Classify)
+            {
+                var indicator = node.Kind switch
+                {
+                    FilePathKind.Directory => '/',
+                    FilePathKind.SymbolicLink => '@',
+                    FilePathKind.Socket => '=',
+                    FilePathKind.Fifo => '|',
+                    FilePathKind.File when (node.Details.Access & FileAccessRights.Execute) != 0 => '*',
+                    _ => '\0'
+                };
+                if (indicator != 0)
+                    await output.WriteByteAsync((byte)indicator).ConfigureAwait(false);
+            }
             if (failed)
                 await output.WriteUtf8Async("  [error opening dir]".AsMemory()).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
@@ -554,11 +625,20 @@ public sealed partial class Tree : IShellTool
         }
     }
 
+    private string FormatTime(DateTimeOffset modified, DateTimeOffset now)
+    {
+        var recent = (now - modified).TotalDays is >= 0 and < 187;
+        var format = _args.TimeFormat ?? (recent ? "%b %e %H:%M" : "%b %e  %Y");
+        // The native strftime buffer holds at most 254 bytes plus NUL.
+        return GnuDateFormatting.TryFormat(modified.ToUniversalTime(), format, GnuDateFormatDialect.Strftime,
+            254, out var text, static _ => { }) && System.Text.Encoding.UTF8.GetByteCount(text) <= 254 ? text : "";
+    }
+
     private static string FormatSize(long bytes, bool human)
     {
         if (!human)
-            return FormattableString.Invariant($"[{bytes,11}]  ");
-        return $"[{FormatHumanSize(bytes),4}]  ";
+            return FormattableString.Invariant($"{bytes,11}");
+        return $"{FormatHumanSize(bytes),4}";
     }
 
     private static string FormatHumanSize(long bytes)
@@ -577,21 +657,22 @@ public sealed partial class Tree : IShellTool
         return $"{number}{" KMGTPE"[unit]}";
     }
 
-    private readonly record struct TreeEntry(ReadOnlyMemory<byte> Name, FilePathKind Kind, int ListingIndex, long? Size)
+    private readonly record struct TreeEntry(ReadOnlyMemory<byte> Name, FilePathKind Kind, int ListingIndex, Details? Details)
     {
         public bool IsDirectory => Kind == FilePathKind.Directory;
     }
 
     private int Compare(TreeEntry left, TreeEntry right)
     {
-        if (_args.DirsFirst && left.IsDirectory != right.IsDirectory)
-            return left.IsDirectory ? -1 : 1;
+        if ((_args.DirsFirst || _args.FilesFirst) && left.IsDirectory != right.IsDirectory)
+            return left.IsDirectory == _args.DirsFirst ? -1 : 1;
         if (_args.Reverse)
             (left, right) = (right, left);
         var order = _order switch
         {
             Order.Version => CompareVersions(left.Name.Span, right.Name.Span),
-            Order.Size => Nullable.Compare(right.Size, left.Size),
+            Order.Size => Nullable.Compare(right.Details?.Size, left.Details?.Size),
+            Order.Modified => Nullable.Compare(left.Details?.ModifiedAt, right.Details?.ModifiedAt),
             Order.None => left.ListingIndex.CompareTo(right.ListingIndex),
             _ => 0
         };
@@ -644,12 +725,12 @@ public sealed partial class Tree : IShellTool
         }
     }
 
-    private static bool Matches(Pattern[] patterns, bool directory, ReadOnlySpan<byte> name,
+    private bool Matches(Pattern[] patterns, bool directory, ReadOnlySpan<byte> name,
         ReadOnlySpan<byte> path, CancellationToken cancellationToken)
     {
         foreach (var pattern in patterns)
             if ((directory || !pattern.DirectoriesOnly) && ByteGlobMatcher.IsMatch(pattern.Glob,
-                    pattern.FullPath ? path : name, ByteGlobCaseSensitivity.Sensitive,
+                    pattern.FullPath ? path : name, _args.IgnoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive,
                     ByteGlobSeparatorMode.RequireGlobStar, cancellationToken))
                 return true;
         return false;

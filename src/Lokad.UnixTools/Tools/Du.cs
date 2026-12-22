@@ -525,8 +525,8 @@ public sealed class Du : IShellTool
                         {
                             if (sizes == null || !sizes.TryGetValue(index, out var resolved))
                             {
-                                sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, offset,
-                                    _links == LinkMode.FollowAll, cancellationToken).ConfigureAwait(false);
+                                sizes = await DirectoryMetadataBatch.ResolveAsync(host, path, listing, order, offset,
+                                    _links == LinkMode.FollowAll, FilePathInfoRequest.MetadataWithExactSize, cancellationToken).ConfigureAwait(false);
                                 resolved = sizes[index];
                             }
                             if (resolved.Error is { } failure)

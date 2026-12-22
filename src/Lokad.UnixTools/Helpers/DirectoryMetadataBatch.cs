@@ -9,12 +9,13 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
 
-/// <summary>Resolves missing sizes within a bounded run of entries in traversal order.</summary>
-internal static class DirectorySizeBatch
+/// <summary>Resolves missing metadata or sizes within a bounded run of entries in traversal order.</summary>
+internal static class DirectoryMetadataBatch
 {
     public static async Task<IReadOnlyDictionary<int, FilePathResolutionResult>> ResolveAsync(
         IShellHost host, ResolvedPath directory, DirectoryListingResult listing,
-        IReadOnlyList<int>? order, int start, bool followLinks, CancellationToken cancellationToken)
+        IReadOnlyList<int>? order, int start, bool followLinks, FilePathInfoRequest request,
+        CancellationToken cancellationToken)
     {
         var indices = new List<int>();
         var paths = new List<FilePathLookup>();
@@ -28,7 +29,9 @@ internal static class DirectorySizeBatch
             // A directory requiring its own size is resolved alone.
             if (offset != start && (entry.IsDirectory || followLinks && entry.Kind == FilePathKind.SymbolicLink))
                 break;
-            if (listing.Metadata?[index]?.Size == null && directory.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var child))
+            if ((listing.Metadata?[index] is not { } metadata
+                    || request == FilePathInfoRequest.MetadataWithExactSize && !metadata.Size.HasValue)
+                && directory.TryChild(entry.Name, FileLinkFollowing.NoFollow, out var child))
             {
                 indices.Add(index);
                 paths.Add(child.Lookup);
@@ -37,7 +40,7 @@ internal static class DirectorySizeBatch
                 break;
         }
 
-        var results = await host.ResolvePathsAsync(paths, FilePathInfoRequest.MetadataWithExactSize,
+        var results = await host.ResolvePathsAsync(paths, request,
             FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
         var byIndex = new Dictionary<int, FilePathResolutionResult>(indices.Count);
         for (var index = 0; index < indices.Count; index++)
