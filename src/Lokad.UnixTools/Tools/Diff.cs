@@ -197,7 +197,8 @@ public sealed partial class Diff : IShellTool
     private readonly DiffArgs _args;
     private readonly DiffLayout _layout;
     private readonly IReadOnlyList<TextInputOperand> _excludeFiles;
-    private readonly IReadOnlyList<ShellValue> _options;
+    private readonly record struct CommandWords(IReadOnlyList<ShellValue> Arguments, int FirstFile, int SecondFile);
+    private readonly CommandWords _command;
     private readonly IUnixRegexEngine? _regexEngine;
     private readonly UnixRegexTextMode _textMode;
 
@@ -208,7 +209,7 @@ public sealed partial class Diff : IShellTool
         FileDescriptor stdErr,
         DiffArgs args,
         IReadOnlyList<TextInputOperand> excludeFiles,
-        IReadOnlyList<ShellValue> options,
+        CommandWords command,
         DiffLayout layout,
         IUnixRegexEngine? regexEngine,
         UnixRegexTextMode textMode)
@@ -220,7 +221,7 @@ public sealed partial class Diff : IShellTool
         _args = args;
         _layout = layout;
         _excludeFiles = excludeFiles;
-        _options = options;
+        _command = command;
         _regexEngine = regexEngine;
         _textMode = textMode;
     }
@@ -281,8 +282,6 @@ public sealed partial class Diff : IShellTool
             return new Error(Utf8Text.Encode("diff: expected exactly two file operands\n"), invocation, 2);
         }
 
-        if (!invocation.TryChargeArgumentCopies(16L * (invocation.Arguments.Count - 2), out var copyError))
-            return new Error(copyError, invocation, 2);
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
         return new Diff(
             operands,
@@ -295,7 +294,7 @@ public sealed partial class Diff : IShellTool
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
             }, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
-            invocation.Arguments.Where((_, index) => index != firstFile && index != secondFile).ToArray(),
+            new CommandWords(invocation.Arguments, firstFile, secondFile),
             layout, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
@@ -449,9 +448,6 @@ public sealed partial class Diff : IShellTool
                 "diff",
                 _args.NewFile ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report,
                 budget.Reserve,
-                (byte)'\n',
-                !_args.Brief && (_args.Unified || _args.ContextFormat) && _args.Labels.Length < 2
-                    ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly,
                 cancellationToken)
             .ConfigureAwait(false);
         if (inputs == null)

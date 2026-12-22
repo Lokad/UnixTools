@@ -2,7 +2,6 @@ using Lokad.UnixTools.Hosting.Memory;
 using System;
 using System.Buffers;
 using System.IO;
-using Lokad.UnixTools.Hosting.Tree;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
@@ -544,20 +543,6 @@ internal static class TextToolIO
         OpenInputsAsync(host, operands, standardInput, standardOutput, standardError, toolName,
             errorMode, reserveRecordMemory, (byte)'\n', cancellationToken);
 
-    public static Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
-        IShellHost host,
-        IReadOnlyList<TextInputOperand> operands,
-        FileDescriptor standardInput,
-        FileDescriptor standardOutput,
-        FileDescriptor standardError,
-        string toolName,
-        TextInputErrorMode errorMode,
-        Action<long> reserveRecordMemory,
-        byte terminator,
-        CancellationToken cancellationToken) =>
-        OpenInputsAsync(host, operands, standardInput, standardOutput, standardError, toolName,
-            errorMode, reserveRecordMemory, terminator, FilePathInfoRequest.KindOnly, cancellationToken);
-
     public static async Task<IReadOnlyList<TextInput>?> OpenInputsAsync(
         IShellHost host,
         IReadOnlyList<TextInputOperand> operands,
@@ -568,7 +553,6 @@ internal static class TextToolIO
         TextInputErrorMode errorMode,
         Action<long> reserveRecordMemory,
         byte terminator,
-        FilePathInfoRequest request,
         CancellationToken cancellationToken)
     {
         var inputs = new List<TextInput>(operands.Count);
@@ -597,20 +581,10 @@ internal static class TextToolIO
                 FileSnapshotResult? captured = null;
                 var allowFifo = true;
                 DateTimeOffset? modifiedAt = null;
-                if (operand.Resolution.HasValue || errorMode == TextInputErrorMode.EmptyMissing || request == FilePathInfoRequest.Metadata)
+                if (operand.Resolution is { } result)
                 {
                     // Only a lookup can establish absence. Reuse its capture so a later
                     // open or read failure cannot turn into a successful empty comparison.
-                    FilePathResolutionResult result;
-                    try
-                    {
-                        result = operand.Resolution ?? await host.ResolveFileAsync(path.Lookup, request, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
-                    {
-                        await ReportFailureAsync(path, OperationError.FromException(ex)).ConfigureAwait(false);
-                        return null;
-                    }
                     if (errorMode == TextInputErrorMode.EmptyMissing &&
                         (result.Error?.Kind == OperationErrorKind.NotFound ||
                          result.Error == null && result.Info.Kind == FilePathKind.Missing))
@@ -1407,8 +1381,14 @@ internal sealed class TextToolHelp(ReadOnlyMemory<byte> message, FileDescriptor 
 /// <summary>A resolved file or standard-input operand.</summary>
 internal readonly record struct TextInputOperand(ResolvedPath? Path)
 {
-    // A caller that inspected the operand must open that same version.
-    internal FilePathResolutionResult? Resolution { get; init; }
+    // Only comparisons pre-inspect both sides. Keep the full metadata and
+    // snapshot result out of every other command's operand array.
+    private sealed record Capture(FilePathResolutionResult Result);
+    private readonly Capture? _capture;
+    internal FilePathResolutionResult? Resolution => _capture?.Result;
+
+    internal TextInputOperand(ResolvedPath path, FilePathResolutionResult resolution) : this(path) =>
+        _capture = new Capture(resolution);
 
     public static TextInputOperand StandardInput { get; } = default;
 

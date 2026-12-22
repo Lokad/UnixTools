@@ -62,7 +62,7 @@ public sealed partial class Diff
         for (var index = 0; index < inputs.Length; index++)
         {
             if (inputs[index].Path is { } path)
-                inputs[index] = new TextInputOperand(path) { Resolution = await ResolveAsync(path, request).ConfigureAwait(false) };
+                inputs[index] = new TextInputOperand(path, await ResolveAsync(path, request).ConfigureAwait(false));
         }
         var dir = Array.FindIndex(inputs, input => input.Resolution is { Error: null, Info.Kind: FilePathKind.Directory });
         if (dir < 0)
@@ -88,7 +88,7 @@ public sealed partial class Diff
             }
             // With a single directory, compare the other file to its namesake there.
             var child = directory.Child(other.Absolute.FileName);
-            inputs[dir] = new TextInputOperand(child) { Resolution = await ResolveAsync(child, request).ConfigureAwait(false) };
+            inputs[dir] = new TextInputOperand(child, await ResolveAsync(child, request).ConfigureAwait(false));
             return await CompareFilesAsync(host, rules, inputs, output, default, token).ConfigureAwait(false);
         }
         if (_args.Defines.Length != 0)
@@ -96,10 +96,16 @@ public sealed partial class Diff
 
         using var command = new ByteMemoryBuilder(16, host.MemoryBudget);
         command.Append("diff"u8);
-        foreach (var option in _options)
+        if (!_args.Brief)
         {
-            token.ThrowIfCancellationRequested();
-            command.Append((byte)' ').Append(UnixPathFormatting.ListingName(option.Bytes, ListingStyle.Shell, false));
+            for (var index = 0; index < _command.Arguments.Count; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (index == _command.FirstFile || index == _command.SecondFile)
+                    continue;
+                var option = _command.Arguments[index].Bytes;
+                command.Append((byte)' ').Append(UnixPathFormatting.ListingName(option, ListingStyle.Shell, false));
+            }
         }
 
         var pending = new Stack<DirectoryPair>();
@@ -154,7 +160,7 @@ public sealed partial class Diff
                 else if (kindA == FilePathKind.File && kindB == FilePathKind.File)
                 {
                     var comparison = await CompareFilesAsync(host, rules,
-                        [new TextInputOperand(a) { Resolution = first }, new TextInputOperand(b) { Resolution = right }],
+                        [new TextInputOperand(a, first), new TextInputOperand(b, right)],
                         output, command.ToMemory(), token).ConfigureAwait(false);
                     status = Math.Max(status, comparison);
                 }
