@@ -660,7 +660,7 @@ public sealed partial class SedTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "1J", "/file.txt")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("sed: unsupported command: J\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -877,7 +877,7 @@ public sealed partial class SedTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.StartsWith("sed: ", fileSystem.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("original\n", fileSystem.ReadFile("/file.txt"));

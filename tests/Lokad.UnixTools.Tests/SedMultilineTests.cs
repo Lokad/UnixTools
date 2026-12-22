@@ -145,7 +145,7 @@ public sealed partial class SedTests
         host.AddFile("/input", "original\n");
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i", "s/original/changed/;b missing", "/input")));
 
-        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("original\n", host.ReadFile("/input"));
         Assert.Contains("undefined label", host.GetOutput(FileDescriptor.StdErr));

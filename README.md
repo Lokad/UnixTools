@@ -158,6 +158,8 @@ await registry.Factories["sed"](invocation).ExecuteAsync(host, cancellationToken
 
 The provider receives pattern and subject bytes. Capture coordinates are byte offsets and lengths in the original record. UnixTools owns command parsing, replacement assembly, and the lifetime of each compiled handle. The provider owns compiled storage and match limits. For regex searches with `grep -bo`, the provider must return matched slices of the input record so the command can determine byte offsets unambiguously.
 
+The optional `IUnixCaseInsensitiveRegexEngine` interface enables `sed` substitutions with `i` or `I` and addresses such as `/error/Ip`. The sample provider implements it. When a provider lacks this capability, the command rejects the script before input processing.
+
 For `sed` and `nl`, `WithRegexEngine(engine)` selects UTF-8 scalar matching. Use `WithRegexEngine(engine, UnixRegexTextMode.Bytes)` for byte-wise matching in the style of the C locale. The sample provider preserves malformed subject bytes as nonmatching input in UTF-8 mode. Adapters for engines with a valid-UTF-8 precondition must handle malformed input before calling the engine.
 
 ## Build

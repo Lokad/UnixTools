@@ -145,7 +145,7 @@ public sealed class TextUtilityCompatibilityTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.NotEqual(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
@@ -348,7 +348,7 @@ public sealed class TextUtilityCompatibilityTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(
             "sed: extra characters after command\n",
@@ -598,7 +598,7 @@ public sealed class TextUtilityCompatibilityTests
 
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("sed: unsupported substitution flag: x\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 

@@ -25,6 +25,7 @@ internal readonly struct SedAddressTerm
     internal long Number { get; }
     internal long Step { get; }
     internal string Pattern { get; }
+    internal bool IgnoreCase { get; private init; }
 
     internal static SedAddressTerm None => default;
     internal static SedAddressTerm LineNumber(long number, long step) =>
@@ -34,7 +35,8 @@ internal readonly struct SedAddressTerm
     internal static SedAddressTerm NextMultiple(long step) =>
         new(SedAddressTermKind.NextMultiple, 0, step, string.Empty);
     internal static SedAddressTerm LastLine() => new(SedAddressTermKind.LastLine, 0, 0, string.Empty);
-    internal static SedAddressTerm Regex(string pattern) => new(SedAddressTermKind.Regex, 0, 0, pattern);
+    internal static SedAddressTerm Regex(string pattern, bool ignoreCase) =>
+        new(SedAddressTermKind.Regex, 0, 0, pattern) { IgnoreCase = ignoreCase };
 }
 
 internal readonly struct SedAddress

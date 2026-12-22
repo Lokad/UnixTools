@@ -22,9 +22,9 @@ internal static class SedScriptParser
         SedScriptBudget budget,
         SedProgramBuilder commands,
         CancellationToken cancellationToken,
-        out ReadOnlyMemory<byte> errorMessage)
+        out SedScriptError errorMessage)
     {
-        errorMessage = ReadOnlyMemory<byte>.Empty;
+        errorMessage = default;
         if (!TrySplitScript(script, budget, cancellationToken, out var segments, out errorMessage))
         {
             return false;
@@ -43,9 +43,9 @@ internal static class SedScriptParser
                 continue;
             }
 
-            if (errorMessage.IsEmpty)
+            if (errorMessage.Message.IsEmpty)
             {
-                errorMessage = SedMessages.ErrorMissingScript;
+                errorMessage = SedScriptError.Syntax(SedMessages.ErrorMissingScript);
             }
 
             return false;
@@ -60,7 +60,7 @@ internal static class SedScriptParser
         SedRegexCache regexCache,
         SedProgramBuilder commands,
         CancellationToken cancellationToken,
-        out ReadOnlyMemory<byte> errorMessage)
+        out SedScriptError errorMessage)
     {
         cancellationToken.ThrowIfCancellationRequested();
         bool TryParseTextCommand(
@@ -127,7 +127,7 @@ internal static class SedScriptParser
             return sb.ToString();
         }
 
-        errorMessage = ReadOnlyMemory<byte>.Empty;
+        errorMessage = default;
         var script = node.Script;
         var index = 0;
         var address = SedAddress.None;
@@ -140,11 +140,11 @@ internal static class SedScriptParser
         IUnixCompiledRegex? startRegex = null;
         IUnixCompiledRegex? endRegex = null;
         if (address.Start.Kind == SedAddressTermKind.Regex
-            && !regexCache.TryGet(address.Start.Pattern, regexMode, out startRegex, out errorMessage))
+            && !regexCache.TryGet(address.Start.Pattern, regexMode, address.Start.IgnoreCase, out startRegex, out errorMessage))
             return false;
 
         if (address.End.Kind == SedAddressTermKind.Regex
-            && !regexCache.TryGet(address.End.Pattern, regexMode, out endRegex, out errorMessage))
+            && !regexCache.TryGet(address.End.Pattern, regexMode, address.End.IgnoreCase, out endRegex, out errorMessage))
             return false;
 
         while (index < script.Length && IsScriptWhitespace(script[index]))
@@ -171,7 +171,7 @@ internal static class SedScriptParser
 
         if (commandText.Length == 0)
         {
-            errorMessage = SedMessages.ErrorMissingScript;
+            errorMessage = SedScriptError.Syntax(SedMessages.ErrorMissingScript);
             return false;
         }
 
@@ -180,7 +180,7 @@ internal static class SedScriptParser
         {
             if (commandText != "{")
             {
-                errorMessage = SedMessages.FormatUnsupportedCommand(commandText[0]);
+                errorMessage = SedScriptError.Syntax(SedMessages.FormatUnsupportedCommand(commandText[0]));
                 return false;
             }
 
@@ -208,7 +208,7 @@ internal static class SedScriptParser
             var label = commandText[1..].Trim(ScriptWhitespace);
             if (commandText[0] == ':' && (address.HasStart || negated || label.Length == 0))
             {
-                errorMessage = Utf8Text.Encode("sed: invalid label\n");
+                errorMessage = SedScriptError.Syntax(Utf8Text.Encode("sed: invalid label\n"));
                 return false;
             }
             if (commandText[0] == ':')
@@ -270,9 +270,9 @@ internal static class SedScriptParser
             return true;
         }
 
-        if (errorMessage.IsEmpty)
+        if (errorMessage.Message.IsEmpty)
         {
-            errorMessage = SedMessages.FormatUnsupportedCommand(commandText[0]);
+            errorMessage = SedScriptError.Syntax(SedMessages.FormatUnsupportedCommand(commandText[0]));
         }
 
         return false;
@@ -283,9 +283,9 @@ internal static class SedScriptParser
         SedScriptBudget budget,
         CancellationToken cancellationToken,
         out IReadOnlyList<SedScriptNode> parsedSegments,
-        out ReadOnlyMemory<byte> errorMessage)
+        out SedScriptError errorMessage)
     {
-        errorMessage = ReadOnlyMemory<byte>.Empty;
+        errorMessage = default;
         var rootSegments = new List<SedScriptNode>();
         parsedSegments = rootSegments;
         var currentSegments = rootSegments;
@@ -489,12 +489,12 @@ internal static class SedScriptParser
             {
                 if (parentSegments.Count >= MaxGroupNestingDepth)
                 {
-                    errorMessage = SedMessages.ErrorGroupNestingLimit;
+                    errorMessage = SedScriptError.Failure(SedMessages.ErrorGroupNestingLimit);
                     return false;
                 }
                 if (!budget.TryReserveNode())
                 {
-                    errorMessage = SedMessages.ErrorScriptComplexityLimit;
+                    errorMessage = SedScriptError.Failure(SedMessages.ErrorScriptComplexityLimit);
                     return false;
                 }
                 StartGroup(start, index + 1);
@@ -506,7 +506,7 @@ internal static class SedScriptParser
             {
                 if (!TryAddSegment(start, index))
                 {
-                    errorMessage = SedMessages.ErrorScriptComplexityLimit;
+                    errorMessage = SedScriptError.Failure(SedMessages.ErrorScriptComplexityLimit);
                     return false;
                 }
                 currentSegments = parentSegments.Pop();
@@ -520,7 +520,7 @@ internal static class SedScriptParser
 
                 if (next < script.Length && script[next] is not ('}' or ';' or '\n'))
                 {
-                    errorMessage = SedMessages.ErrorExtraCharactersAfterCommand;
+                    errorMessage = SedScriptError.Syntax(SedMessages.ErrorExtraCharactersAfterCommand);
                     return false;
                 }
 
@@ -534,7 +534,7 @@ internal static class SedScriptParser
 
             if (!TryAddSegment(start, index))
             {
-                errorMessage = SedMessages.ErrorScriptComplexityLimit;
+                errorMessage = SedScriptError.Failure(SedMessages.ErrorScriptComplexityLimit);
                 return false;
             }
             start = index + 1;
@@ -542,7 +542,7 @@ internal static class SedScriptParser
 
         if (!TryAddSegment(start, script.Length))
         {
-            errorMessage = SedMessages.ErrorScriptComplexityLimit;
+            errorMessage = SedScriptError.Failure(SedMessages.ErrorScriptComplexityLimit);
             return false;
         }
         if (parentSegments.Count == 0)
@@ -550,7 +550,7 @@ internal static class SedScriptParser
             return true;
         }
 
-        errorMessage = SedMessages.ErrorUnterminatedGroup;
+        errorMessage = SedScriptError.Syntax(SedMessages.ErrorUnterminatedGroup);
         return false;
     }
 
@@ -620,7 +620,10 @@ internal static class SedScriptParser
                 return false;
             }
 
-            term = SedAddressTerm.Regex(pattern);
+            var ignoreCase = false;
+            while (index < script.Length && (script[index] == 'I' || IsScriptWhitespace(script[index])))
+                ignoreCase |= script[index++] == 'I';
+            term = SedAddressTerm.Regex(pattern, ignoreCase);
             return true;
         }
 
@@ -660,9 +663,9 @@ internal static class SedScriptParser
         UnixRegexSyntax regexMode,
         SedRegexCache regexCache,
         [NotNullWhen(true)] out SedCommand? command,
-        out ReadOnlyMemory<byte> errorMessage)
+        out SedScriptError errorMessage)
     {
-        errorMessage = ReadOnlyMemory<byte>.Empty;
+        errorMessage = default;
         command = default;
         if (script.Length < 3 || script[0] != 's')
         {
@@ -688,6 +691,7 @@ internal static class SedScriptParser
         }
 
         var global = false;
+        var ignoreCase = false;
         var print = false;
         long first = 0;
         while (index < script.Length)
@@ -697,30 +701,32 @@ internal static class SedScriptParser
             {
                 if (!TryReadNumber(script, ref index, out first) || first == 0)
                 {
-                    errorMessage = Utf8Text.Encode("sed: invalid substitution occurrence\n");
+                    errorMessage = SedScriptError.Syntax(Utf8Text.Encode("sed: invalid substitution occurrence\n"));
                     return false;
                 }
                 continue;
             }
             index++;
-            if (flag == 'g' && !global)
+            if (flag is 'i' or 'I')
+                ignoreCase = true;
+            else if (flag == 'g' && !global)
                 global = true;
             else if (flag == 'p' && !print)
                 print = true;
             else if (!IsScriptWhitespace(flag))
             {
-                errorMessage = Encoding.Latin1.GetBytes($"sed: unsupported substitution flag: {flag}\n");
+                errorMessage = SedScriptError.Syntax(Encoding.Latin1.GetBytes($"sed: unsupported substitution flag: {flag}\n"));
                 return false;
             }
         }
 
-        if (!regexCache.TryGet(pattern, regexMode, out var regex, out errorMessage))
+        if (!regexCache.TryGet(pattern, regexMode, ignoreCase, out var regex, out errorMessage))
             return false;
 
         var maxBackreference = CountCaptureGroups(pattern, regexMode);
         if (!SedReplacement.TryParse(replacement, maxBackreference, regexCache.TextMode, out var template))
         {
-            errorMessage = SedMessages.ErrorInvalidBackreference;
+            errorMessage = SedScriptError.Syntax(SedMessages.ErrorInvalidBackreference);
             return false;
         }
 

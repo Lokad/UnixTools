@@ -108,10 +108,10 @@ internal static class SedExecutor
                 commands,
                 cancellationToken)
             .ConfigureAwait(false);
-        if (!scriptError.IsEmpty)
+        if (!scriptError.Message.IsEmpty)
         {
-            await diagnostics.WriteAsync(scriptError, cancellationToken).ConfigureAwait(false);
-            return 2;
+            await diagnostics.WriteAsync(scriptError.Message, cancellationToken).ConfigureAwait(false);
+            return scriptError.Status;
         }
 
         var context = new SedExecutionContext();
@@ -511,7 +511,7 @@ internal static class SedExecutor
 
     private static bool IsStandardInput(ResolvedPath path) => path.Display.Span.SequenceEqual("-"u8);
 
-    private static async Task<ReadOnlyMemory<byte>> AppendScriptCommandsAsync(
+    private static async Task<SedScriptError> AppendScriptCommandsAsync(
         IShellHost host,
         SedInvocation invocation,
         SedRegexCache regexCache,
@@ -529,7 +529,7 @@ internal static class SedExecutor
             {
                 if (!budget.TryReserveScript(source.Script.Length))
                 {
-                    return SedMessages.ErrorScriptSizeLimit;
+                    return SedScriptError.Failure(SedMessages.ErrorScriptSizeLimit);
                 }
                 // The script grammar uses ASCII. Map each byte one-to-one for the delimiter parser.
                 script = Encoding.Latin1.GetString(source.Script.Span);
@@ -543,7 +543,7 @@ internal static class SedExecutor
                 if (open.FileDescriptor is not { } descriptor)
                 {
                     var openErrorMessage = ShellToolErrors.FormatPathError("sed", path.Display, open.Error);
-                    return openErrorMessage;
+                    return SedScriptError.Failure(openErrorMessage);
                 }
 
                 OperationError? closeError = null;
@@ -554,10 +554,10 @@ internal static class SedExecutor
                     var read = await host.TryReadAllBytesAsync(
                         descriptor, budget.RemainingScriptBytes, static _ => { }, inputMemory, cancellationToken).ConfigureAwait(false);
                     if (read is BoundedReadResult.Failed failed)
-                        return ShellToolErrors.FormatPathError("sed", path.Display, failed.Failure.Error);
+                        return SedScriptError.Failure(ShellToolErrors.FormatPathError("sed", path.Display, failed.Failure.Error));
                     if (read is not BoundedReadResult.Complete complete
                         || !budget.TryReserveScript(complete.Content.Length))
-                        return SedMessages.ErrorScriptSizeLimit;
+                        return SedScriptError.Failure(SedMessages.ErrorScriptSizeLimit);
                     script = Encoding.Latin1.GetString(complete.Content.Span);
                     loaded = true;
                 }
@@ -575,7 +575,7 @@ internal static class SedExecutor
                     }
                 }
                 if (closeError is { } failure)
-                    return ShellToolErrors.FormatPathError("sed", path.Display, failure);
+                    return SedScriptError.Failure(ShellToolErrors.FormatPathError("sed", path.Display, failure));
             }
 
             if (!SedScriptParser.TryParseScript(
@@ -591,7 +591,8 @@ internal static class SedExecutor
             }
         }
 
-        return builder.ResolveInto(commands, cancellationToken);
+        var resolutionError = builder.ResolveInto(commands, cancellationToken);
+        return resolutionError.IsEmpty ? default : SedScriptError.Syntax(resolutionError);
     }
 
     private static async Task<SedProcessResult> ProcessDescriptorAsync(

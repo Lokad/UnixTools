@@ -10,6 +10,9 @@
   a symbolic link replaces the link entry and leaves its target intact.
   Backup suffixes now expand every `*` to the input name. A lone `*` disables
   backups. Quote templates such as `-i'*.bak'` to prevent shell expansion.
+- `sed` script syntax errors now return 1. Substitutions interpret byte
+  escapes and case controls. Double a backslash for a literal backslash.
+  The sample regex provider now supports `s///i` and `/pattern/I`.
 - Review `find` expressions that can change files. `-size` now rounds up to whole
   512-byte blocks by default. Use `-size 2c` for exactly two bytes. Other units
   are `b`, `w`, `k`, `M` and `G`. By default and with `-P`, the command inspects

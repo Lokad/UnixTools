@@ -5,6 +5,12 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
+internal readonly record struct SedScriptError(ReadOnlyMemory<byte> Message, int Status)
+{
+    internal static SedScriptError Syntax(ReadOnlyMemory<byte> message) => new(message, 1);
+    internal static SedScriptError Failure(ReadOnlyMemory<byte> message) => new(message, 2);
+}
+
 internal static class SedMessages
 {
     internal static readonly ReadOnlyMemory<byte> ErrorInvalidOptionPrefix = Utf8Text.Encode("sed: invalid option -- ");
@@ -15,6 +21,7 @@ internal static class SedMessages
     internal static readonly ReadOnlyMemory<byte> ErrorGroupNestingLimit = Utf8Text.Encode("sed: group nesting limit exceeded\n");
     internal static readonly ReadOnlyMemory<byte> ErrorScriptSizeLimit = Utf8Text.Encode("sed: scripts exceed the 4 MiB limit\n");
     internal static readonly ReadOnlyMemory<byte> ErrorScriptComplexityLimit = Utf8Text.Encode("sed: script parsing limit exceeded (too many commands or groups)\n");
+    internal static readonly ReadOnlyMemory<byte> ErrorInvalidRegex = Utf8Text.Encode("sed: invalid regular expression\n");
     internal static readonly ReadOnlyMemory<byte> ErrorRegexEngineRequired = Utf8Text.Encode("sed: a regular expression engine is required\n");
     internal static readonly ReadOnlyMemory<byte> ErrorRegexMatchLimit = Utf8Text.Encode("sed: regular expression match limit exceeded\n");
     internal static readonly ReadOnlyMemory<byte> ErrorUnterminatedGroup = Utf8Text.Encode("sed: unterminated group\n");
@@ -23,6 +30,7 @@ internal static class SedMessages
         "Supported options: -n, -s, --separate, -z, --null-data, -e SCRIPT, -f FILE, -i[SUFFIX], -E, -r, --quiet, --silent, --expression, --file, --in-place, --regexp-extended, --help.\n" +
         "Each * in an in-place backup suffix expands to the input name. A single * disables backups.\n" +
         "Supported commands: p, =, d, l, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D, h, H, g, G, x, z.\n" +
+        "Use s///i or /pattern/I for case-insensitive matching with a supporting provider.\n" +
         "Substitutions accept byte escapes, & and numbered captures, and \\u, \\l, \\U, \\L, \\E case controls.\n" +
         "b branches unconditionally; t/T branch after a successful/unsuccessful substitution.\n" +
         "n replaces and N appends the next input line; P prints and D deletes the first pattern-space line.\n" +

@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Tools;
 
@@ -42,6 +44,39 @@ public sealed class SedRecordTests
         CheckAsync(input, expected, "-E", script);
 
     [Theory]
+    [InlineData("s/a/x/ii", "x\nb\nx\nB\n")]
+    [InlineData("s/a/x/II", "x\nb\nx\nB\n")]
+    [InlineData(@"s/\(a\)/[\1]/giI", "[A]\nb\n[a]\nB\n")]
+    [InlineData("s/a/x/;s/a/y/I", "y\nb\nx\nB\n")]
+    [InlineData("s/a/&/I;s/a/y/", "A\nb\ny\nB\n")]
+    [InlineData("/a/II,/b/Id", "")]
+    [InlineData("/a/I!d", "A\na\n")]
+    public Task CaseInsensitiveAddressesAndSubstitutions(string script, string expected) =>
+        CheckAsync("A\nb\na\nB\n", expected, script);
+
+    [Theory]
+    [InlineData("s/a/b/i")]
+    [InlineData("/a/Ip")]
+    public async Task CaseInsensitiveScriptsRequireProviderSupportBeforeEditing(string script)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "A");
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-i", script, "input"), new SensitiveOnly()));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("case-insensitive", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.ResolutionBatches);
+        Assert.Equal("A", host.ReadFile("/input"));
+    }
+
+    private sealed class SensitiveOnly : IUnixRegexEngine
+    {
+        public bool TryCompile(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
+            bool dotMatchesNewline, IMemoryBudget memoryBudget, CancellationToken cancellationToken,
+            [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern) =>
+            throw new InvalidOperationException("Unexpected case-sensitive fallback");
+    }
+
+    [Theory]
     [InlineData("s/a/x/0")]
     [InlineData("s/a/x/gg")]
     [InlineData("s/a/x/pp")]
@@ -56,7 +91,7 @@ public sealed class SedRecordTests
         host.AddFile("/input", "unchanged");
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i", script, "/input")));
 
-        Assert.NotEqual(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.ResolutionBatches);
         Assert.Equal("unchanged", host.ReadFile("/input"));

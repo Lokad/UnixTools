@@ -34,6 +34,17 @@ public interface IUnixRegexEngine
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern);
 }
 
+/// <summary>Optional support for case-insensitive matching in the selected BRE or ERE dialect.</summary>
+public interface IUnixCaseInsensitiveRegexEngine : IUnixRegexEngine
+{
+    /// <summary>Compiles with case folding while retaining the original subject and capture byte ranges.</summary>
+    /// <remarks>Use the same ownership, syntax, cancellation and limit rules as
+    /// <see cref="IUnixRegexEngine.TryCompile"/>. Do not rewrite the subject to change its case.</remarks>
+    bool TryCompileIgnoreCase(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
+        bool dotMatchesNewline, IMemoryBudget memoryBudget,
+        CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern);
+}
+
 /// <summary>A whole match or capture as a byte range. Absent groups have Success false.</summary>
 public readonly record struct UnixRegexCapture(bool Success, int ByteIndex, int ByteLength);
 
