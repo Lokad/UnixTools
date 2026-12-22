@@ -102,8 +102,8 @@ public partial record RgArgs
     [Argument("Before context lines.", Short = 'B', Long = "before-context", ConsumeNextValueVerbatim = true)] public int? BeforeContext { get; init; }
     [Argument("Max matches per file.", Short = 'm', Long = "max-count", ConsumeNextValueVerbatim = true)] public int? MaxMatches { get; init; }
     [Argument("Limit traversal depth from each operand.", Short = 'd', LongNames = new[] { "max-depth", "maxdepth" }, ConsumeNextValueVerbatim = true)] public ulong? MaxDepth { get; init; }
-    [Argument("Sort directory entries by path or none.", Long = "sort", ConsumeNextValueVerbatim = true)] public string? Sort { get; init; }
-    [Argument("Sort directory entries in reverse by path or none.", Long = "sortr", ConsumeNextValueVerbatim = true)] public string? ReverseSort { get; init; }
+    [Argument("Sort directory entries by path, modified time or none.", Long = "sort", ConsumeNextValueVerbatim = true)] public string? Sort { get; init; }
+    [Argument("Sort directory entries in reverse by path, modified time or none.", Long = "sortr", ConsumeNextValueVerbatim = true)] public string? ReverseSort { get; init; }
     [Argument("Sort by path.", Long = "sort-files", AllowRepeated = true)] public bool SortFiles { get; init; }
     [Argument("Restore discovery order.", Long = "no-sort-files", AllowRepeated = true)] public bool NoSortFiles { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
@@ -613,13 +613,17 @@ public sealed partial class Rg : IShellTool
                 }
                 if (token is LongArgWithValue { Name: "sort" or "sortr" } sort)
                 {
-                    if (sort.Value is not ("none" or "path"))
+                    if (sort.Value is not ("none" or "path" or "modified"))
                     {
-                        error = $"rg: unsupported --{sort.Name} choice '{sort.Value}' (expected path or none)\n";
+                        error = $"rg: unsupported --{sort.Name} choice '{sort.Value}' (expected path, modified or none)\n";
                         return false;
                     }
-                    order = sort.Value == "none" ? PathOrder.Discovery
-                        : sort.Name == "sort" ? PathOrder.Ascending : PathOrder.Descending;
+                    order = sort.Value switch
+                    {
+                        "none" => PathOrder.Discovery,
+                        "modified" => sort.Name == "sort" ? PathOrder.Oldest : PathOrder.Newest,
+                        _ => sort.Name == "sort" ? PathOrder.Ascending : PathOrder.Descending
+                    };
                 }
                 var depth = token switch
                 {
@@ -768,7 +772,7 @@ public sealed partial class Rg : IShellTool
     private readonly record struct FileSizeLimit(long Bytes);
 
 
-    private enum PathOrder { Discovery, Ascending, Descending }
+    private enum PathOrder { Discovery, Ascending, Descending, Oldest, Newest }
 
     private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json, FlatJson }
 

@@ -304,7 +304,7 @@ public sealed partial class Rg
                         inherited: default,
                         _args.Follow ? DirectoryAncestor.Root(info.Info) : null,
                         await host.ListDirectoryAsync(path.Lookup,
-                            _args.Follow ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None, ListingSnapshots,
+                            ListingMetadata, ListingSnapshots,
                             QuietSearch || _args.MaxDepth.HasValue ? DirectoryAccessPattern.SingleDirectory : DirectoryAccessPattern.RecursiveTraversal,
                             cancellationToken).ConfigureAwait(false),
                         pending.AddAsync,
@@ -324,6 +324,10 @@ public sealed partial class Rg
     }
 
     private bool NeedsFileSnapshots => !_args.ListFiles || _maxFileSize.HasValue;
+
+    private DirectoryMetadataRequest ListingMetadata =>
+        _args.Follow || _order is PathOrder.Oldest or PathOrder.Newest
+            ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None;
 
     private DirectorySnapshotRequest ListingSnapshots => NeedsFileSnapshots
         ? DirectorySnapshotRequest.CaptureAvailable : DirectorySnapshotRequest.None;
@@ -406,6 +410,29 @@ public sealed partial class Rg
             if (_order == PathOrder.Discovery || source.Count < 2)
                 return null;
 
+            if (_order is PathOrder.Oldest or PathOrder.Newest)
+            {
+                if (listing.Metadata is not { } metadata)
+                    return null;
+                orderMemory.Grow(128L + 24L * source.Count);
+                var indices = Enumerable.Range(0, source.Count).ToList();
+                indices.SortWithCancellation((left, right) =>
+                {
+                    var first = metadata[left]?.ModifiedAt;
+                    var second = metadata[right]?.ModifiedAt;
+                    // Keep equal and unknown times in discovery order. Unknown
+                    // entries come last in either direction, without extra lookups.
+                    if (first == second)
+                        return left.CompareTo(right);
+                    if (first == null || second == null)
+                        return first == null ? 1 : -1;
+                    return _order == PathOrder.Oldest
+                        ? first.Value.CompareTo(second.Value) : second.Value.CompareTo(first.Value);
+                }, cancellationToken);
+                var ordered = indices.ToArray();
+                orderMemory.Resize(32L + 4L * ordered.Length);
+                return ordered;
+            }
             orderMemory.Grow(128L + 112L * source.Count);
             var sorted = new List<(ReadOnlyMemory<byte> Key, int Index)>(source.Count);
             for (var index = 0; index < source.Count; index++)
@@ -562,7 +589,7 @@ public sealed partial class Rg
                     yield break;
                 }
                 var listings = await host.ListDirectoriesAsync(
-                    directories.Select(directory => directory.Lookup).ToArray(), DirectoryMetadataRequest.None, ListingSnapshots,
+                    directories.Select(directory => directory.Lookup).ToArray(), ListingMetadata, ListingSnapshots,
                     DirectoryAccessPattern.SingleDirectory,
                     cancellationToken).ConfigureAwait(false);
                 for (var i = 0; i < directories.Count; i++)

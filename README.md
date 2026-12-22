@@ -197,6 +197,8 @@ By default, no extensions are classified as binary and there is no file count li
 
 For `rg`, regular files keep NUL bytes within lines. Streamed input such as stdin, gzip data and explicitly decoded text treats them as additional record boundaries during binary detection. A complete line from an earlier read window can appear before the binary summary. Use `-a` to keep raw NUL bytes or `--null-data` to delimit records with NUL.
 
+`rg --sort=modified` orders siblings from oldest to newest and `--sortr=modified` reverses that order. Both use the times supplied in directory listings. Entries without times follow the dated entries. Equal and unknown times retain discovery order.
+
 `rg --passthru` prints nonmatching lines as context. A later `-A`, `-B` or `-C` returns to bounded context. `--stop-on-nonmatch` stops a line search after its first run of matches. `--trim` leaves reported byte columns unchanged. `--heading` groups results under the filename when filename output is enabled. Customize text output with `--path-separator`, `--field-match-separator`, `--field-context-separator` and `--context-separator`. Separators accept `\t`, `\n`, `\r`, `\0`, `\\` and `\xNN` byte escapes. `--no-context-separator` removes the group separator record entirely.
 
 `rg -r TEXT` or `--replace TEXT` replaces each printed occurrence. The last template wins. Quote `'$0'` or `'${0}'` for the matched bytes and `'$$'` for a literal dollar sign. JSON retains the input and adds a replacement to each submatch. Numbered and named captures beyond the whole match require a richer provider and are rejected.

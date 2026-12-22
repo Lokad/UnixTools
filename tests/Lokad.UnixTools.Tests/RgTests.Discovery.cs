@@ -53,6 +53,27 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData(true, "cba", "--sort=modified")]
+    [InlineData(true, "abc", "--sort=modified", "--sortr=modified")]
+    [InlineData(true, "abc", "--sort=modified", "--sort=path")]
+    [InlineData(false, "abc", "--sort=modified")]
+    public async Task ModifiedOrderUsesListingTimesWithoutReopeningFiles(
+        bool metadata, string order, params string[] options)
+    {
+        var host = new MockFileSystem { IncludeListingMetadata = metadata };
+        foreach (var name in "abc")
+            host.AddFile("/d/sub/" + name, name.ToString(), DateTimeOffset.UnixEpoch.AddDays('c' - name));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", .. options, "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(string.Concat(order.Select(name => $"d/sub/{name}\n")), host.GetOutput(FileDescriptor.StdOut));
+        Assert.All(host.DirectoryMetadataRequests, request => Assert.Equal(
+            options[^1] == "--sort=path" ? DirectoryMetadataRequest.None : DirectoryMetadataRequest.Available, request));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData(FilePathKind.Other, false, false)]
     [InlineData(FilePathKind.Other, false, true)]
     [InlineData(FilePathKind.Other, true, false)]
