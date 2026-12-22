@@ -30,7 +30,7 @@ public sealed partial class Zip
         Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
         CancellationToken ct)
     {
-        if (archivePath.Absolute.Parent is not { } parent)
+        if (archivePath.Absolute.IsRoot)
             return await FailAsync("invalid archive path").ConfigureAwait(false);
 
         // A replacement renames a directory entry. Never follow a final link to
@@ -133,67 +133,56 @@ public sealed partial class Zip
                 }
             }
 
-            const int MaxAttempts = 32;
-            for (var index = 0; index < MaxAttempts; index++)
+            var (candidate, opened) = await TemporaryOutput.CreateAsync(host, archivePath.Absolute, ".zip-tmp", token)
+                .ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
             {
-                token.ThrowIfCancellationRequested();
-                var suffix = index == 0 ? ".zip-tmp" : $".zip-tmp.{index}";
-                if (parent.TryChild(archivePath.Absolute.FileName + suffix) is not { } candidate)
-                    return await FailAsync("invalid temporary archive name").ConfigureAwait(false);
-                var opened = await host.OpenWritableFileAsync(new FilePathLookup(candidate, FileLinkFollowing.NoFollow),
-                    WritableFileOpenMode.WriteTruncate, FileCreationMode.CreateNew, FileWriteRetention.ReleaseOnClose,
-                    token).ConfigureAwait(false);
-                if (opened.Error is { Kind: OperationErrorKind.AlreadyExists })
-                    continue;
-                if (opened.FileDescriptor is not { } descriptor)
-                {
-                    await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", Utf8Text.Encode(candidate.Path),
-                        opened.Error), token).ConfigureAwait(false);
-                    return 1;
-                }
+                await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", Utf8Text.Encode(candidate.Path),
+                    opened.Error), token).ConfigureAwait(false);
+                return 1;
+            }
 
-                temporary = candidate;
-                var completed = false;
+            temporary = candidate;
+            var completed = false;
+            try
+            {
+                using var output = host.CreateDescriptorWriteStream(descriptor, token);
+                var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+                var copied = false;
                 try
                 {
-                    using var output = host.CreateDescriptorWriteStream(descriptor, token);
-                    var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-                    var copied = false;
-                    try
-                    {
-                        if (!await MergeAsync(archive).ConfigureAwait(false))
-                            return 1;
-                        copied = true;
-                    }
-                    finally
-                    {
-                        ResourceCleanup.Dispose(archive, operationFailed: !copied);
-                    }
-                    completed = true;
-                }
-                catch (ClosedPipeException)
-                {
-                    token.ThrowIfCancellationRequested();
-                    return await FailAsync("temporary archive closed before completion").ConfigureAwait(false);
-                }
-                catch (ShellDescriptorWriteException error)
-                {
-                    await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, error.Error),
-                        token).ConfigureAwait(false);
-                    return 1;
+                    if (!await MergeAsync(archive).ConfigureAwait(false))
+                        return 1;
+                    copied = true;
                 }
                 finally
                 {
-                    var close = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed)
-                        .ConfigureAwait(false);
-                    if (close is { } failure)
-                        await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, failure),
-                            token).ConfigureAwait(false);
-                    ready = completed && close == null;
+                    ResourceCleanup.Dispose(archive, operationFailed: !copied);
                 }
-                return ready ? 0 : 1;
+                completed = true;
             }
-            return await FailAsync("cannot create temporary archive").ConfigureAwait(false);
+            catch (ClosedPipeException)
+            {
+                token.ThrowIfCancellationRequested();
+                return await FailAsync("temporary archive closed before completion").ConfigureAwait(false);
+            }
+            catch (ShellDescriptorWriteException error)
+            {
+                await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, error.Error),
+                    token).ConfigureAwait(false);
+                return 1;
+            }
+            finally
+            {
+                var close = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed)
+                    .ConfigureAwait(false);
+                if (close is { } failure)
+                    await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, failure),
+                        token).ConfigureAwait(false);
+                ready = completed && close == null;
+            }
+            return ready ? 0 : 1;
+
 
             async Task<bool> MergeAsync(ZipArchive target)
             {

@@ -12,7 +12,10 @@ internal sealed class GzipReadStream : Stream
     private readonly GZipStream _decoder;
     private bool _probed;
 
-    public GzipReadStream(Stream source)
+    public GzipReadStream(Stream source) : this(source, default) { }
+
+    // The caller keeps a previously inspected header prefix stable until read.
+    internal GzipReadStream(Stream source, ReadOnlyMemory<byte> prefix)
     {
         // GZipStream accepts physical EOF even inside a header, DEFLATE block or trailer.
         // On both supported runtimes it probes for the next member *after* verifying
@@ -24,6 +27,13 @@ internal sealed class GzipReadStream : Stream
 
         async ValueTask<ByteReadResult> ReadCompressedAsync(Memory<byte> buffer, CancellationToken token)
         {
+            if (!prefix.IsEmpty)
+            {
+                var length = Math.Min(prefix.Length, buffer.Length);
+                prefix[..length].CopyTo(buffer);
+                prefix = prefix[length..];
+                return ByteReadResult.Success(length, reachedEoF: false);
+            }
             if (_probed)
                 throw new InvalidDataException("Truncated gzip member.");
             var count = await source.ReadAsync(buffer, token).ConfigureAwait(false);
