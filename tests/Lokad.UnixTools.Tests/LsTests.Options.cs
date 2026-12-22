@@ -7,6 +7,56 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class LsTests
 {
     [Theory]
+    [InlineData("-u", "b\na\nc\n")]
+    [InlineData("-tc", "c\nb\na\n")]
+    [InlineData("-tu --time=modification", "a\nc\nb\n")]
+    [InlineData("--time=mtime", "a\nc\nb\n")]
+    [InlineData("-t --time=access --time=mtime", "a\nc\nb\n")]
+    [InlineData("-t --time=mtime --time=access", "b\na\nc\n")]
+    [InlineData("--time=use --time=mtime --time=use", "b\na\nc\n")]
+    [InlineData("--time=ctime -u -c", "c\nb\na\n")]
+    [InlineData("-cu --sort=name", "a\nb\nc\n")]
+    [InlineData("--sort=name -u", "a\nb\nc\n")]
+    [InlineData("-ru", "c\na\nb\n")]
+    [InlineData("-Su", "a\nb\nc\n")]
+    public async Task SelectedTimeAndSortModeAreIndependent(string flags, string expected) =>
+        Assert.Equal(expected, await ListWithTimesAsync(flags));
+
+    [Theory]
+    [InlineData("-lu", "0 a|3 b|- c")]
+    [InlineData("-lut", "3 b|0 a|- c")]
+    [InlineData("-lc", "1 a|2 b|3 c")]
+    [InlineData("--time=status -lt", "3 c|2 b|1 a")]
+    [InlineData("-lu --time=mtime", "3 a|1 b|2 c")]
+    public async Task LongListingsDisplayTheSelectedTimeAndDistinguishUnknownFromEpoch(string flags, string expected)
+    {
+        var lines = await ListWithTimesAsync(flags + " --time-style=+%s");
+        Assert.Equal(expected.Split('|'), lines.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => string.Join(' ', line.Split(' ').TakeLast(2))));
+    }
+
+    private static async Task<string> ListWithTimesAsync(string flags)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryResult(DirectoryListingResult.Success(
+            [new DirectoryEntry("a", FilePathKind.File), new DirectoryEntry("b", FilePathKind.File),
+             new DirectoryEntry("c", FilePathKind.File)],
+            [Metadata(3, 0, 1), Metadata(1, 3, 2), Metadata(2, null, 3)]));
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", [.. flags.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(files.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Single(host.PathInfoRequests);
+        return files.GetOutput(FileDescriptor.StdOut);
+
+        static FileMetadata Metadata(int modified, int? access, int changed) =>
+            new(1, DateTimeOffset.FromUnixTimeSeconds(modified), FileAccessRights.Read,
+                DateTimeOffset.FromUnixTimeSeconds(changed), access is { } time ? DateTimeOffset.FromUnixTimeSeconds(time) : null,
+                null, null, null);
+    }
+
+    [Theory]
     [InlineData("x~\n", "--hide=a", "--hide", "b")]
     [InlineData(".x~\na\nb\nx~\n", "--hide=a", "-A", "--hide=b")]
     [InlineData(".x~\nb\nx~\n", "-A", "--hide=b", "-I", "a")]
@@ -126,6 +176,8 @@ public sealed partial class LsTests
     [Theory]
     [InlineData("--format=bad", "--format=long")]
     [InlineData("--quoting-style=bad", "--quoting-style=literal")]
+    [InlineData("--time=bad", "--time=mtime")]
+    [InlineData("--time=c", "--time=atime")]
     [InlineData("--sort=bad", "--sort=time")]
     [InlineData("--indicator-style=bad", "--indicator-style=slash")]
     [InlineData("--classify=bad", "--classify")]

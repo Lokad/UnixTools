@@ -27,7 +27,11 @@ public partial record LsArgs
     [Argument("Include hidden entries.", Short = 'a', Long = "all", AllowRepeated = true)] public bool IncludeDot { get; init; }
     [Argument("Include hidden entries, excluding '.' and '..'.", Short = 'A', Long = "almost-all", AllowRepeated = true)] public bool AlmostAll { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
-    [Argument("Sort by modification time.", Short = 't', AllowRepeated = true)] public bool SortTime { get; init; }
+    [Argument("Use access time.", Short = 'u', AllowRepeated = true)] public bool AccessTime { get; init; }
+    [Argument("Use status change time.", Short = 'c', AllowRepeated = true)] public bool ChangeTime { get; init; }
+    [Argument("Use mtime, atime or ctime for display and time sorting.", Long = "time", ConsumeNextValueVerbatim = true)]
+    public string? Time { get; init; }
+    [Argument("Sort by selected time.", Short = 't', AllowRepeated = true)] public bool SortTime { get; init; }
     [Argument("Reverse sort.", Short = 'r', Long = "reverse", AllowRepeated = true)] public bool Reverse { get; init; }
     [Argument("Sort by size.", Short = 'S', AllowRepeated = true)] public bool SortSize { get; init; }
     [Argument("One entry per line unless in long format.", Short = '1', AllowRepeated = true)] public bool OnePerLine { get; init; }
@@ -105,6 +109,7 @@ public sealed partial class Ls : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly LsArgs _args;
+    private readonly FileTimeField _timeField;
     private readonly LsTimeStyle? _timeStyle;
     private readonly Order _order;
     private readonly Indicators _indicators;
@@ -112,7 +117,7 @@ public sealed partial class Ls : IShellTool
     private readonly FileNamePattern[] _ignore;
     private readonly LinkMode _links;
 
-    private Ls(CommandInvocation invocation, LsArgs args, LsTimeStyle? timeStyle, Order order,
+    private Ls(CommandInvocation invocation, LsArgs args, FileTimeField timeField, LsTimeStyle? timeStyle, Order order,
         Indicators indicators, LinkMode links, Presentation presentation)
     {
         _links = links;
@@ -127,6 +132,7 @@ public sealed partial class Ls : IShellTool
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _args = args;
+        _timeField = timeField;
         _timeStyle = timeStyle;
         _order = order;
         _indicators = indicators;
@@ -141,11 +147,12 @@ public sealed partial class Ls : IShellTool
             return null;
         if (!TextToolIO.TryGetUnixArguments(invocation,
             [(null, "hide"), (null, "sort"), ('I', "ignore"), (null, "indicator-style"),
-             (null, "format"), (null, "quoting-style"), ('w', "width"), ('T', "tabsize"), (null, "time-style")],
+             (null, "format"), (null, "quoting-style"), ('w', "width"), ('T', "tabsize"), (null, "time"), (null, "time-style")],
             out var textArguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
-        var order = Order.Name;
+        Order? order = null;
+        FileTimeField? timeField = null;
         var indicators = Indicators.None;
         LinkMode? links = null;
         var includeDot = false;
@@ -179,6 +186,8 @@ public sealed partial class Ls : IShellTool
                                 case 'C': layout = Layout.Vertical; break;
                                 case 'H': links = LinkMode.FollowRoots; break;
                                 case 'L': links = LinkMode.FollowAll; break;
+                                case 'u': timeField = FileTimeField.Accessed; break;
+                                case 'c': timeField = FileTimeField.Changed; break;
                                 case 't': order = Order.Time; break;
                                 case 'S': order = Order.Size; break;
                                 case 'v': order = Order.Version; break;
@@ -257,6 +266,12 @@ public sealed partial class Ls : IShellTool
                                     default: return Invalid(option);
                                 }
                                 break;
+                            case "time":
+                                // The prefix "c" also names creation time on GNU.
+                                if (option.Value == "c" || FileTimeFields.ParseName(option.Value) is not { } field)
+                                    return Invalid(option);
+                                timeField = field;
+                                break;
                             case "sort":
                                 switch (option.Value)
                                 {
@@ -310,12 +325,15 @@ public sealed partial class Ls : IShellTool
         args = args with { LongFormat = layout == Layout.Long, IncludeDot = includeDot };
         if (style == ListingStyle.Literal && hideControls)
             style = ListingStyle.Question;
-        if (!TryParseTimeStyle(args.LongFormat ? args.TimeStyle : null, out var timeStyle, out var error))
+        // An explicit sort wins in either order. Long listings only change the displayed timestamp.
+        order ??= timeField.HasValue && !args.LongFormat ? Order.Time : Order.Name;
+        var format = args.TimeStyle ?? (timeField.HasValue ? "locale" : null);
+        if (!TryParseTimeStyle(args.LongFormat ? format : null, out var timeStyle, out var error))
             return new Error(Utf8Text.Encode(error), invocation, 2);
 
         links ??= args.DirectoryAsEntry || args.LongFormat || indicators == Indicators.Classify
             ? LinkMode.Physical : LinkMode.FollowRootDirectories;
-        return new Ls(invocation, args, timeStyle, order, indicators, links.Value,
+        return new Ls(invocation, args, timeField ?? FileTimeField.Modified, timeStyle, order.Value, indicators, links.Value,
             new Presentation(layout, width, tabSize, style, hideControls));
 
         bool SetSize(bool lineWidth, string text)

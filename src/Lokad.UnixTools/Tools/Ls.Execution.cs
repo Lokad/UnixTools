@@ -422,7 +422,7 @@ public sealed partial class Ls
         var result = _order switch
         {
             Order.Width => leftWidth.CompareTo(rightWidth),
-            Order.Time => rightMetadata.ModifiedAt.CompareTo(leftMetadata.ModifiedAt),
+            Order.Time => Nullable.Compare(_timeField.Select(rightMetadata), _timeField.Select(leftMetadata)),
             Order.Size => rightMetadata.GetRequiredSize().CompareTo(leftMetadata.GetRequiredSize()),
             Order.Extension => ByteMemoryComparer.Compare(Extension(left), Extension(right)),
             Order.Version => VersionOrder.Compare(left, right, false),
@@ -466,7 +466,7 @@ public sealed partial class Ls
             length += permission.Length + size.Length + 2;
             if (_timeStyle != null)
             {
-                timestamp = Utf8Text.Encode(_timeStyle.Format(metadata.ModifiedAt, now));
+                timestamp = Utf8Text.Encode(_timeField.Select(metadata) is { } time ? _timeStyle.Format(time, now) : "-");
                 length += timestamp.Length + 1;
             }
         }

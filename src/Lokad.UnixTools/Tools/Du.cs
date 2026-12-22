@@ -118,15 +118,10 @@ public sealed class Du : IShellTool
     private readonly TextInputOperand? _pathList;
     private readonly ShellPath _directory;
     private readonly FileDescriptor _stdIn;
-    private enum TimeField { Modified, Accessed, Changed }
-    private readonly record struct TimeDisplay(TimeField Field, string Format)
+    private readonly record struct TimeDisplay(FileTimeField Field, string Format)
     {
-        public DateTimeOffset? Select(FileMetadata? metadata) => Field switch
-        {
-            TimeField.Accessed => metadata?.AccessedAt,
-            TimeField.Changed => metadata?.StatusChangedAt,
-            _ => metadata?.ModifiedAt
-        };
+        public DateTimeOffset? Select(FileMetadata? metadata) =>
+            metadata is { } known ? Field.Select(known) : null;
     }
 
     private readonly TimeDisplay? _time;
@@ -260,16 +255,13 @@ public sealed class Du : IShellTool
         TimeDisplay? time = null;
         if (args.Times.Count > 0)
         {
-            var field = TimeField.Modified;
+            var field = FileTimeField.Modified;
             foreach (var requested in args.Times)
             {
                 if (!requested.HasValue)
-                    field = TimeField.Modified;
-                else if (IsPrefix(requested.Value, "atime") || IsPrefix(requested.Value, "access")
-                    || IsPrefix(requested.Value, "use"))
-                    field = TimeField.Accessed;
-                else if (IsPrefix(requested.Value, "ctime") || IsPrefix(requested.Value, "status"))
-                    field = TimeField.Changed;
+                    field = FileTimeField.Modified;
+                else if (FileTimeFields.ParseName(requested.Value) is { } selected && selected != FileTimeField.Modified)
+                    field = selected;
                 else
                     return new Error(Utf8Text.Encode($"du: invalid time '{requested.Value}'\n"), invocation, 1);
             }

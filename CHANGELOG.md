@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `ls -u`, `-c` and `--time` select access, change or modification times. An explicit selection adds timestamps to long listings and selects time order for short listings without another sort.
+
 - `tree --gitignore` applies bounded ignore files within visited directories to text and JSON listings.
 
 - Recursive `rg` now applies `.git/info/exclude` under visited repositories, below `.gitignore` in precedence. Use `--no-ignore-exclude` for the previous behavior. `--no-ignore-messages` silences missing explicit ignore file warnings independently of ordinary input errors.
