@@ -13,6 +13,20 @@ public sealed class ColumnMemoryTests
 {
     private const string MemoryError = "column: shared memory budget exhausted\n";
 
+    [Fact]
+    public async Task EscapedBytesAreAdmittedAtTheirRenderedLength()
+    {
+        var budget = new MemoryGovernor(512 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/input", Enumerable.Repeat((byte)0xff, 48 * 1024).ToArray());
+        var tool = Assert.IsType<Column>(Column.TryParse(BuildInvocation("column", "-t", "input")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(MemoryError, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

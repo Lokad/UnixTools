@@ -51,22 +51,33 @@ public sealed class ColumnTests
         Assert.Empty(host.ClosedDescriptors);
     }
 
-    [Fact]
-    public async Task Column_RejectsInvalidUtf8Input()
+    [Theory]
+    [InlineData("61FF620A", "a\\xffb\n")]
+    [InlineData("61E2820A", "a\\xe2\\x82\n")]
+    [InlineData("FF80C1E282AC0A", "\\xff\\x80\\xc1€\n")]
+    [InlineData("6100620A", "a\0b\n")]
+    public async Task Column_EscapesMalformedBytesAndPreservesNul(string input, string expected)
     {
-        var host = new TestOperationVisitor([]) { RecordAppends = true };
-        host.EnqueueByteReadResult(
-            new byte[] { 0xFF, (byte)'\n' },
-            ByteReadResult.Success(2, reachedEoF: true));
-        host.EnqueueAppendResult(DescriptorWriteResult.Open);
-        var tool = Assert.IsType<Column>(Column.TryParse(new CommandInvocation("column", [], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes(Convert.FromHexString(input));
+        var tool = Assert.IsType<Column>(Column.TryParse(BuildInvocation("column", "-t")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
 
-        var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
-
-        Assert.Equal(1, exitCode);
-        var error = Assert.Single(host.Appends);
-        Assert.Equal(FileDescriptor.StdErr, error.Descriptor);
-        Assert.Equal("column: standard input: invalid UTF-8 input\n"u8.ToArray(), error.Content);
+    [Theory]
+    [InlineData("-O2,2")]
+    [InlineData("-O2,2 -O2,2")]
+    [InlineData("-O2,1")]
+    public async Task Column_DuplicateOrderIndexesDoNotDiscardData(string flags)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a=b:c:d\n");
+        var tool = Assert.IsType<Column>(Column.TryParse(BuildInvocation("column", ["-t", "-s:", .. flags.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("c  a=b  d\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Fact]
@@ -177,7 +188,7 @@ public sealed class ColumnTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Column_RetainsEarlierRowsAfterInvalidUtf8(bool readFailed)
+    public async Task Column_RendersMalformedRowsAndPreservesReadErrors(bool readFailed)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueByteReadResult(new byte[] { (byte)'a', 10, 0xFF, 10 },
@@ -189,10 +200,11 @@ public sealed class ColumnTests
 
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
-        Assert.Equal(1, exitCode);
-        Assert.Equal(2, host.Appends.Count);
-        Assert.Equal("column: standard input: invalid UTF-8 input\n"u8.ToArray(), host.Appends[0].Content);
-        Assert.Equal("a\n"u8.ToArray(), host.Appends[1].Content);
+        Assert.Equal(readFailed ? 1 : 0, exitCode);
+        Assert.Equal(readFailed ? 2 : 1, host.Appends.Count);
+        if (readFailed)
+            Assert.Equal("column: standard input: provider failed\n"u8.ToArray(), host.Appends[0].Content);
+        Assert.Equal("a\t\\xff\n"u8.ToArray(), host.Appends[^1].Content);
     }
 
     [Theory]

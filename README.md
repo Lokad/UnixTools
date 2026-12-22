@@ -93,6 +93,8 @@ Use `diff -c` or `diff -C N` for traditional context output. Repeated context op
 
 ## Columns
 
+`column` displays malformed UTF-8 bytes as `\xhh`. It preserves embedded NULs. Repeating an index in `-O` moves that column once and keeps every other visible column, even on inputs where util-linux drops a field.
+
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.
 
 ## Selecting fields

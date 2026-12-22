@@ -227,7 +227,7 @@ public sealed partial class Column : IShellTool
             try
             {
                 result = await ReadRowsAsync(descriptor).ConfigureAwait(false);
-                failed = result.Read.IsError || result.Rejection != InputRejection.None;
+                failed = result.Read.IsError || result.MemoryLimitExceeded;
             }
             catch
             {
@@ -248,18 +248,14 @@ public sealed partial class Column : IShellTool
             }
 
             hadError |= failed;
-            if (result.Rejection == InputRejection.MemoryLimitExceeded)
+            if (result.MemoryLimitExceeded)
             {
                 await ReportErrorAsync("column: shared memory budget exhausted\n"u8.ToArray())
                     .ConfigureAwait(false);
                 return 1;
             }
 
-            // A rejected row keeps its diagnostic even when its read also failed.
-            var error = result.Rejection == InputRejection.InvalidUtf8
-                ? new OperationError("invalid UTF-8 input\n")
-                : result.Read.Error;
-            if (error is { } detail)
+            if (result.Read.Error is { } detail)
             {
                 await ReportErrorAsync(ShellToolErrors.FormatReadError("column", inputDisplay, detail))
                     .ConfigureAwait(false);
@@ -301,20 +297,7 @@ public sealed partial class Column : IShellTool
                             continue;
                         bytes = ReadOnlyMemory<byte>.Empty;
                     }
-                    // Valid UTF-8 produces at most one UTF-16 code unit per input byte.
-                    // Reserve before decoding or growing either retained-row list, including empty rows.
-                    ReserveMemory(RetainedRowOverheadBytes + (long)sizeof(char) * bytes.Length);
-
-                    string line;
-                    try
-                    {
-                        line = Utf8Text.Decode(bytes);
-                    }
-                    catch (DecoderFallbackException)
-                    {
-                        return new InputProcessingResult(reader.ReadFailure, InputRejection.InvalidUtf8);
-                    }
-
+                    var line = DecodeRow(bytes);
                     if (_args.Table)
                     {
                         var fields = SplitFields(line, _separators);
@@ -333,10 +316,61 @@ public sealed partial class Column : IShellTool
             }
             catch (MemoryBudgetExceededException)
             {
-                return new InputProcessingResult(reader.ReadFailure, InputRejection.MemoryLimitExceeded);
+                return new InputProcessingResult(reader.ReadFailure, MemoryLimitExceeded: true);
             }
 
-            return new InputProcessingResult(reader.ReadFailure, InputRejection.None);
+            return new InputProcessingResult(reader.ReadFailure, MemoryLimitExceeded: false);
+        }
+
+        string DecodeRow(ReadOnlyMemory<byte> bytes)
+        {
+            if (System.Text.Unicode.Utf8.IsValid(bytes.Span))
+            {
+                ReserveMemory(RetainedRowOverheadBytes + (long)sizeof(char) * bytes.Length);
+                return Utf8Text.Decode(bytes);
+            }
+
+            // Escape each bad byte individually, including truncated sequences.
+            // Count first to admit the expanded row without a second buffer.
+            var length = DecodeEscaped(bytes.Span, Span<char>.Empty, cancellationToken);
+            ReserveMemory(RetainedRowOverheadBytes + sizeof(char) * length);
+            if (length > Array.MaxLength / sizeof(char))
+                throw new MemoryBudgetExceededException();
+            return string.Create((int)length, (bytes, cancellationToken), static (destination, state) =>
+                DecodeEscaped(state.bytes.Span, destination, state.cancellationToken));
+
+            static long DecodeEscaped(ReadOnlySpan<byte> source, Span<char> destination, CancellationToken token)
+            {
+                const string hex = "0123456789abcdef";
+                var length = 0L;
+                var count = 0;
+                while (!source.IsEmpty)
+                {
+                    if ((count++ & 4095) == 0)
+                        token.ThrowIfCancellationRequested();
+                    if (Rune.DecodeFromUtf8(source, out var rune, out var size) == OperationStatus.Done)
+                    {
+                        if (!destination.IsEmpty)
+                            rune.EncodeToUtf16(destination[(int)length..]);
+                        length += rune.Utf16SequenceLength;
+                        source = source[size..];
+                    }
+                    else
+                    {
+                        if (!destination.IsEmpty)
+                        {
+                            var at = (int)length;
+                            destination[at] = '\\';
+                            destination[at + 1] = 'x';
+                            destination[at + 2] = hex[source[0] >> 4];
+                            destination[at + 3] = hex[source[0] & 15];
+                        }
+                        length += 4;
+                        source = source[1..];
+                    }
+                }
+                return length;
+            }
         }
 
         async Task<bool> RenderColumnsAsync()
@@ -445,7 +479,5 @@ public sealed partial class Column : IShellTool
 
     private readonly record struct ColumnRow(string Text, IReadOnlyList<ColumnField> Fields);
 
-    private readonly record struct InputProcessingResult(ByteReadResult Read, InputRejection Rejection);
-
-    private enum InputRejection { None, InvalidUtf8, MemoryLimitExceeded }
+    private readonly record struct InputProcessingResult(ByteReadResult Read, bool MemoryLimitExceeded);
 }

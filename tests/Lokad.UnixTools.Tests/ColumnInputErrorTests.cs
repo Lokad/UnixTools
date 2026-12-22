@@ -72,12 +72,17 @@ public sealed class ColumnInputErrorTests
             .ExecuteAsync(host, CancellationToken.None));
 
         var diagnostic = Assert.Single(host.Appends, append => append.Descriptor == standardError);
-        Assert.Equal("column: ./bad: " + (failureSource == "utf8" ? "invalid UTF-8 input\n" : error.Message),
+        Assert.Equal("column: ./bad: " + error.Message,
             Encoding.UTF8.GetString(diagnostic.Content));
         if (!merged)
         {
             var output = Assert.Single(host.Appends, append => append.Descriptor == FileDescriptor.StdOut);
-            Assert.Equal(failureSource == "open" ? "z\ta\n" : "z\tb\ta\n", Encoding.UTF8.GetString(output.Content));
+            Assert.Equal(failureSource switch
+            {
+                "open" => "z\ta\n",
+                "utf8" => "z\tb\t\\xff\ta\n",
+                _ => "z\tb\ta\n"
+            }, Encoding.UTF8.GetString(output.Content));
         }
         Assert.Equal(expectedClosed, host.ClosedDescriptors);
         Assert.Equal(merged ? 2 : 4, host.ResolutionBatches.Count);
@@ -117,9 +122,11 @@ public sealed class ColumnInputErrorTests
             {
                 reads++;
                 borrowed = true;
-                var remaining = content.AsMemory(consumed);
-                return ValueTask.FromResult(owner.Borrow(remaining,
-                    ByteReadResult.Success(remaining.Length, reachedEoF: true), canRetain: true));
+                var remaining = content.AsMemory(consumed, reads == 1 ? 4 : content.Length - consumed);
+                var result = reads == 1
+                    ? ByteReadResult.Failure(remaining.Length, new OperationError("read failed\n"), false)
+                    : ByteReadResult.Success(remaining.Length, reachedEoF: true);
+                return ValueTask.FromResult(owner.Borrow(remaining, result, canRetain: true));
             },
             BeforeAppend = (descriptor, _) =>
             {
@@ -135,8 +142,8 @@ public sealed class ColumnInputErrorTests
 
         Assert.Equal(2, reads);
         Assert.Equal(2, host.Appends.Count);
-        Assert.Equal("column: standard input: invalid UTF-8 input\n", Encoding.UTF8.GetString(host.Appends[0].Content));
-        Assert.Equal("a\tb\n", Encoding.UTF8.GetString(host.Appends[1].Content));
+        Assert.Equal("column: standard input: read failed\n", Encoding.UTF8.GetString(host.Appends[0].Content));
+        Assert.Equal("a\t\\xff\tb\n", Encoding.UTF8.GetString(host.Appends[1].Content));
         Assert.Empty(host.ClosedDescriptors);
     }
 
