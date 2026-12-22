@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 
@@ -11,7 +12,7 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Column
 {
     [Flags]
-    private enum Style : byte { None = 0, Hidden = 1, Right = 2, Ordered = 4 }
+    private enum Style : byte { None = 0, Hidden = 1, Right = 2, Ordered = 4, Truncate = 8, Wrap = 16 }
 
     private async Task<bool> RenderTableAsync(IReadOnlyList<ColumnRow> rows, ColumnRow? heading, List<int> widths, ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics, MemoryCapacity memory, CancellationToken token)
@@ -54,6 +55,8 @@ public sealed partial class Column
                         case "name" when equals >= 0: names[index] = property[(equals + 1)..].ToString(); break;
                         case "right": styles[index] |= Style.Right; break;
                         case "hidden": styles[index] |= Style.Hidden; break;
+                        case "wrap": styles[index] |= Style.Wrap; break;
+                        case "trunc": styles[index] |= Style.Truncate; break;
                     }
                 }
             }
@@ -72,7 +75,8 @@ public sealed partial class Column
                 .ConfigureAwait(false);
         }
 
-        if (_args.Json && Array.IndexOf(names, "") is var missing && missing >= 0)
+        var missing = _args.Json ? Array.IndexOf(names, "") : -1;
+        if (missing >= 0)
             return await FailAsync($"for JSON the name of the column {missing + 1} is required").ConfigureAwait(false);
 
         var header = !_args.NoHeadings && names.Length != 0 && !_args.Json;
@@ -81,7 +85,7 @@ public sealed partial class Column
         for (var index = 0; index < names.Length; index++)
         {
             if (header)
-                widths[index] = Math.Max(widths[index], names[index].Length);
+                widths[index] = Math.Max(widths[index], TextDisplayWidth.Measure(names[index]));
         }
 
         // All selectors refer to original indices, regardless of display order or visibility.
@@ -89,32 +93,45 @@ public sealed partial class Column
         var visible = 0;
         if (!Apply(_args.Hide, Style.Hidden, out var error)
             || !Apply(_args.Right, Style.Right, out error)
+            || !Apply(_args.Truncate, Style.Truncate, out error)
+            || !Apply(_args.Wrap, Style.Wrap, out error)
             || !Apply(_args.Order, Style.Ordered, out error))
             return await FailAsync(error).ConfigureAwait(false);
         for (var i = 0; i < widths.Count; i++)
             Mark(i, Style.Ordered);
 
-        if (_args.Json)
+        if (!_args.Json)
+        {
+            if (styles.Any(style => (style & (Style.Wrap | Style.Truncate)) != 0))
+            {
+                try
+                {
+                    memory.Grow(64L * widths.Count);
+                    FitWidths(rows, header ? names : [], widths, styles, order.AsSpan(0, visible), token);
+                }
+                catch (MemoryBudgetExceededException)
+                {
+                    return await FailAsync("shared memory budget exhausted").ConfigureAwait(false);
+                }
+            }
+            await WriteTableAsync(rows, header ? names : [], widths, styles, order, visible, output, token)
+                .ConfigureAwait(false);
+        }
+        else
         {
             for (var index = 0; index < names.Length; index++)
                 names[index] = names[index].ToLowerInvariant();
             await output.WriteUtf8Async("{\n   ".AsMemory()).ConfigureAwait(false);
             await output.WriteJsonStringAsync((_args.TableName ?? "table").ToLowerInvariant().AsMemory()).ConfigureAwait(false);
             await output.WriteUtf8Async(": [\n      ".AsMemory()).ConfigureAwait(false);
-        }
-        for (var rowIndex = header ? -1 : 0; rowIndex < rows.Count && output.IsOpen; rowIndex++)
-        {
-            token.ThrowIfCancellationRequested();
-            if (_args.Json)
-                await output.WriteUtf8Async((rowIndex == 0 ? "{\n" : ",{\n").AsMemory()).ConfigureAwait(false);
-            for (var column = 0; column < visible && output.IsOpen; column++)
+            for (var rowIndex = 0; rowIndex < rows.Count && output.IsOpen; rowIndex++)
             {
-                var index = order[column];
-                var text = rowIndex < 0
-                    ? index < names.Length ? names[index].AsMemory() : default
-                    : Field(rows[rowIndex], index);
-                if (_args.Json)
+                token.ThrowIfCancellationRequested();
+                await output.WriteUtf8Async((rowIndex == 0 ? "{\n" : ",{\n").AsMemory()).ConfigureAwait(false);
+                for (var column = 0; column < visible && output.IsOpen; column++)
                 {
+                    var index = order[column];
+                    var text = Field(rows[rowIndex], index);
                     await output.WriteUtf8Async((column == 0 ? "         " : ",\n         ").AsMemory()).ConfigureAwait(false);
                     await output.WriteJsonStringAsync(names[index].AsMemory()).ConfigureAwait(false);
                     await output.WriteUtf8Async(": ".AsMemory()).ConfigureAwait(false);
@@ -122,38 +139,14 @@ public sealed partial class Column
                         await output.WriteUtf8Async("null".AsMemory()).ConfigureAwait(false);
                     else
                         await output.WriteJsonStringAsync(text).ConfigureAwait(false);
-                    continue;
                 }
-
-                var padding = widths[index] - text.Length;
-                var alignRight = !text.IsEmpty && (styles[index] & Style.Right) != 0;
-                if (alignRight)
-                    await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
-                await output.WriteUtf8Async(text).ConfigureAwait(false);
-                if (column + 1 == visible)
-                    continue;
-                if (!alignRight)
-                    await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
-                await output.WriteUtf8Async(_outputSeparator.AsMemory()).ConfigureAwait(false);
-            }
-            if (_args.Json)
                 await output.WriteUtf8Async("\n      }".AsMemory()).ConfigureAwait(false);
-            else
-                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-            await output.FlushIfFullAsync().ConfigureAwait(false);
-        }
-        if (_args.Json)
+                await output.FlushIfFullAsync().ConfigureAwait(false);
+            }
             await output.WriteUtf8Async("\n   ]\n}\n".AsMemory()).ConfigureAwait(false);
+        }
         await output.FlushAsync().ConfigureAwait(false);
         return !output.Result.IsError;
-
-        static ReadOnlyMemory<char> Field(ColumnRow row, int index)
-        {
-            if (index >= row.Fields.Count)
-                return default;
-            var field = row.Fields[index];
-            return row.Text.AsMemory(field.Start, field.Length);
-        }
 
         async Task<bool> FailAsync(string reason)
         {

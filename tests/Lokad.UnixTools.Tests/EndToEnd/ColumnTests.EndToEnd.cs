@@ -63,10 +63,10 @@ public sealed class ColumnTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("a\r,b\nlong,c\r", "a\r    b\nlong  c\r\n")]
-    [InlineData("界,x\na,y\n", "界  x\na  y\n")]
-    [InlineData("e\u0301,x\nz,y\n", "e\u0301  x\nz   y\n")]
-    public async Task Column_UsesUtf16WidthsAndRetainsCrData(string input, string expected)
+    [InlineData("a\r,b\nlong,c\r", "a\r     b\nlong  c\r\n")]
+    [InlineData("界,x\na,y\n", "界  x\na   y\n")]
+    [InlineData("e\u0301,x\nz,y\n", "e\u0301  x\nz  y\n")]
+    public async Task Column_UsesDisplayWidthsAndRetainsCrData(string input, string expected)
     {
         await using var result = await EndToEndHarness.RunScriptAsync(
             "column -t -s ,", EndToEndHarness.BuildTree([]), System.Text.Encoding.UTF8.GetBytes(input));

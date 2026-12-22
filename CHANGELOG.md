@@ -5,7 +5,9 @@
 ### Upgrading from 0.2.0
 
 - `column -K` reads the first row as headings. Repeated `-C` defines
-  successive columns, including alignment and visibility.
+  successive columns, including alignment and visibility. `-T` truncates
+  and `-W` wraps selected columns. Alignment now uses Unicode display cells,
+  changing padding for combining characters, wide glyphs and controls.
 - `tree` supports case-insensitive patterns, files-first ordering, ASCII
   branches, quoted names, type indicators, modification times and a
   per-directory `--filelimit`. `--fromfile` displays a hierarchy from path lists.

@@ -113,7 +113,7 @@ Use `diff -c` or `diff -C N` for traditional context output. Repeated context op
 
 Use `column -s : -K` to read the first row as headings. Repeating `-K` still consumes just one row across all inputs. Alternatively, `column -t -C name=Key -C name=Value,right` defines successive columns. `hidden` suppresses a column. Choose one source of headings from `-K`, `-N` and `-C`.
 
-Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` hides columns, `-R` right-aligns them and `-O` places selected columns first. Each option accepts names or one-based positions in the original table. Its last occurrence wins. `-d` hides the heading row. `-J` requires column names and emits JSON, with `null` for empty cells. `-n` sets the JSON table name.
+Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` hides columns, `-R` right-aligns them and `-O` places selected columns first. Each option accepts names or one-based positions in the original table. Its last occurrence wins. `-d` hides the heading row. `-T LIST` truncates selected columns to fit the output width, and `-W LIST` wraps them. The corresponding `-C` attributes are `trunc` and `wrap`. Repeated lists replace earlier selections. Use `--wrap-separator=STRING` to break at a literal string. JSON keeps the full cell. Widths count display cells, including combining marks and wide characters. `-J` requires column names and emits JSON, with `null` for empty cells. `-n` sets the JSON table name.
 
 ## Apparent disk usage
 

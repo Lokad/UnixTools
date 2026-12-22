@@ -43,7 +43,7 @@ public partial record ColumnArgs
     [Argument("Use the first input row as column names.", Short = 'K', Long = "table-header-as-columns", AllowRepeated = true)]
     public bool HeaderAsColumns { get; init; }
 
-    [Argument("Define one column with name=NAME, right or hidden.", Short = 'C', Long = "table-column", ConsumeNextValueVerbatim = true)]
+    [Argument("Define one column with name=NAME, right, hidden, wrap or trunc.", Short = 'C', Long = "table-column", ConsumeNextValueVerbatim = true)]
     public string[] Definitions { get; init; } = [];
 
     [Argument("Comma-separated table headings.", Short = 'N', Long = "table-columns", ConsumeNextValueVerbatim = true)]
@@ -54,6 +54,15 @@ public partial record ColumnArgs
 
     [Argument("Right-align selected columns.", Short = 'R', Long = "table-right", ConsumeNextValueVerbatim = true)]
     public string? Right { get; init; }
+
+    [Argument("Truncate selected table columns to fit.", Short = 'T', Long = "table-truncate", ConsumeNextValueVerbatim = true)]
+    public string? Truncate { get; init; }
+
+    [Argument("Wrap selected table columns to fit.", Short = 'W', Long = "table-wrap", ConsumeNextValueVerbatim = true)]
+    public string? Wrap { get; init; }
+
+    [Argument("Break wrapped columns at this literal separator.", Long = "wrap-separator", ConsumeNextValueVerbatim = true)]
+    public string? WrapSeparator { get; init; }
 
     [Argument("Display selected columns first.", Short = 'O', Long = "table-order", ConsumeNextValueVerbatim = true)]
     public string? Order { get; init; }
@@ -80,12 +89,11 @@ public partial record ColumnArgs
 /// widths, and rendering reuses one UTF-8 buffer. A conservative reservation from the shared governor spans
 /// all input files, covering reader buffers, decoded text, rows, fields and collection growth.
 /// Exhausting it stops the command before rendering. Rendering work follows output size, including padding.
-/// Alignment uses decoded UTF-16 code-unit lengths, not terminal-cell widths; wide and combining
-/// glyphs therefore follow deterministic string layout rather than terminal-specific rendering.
+/// Alignment measures Unicode display cells using the same UTF-8 profile as ls.
 /// </remarks>
 public sealed partial class Column : IShellTool
 {
-    private const int DefaultOutputWidthInCodeUnits = 80;
+    private const int DefaultOutputWidth = 80;
     private const int TabWidth = 8;
     // Includes the 64 KiB output buffer and fixed bookkeeping.
     private const int FixedWorkspaceBytes = 128 * 1024;
@@ -138,6 +146,7 @@ public sealed partial class Column : IShellTool
             if (!TextToolIO.TryGetUnixArguments(invocation,
                 [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
                  ('C', "table-column"), (null, "input-separator"),
+                 ('W', "table-wrap"), ('T', "table-truncate"), (null, "wrap-separator"),
                  ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
                  ('l', "table-columns-limit"), ('n', "table-name")],
                 out var textArguments, out var decodeError))
@@ -156,8 +165,11 @@ public sealed partial class Column : IShellTool
             return new Error("column: option --table-columns or --table-column required for --json\n"u8.ToArray(), invocation, 1);
         if (args.Json || args.HeaderAsColumns)
             args = args with { Table = true };
-        if (!args.Table && (definitions || args.Names != null || args.Hide != null || args.Right != null || args.Order != null))
+        if (!args.Table && (definitions || args.Names != null || args.Hide != null || args.Right != null
+            || args.Order != null || args.Wrap != null || args.Truncate != null))
             return new Error("column: option --table required for all --table-*\n"u8.ToArray(), invocation, 1);
+        if (args.WrapSeparator is "")
+            return new Error("column: wrap separator cannot be empty\n"u8.ToArray(), invocation, 1);
         var limit = int.MaxValue;
         foreach (var requested in args.Limits)
             if (!int.TryParse(requested, NumberStyles.None, CultureInfo.InvariantCulture, out limit) || limit == 0)
@@ -165,7 +177,7 @@ public sealed partial class Column : IShellTool
 
         if (args.Table && args.FillRows)
             return new Error(Utf8Text.Encode("column: options --fillrows and --table cannot be combined\n"), invocation, 1);
-        var width = DefaultOutputWidthInCodeUnits;
+        var width = DefaultOutputWidth;
         foreach (var requested in args.OutputWidths)
         {
             if (requested == "unlimited")
@@ -324,7 +336,7 @@ public sealed partial class Column : IShellTool
                     }
                     else
                     {
-                        columnValues.Add(new ColumnValue(line, GetTextWidth(line)));
+                        columnValues.Add(new ColumnValue(line, TextDisplayWidth.Measure(line)));
                     }
                 }
             }
@@ -467,7 +479,7 @@ public sealed partial class Column : IShellTool
                     }
                     var length = end < 0 ? line.Length - start : end;
                     if (destination != null)
-                        destination[index] = new ColumnField(start, length, GetTextWidth(line.AsSpan(start, length)));
+                        destination[index] = new ColumnField(start, length, TextDisplayWidth.Measure(line.AsSpan(start, length)));
                     index++;
                     if (end < 0)
                         break;
@@ -483,7 +495,6 @@ public sealed partial class Column : IShellTool
             memory.Grow(bytes);
         }
 
-        static int GetTextWidth(ReadOnlySpan<char> value) => value.Length;
 
     }
 
