@@ -188,7 +188,10 @@ public static class ByteGlobMatcher
     internal static ByteGlobPattern CompileTree(ReadOnlyMemory<byte> pattern) =>
         Compile(pattern, ByteGlobSeparatorMode.RequireGlobStar, Syntax.Tree);
 
-    private enum Syntax { Standard, Tree }
+    internal static ByteGlobPattern CompileRipgrep(ReadOnlyMemory<byte> pattern) =>
+        Compile(pattern, ByteGlobSeparatorMode.RequireGlobStar, Syntax.Ripgrep);
+
+    private enum Syntax { Standard, Tree, Ripgrep }
 
     private static ByteGlobPattern Compile(
         ReadOnlyMemory<byte> pattern, ByteGlobSeparatorMode separatorMode, Syntax syntax)
@@ -358,7 +361,7 @@ public static class ByteGlobMatcher
                 }
             }
 
-            if (syntax == Syntax.Tree && value == (byte)'\\')
+            if (syntax != Syntax.Standard && value == (byte)'\\')
                 value = position + 1 < sequence.Length ? sequence[++position] : (byte)0;
 
             tokens[tokenCount++] = new ByteGlobToken(
@@ -385,10 +388,16 @@ public static class ByteGlobMatcher
         }
 
         negated = sequence[position] == (byte)'^' ||
-            syntax == Syntax.Standard && sequence[position] == (byte)'!';
+            syntax != Syntax.Tree && sequence[position] == (byte)'!';
         if (negated)
             position++;
 
+        // A leading ']' is a class member in ripgrep.
+        if (syntax == Syntax.Ripgrep && position < sequence.Length && sequence[position] == (byte)']')
+        {
+            ranges[rangeCount++] = new ByteGlobRange((byte)']', (byte)']');
+            position++;
+        }
         for (; position < sequence.Length && sequence[position] != (byte)']'; position++)
         {
             var start = sequence[position];

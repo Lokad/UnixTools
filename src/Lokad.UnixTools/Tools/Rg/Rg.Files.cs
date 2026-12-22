@@ -42,6 +42,13 @@ public sealed partial class Rg
                 return await WriteTypesAsync(host, definitions, budget, cancellationToken).ConfigureAwait(false);
         }
 
+        var rules = new List<RgGlob>();
+        if (BuildGlobs(budget, rules, cancellationToken) is { } globError)
+        {
+            await diagnostics.WriteAsync($"rg: {globError}\n", cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
+
         // User-supplied files are explicit host operands. Never probe ancestors of
         // a search root or consult process-wide ignore locations.
         var extra = new List<RgGlob>();
@@ -56,7 +63,7 @@ public sealed partial class Rg
                         .ConfigureAwait(false);
                     return 2;
                 }
-                var (rules, failure) = await LoadIgnoreFileAsync(host, file, null, budget.MemoryBudget, cancellationToken)
+                var (ignored, failure) = await LoadIgnoreFileAsync(host, file, null, budget.MemoryBudget, cancellationToken)
                     .ConfigureAwait(false);
                 if (failure is { } error)
                 {
@@ -68,10 +75,10 @@ public sealed partial class Rg
                         return 0;
                     continue;
                 }
-                extra.AddRange(rules);
+                extra.AddRange(ignored);
             }
         }
-        var globs = new GlobRules(_args, extra, types, cancellationToken);
+        var globs = new GlobRules(rules, extra, types);
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
         var hadError = false;
         var output = DescriptorWriteResult.Open;

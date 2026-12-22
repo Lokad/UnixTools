@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- `rg` accepts `-G` / `--glob-not` and expands brace alternatives in `-g` and
+  `--iglob`. Escape literal braces with a backslash. Malformed patterns fail
+  before directory traversal.
 - `grep -y` now works like `-i`, including when repeated with `--no-ignore-case`.
 - `column` displays bad UTF-8 bytes as `\xhh` and continues reading. An
   underlying read failure still reports an error.

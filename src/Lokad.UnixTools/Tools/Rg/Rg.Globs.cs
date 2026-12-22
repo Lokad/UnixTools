@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Linq;
+using System.Text;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Files;
@@ -12,38 +13,154 @@ public sealed partial class Rg
 {
     private sealed class GlobRules
     {
-        public RgGlob[] Rules { get; }
+        public IReadOnlyList<RgGlob> Rules { get; }
         public IReadOnlyList<RgGlob> ExplicitIgnores { get; }
         public IReadOnlyList<RgGlob> Types { get; }
         public bool HasPositiveType { get; }
         public bool HasIncludes { get; }
         public bool HasPaths { get; }
 
-        public GlobRules(RgArgs args, IReadOnlyList<RgGlob> extra, IReadOnlyList<RgGlob> types,
-            CancellationToken cancellationToken)
+        public GlobRules(IReadOnlyList<RgGlob> rules, IReadOnlyList<RgGlob> extra, IReadOnlyList<RgGlob> types)
         {
             ExplicitIgnores = extra;
             Types = types;
             HasPositiveType = types.Any(glob => glob.Action == RgGlobAction.Include);
-            // ripgrep applies the entire --iglob group after --glob, in group order.
-            Rules = new RgGlob[args.Globs.Length + args.IgnoreCaseGlobs.Length];
-            for (var index = 0; index < Rules.Length; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                Rules[index] = index < args.Globs.Length
-                    ? ParseGlob(args.Globs[index], args.GlobCaseInsensitive)
-                    : ParseGlob(args.IgnoreCaseGlobs[index - args.Globs.Length], true);
-            }
+            Rules = rules;
             HasIncludes = Rules.Any(glob => glob.Action == RgGlobAction.Include);
             HasPaths = Rules.Any(glob => glob.Target == RgGlobTarget.Path) ||
                 extra.Any(glob => glob.Target == RgGlobTarget.Path);
         }
+    }
 
-        private static RgGlob ParseGlob(string value, bool ignoreCase)
+    private readonly record struct GlobOption(string Value, bool Reverse);
+
+    private string? BuildGlobs(SearchBudget budget, List<RgGlob> rules, CancellationToken token)
+    {
+        if (_globs.Count == 0 && _args.IgnoreCaseGlobs.Length == 0)
+            return null;
+        var compiler = new GlobCompiler(budget, rules, GlobSource.CommandLine, token);
+        foreach (var option in _globs)
+            if (Add(option, _args.GlobCaseInsensitive) is { } problem)
+                return problem;
+        // ripgrep applies the entire --iglob group after --glob, in group order.
+        foreach (var value in _args.IgnoreCaseGlobs)
+            if (Add(new(value, false), true) is { } problem)
+                return problem;
+        return null;
+
+        string? Add(GlobOption option, bool ignoreCase)
         {
-            var action = value.StartsWith('!') ? RgGlobAction.Exclude : RgGlobAction.Include;
-            var pattern = action == RgGlobAction.Exclude ? value[1..] : value;
-            return CompileGlob(pattern, action, ignoreCase);
+            var negated = option.Value.StartsWith('!');
+            var action = negated ^ option.Reverse ? RgGlobAction.Exclude : RgGlobAction.Include;
+            return compiler.Add(negated ? option.Value[1..] : option.Value, action, ignoreCase);
+        }
+    }
+
+    private enum GlobSource { CommandLine, FileType }
+
+    // Debit intermediate expansions as well as leaves. Even deeply nested braces
+    // use bounded heap storage and cannot exhaust the call stack.
+    private sealed class GlobCompiler(SearchBudget budget, List<RgGlob> selected, GlobSource source, CancellationToken token)
+    {
+        private readonly Stack<string> _pending = new();
+        private readonly List<Range> _alternatives = new();
+        private int _remaining = SearchPatternLoader.MaximumCount;
+        private int _bytes = SearchPatternLoader.MaximumBytes;
+
+        public string? Add(string pattern, RgGlobAction action, bool ignoreCase)
+        {
+            var kind = source == GlobSource.FileType ? "type" : "glob";
+            var length = Encoding.UTF8.GetByteCount(pattern);
+            if (!Reserve(length))
+                return Limit();
+            _pending.Push(pattern);
+            while (_pending.TryPop(out var glob))
+            {
+                token.ThrowIfCancellationRequested();
+                var depth = 0;
+                var open = -1;
+                var start = 0;
+                _alternatives.Clear();
+                for (var i = 0; i < glob.Length; i++)
+                {
+                    switch (glob[i])
+                    {
+                        case '\\':
+                            if (++i == glob.Length)
+                                return Invalid();
+                            break;
+                        case '[':
+                            i++;
+                            if (i < glob.Length && glob[i] is '!' or '^')
+                                i++;
+                            if (i < glob.Length && glob[i] == ']')
+                                i++;
+                            i = glob.IndexOf(']', i);
+                            if (i < 0)
+                                return Invalid();
+                            break;
+                        case '{':
+                            if (depth++ == 0)
+                            {
+                                open = i;
+                                start = i + 1;
+                            }
+                            break;
+                        case '}' when depth == 0:
+                            return Invalid();
+                        case '}' when depth > 1:
+                            depth--;
+                            break;
+                        case ',' when depth == 1:
+                        case '}':
+                            if (glob[i] == '}')
+                                depth--;
+                            // Empty alternatives are dropped unless all are empty.
+                            if (i > start || (depth == 0 && _alternatives.Count == 0))
+                            {
+                                if (_alternatives.Count >= _remaining)
+                                    return Limit();
+                                _alternatives.Add(start..i);
+                            }
+                            start = i + 1;
+                            break;
+                    }
+                    if (open >= 0 && depth == 0)
+                        break;
+                }
+                if (depth != 0)
+                    return Invalid();
+                if (open < 0)
+                {
+                    var rule = CompileGlob(glob, action, ignoreCase);
+                    selected.Add(source == GlobSource.FileType ? rule with { Target = RgGlobTarget.Basename } : rule);
+                    continue;
+                }
+
+                var prefix = glob.AsSpan(0, open);
+                var suffix = glob.AsSpan(start);
+                var shared = Encoding.UTF8.GetByteCount(prefix) + Encoding.UTF8.GetByteCount(suffix);
+                foreach (var range in _alternatives)
+                {
+                    var part = glob.AsSpan(range);
+                    if (!Reserve(shared + Encoding.UTF8.GetByteCount(part)))
+                        return Limit();
+                    _pending.Push(string.Concat(prefix, part, suffix));
+                }
+            }
+            return null;
+
+            string Invalid() => $"invalid {kind} pattern '{pattern}'";
+            string Limit() => $"{kind} patterns exceed the limit of 1MiB or 4096 patterns";
+        }
+
+        private bool Reserve(int bytes)
+        {
+            if (--_remaining < 0 || (_bytes -= bytes) < 0)
+                return false;
+            // Include stack entries, alternative ranges, token/segment copies and compiler scratch space.
+            budget.Charge(320L + 96L * bytes);
+            return true;
         }
     }
 
@@ -58,7 +175,7 @@ public sealed partial class Rg
             pattern += "/*";
         if (pattern.StartsWith('/'))
             pattern = pattern[1..];
-        var compiled = ByteGlobMatcher.Compile(Utf8Text.Encode(pattern), ByteGlobSeparatorMode.RequireGlobStar);
+        var compiled = ByteGlobMatcher.CompileRipgrep(Utf8Text.Encode(pattern));
         return new RgGlob(compiled, target, action, scope,
             ignoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive);
     }
@@ -76,7 +193,7 @@ public sealed partial class Rg
         if (entry.Kind == FilePathKind.File && !_args.ListFiles
             && _binaryMode == RgBinaryMode.Automatic && HasBinaryExtension(entry.Name))
             return false;
-        if (globs.Rules.Length == 0 && !hasIgnores && globs.Types.Count == 0)
+        if (globs.Rules.Count == 0 && !hasIgnores && globs.Types.Count == 0)
             return true;
 
         var name = Utf8Text.Encode(entry.Name);

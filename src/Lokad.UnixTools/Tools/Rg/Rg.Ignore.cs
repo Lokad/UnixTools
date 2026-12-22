@@ -118,21 +118,6 @@ public sealed partial class Rg
             return false;
 
         var text = Encoding.UTF8.GetString(line);
-        if (text.Contains('\\'))
-        {
-            // Escaped wildcard characters must remain literal in the byte matcher.
-            var unescaped = new StringBuilder(text.Length);
-            for (var index = 0; index < text.Length; index++)
-            {
-                if (text[index] != '\\' || index == text.Length - 1)
-                    unescaped.Append(text[index]);
-                else if (text[++index] is '*' or '?' or '[')
-                    unescaped.Append('[').Append(text[index]).Append(']');
-                else
-                    unescaped.Append(text[index]);
-            }
-            text = unescaped.ToString();
-        }
         glob = CompileGlob(text, negate ? RgGlobAction.Include : RgGlobAction.Exclude, ignoreCase: false);
         return true;
     }

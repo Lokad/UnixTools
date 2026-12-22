@@ -65,7 +65,8 @@ public partial record RgArgs
     public string[] ClearedTypes { get; init; } = [];
     [Argument("List file types and their globs.", Long = "type-list", AllowRepeated = true)]
     public bool ListTypes { get; init; }
-    [Argument("Glob patterns.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
+    [Argument("Exclude a glob, or include it with a leading !.", Short = 'G', Long = "glob-not", ConsumeNextValueVerbatim = true)] public string[] NegativeGlobs { get; init; } = [];
+    [Argument("Glob patterns, including brace alternatives.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
     [Argument("ASCII case-insensitive globs.", Long = "iglob", ConsumeNextValueVerbatim = true)] public string[] IgnoreCaseGlobs { get; init; } = [];
     [Argument("Ignore ASCII case in --glob.", Long = "glob-case-insensitive", AllowRepeated = true)] public bool GlobCaseInsensitive { get; init; }
     [Argument("Match case in --glob.", Long = "no-glob-case-insensitive", AllowRepeated = true)] public bool NoGlobCaseInsensitive { get; init; }
@@ -173,7 +174,7 @@ public sealed partial class Rg : IShellTool
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
     private readonly IReadOnlyList<TypeOption> _typeOptions;
-    private readonly long _globMemory;
+    private readonly IReadOnlyList<GlobOption> _globs;
     private readonly PathOrder _order;
     private readonly OutputSeparators _separators;
     private readonly Replacement? _replacement;
@@ -205,7 +206,7 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
         IReadOnlyList<TypeOption> typeOptions,
-        int globBytes,
+        IReadOnlyList<GlobOption> globs,
         Replacement? replacement,
         OutputSeparators separators,
         PathOrder order,
@@ -223,9 +224,8 @@ public sealed partial class Rg : IShellTool
         _patternFiles = patternFiles;
         _paths = paths;
         _defaultPath = defaultPath;
-        // Include per-pattern tables, owned token/segment copies and compiler scratch space.
         _typeOptions = typeOptions;
-        _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
+        _globs = globs;
         _replacement = replacement;
         _separators = separators;
         _order = order;
@@ -296,6 +296,7 @@ public sealed partial class Rg : IShellTool
         var outputMode = OutputMode.Lines;
         FileSizeLimit? maxFileSize = null;
         RgArgs args;
+        var globs = new List<GlobOption>();
         var typeOptions = new List<TypeOption>();
         var parserArguments = new List<ITokenizedArguments>();
         try
@@ -407,10 +408,10 @@ public sealed partial class Rg : IShellTool
 
         // Reuse the search-pattern allowance before allocating compiled glob tables.
         const string globLimitError = "rg: glob patterns exceed the limit of 1MiB or 4096 patterns\n";
-        if (args.Globs.Length > SearchPatternLoader.MaximumCount - args.IgnoreCaseGlobs.Length)
+        if (globs.Count > SearchPatternLoader.MaximumCount - args.IgnoreCaseGlobs.Length)
             return new Error(Utf8Text.Encode(globLimitError), invocation, 2);
         var globBytes = 0;
-        foreach (var glob in args.Globs.Concat(args.IgnoreCaseGlobs))
+        foreach (var glob in globs.Select(option => option.Value).Concat(args.IgnoreCaseGlobs))
         {
             var length = System.Text.Encoding.UTF8.GetByteCount(glob);
             if (length > SearchPatternLoader.MaximumBytes - globBytes)
@@ -462,7 +463,7 @@ public sealed partial class Rg : IShellTool
             paths,
             defaultPath,
             typeOptions,
-            globBytes,
+            globs,
             replacement,
             OutputSeparators.Create(args, pathSeparator),
             order,
@@ -497,6 +498,12 @@ public sealed partial class Rg : IShellTool
                 parserArguments.Add(token);
                 switch (token)
                 {
+                    case ShortArgWithValue { Name: 'g' or 'G' } glob:
+                        globs.Add(new(glob.Value, glob.Name == 'G'));
+                        break;
+                    case LongArgWithValue { Name: "glob" or "glob-not" } glob:
+                        globs.Add(new(glob.Value, glob.Name == "glob-not"));
+                        break;
                     case ShortArgWithValue { Name: 't' } include:
                         typeOptions.Add(new(TypeAction.Include, include.Value));
                         break;
@@ -772,7 +779,6 @@ public sealed partial class Rg : IShellTool
 
         try
         {
-            budget.Charge(_globMemory);
             return await ExecuteCoreAsync(host, diagnostics, budget, scanProgress, cancellationToken).ConfigureAwait(false);
         }
         catch (SearchPatternLoader.LimitExceededException)

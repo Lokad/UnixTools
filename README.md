@@ -207,6 +207,8 @@ By default, no extensions are classified as binary and there is no file count li
 
 For `rg`, regular files keep NUL bytes within lines. Streamed input such as stdin, gzip data and explicitly decoded text treats them as additional record boundaries during binary detection. A complete line from an earlier read window can appear before the binary summary. Use `-a` to keep raw NUL bytes or `--null-data` to delimit records with NUL.
 
+Use `rg --files -g '*.{cs,txt}' -G 'generated*' src` to list C# and text files under `src` except names starting with `generated`. `-G` / `--glob-not` reverses the selection of its pattern. The last matching glob wins, with `--iglob` patterns applied after the `-g` / `-G` group. Backslash quotes special characters. The 1 MiB and 4,096 pattern limits include intermediate brace expansions.
+
 Use `rg --type-list` to see the file types from ripgrep 16.0.0. `-t NAME` includes a type and `-T NAME` excludes it. The last matching selector wins. `--type-clear NAME` removes a definition. Repeat `--type-add 'src:*.cs'` or use `--type-add src:include:cs,py` to combine definitions. Includes copy the named types at that point. Selectors use the final definitions. Type filters apply to discovered files and leave explicit operands alone.
 
 `rg --sort=path` sorts directory entries and keeps explicit operands in command-line order. `rg --sortr=path` also sorts the explicit operands in descending byte order. Both retain duplicates.

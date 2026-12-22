@@ -76,8 +76,7 @@ public sealed partial class Rg
 
         // Select against the final definitions, preserving the interleaving of
         // positive and negative selectors for files matching more than one type.
-        remaining = SearchPatternLoader.MaximumCount;
-        bytes = SearchPatternLoader.MaximumBytes;
+        var compiler = new GlobCompiler(budget, selected, GlobSource.FileType, token);
         foreach (var (action, name) in _typeOptions)
         {
             token.ThrowIfCancellationRequested();
@@ -99,39 +98,9 @@ public sealed partial class Rg
 
         string? AddPatterns(IReadOnlyList<string> patterns, RgGlobAction choice)
         {
-            var pending = new Stack<string>();
             foreach (var pattern in patterns)
-            {
-                pending.Push(pattern);
-                while (pending.TryPop(out var glob))
-                {
-                    token.ThrowIfCancellationRequested();
-                    var length = Encoding.UTF8.GetByteCount(glob);
-                    if (--remaining < 0 || (bytes -= length) < 0)
-                        return limit;
-                    budget.Charge(320L + 96L * length);
-                    var open = glob.IndexOf('{');
-                    if (open >= 0)
-                    {
-                        var close = glob.IndexOf('}', open + 1);
-                        if (close < 0 || glob.AsSpan(open + 1, close - open - 1).Contains('{'))
-                            return $"invalid type glob '{pattern}'";
-                        var alternatives = glob.AsSpan(open + 1, close - open - 1);
-                        var count = alternatives.Count(',') + 1;
-                        var expanded = (long)count * (open + glob.Length - close - 1) + alternatives.Length;
-                        if (count > remaining - pending.Count || expanded > bytes)
-                            return limit;
-                        budget.Charge(64L * count + 2L * expanded);
-                        foreach (var range in alternatives.Split(','))
-                            pending.Push(string.Concat(glob.AsSpan(0, open), alternatives[range], glob.AsSpan(close + 1)));
-                        continue;
-                    }
-                    if (glob.Contains('}') || glob.LastIndexOf('[') > glob.LastIndexOf(']'))
-                        return $"invalid type glob '{pattern}'";
-                    // Unlike -g, file types are always matched against the basename.
-                    selected.Add(CompileGlob(glob, choice, ignoreCase: false) with { Target = RgGlobTarget.Basename });
-                }
-            }
+                if (compiler.Add(pattern, choice, ignoreCase: false) is { } problem)
+                    return problem;
             return null;
         }
     }

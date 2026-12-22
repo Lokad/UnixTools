@@ -123,6 +123,67 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData("a.cs\nb.txt\n", "-g", "*.{cs,txt}")]
+    [InlineData("a.cs\nb.txt\n", "-g*.{c{s,ss},txt}")]
+    [InlineData("a.cs\nb.txt\n", "--iglob=*.{CS,TXT}")]
+    [InlineData("a.cs\n", "--glob=*.{cs,}")]
+    [InlineData("b.txt\n", "-g*.{cs,txt}", "-G*.cs")]
+    [InlineData("b.txt\nc.log\n", "--glob-not=*.cs")]
+    [InlineData("b.txt\nc.log\n", "-G*.cs", "-G", "*.cs")]
+    [InlineData("a.cs\n", "-G!*.cs")]
+    [InlineData("", "-g*.txt", "-G*.txt")]
+    [InlineData("b.txt\n", "-G*.txt", "--glob=*.txt")]
+    [InlineData("", "-G*.txt", "--glob=*.txt", "-G*.txt")]
+    [InlineData("b.txt\n", "--iglob=*.TXT", "-G*.txt")]
+    [InlineData("a.cs\nb.txt\n", "--type-add", "test:*.{cs,txt}", "-ttest")]
+    public async Task Rg_GlobAlternativesKeepThePositionOfTheSelector(string expected, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a.cs", "b.txt", "c.log" })
+            host.AddFile("/" + name, "hit");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["--files", "--sort=path", .. arguments])));
+
+        Assert.Equal(expected.Length == 0 ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(@"*.\{cs,txt\}", "a.{cs,txt}")]
+    [InlineData(@"*.{cs\,txt,xml}", "a.cs,txt")]
+    [InlineData(@"*.{cs,\*}", "a.*")]
+    [InlineData("*.[{]cs", "a.{cs")]
+    public async Task Rg_EscapedGlobCharactersRemainLiteral(string pattern, string name)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/" + name, "");
+        host.AddFile("/a.txt", "");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "-g", pattern)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(name + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("*.{cs")]
+    [InlineData("*.cs}")]
+    [InlineData("*.[ct")]
+    [InlineData("*.cs\\")]
+    [InlineData("{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}")]
+    public async Task Rg_BadGlobFailsBeforeReadingIgnoreFilesOrTraversal(string glob)
+    {
+        var host = new MockFileSystem();
+        host.BeforeListDirectory = _ => Assert.Fail("Bad glob reached directory traversal.");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "--ignore-file", "missing", "-g", glob)));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("glob", host.GetOutput(FileDescriptor.StdErr));
+        Assert.DoesNotContain("missing", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("M.TXT\nx.txt\n", "--iglob", "*.txt", "-g", "!*.TXT")]
     [InlineData("M.TXT\nx.txt\n", "--iglob=*.txt", "--iglob", "!z*")]
     [InlineData("x.txt\n", "--iglob=*.txt", "--iglob", "!m.*")]
