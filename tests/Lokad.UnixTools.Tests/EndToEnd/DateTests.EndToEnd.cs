@@ -38,18 +38,13 @@ public sealed class DateTestsEndToEnd
     [Fact]
     public async Task IsoOutput_UsesUtcThroughRegistryAndRedirection()
     {
-        var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await using var result = await EndToEndHarness.RunScriptAsync(
-            "TZ=America/New_York /usr/bin/date -uIs > /stamp; cat /stamp | cat",
+            "TZ=America/New_York /usr/bin/date -uIs -d @0 > /stamp; cat /stamp | cat",
             EndToEndHarness.BuildTree([]));
-        var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        Assert.EndsWith("+00:00\n", result.StdOut);
-        var timestamp = DateTimeOffset.ParseExact(result.StdOut.TrimEnd('\n'),
-            "yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
-        Assert.InRange(timestamp.ToUnixTimeSeconds(), before, after);
+        Assert.Equal("1970-01-01T00:00:00+00:00\n", result.StdOut);
     }
 
     [Theory]
