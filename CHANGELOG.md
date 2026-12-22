@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar -i` and `--ignore-zeros` continue across aligned zero records when listing or extracting concatenated archives.
+
 - `tar` honors `--[no-]anchored` and `--[no-]wildcards-match-slash` for subsequent patterns. During creation an unused trailing match switch reports status 2 after writing the archive.
 
 - A vanished entry in `find` now causes a diagnostic when metadata is required. `-ignore_readdir_race` skips vanished entries and treats deletion of an already vanished entry as success. `-noignore_readdir_race` restores diagnostics.

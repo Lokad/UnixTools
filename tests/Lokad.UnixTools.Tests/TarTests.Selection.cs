@@ -8,6 +8,45 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-tf t", "a\n")]
+    [InlineData("-itf t", "a\nb\n")]
+    [InlineData("-i -i -tf t", "a\nb\n")]
+    [InlineData("-tf t --ignore-zeros", "a\nb\n")]
+    [InlineData("tif -", "a\nb\n")]
+    [InlineData("-tizf -", "a\nb\n")]
+    public async Task IgnoreZerosReadsConcatenatedArchivesAcrossRecordBoundaries(string flags, string expected)
+    {
+        using var zeros = new MemoryStream(new byte[1024]);
+        using var data = new MemoryStream("B"u8.ToArray());
+        byte[] joined = [.. await CreateArchiveAsync(new PaxTarEntry(TarEntryType.RegularFile, "a") { DataStream = zeros }),
+            .. new byte[512 * 15], .. await CreateArchiveAsync(new PaxTarEntry(TarEntryType.RegularFile, "b") { DataStream = data })];
+        var host = new MockFileSystem();
+        if (flags.EndsWith('-'))
+            host.SetStandardInputBytes(flags.Contains('z') ? CompressArchive(joined) : joined);
+        else
+            host.AddFile("/t", joined);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", flags.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task IgnoreZerosDoesNotDiscardZeroMemberContents()
+    {
+        using var zeros = new MemoryStream(new byte[512]);
+        using var data = new MemoryStream("B"u8.ToArray());
+        var host = new MockFileSystem();
+        host.AddFile("/t", (byte[])[.. await CreateArchiveAsync(new UstarTarEntry(TarEntryType.RegularFile, "a") { DataStream = zeros }),
+            .. await CreateArchiveAsync(new UstarTarEntry(TarEntryType.RegularFile, "b") { DataStream = data })]);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xiOf", "t")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal((byte[])[.. new byte[512], (byte)'B'], host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("--exclude-tag=skip", "d/\nd/skip\n", true)]
     [InlineData("--exclude-tag=skip --exclude-tag=skip", "d/\nd/skip\n", true)]
     [InlineData("--exclude-tag-all=skip", "", false)]

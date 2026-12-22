@@ -33,6 +33,8 @@ public partial record TarArgs
     public bool AutoCompress { get; init; }
     [Argument("Disable suffix-based compression.", Long = "no-auto-compress", AllowRepeated = true)]
     public bool NoAutoCompress { get; init; }
+    [Argument("Skip zero blocks between members.", Short = 'i', Long = "ignore-zeros", AllowRepeated = true)]
+    public bool IgnoreZeros { get; init; }
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
     [Argument("Send extracted files to standard output.", Short = 'O', Long = "to-stdout", AllowRepeated = true)]
     public bool ToStdout { get; init; }
@@ -111,6 +113,7 @@ public sealed partial class Tar : IShellTool
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
           -z, --gzip         use gzip compression
+          -i, --ignore-zeros read past zero blocks between members
           -a, --auto-compress select gzip by .gz, .tgz or .taz suffix on creation
               --no-auto-compress disable suffix-based compression
               --add-file=PATH insert an operand, even one starting with a dash
@@ -169,6 +172,7 @@ public sealed partial class Tar : IShellTool
     private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
     private readonly bool _gzip;
+    private readonly bool _ignoreZeros;
     private readonly long _occurrence;
     private readonly FileTreeOrder _order;
     private readonly ShellPath _currentDirectory;
@@ -185,6 +189,7 @@ public sealed partial class Tar : IShellTool
         IReadOnlyList<Source> sources,
         ResolvedPath? archive,
         bool gzip,
+        bool ignoreZeros,
         long occurrence,
         FileTreeOrder order,
         CommandInvocation invocation,
@@ -197,6 +202,7 @@ public sealed partial class Tar : IShellTool
         _sources = sources;
         _archive = archive;
         _gzip = gzip;
+        _ignoreZeros = ignoreZeros;
         _occurrence = occurrence;
         _order = order;
         _currentDirectory = invocation.CurrentDirectory;
@@ -237,7 +243,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'C'))
+                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T' or 'X' or 'C')
@@ -437,7 +443,7 @@ public sealed partial class Tar : IShellTool
                     return Invalid(invocation, $"tar: unsupported compression suffix '{suffix}'\n");
             }
         }
-        return new Tar(mode, detail, extraction, sources, archive, gzip, occurrence, order, invocation, options);
+        return new Tar(mode, detail, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
     }
 
     private async Task<int> CreateAsync(
@@ -695,7 +701,7 @@ public sealed partial class Tar : IShellTool
                 using var replay = rewind ? null : ReplayPrefix(input, prefix.AsMemory(0, count));
                 var archiveInput = replay ?? input;
                 using var decompressed = _gzip || gzip ? new GzipReadStream(archiveInput) : null;
-                using var reader = new TarMetadataReader((Stream?)decompressed ?? archiveInput, host.MemoryBudget);
+                using var reader = new TarMetadataReader((Stream?)decompressed ?? archiveInput, host.MemoryBudget, _ignoreZeros);
                 var result = await ReadMembersAsync(host, reader, selection, diagnostics, decompressed, ct).ConfigureAwait(false);
                 input.ReadFailure.ThrowIfError();
                 completed = result == 0;

@@ -21,11 +21,14 @@ public sealed class TarMetadataReader : IDisposable
     private readonly MemoryCapacity _memory;
 
     public TarMetadataReader(Stream source, IMemoryBudget memoryBudget)
+        : this(source, memoryBudget, ignoreZeros: false) { }
+
+    internal TarMetadataReader(Stream source, IMemoryBudget memoryBudget, bool ignoreZeros)
     {
         _memory = new MemoryCapacity(memoryBudget, RecordBytes);
         try
         {
-            _stream = new HeaderStream(source, _memory);
+            _stream = new HeaderStream(source, _memory, ignoreZeros);
             _reader = new TarReader(_stream, leaveOpen: true);
         }
         catch { _memory.Dispose(); throw; }
@@ -51,7 +54,7 @@ public sealed class TarMetadataReader : IDisposable
 
     // The caller owns the source stream. Only extension sizes are decoded here;
     // TarReader remains responsible for format validation and PAX size overrides.
-    private sealed class HeaderStream(Stream source, MemoryCapacity memory) : Stream
+    private sealed class HeaderStream(Stream source, MemoryCapacity memory, bool ignoreZeros) : Stream
     {
         private const int SizeOffset = 124;
         private const int SizeBytes = 12;
@@ -127,6 +130,18 @@ public sealed class TarMetadataReader : IDisposable
 
                 // Never expose even part of an unchecked header to TarReader.
                 await source.ReadExactlyAsync(_header, cancellationToken).ConfigureAwait(false);
+                // Only header boundaries are eligible. An all-zero payload or PAX
+                // padding still belongs to the entry whose length was admitted.
+                while (ignoreZeros && !_header.AsSpan().ContainsAnyExcept((byte)0))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var next = await source.ReadAtLeastAsync(_header, RecordBytes, throwOnEndOfStream: false,
+                        cancellationToken).ConfigureAwait(false);
+                    if (next == 0)
+                        break; // Let TarReader consume the final end marker.
+                    if (next != RecordBytes)
+                        throw new EndOfStreamException("truncated TAR record after zero block");
+                }
                 CheckHeader();
                 _headerOffset = 0;
             }

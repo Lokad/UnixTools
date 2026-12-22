@@ -14,6 +14,31 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TarMetadataLimitTests
 {
+    [Fact]
+    public async Task IgnoreZerosStillAdmitsTheNextMetadataBlock()
+    {
+        var governor = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(1024 * 1024);
+        using var input = new MemoryStream();
+        input.Write(new byte[RecordBytes * 3]);
+        input.Write(CreateHeader('L', MetadataBlockBytes, false));
+        input.Position = 0;
+        using (var reader = new TarMetadataReader(input, governor, ignoreZeros: true))
+            await Assert.ThrowsAsync<Lokad.UnixTools.Hosting.Memory.MemoryBudgetExceededException>(
+                () => reader.GetNextEntryAsync(CancellationToken.None).AsTask());
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task IgnoreZerosRejectsPartialHeadersAfterEndMarkers()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", new byte[RecordBytes * 3 + 1]);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-itf", "t")));
+        Assert.NotEqual(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1024)]
