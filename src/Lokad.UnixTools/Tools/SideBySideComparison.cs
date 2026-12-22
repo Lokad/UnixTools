@@ -91,7 +91,7 @@ internal sealed class SideBySideComparison
                 _stdOut,
                 _stdErr,
                 _command,
-                TextInputErrorMode.Report,
+                _args is DiffArgs { NewFile: true } ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report,
                 budget.Reserve,
                 cancellationToken)
             .ConfigureAwait(false);

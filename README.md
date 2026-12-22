@@ -85,7 +85,7 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## Comparing files
 
-Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Default headers use the operand names without filesystem timestamps.
+Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Default headers use the operand names without filesystem timestamps. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
 
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
 

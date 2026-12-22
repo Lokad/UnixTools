@@ -1,6 +1,8 @@
 using Lokad.UnixTools.Hosting.Memory;
 using System;
 using System.Buffers;
+using System.IO;
+using Lokad.UnixTools.Hosting.Tree;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
@@ -180,6 +182,8 @@ internal enum ComparisonMessage
 internal enum TextInputErrorMode
 {
     Report,
+    // diff -N accepts one confirmed absent path in a pair of operands.
+    EmptyMissing,
     Suppress
 }
 
@@ -521,6 +525,7 @@ internal static class TextToolIO
     {
         var inputs = new List<TextInput>(operands.Count);
         TextInput? openedStandardInput = null;
+        TextInput? absent = null;
         try
         {
             for (var index = 0; index < operands.Count; index++)
@@ -541,20 +546,52 @@ internal static class TextToolIO
                     continue;
                 }
 
-                var openedFile = await host.OpenFileAsync(
-                        path.Lookup, cancellationToken)
+                FileSnapshotResult? captured = null;
+                var allowFifo = true;
+                if (errorMode == TextInputErrorMode.EmptyMissing)
+                {
+                    // Only a lookup can establish absence. Reuse its capture so a later
+                    // open or read failure cannot turn into a successful empty comparison.
+                    FilePathResolutionResult result;
+                    try
+                    {
+                        result = await host.ResolveFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
+                    {
+                        await ReportFailureAsync(path, OperationError.FromException(ex)).ConfigureAwait(false);
+                        return null;
+                    }
+                    if (result.Error?.Kind == OperationErrorKind.NotFound ||
+                        result.Error == null && result.Info.Kind == FilePathKind.Missing)
+                    {
+                        if (absent != null)
+                        {
+                            var missing = new OperationError("No such file or directory\n") { Kind = OperationErrorKind.NotFound };
+                            await ShellToolErrors.WritePathErrorAsync(host, standardError, toolName,
+                                absent.DisplayName, missing, cancellationToken).ConfigureAwait(false);
+                            await ReportFailureAsync(path, missing).ConfigureAwait(false);
+                            return null;
+                        }
+                        absent = new TextInput(FileDescriptor.ForDevNull(FileOpenMode.Read), path.Display,
+                            ownsDescriptor: false, host, reserveRecordMemory, terminator, keepBorrow: true, cancellationToken)
+                            { ReadSize = 0 };
+                        inputs.Add(absent);
+                        continue;
+                    }
+                    if (result.Error is { } failure)
+                    {
+                        await ReportFailureAsync(path, failure).ConfigureAwait(false);
+                        return null;
+                    }
+                    captured = result.File;
+                    allowFifo = result.Info.Kind == FilePathKind.Fifo;
+                }
+                var openedFile = await host.OpenInputAsync(path.Lookup, captured, allowFifo, cancellationToken)
                     .ConfigureAwait(false);
                 if (openedFile.FileDescriptor is not { } openedDescriptor)
                 {
-                    await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
-                    inputs.Clear();
-                    if (errorMode == TextInputErrorMode.Report)
-                    {
-                        await ShellToolErrors.WritePathErrorAsync(
-                            host, standardError, toolName, path.Display, openedFile.Error, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-
+                    await ReportFailureAsync(path, openedFile.Error).ConfigureAwait(false);
                     return null;
                 }
 
@@ -575,6 +612,15 @@ internal static class TextToolIO
         {
             await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
             throw;
+        }
+
+        async Task ReportFailureAsync(ResolvedPath path, OperationError? error)
+        {
+            await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
+            inputs.Clear();
+            if (errorMode != TextInputErrorMode.Suppress)
+                await ShellToolErrors.WritePathErrorAsync(host, standardError, toolName, path.Display, error, cancellationToken)
+                    .ConfigureAwait(false);
         }
     }
 

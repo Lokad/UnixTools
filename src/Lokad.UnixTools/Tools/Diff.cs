@@ -83,6 +83,9 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Expand tabs to spaces.", Short = 't', Long = "expand-tabs", AllowRepeated = true)]
     public bool ExpandTabs { get; init; }
 
+    [Argument("Treat one absent file as empty.", Short = 'N', Long = "new-file", AllowRepeated = true)]
+    public bool NewFile { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -132,6 +135,7 @@ public sealed class Diff : IShellTool
               --suppress-common-lines omit equal side-by-side rows
               --left-column           show only the left column on common rows
           -t, --expand-tabs           expand tabs to spaces
+          -N, --new-file             treat one missing file as empty
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
               --strip-trailing-cr     strip a carriage return before each input newline
           -b, --ignore-space-change   ignore changes in the amount of whitespace
@@ -364,7 +368,7 @@ public sealed class Diff : IShellTool
                 _stdOut,
                 _stdErr,
                 "diff",
-                TextInputErrorMode.Report,
+                _args.NewFile ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report,
                 budget.Reserve,
                 cancellationToken)
             .ConfigureAwait(false);
