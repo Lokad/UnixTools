@@ -100,6 +100,10 @@
   `-false`, `-wholename`, `-iwholename`, comma-separated types, access predicates,
   `-newer`, `-samefile` and `-files0-from`. Missing identities fail `-samefile`.
   Filename patterns support UTF-8 characters, escapes and POSIX classes.
+- `find` also supports `-xtype`, fractional ages, `-daystart`, `-newermt`,
+  `-newermm`, the comma operator and whole-path POSIX extended regex tests
+  with a configured provider. `-fprint`, `-fprint0` and `-fprintf` truncate
+  reports before traversal. `-execdir` groups child commands by directory.
 - `find` and `ls` read the clock once per invocation. `find -mmin 1` selects
   the first minute of age. `ls` uses GNU recent timestamp boundaries.
 - `ls` batches and sorts operands, reports missing paths with status 2 and

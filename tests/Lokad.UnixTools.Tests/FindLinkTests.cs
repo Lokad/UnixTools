@@ -211,6 +211,24 @@ public sealed class FindLinkTests
         Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecDirRequiresMatchingParentIdentitiesAcrossDotDot(bool sameParent)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(DirectoryWithIdentity(new FileIdentity(host, 1)));
+        host.EnqueuePathInfo(DirectoryWithIdentity(new FileIdentity(host, sameParent ? 1 : 2)));
+        host.EnqueueCommandExitCode(0);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var status = await RunAsync(host, "link/../a", "-execdir", "echo", "{}", "+");
+        Assert.True(status == (sameParent ? 0 : 1), string.Join(",", host.Appends.Select(a =>
+            System.Text.Encoding.UTF8.GetString(a.Content))));
+        Assert.Equal(sameParent ? 1 : 0, host.CommandNames.Count);
+        Assert.Equal(sameParent ? 0 : 1, host.Appends.Count);
+    }
+
     [Fact]
     public async Task MissingRootDoesNotSuppressLaterWork()
     {

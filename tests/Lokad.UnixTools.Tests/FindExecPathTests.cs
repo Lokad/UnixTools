@@ -10,6 +10,79 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FindExecPathTests
 {
+    [Theory]
+    [InlineData(";", 3)]
+    [InlineData("+", 2)]
+    public async Task ExecDirUsesTheContainingDirectoryAndLocalNames(string terminator, int count)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/work/x/a", "");
+        host.AddFile("/work/x/-b", "");
+        host.AddFile("/work/y/a", "");
+        var invocation = new CommandInvocation("find",
+            new[] { "x/a", "x/-b", "y/a", "-execdir", "capture", "{}", terminator }.Select(ShellValue.FromText).ToArray(),
+            new ShellPath("/work"), [new EnvironmentVariable("PATH", ShellValue.FromText("/bin:/usr/bin"))],
+            null, null, null);
+        var tool = Assert.IsType<Find>(Find.TryParse(invocation));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(count, host.CommandInvocations.Count);
+        Assert.Equal<string>(["/work/x:./a", "/work/x:./-b", "/work/y:./a"],
+            host.CommandInvocations.SelectMany(child => child.Arguments.Select(arg =>
+                child.CurrentDirectory.Path + ":" + arg.ToUtf8String())));
+        Assert.All(host.CommandInvocations, child => Assert.Equal(invocation.Environment, child.Environment));
+    }
+
+    [Theory]
+    [InlineData("/", "/", "/")]
+    [InlineData(".", "/work", "./.")]
+    [InlineData("x/", "/work", "./x/")]
+    [InlineData("x/.", "/work/x", "./.")]
+    [InlineData("/work/x/a", "/work/x", "./a")]
+    public async Task ExecDirExpandsEmbeddedPlaceholders(string source, string cwd, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/work/x/a", "");
+        var invocation = new CommandInvocation("find",
+            new[] { source, "-maxdepth", "0", "-execdir", "capture", "path={}", ";" }.Select(ShellValue.FromText).ToArray(),
+            new ShellPath("/work"), [], null, null, null);
+        var tool = Assert.IsType<Find>(Find.TryParse(invocation));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var child = Assert.Single(host.CommandInvocations);
+        Assert.Equal(cwd, child.CurrentDirectory.Path);
+        Assert.Equal("path=" + expected, Assert.Single(child.Arguments).ToUtf8String());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/bin:")]
+    [InlineData("bin:/bin")]
+    [InlineData("/bin:.:/usr/bin")]
+    public async Task ExecDirValidatesPathBeforeVisiting(string path)
+    {
+        var host = new MockFileSystem();
+        var invocation = new CommandInvocation("find",
+            new[] { ".", "-execdir", "capture", "{}", "+" }.Select(ShellValue.FromText).ToArray(),
+            ShellPath.Root, [new EnvironmentVariable("PATH", ShellValue.FromText(path))], null, null, null);
+        var error = Assert.IsType<Error>(Find.TryParse(invocation));
+        Assert.Equal(1, await error.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("PATH", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.ResolutionBatches);
+        Assert.Empty(host.CommandInvocations);
+    }
+
+    [Theory]
+    [InlineData("+")]
+    [InlineData(@"\;")]
+    public async Task ExecDirDispatchReadsFilesRelativeToEachParent(string terminator)
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "find x/a y/a -execdir cat {} " + terminator,
+            EndToEndHarness.BuildTree([("/x/a", "X"), ("/y/a", "Y"), ("/a", "wrong")]));
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal("XY", result.StdOut);
+    }
+
     [Fact]
     public async Task SemicolonDoesNotInventAPathOperand()
     {

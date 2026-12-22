@@ -121,6 +121,11 @@ public sealed class CommandInvocation
         new(childCommandName, childArguments, CurrentDirectory, childEnvironment, childStdIn, childStdOut, childStdErr,
             _context.CreateChild(this, childStdIn, childStdOut, childStdErr));
 
+    /// <summary>Dispatch in another directory with the parent's environment and borrowed streams.</summary>
+    internal CommandInvocation CreateChildInDirectory(string name, IReadOnlyList<ShellValue> arguments, ShellPath directory) =>
+        new(name, arguments, directory, Environment, StdIn, StdOut, StdErr,
+            _context.CreateChild(this, StdIn, StdOut, StdErr));
+
     /// <summary> Gets the command name. </summary>
     public string CommandName { get; }
 

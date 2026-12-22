@@ -64,6 +64,7 @@ public sealed partial class Find : IShellTool
           -ls                      print detailed file metadata
           -exec COMMAND ... \;      replace each {} with the path for this match
           -exec COMMAND ... {} +    run a command with batches of matching paths
+          -execdir COMMAND ...     like -exec, using ./NAME in the containing directory
           -delete                  delete children before directories; excludes -prune
           -prune                   skip descending into this directory
           -quit                    stop the search
@@ -721,7 +722,7 @@ public sealed partial class Find : IShellTool
                 await ExecuteLsAsync().ConfigureAwait(false);
                 return true;
             case ExecTerm exec:
-                return await exec.Action.ExecuteAsync(this, context.Host, context.Path, context.CancellationToken)
+                return await exec.Action.ExecuteAsync(this, context.Host, context.VisitCache.Path, context.CancellationToken)
                     .ConfigureAwait(false);
             case SimpleTerm { Kind: SimpleKind.Delete }:
                 var pathText = Utf8Text.Decode(context.Path);
@@ -1059,151 +1060,6 @@ public sealed partial class Find : IShellTool
         Equal,
         LessThan,
         GreaterThan
-    }
-
-    /// <summary>
-    /// A semicolon action substitutes the current path in each word. A batch has
-    /// a literal prefix and one final {}. With no prefix the first path names the command.
-    /// </summary>
-    private sealed class ExecAction
-    {
-        private const string LimitError = "find: -exec command exceeds the 65536-argument or 16 MiB UTF-16 argument limit";
-        private readonly CommandInvocation _parent;
-        private readonly string? _command;
-        private readonly ShellValue[] _arguments;
-        private readonly bool _batched;
-        private readonly long _occurrences;
-        private readonly long _literalCharacters;
-        private List<ShellValue> _paths = [];
-        private long _pathCharacters;
-        private MemoryCapacity? _memory;
-
-        public ExecAction(CommandInvocation parent, string? command, ShellValue[] arguments, bool batched)
-        {
-            _parent = parent;
-            _command = command;
-            _arguments = arguments;
-            _batched = batched;
-            _occurrences = command.AsSpan().Count(ExecPlaceholder.AsSpan());
-            _literalCharacters = command?.Length ?? 0;
-            foreach (var argument in arguments)
-            {
-                _occurrences += argument.Bytes.Span.Count("{}"u8);
-                _literalCharacters += Encoding.UTF8.GetCharCount(argument.Bytes.Span);
-            }
-            _literalCharacters -= _occurrences * ExecPlaceholder.Length;
-        }
-
-        public async Task<bool> ExecuteAsync(Find find, IShellHost host, ReadOnlyMemory<byte> path, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var characters = _batched || _occurrences != 0 ? Encoding.UTF8.GetCharCount(path.Span) : 0;
-            if (_batched)
-            {
-                if (!Fits(1, characters))
-                    throw new FindRuntimeErrorException(LimitError);
-                if (!Fits(_paths.Count + 1, _pathCharacters + characters))
-                    await FlushAsync(find, host, cancellationToken).ConfigureAwait(false);
-
-                // Keep display bytes alive through dispatch. Include the growing list,
-                // final vector and a possible decoded command name in the reservation.
-                _memory ??= new MemoryCapacity(host.MemoryBudget, 256L + 16L * _arguments.Length);
-                _memory.Grow(96L + path.Length + (_command is null && _paths.Count == 0 ? 2L * characters : 0));
-                _paths.Add(ShellValue.FromBytes(path));
-                _pathCharacters += characters;
-                return true;
-
-                bool Fits(int count, long pathCharacters) =>
-                    (long)_arguments.Length + count - (_command is null ? 1 : 0) <= CommandArgumentLimits.MaximumCount
-                    && _literalCharacters + pathCharacters <= CommandArgumentLimits.MaximumCharacters;
-            }
-
-            var expanded = _literalCharacters + _occurrences * characters;
-            if (_arguments.Length > CommandArgumentLimits.MaximumCount || expanded > CommandArgumentLimits.MaximumCharacters)
-                throw new FindRuntimeErrorException(LimitError);
-
-            var command = _command ?? throw new InvalidOperationException("A single execution requires a command.");
-            if (_occurrences == 0)
-                return await RunAsync(host, command, _arguments, cancellationToken).ConfigureAwait(false);
-
-            using var memory = host.MemoryBudget.CreateScope();
-            memory.Reserve(32L + 16L * _arguments.Length);
-            if (command.Contains(ExecPlaceholder, StringComparison.Ordinal))
-            {
-                var commandLength = command.Length + (long)command.AsSpan().Count(ExecPlaceholder.AsSpan()) * (characters - ExecPlaceholder.Length);
-                memory.Reserve(64L + 2L * (characters + commandLength));
-                command = command.Replace(ExecPlaceholder, Utf8Text.Decode(path), StringComparison.Ordinal);
-            }
-            var arguments = new ShellValue[_arguments.Length];
-            for (var index = 0; index < arguments.Length; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                arguments[index] = Expand(_arguments[index]);
-            }
-            return await RunAsync(host, command, arguments, cancellationToken).ConfigureAwait(false);
-
-            ShellValue Expand(ShellValue argument)
-            {
-                var source = argument.Bytes.Span;
-                if (source.SequenceEqual("{}"u8))
-                    return ShellValue.FromBytes(path);
-                var count = source.Count("{}"u8);
-                if (count == 0)
-                    return argument;
-
-                var length = checked(source.Length + count * (path.Length - ExecPlaceholder.Length));
-                memory.Reserve(32L + length);
-                var bytes = new byte[length];
-                var remaining = bytes.AsSpan();
-                int offset;
-                while ((offset = source.IndexOf("{}"u8)) >= 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    source[..offset].CopyTo(remaining);
-                    path.Span.CopyTo(remaining[offset..]);
-                    remaining = remaining[(offset + path.Length)..];
-                    source = source[(offset + ExecPlaceholder.Length)..];
-                }
-                source.CopyTo(remaining);
-                return ShellValue.FromBytes(bytes);
-            }
-        }
-
-        public async Task FlushAsync(Find find, IShellHost host, CancellationToken cancellationToken)
-        {
-            if (_paths.Count == 0)
-                return;
-
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                var start = _command is null ? 1 : 0;
-                var arguments = new ShellValue[_arguments.Length + _paths.Count - start];
-                _arguments.CopyTo(arguments, 0);
-                _paths.CopyTo(start, arguments, _arguments.Length, _paths.Count - start);
-                if (!await RunAsync(host, _command ?? _paths[0].ToUtf8String(), arguments, cancellationToken).ConfigureAwait(false))
-                    find._hadError = true;
-            }
-            finally
-            {
-                Clear();
-            }
-        }
-
-        public void Clear()
-        {
-            _paths = [];
-            _pathCharacters = 0;
-            _memory?.Dispose();
-            _memory = null;
-        }
-
-        private async Task<bool> RunAsync(IShellHost host, string command, ShellValue[] arguments, CancellationToken cancellationToken)
-        {
-            var invocation = _parent.CreateChild(command, arguments, _parent.Environment, _parent.StdIn, _parent.StdOut, _parent.StdErr);
-            var result = await host.RunCommandAsync(invocation, CommandLaunchFailureReporting.Host, cancellationToken).ConfigureAwait(false);
-            return result.ShellExitCode == 0;
-        }
     }
 
     private readonly record struct SizePredicate(NumericComparison Comparison, ulong Count, int UnitBytes)
@@ -1641,7 +1497,8 @@ public sealed partial class Find : IShellTool
                         _traversalOrder = TraversalOrder.PostOrder;
                     return AddSimple(SimpleKind.True);
                 case "exec":
-                    return ParseExec(parser);
+                case "execdir":
+                    return ParseExec(parser, name == "execdir");
                 case "prune":
                     _hasPrune = true;
                     _mayStopTraversal = true;
@@ -1840,8 +1697,26 @@ public sealed partial class Find : IShellTool
         /// <summary>
         /// Parses -exec ... ; or -exec ... + actions into an execution term.
         /// </summary>
-        private bool ParseExec(CommandLineOptionParser parser)
+        private bool ParseExec(CommandLineOptionParser parser, bool inDirectory)
         {
+            if (inDirectory)
+            {
+                foreach (var variable in _invocation.Environment)
+                {
+                    if (variable.Name != "PATH")
+                        continue;
+                    var path = variable.Value.Bytes.Span;
+                    foreach (var part in path.Split((byte)':'))
+                    {
+                        if (path[part].StartsWith("/"u8))
+                            continue;
+                        _error = "find: -execdir requires absolute PATH entries\n"u8.ToArray();
+                        _errorCode = 1;
+                        return false;
+                    }
+                }
+            }
+
             var words = new List<ShellValue>();
             long occurrences = 0;
             while (parser.TryReadRaw(out var word))
@@ -1870,7 +1745,7 @@ public sealed partial class Find : IShellTool
                         _errorCode = 1;
                         return false;
                     }
-                    var action = new ExecAction(_invocation, command, words.Skip(1).ToArray(), batch);
+                    var action = new ExecAction(_invocation, command, words.Skip(1).ToArray(), batch, inDirectory);
                     if (batch)
                         _execPlusActions.Add(action);
                     AddTerm(new ExecTerm(action));
