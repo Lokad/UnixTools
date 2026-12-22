@@ -161,11 +161,28 @@ public sealed class DuTests
     }
 
     [Theory]
+    [InlineData("-d-2", "1\td\n")]
+    [InlineData("-d-1 -d1", "1\td/s\n1\td\n")]
+    [InlineData("-d1 --max-depth=-1", "1\td\n")]
+    [InlineData("--max-depth=-1 -d-1", "1\td\n")]
+    public async Task LastSignedDepthFiltersDisplayWithoutExcludingDescendantBytes(string options, string output)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/s/z", "z");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", ["-b", ..options.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-as")]
     [InlineData("--summarize --all")]
     [InlineData("-sd1")]
     [InlineData("--max-depth=2 -s")]
-    [InlineData("-d-1 -d1")]
+    [InlineData("-sd-1")]
+    [InlineData("-d- -d1")]
+    [InlineData("-d1 --max-depth=bad")]
     public async Task InvalidDepthOrSummaryFailsBeforeLookups(string options)
     {
         var host = BuildDocsTree();

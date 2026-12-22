@@ -133,8 +133,8 @@ public sealed class Du : IShellTool
                     LongArgWithValue { Name: "max-depth" } value => value.Value,
                     _ => null
                 };
-                if (depth != null && (!int.TryParse(depth, System.Globalization.NumberStyles.AllowLeadingSign,
-                        System.Globalization.CultureInfo.InvariantCulture, out var number) || number < 0))
+                if (depth != null && !int.TryParse(depth, System.Globalization.NumberStyles.AllowLeadingSign,
+                        System.Globalization.CultureInfo.InvariantCulture, out _))
                     return new Error(Utf8Text.Encode($"du: invalid maximum depth '{depth}'\n"), invocation, 1);
                 arguments.Add(token);
             }
@@ -147,7 +147,7 @@ public sealed class Du : IShellTool
 
         if (args.Summary && args.All)
             return new Error("du: cannot both summarize and show all entries\n"u8.ToArray(), invocation, 1);
-        if (args.Summary && args.MaxDepth > 0)
+        if (args.Summary && args.MaxDepth is not (null or 0))
             return new Error(Utf8Text.Encode($"du: summarizing conflicts with --max-depth={args.MaxDepth}\n"), invocation, 1);
 
         var currentDirectory = invocation.CurrentDirectory;
