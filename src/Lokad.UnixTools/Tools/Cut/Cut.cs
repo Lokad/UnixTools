@@ -23,6 +23,12 @@ public partial record CutArgs
     [Argument("Select character positions.", Short = 'c', Long = "characters", ConsumeNextValueVerbatim = true)] public string? Characters { get; init; }
     [Argument("Use DELIM instead of tab for field mode.", Short = 'd', Long = "delimiter", ConsumeNextValueVerbatim = true)] public string? Delimiter { get; init; }
     [Argument("Select fields.", Short = 'f', Long = "fields", ConsumeNextValueVerbatim = true)] public string? Fields { get; init; }
+    [Argument("Select blank-separated fields, using a space between results.", Short = 'F', ConsumeNextValueVerbatim = true)]
+    public string? BlankFields { get; init; }
+    [Argument("Use runs of blanks as field delimiters.", Short = 'w', AllowRepeated = true)]
+    public bool Whitespace { get; init; }
+    [Argument("Use runs of blanks, optionally trimming the record.", Long = "whitespace-delimited")]
+    public IReadOnlyList<OptionalValue<string>> WhitespaceDelimited { get; init; } = [];
     [Argument("Emit only whole characters with byte selections.", Short = 'n', Long = "no-partial", AllowRepeated = true)] public bool NoSplit { get; init; }
     [Argument("Suppress lines without field delimiters.", Short = 's', Long = "only-delimited", AllowRepeated = true)] public bool OnlyDelimited { get; init; }
     [Argument("Select the complement of the range list.", Long = "complement", AllowRepeated = true)] public bool Complement { get; init; }
@@ -48,6 +54,9 @@ public sealed partial class Cut : IShellTool
           -c, --characters=LIST        select character positions
           -d, --delimiter=DELIM        use DELIM instead of TAB for fields
           -f, --fields=LIST            select fields
+          -F LIST                      select fields, defaulting to -w and -O ' '
+          -w, --whitespace-delimited[=trimmed]
+                                       split on blank runs, optionally ignoring outer blanks
           -n, --no-partial             select a character by its last byte with -b
           -s, --only-delimited         suppress lines without delimiters
               --complement             select the complement of LIST
@@ -66,6 +75,7 @@ public sealed partial class Cut : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly CutMode _mode;
     private readonly CutRangeList _ranges;
+    private readonly FieldSyntax _fieldSyntax;
     private readonly ReadOnlyMemory<byte> _fieldDelimiter;
     private readonly ReadOnlyMemory<byte>? _outputDelimiter;
     private readonly bool _onlyDelimited;
@@ -79,6 +89,7 @@ public sealed partial class Cut : IShellTool
         FileDescriptor stdErr,
         CutMode mode,
         CutRangeList ranges,
+        FieldSyntax fieldSyntax,
         ReadOnlyMemory<byte> fieldDelimiter,
         ReadOnlyMemory<byte>? outputDelimiter,
         bool onlyDelimited,
@@ -91,6 +102,7 @@ public sealed partial class Cut : IShellTool
         _stdErr = stdErr;
         _mode = mode;
         _ranges = ranges;
+        _fieldSyntax = fieldSyntax;
         _fieldDelimiter = fieldDelimiter;
         _outputDelimiter = outputDelimiter;
         _onlyDelimited = onlyDelimited;
@@ -105,6 +117,7 @@ public sealed partial class Cut : IShellTool
 
         CutArgs args;
         CutMode? selected = null;
+        var fieldSyntax = FieldSyntax.Literal;
         ReadOnlyMemory<byte> fieldDelimiter = TabDelimiter;
         try
         {
@@ -118,12 +131,22 @@ public sealed partial class Cut : IShellTool
                     return new TextToolHelp(special.Name == "help" ? HelpMessage : VersionMessage,
                         invocation.StdOut, failureExitCode: 1);
 
+                if (token is ShortArgSet flags && flags.Options.Contains('w')
+                    || token is LongArg { Name: "whitespace-delimited" })
+                    fieldSyntax = FieldSyntax.Blanks;
+                if (token is LongArgWithValue { Name: "whitespace-delimited" } blanks)
+                {
+                    if (!"trimmed".StartsWith(blanks.Value, StringComparison.Ordinal))
+                        return Invalid("invalid whitespace delimiter mode");
+                    fieldSyntax = FieldSyntax.Trimmed;
+                }
+
                 // Count occurrences before scalar parsing collapses repeated options.
                 CutMode? selection = token switch
                 {
                     ShortArgWithValue { Name: 'b' } or LongArgWithValue { Name: "bytes" } => CutMode.Bytes,
                     ShortArgWithValue { Name: 'c' } or LongArgWithValue { Name: "characters" } => CutMode.Characters,
-                    ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "fields" } => CutMode.Fields,
+                    ShortArgWithValue { Name: 'f' or 'F' } or LongArgWithValue { Name: "fields" } => CutMode.Fields,
                     _ => null
                 };
                 if (selection != null)
@@ -154,18 +177,26 @@ public sealed partial class Cut : IShellTool
             return Invalid(ex.Message);
         }
 
-        if (selected is not { } mode || (args.Bytes ?? args.Characters ?? args.Fields) is not { } rangeSpec)
+        if (selected is not { } mode || (args.Bytes ?? args.Characters ?? args.Fields ?? args.BlankFields) is not { } rangeSpec)
             return Invalid("you must specify a list of bytes, characters, or fields");
         if (!CutRangeList.TryParse(rangeSpec, out var ranges))
             return Invalid($"invalid {GetRangeKind(mode)} list '{rangeSpec}'");
-        if (args.Delimiter != null && mode != CutMode.Fields)
+        if (fieldSyntax != FieldSyntax.Literal && args.Delimiter != null)
+            return Invalid("-d and -w are mutually exclusive");
+        if ((args.Delimiter != null || fieldSyntax != FieldSyntax.Literal) && mode != CutMode.Fields)
             return Invalid("an input delimiter may be specified only when operating on fields");
         if (args.OnlyDelimited && mode != CutMode.Fields)
             return Invalid("suppressing non-delimited lines makes sense only when operating on fields");
 
+        // -F supplies defaults. An explicit separator on either side of
+        // -F takes precedence, including an explicit trimmed input mode.
+        if (args.BlankFields != null && args.Delimiter == null && fieldSyntax == FieldSyntax.Literal)
+            fieldSyntax = FieldSyntax.Blanks;
         ReadOnlyMemory<byte>? outputDelimiter = null;
         if (args.OutputDelimiter != null)
             outputDelimiter = EncodeDelimiter(args.OutputDelimiter);
+        else if (args.BlankFields != null)
+            outputDelimiter = " "u8.ToArray();
         IReadOnlyList<TextInputOperand> inputs = args.Files.Length == 0
             ? [TextInputOperand.StandardInput]
             : TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
@@ -177,6 +208,7 @@ public sealed partial class Cut : IShellTool
             invocation.StdErr,
             mode == CutMode.Bytes && args.NoSplit ? CutMode.CompleteBytes : mode,
             ranges,
+            fieldSyntax,
             fieldDelimiter,
             outputDelimiter,
             args.OnlyDelimited,
@@ -370,7 +402,22 @@ public sealed partial class Cut : IShellTool
 
             async ValueTask<bool> WriteFieldRecordAsync(ReadOnlyMemory<byte> content)
             {
-                var nextDelimiter = content.Span.IndexOf(_fieldDelimiter.Span);
+                if (_fieldSyntax == FieldSyntax.Trimmed)
+                {
+                    var first = Scan(content.Span, 0, blanks: true);
+                    var last = content.Length;
+                    var trimmed = 0;
+                    while (last > first && Rune.DecodeLastFromUtf8(content.Span[first..last], out var rune, out var size)
+                            == OperationStatus.Done && TextDisplayWidth.IsBlank(rune))
+                    {
+                        if (++trimmed % CancellationCheckInterval == 0)
+                            cancellationToken.ThrowIfCancellationRequested();
+                        last -= size;
+                    }
+                    content = content[first..last];
+                }
+
+                var nextDelimiter = FindDelimiter(content.Span, 0);
                 if (nextDelimiter < 0)
                 {
                     if (!_onlyDelimited)
@@ -404,12 +451,38 @@ public sealed partial class Cut : IShellTool
 
                     if (nextDelimiter < 0)
                         break;
-                    start = nextDelimiter + _fieldDelimiter.Length;
-                    var relativeDelimiter = content.Span[start..].IndexOf(_fieldDelimiter.Span);
-                    nextDelimiter = relativeDelimiter < 0 ? -1 : start + relativeDelimiter;
+                    start = _fieldSyntax == FieldSyntax.Literal ? nextDelimiter + _fieldDelimiter.Length
+                        : Scan(content.Span, nextDelimiter, blanks: true);
+                    nextDelimiter = FindDelimiter(content.Span, start);
                 }
 
                 return true;
+            }
+
+            int FindDelimiter(ReadOnlySpan<byte> content, int start)
+            {
+                if (_fieldSyntax == FieldSyntax.Literal)
+                {
+                    var relative = content[start..].IndexOf(_fieldDelimiter.Span);
+                    return relative < 0 ? -1 : start + relative;
+                }
+                var end = Scan(content, start, blanks: false);
+                return end == content.Length ? -1 : end;
+            }
+
+            int Scan(ReadOnlySpan<byte> content, int offset, bool blanks)
+            {
+                var scanned = 0;
+                while (offset < content.Length)
+                {
+                    if (++scanned % CancellationCheckInterval == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    var valid = Rune.DecodeFromUtf8(content[offset..], out var rune, out var size) == OperationStatus.Done;
+                    if ((valid && TextDisplayWidth.IsBlank(rune)) != blanks)
+                        break;
+                    offset += valid ? size : 1;
+                }
+                return offset;
             }
         }
 
@@ -422,6 +495,7 @@ public sealed partial class Cut : IShellTool
 
     public static bool IsName(string name) => name is "cut" || name.EndsWith("/cut");
 
+    private enum FieldSyntax { Literal, Blanks, Trimmed }
     private enum CutMode { Bytes, CompleteBytes, Characters, Fields }
 
 

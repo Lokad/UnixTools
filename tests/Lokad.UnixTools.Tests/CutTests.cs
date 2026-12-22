@@ -51,6 +51,64 @@ public sealed class CutTests
         Assert.Equal("🙂a\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
+    [Theory]
+    [InlineData("-F1,2", " a\n")]
+    [InlineData("-F1- -O,", ",a,b,c,\n")]
+    [InlineData("-O, -F1-", ",a,b,c,\n")]
+    [InlineData("-w -w -f1,2", "\ta\n")]
+    [InlineData("--whitespace-delimited -f1,2", "\ta\n")]
+    [InlineData("--whitespace-delimited=trimmed -f1,2", "a\tb\n")]
+    [InlineData("--whitespace-delimited=trimmed -wf1,2", "\ta\n")]
+    [InlineData("-w --whitespace-delimited=trimmed -F1,2", "a b\n")]
+    [InlineData("-wf1,2 --complement -O_", "b_c_\n")]
+    public async Task Cut_BlankRunsRespectEdgeModeAndExplicitOutput(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("  a  \tb\u2002 c \t\n");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", options.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-d: -F1,2", "a b\n")]
+    [InlineData("-F1,2 -d:", "a b\n")]
+    [InlineData("-f1,2 -d: -O, -O+", "a+b\n")]
+    public async Task Cut_ExplicitDelimitersOverrideFieldDefaults(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a:b:c\n");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", options.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task Cut_OnlyDelimitedAppliesAfterTrimmingAndLeavesNonblankBytesAlone()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([.. "  a  \0 \0a\u00a0b\0a\nb\0  x "u8, 0xff, 9, 0]);
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", "-zsf2", "--whitespace-delimited=trimmed")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, 0 }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-F1 -F2")]
+    [InlineData("-F1 -f1")]
+    [InlineData("-w -d: -f1")]
+    [InlineData("-wc1")]
+    [InlineData("--whitespace-delimited=bad -w -f1")]
+    public async Task Cut_InvalidBlankModesFailBeforeReading(string options)
+    {
+        var host = new MockFileSystem();
+        var error = Assert.IsType<Error>(Cut.Parse(BuildInvocation("cut", options.Split(' '))));
+        Assert.Equal(1, await error.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
     [Fact]
     public async Task Cut_PreservesOpenErrorDetails()
     {

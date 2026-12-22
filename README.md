@@ -53,6 +53,10 @@ By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives.
 
+## Selecting fields
+
+`cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
+
 ## File operations
 
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
