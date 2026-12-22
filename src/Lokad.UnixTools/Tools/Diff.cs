@@ -18,7 +18,7 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 [Arguments("Compares two text files line by line.", AllowSingleDashLongOptions = false)]
-public partial record DiffArgs : IDiffOptions
+public partial record DiffArgs : ISideBySideOptions
 {
     [Argument("Emit a unified diff.", Short = 'u', Long = "unified", AllowRepeated = true)]
     public bool Unified { get; init; }
@@ -62,6 +62,21 @@ public partial record DiffArgs : IDiffOptions
     [Argument("Ignore changes in tab expansion.", Short = 'E', Long = "ignore-tab-expansion", AllowRepeated = true)]
     public bool IgnoreTabExpansion { get; init; }
 
+    [Argument("Show the files side by side.", Short = 'y', Long = "side-by-side", AllowRepeated = true)]
+    public bool SideBySide { get; init; }
+
+    [Argument("Set the side-by-side display width.", Short = 'W', Long = "width", ConsumeNextValueVerbatim = true)]
+    public string[] Widths { get; init; } = [];
+
+    [Argument("Omit common rows in side-by-side output.", Long = "suppress-common-lines", AllowRepeated = true)]
+    public bool SuppressCommon { get; init; }
+
+    [Argument("Print only the first column on common rows.", Long = "left-column", AllowRepeated = true)]
+    public bool LeftColumn { get; init; }
+
+    [Argument("Expand tabs to spaces.", Short = 't', Long = "expand-tabs", AllowRepeated = true)]
+    public bool ExpandTabs { get; init; }
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -100,6 +115,11 @@ public sealed class Diff : IShellTool
           -B, --ignore-blank-lines   ignore changes consisting only of blank lines
           -I, --ignore-matching-lines=RE  ignore changes entirely covered by the supplied BREs
           -E, --ignore-tab-expansion  ignore changes in tab expansion
+          -y, --side-by-side          display lines in two columns
+          -W, --width=NUM             set the side-by-side width (default 130)
+              --suppress-common-lines omit equal side-by-side rows
+              --left-column           show only the left column on common rows
+          -t, --expand-tabs           expand tabs to spaces
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
               --strip-trailing-cr     strip a carriage return before each input newline
           -b, --ignore-space-change   ignore changes in the amount of whitespace
@@ -113,6 +133,7 @@ public sealed class Diff : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly DiffArgs _args;
+    private readonly SideBySideComparison? _sideBySide;
     private readonly IUnixRegexEngine? _regexEngine;
     private readonly UnixRegexTextMode _textMode;
 
@@ -122,6 +143,7 @@ public sealed class Diff : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DiffArgs args,
+        int width,
         IUnixRegexEngine? regexEngine,
         UnixRegexTextMode textMode)
     {
@@ -130,6 +152,8 @@ public sealed class Diff : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        if (args.SideBySide && !args.Brief)
+            _sideBySide = new SideBySideComparison("diff", args.Labels, operands, stdIn, stdOut, stdErr, args, width);
         _regexEngine = regexEngine;
         _textMode = textMode;
     }
@@ -164,6 +188,11 @@ public sealed class Diff : IShellTool
         if (args.Unified)
             requestedContext = Math.Max(3, requestedContext ?? 0);
 
+        if (requestedContext.HasValue && args.SideBySide)
+            return new Error("diff: conflicting output style options\n"u8.ToArray(), invocation, 2);
+        if (!SideBySideComparison.TryWidth(args.Widths, out var width, out var error))
+            return new Error(Utf8Text.Encode($"diff: {error}\n"), invocation, 2);
+
         if (args.Labels.Length > 2)
             return new Error(Utf8Text.Encode("diff: too many file label options\n"), invocation, 2);
 
@@ -178,7 +207,7 @@ public sealed class Diff : IShellTool
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr,
-            args with { Unified = requestedContext.HasValue, Context = requestedContext }, regexEngine, textMode);
+            args with { Unified = requestedContext.HasValue, Context = requestedContext }, width, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
         bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
@@ -190,7 +219,7 @@ public sealed class Diff : IShellTool
             var shortOptions = new StringBuilder();
             while (parser.TryRead(LongOptions, out var item))
             {
-                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U' or (byte)'I'))
+                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U' or (byte)'I' or (byte)'W'))
                 {
                     if (!invocation.TryChargeArgumentCopies(1, out error))
                         return false;
@@ -210,7 +239,7 @@ public sealed class Diff : IShellTool
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
                 var rawValue = item.Value;
                 var hasValue = item.HasValue;
-                if (shortOption && item.ShortName is (byte)'L' or (byte)'U' or (byte)'I')
+                if (shortOption && item.ShortName is (byte)'L' or (byte)'U' or (byte)'I' or (byte)'W')
                 {
                     hasValue = parser.TryReadShortGroupRemainder(out rawValue);
                     // Let Lokad.Cli bind standalone -U and flag groups such as -Uq to the next value.
@@ -231,7 +260,8 @@ public sealed class Diff : IShellTool
                         hasValue = parser.TryReadRaw(out rawValue);
                 }
                 else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
-                    || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)))
+                    || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
 
                 var value = string.Empty;
@@ -293,6 +323,11 @@ public sealed class Diff : IShellTool
     private async Task<int> CompareAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
     {
         var binary = false;
+        if (_sideBySide != null)
+        {
+            var status = await _sideBySide.ExecuteAsync(host, rules, cancellationToken).ConfigureAwait(false);
+            return status == 0 ? await ReportComparisonAsync(equal: true).ConfigureAwait(false) : status;
+        }
         if (TextToolIO.ReferToSameStandardInput(_operands))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
 
@@ -448,6 +483,7 @@ public sealed class Diff : IShellTool
             return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
 
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+        var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, cancellationToken) : null;
         if (_args.Unified)
         {
             await FormatUnifiedAsync(
@@ -685,7 +721,7 @@ public sealed class Diff : IShellTool
                         _ => (byte)' '
                     };
                     await output.WriteByteAsync(prefix).ConfigureAwait(false);
-                    await WriteRecordAsync(output, operation.Value).ConfigureAwait(false);
+                    await WriteRecordAsync(output, operation.Value, default).ConfigureAwait(false);
                 }
             }
 
@@ -717,13 +753,17 @@ public sealed class Diff : IShellTool
                     continue;
 
                 await output.WriteAsync(prefix).ConfigureAwait(false);
-                await WriteRecordAsync(output, operation.Value).ConfigureAwait(false);
+                await WriteRecordAsync(output, operation.Value, prefix).ConfigureAwait(false);
             }
         }
 
-        async ValueTask WriteRecordAsync(ShellOutputBuffer output, DelimitedRecord record)
+        async ValueTask WriteRecordAsync(ShellOutputBuffer output, DelimitedRecord record, ReadOnlyMemory<byte> prefix)
         {
-            await output.WriteAsync(comparer.GetLineContent(record)).ConfigureAwait(false);
+            var content = comparer.GetLineContent(record);
+            if (textWriter != null)
+                await textWriter.WriteColumnAsync(content, 0, prefix).ConfigureAwait(false);
+            else
+                await output.WriteAsync(content).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
             if (!record.HasTerminator)
                 await output.WriteAsync(MissingNewlineMarker).ConfigureAwait(false);

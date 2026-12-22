@@ -1,8 +1,6 @@
 using System;
 using System.Globalization;
-using System.Buffers;
 using System.Collections.Generic;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Memory;
@@ -85,6 +83,7 @@ internal sealed class SideBySideComparison
             return 0;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+        var writer = new DiffTextWriter(output, _columnWidth, _args.ExpandTabs, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
                 _operands,
@@ -357,7 +356,7 @@ internal sealed class SideBySideComparison
                 return;
             var leftContent = left is { } a ? rules.Comparer.GetLineContent(a) : default;
             var rightContent = right is { } b ? rules.Comparer.GetLineContent(b) : default;
-            var leftColumn = await WriteColumnAsync(leftContent, 0).ConfigureAwait(false);
+            var leftColumn = await writer.WriteColumnAsync(leftContent, 0).ConfigureAwait(false);
             if (common && _args.LeftColumn)
                 marker = (byte)'(';
             else if (!common && left is { HasTerminator: true } && right is { HasTerminator: false })
@@ -368,78 +367,21 @@ internal sealed class SideBySideComparison
             var position = leftColumn.Width;
             if (marker != (byte)' ')
             {
-                await PadAsync(position, _markerColumn).ConfigureAwait(false);
+                await writer.PadAsync(position, _markerColumn).ConfigureAwait(false);
                 await output.WriteByteAsync(marker).ConfigureAwait(false);
                 position = _markerColumn + 1;
             }
 
             if (!rightContent.IsEmpty && !(common && _args.LeftColumn))
             {
-                await PadAsync(position, _rightStart).ConfigureAwait(false);
+                await writer.PadAsync(position, _rightStart).ConfigureAwait(false);
                 if (common && !leftColumn.Rewritten && leftContent.Span.SequenceEqual(rightContent.Span))
                     await output.WriteAsync(leftColumn.Content).ConfigureAwait(false);
                 else
-                    await WriteColumnAsync(rightContent, _rightStart).ConfigureAwait(false);
+                    await writer.WriteColumnAsync(rightContent, _rightStart).ConfigureAwait(false);
             }
             if (left is { HasTerminator: true } || right is { HasTerminator: true })
                 await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-        }
-
-        async ValueTask PadAsync(int position, int target)
-        {
-            if (!_args.ExpandTabs && target / 8 > position / 8)
-            {
-                await output.WriteRepeatedByteAsync((byte)'\t', target / 8 - position / 8).ConfigureAwait(false);
-                position = target / 8 * 8;
-            }
-            await output.WriteRepeatedByteAsync((byte)' ', target - position).ConfigureAwait(false);
-        }
-
-        async ValueTask<ColumnSlice> WriteColumnAsync(ReadOnlyMemory<byte> content, int start)
-        {
-            var pending = 0;
-            var consumed = 0;
-            var width = 0;
-            while (output.IsOpen && consumed < content.Length)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var value = content.Span[consumed];
-                var length = 1;
-                var advance = value switch
-                {
-                    (byte)'\t' => 8 - width % 8,
-                    (byte)'\r' => -width,
-                    (byte)'\b' => width > 0 ? -1 : 0,
-                    < 32 or 127 => 0,
-                    _ => 1
-                };
-                if (value >= 0x80)
-                {
-                    if (Rune.DecodeFromUtf8(content.Span[consumed..], out var rune, out length) == OperationStatus.Done)
-                        advance = TextDisplayWidth.GetWidth(rune);
-                    else
-                        length = 1;
-                }
-                if (width + advance > _columnWidth)
-                    break;
-
-                if (value == (byte)'\r' || value == (byte)'\t' && _args.ExpandTabs)
-                {
-                    await output.WriteAsync(content[pending..consumed]).ConfigureAwait(false);
-                    if (value == (byte)'\r')
-                    {
-                        await output.WriteByteAsync(value).ConfigureAwait(false);
-                        await PadAsync(0, start).ConfigureAwait(false);
-                    }
-                    else
-                        await output.WriteRepeatedByteAsync((byte)' ', advance).ConfigureAwait(false);
-                    pending = consumed + 1;
-                }
-                consumed += length;
-                width += advance;
-            }
-            await output.WriteAsync(content[pending..consumed]).ConfigureAwait(false);
-            return new ColumnSlice(content[..consumed], width, Rewritten: pending > 0);
         }
 
         static DelimitedRecord? ReadNextOperation(
@@ -461,6 +403,4 @@ internal sealed class SideBySideComparison
             return null;
         }
     }
-
-    private readonly record struct ColumnSlice(ReadOnlyMemory<byte> Content, int Width, bool Rewritten);
 }

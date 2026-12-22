@@ -3,6 +3,46 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class DiffModesTests
 {
     [Theory]
+    [InlineData("-y -W30", "one\t\tone\nx\t      |\ty\na\tb     |\ta\tc\n")]
+    [InlineData("-yyW30 --width 030 --suppress-common-lines", "x\t      |\ty\na\tb     |\ta\tc\n")]
+    [InlineData("--side-by-side --width=30 --left-column", "one\t      (\nx\t      |\ty\na\tb     |\ta\tc\n")]
+    [InlineData("-ytW30", "one              one\nx             |  y\na       b     |  a       c\n")]
+    [InlineData("-t", "2,3c2,3\n< x\n< a       b\n---\n> y\n> a       c\n")]
+    [InlineData("-qy", "Files /a and /b differ\n")]
+    public async Task SideBySideUsesDiffOptionSpellings(string options, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "one\nx\na\tb\n"), ("/b", "one\ny\na\tc\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task EqualSideBySideRowsPrecedeTheLabelledSummary()
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "x\n"), ("/b", "X\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync("diff -ysiW30 -Lold -Lnew /a /b", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("x\t\tX\nFiles old and new are identical\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-yu", "conflicting output style")]
+    [InlineData("-U0 -y", "conflicting output style")]
+    [InlineData("-yW30 -W20", "conflicting width")]
+    [InlineData("-y --width=0", "invalid width")]
+    public async Task InvalidSideBySideOptionsFailBeforeReadingInputs(string options, string reason)
+    {
+        var tree = EndToEndHarness.BuildTree([]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"diff {options} /a /b", tree);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Contains(reason, result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-I '^a' -I '^b'", 0, "")]
     [InlineData("-I'^b' --ignore-matching-lines='^a'", 0, "")]
     [InlineData("-I '^a' -I '^a'", 1, "1c1\n< a\n---\n> b\n")]
