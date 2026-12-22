@@ -96,7 +96,7 @@ public sealed partial class Tar
                 {
                     Stream target = compressed ?? output;
 
-                    completed = await WriteSourcesAsync(host, groups, diagnostics, creation, target, ct).ConfigureAwait(false);
+                    completed = await WriteSourcesAsync(host, groups, diagnostics, creation, target, null, ct).ConfigureAwait(false);
                     return completed;
                 }
                 finally
@@ -120,7 +120,7 @@ public sealed partial class Tar
     }
 
     private async Task<bool> WriteSourcesAsync(IShellHost host, IReadOnlyList<InputGroup> groups,
-        ShellDiagnosticWriter diagnostics, ArchiveCreation creation, Stream target, CancellationToken ct)
+        ShellDiagnosticWriter diagnostics, ArchiveCreation creation, Stream target, RewriteState? rewrite, CancellationToken ct)
     {
         var writer = new TarWriter(target, _creation.Format, leaveOpen: true);
         var wroteEntry = false;
@@ -220,6 +220,8 @@ public sealed partial class Tar
         async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
             ArchiveMemberSelector members, ReadOnlyMemory<char> name)
         {
+            if (rewrite != null && rewrite.Skip(entry, name.Span))
+                return true;
             var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
             if (selection == ArchiveMemberSelection.Skip)
                 return true;
@@ -263,6 +265,8 @@ public sealed partial class Tar
             }
 
             wroteEntry = true;
+            if (rewrite != null)
+                rewrite.Changed = true;
             var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
             return report.CanAcceptMore;
         }

@@ -4,6 +4,7 @@ using System.Formats.Tar;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Files;
 
@@ -46,6 +47,18 @@ public sealed class TarMetadataReader : IDisposable
         return entry;
     }
 
+    // A rewrite streams a non-seekable snapshot once. Preserve all original
+    // extension records as well as the raw header, including unknown PAX keys.
+    internal async ValueTask<TarEntry?> CaptureNextAsync(ByteMemoryBuilder headers, CancellationToken token)
+    {
+        if (_stream.CanSeek)
+            throw new InvalidOperationException("Header capture requires sequential input.");
+        headers.Truncate(0);
+        _stream.Capture = headers;
+        try { return await GetNextEntryAsync(token).ConfigureAwait(false); }
+        finally { _stream.Capture = null; }
+    }
+
     public void Dispose()
     {
         try { _reader.Dispose(); }
@@ -64,6 +77,8 @@ public sealed class TarMetadataReader : IDisposable
         private int _headerOffset = RecordBytes;
         private ulong _dataRemaining;
         private bool _awaitingEntryData;
+        private bool _extension;
+        internal ByteMemoryBuilder? Capture { get; set; }
         private long _dataStart;
         private long _dataEnd;
 
@@ -121,6 +136,8 @@ public sealed class TarMetadataReader : IDisposable
                 {
                     var read = await source.ReadAsync(
                         buffer[..(int)Math.Min((ulong)buffer.Length, _dataRemaining)], cancellationToken).ConfigureAwait(false);
+                    if (_extension)
+                        Capture?.Append(buffer.Span[..read]);
                     _dataRemaining -= (uint)read;
                     return read;
                 }
@@ -142,6 +159,12 @@ public sealed class TarMetadataReader : IDisposable
                     if (next != RecordBytes)
                         throw new EndOfStreamException("truncated TAR record after zero block");
                 }
+                if (Capture != null)
+                {
+                    if (_header.AsSpan().ContainsAnyExcept((byte)0))
+                        ValidateChecksum(_header);
+                    Capture.Append(_header.AsSpan());
+                }
                 CheckHeader();
                 _headerOffset = 0;
             }
@@ -156,8 +179,9 @@ public sealed class TarMetadataReader : IDisposable
                 const int MetadataAllocationFactor = 8;
                 var type = (TarEntryType)_header[TypeOffset];
                 _dataStart = source.CanSeek ? source.Position : 0;
-                if (type is not (TarEntryType.ExtendedAttributes or TarEntryType.GlobalExtendedAttributes
-                    or TarEntryType.LongLink or TarEntryType.LongPath))
+                _extension = type is TarEntryType.ExtendedAttributes or TarEntryType.GlobalExtendedAttributes
+                    or TarEntryType.LongLink or TarEntryType.LongPath;
+                if (!_extension)
                 {
                     _awaitingEntryData = true;
                     return;
@@ -196,6 +220,25 @@ public sealed class TarMetadataReader : IDisposable
                     return value;
                 }
             }
+        }
+
+        private static void ValidateChecksum(ReadOnlySpan<byte> header)
+        {
+            // The eight checksum bytes count as spaces. Reject bad headers
+            // before a rewrite can turn damaged input into a shorter archive.
+            var field = header.Slice(148, 8).TrimEnd((byte)' ').TrimEnd((byte)0).Trim((byte)' ');
+            var expected = 0;
+            foreach (var digit in field)
+            {
+                if (digit is < (byte)'0' or > (byte)'7')
+                    throw new InvalidDataException("Invalid TAR checksum field");
+                expected = expected * 8 + digit - '0';
+            }
+            var sum = 0;
+            for (var index = 0; index < header.Length; index++)
+                sum += index is >= 148 and < 156 ? ' ' : header[index];
+            if (expected != sum)
+                throw new InvalidDataException("Invalid TAR header checksum");
         }
 
         private static ulong PaddedLength(long length) =>

@@ -24,6 +24,12 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record TarArgs
 {
+    [Argument("Append members to a named uncompressed archive.", Short = 'r', Long = "append", AllowRepeated = true)]
+    public bool Append { get; init; }
+    [Argument("Append new or newer members.", Short = 'u', Long = "update", AllowRepeated = true)]
+    public bool Update { get; init; }
+    [Argument("Delete named archive members.", Long = "delete", AllowRepeated = true)]
+    public bool Delete { get; init; }
     [Argument("Create an archive.", Short = 'c', Long = "create", AllowRepeated = true)] public bool Create { get; init; }
     [Argument("Write posix (pax) or ustar members.", Short = 'H', Long = "format", ConsumeNextValueVerbatim = true)]
     public string[] Formats { get; init; } = [];
@@ -126,6 +132,9 @@ public sealed partial class Tar : IShellTool
         Archive files.
 
           -c, --create       create an archive
+          -r, --append       append to a named uncompressed archive
+          -u, --update       append new or newer files to a named uncompressed archive
+              --delete       remove requested members from a named uncompressed archive
           -H, --format=FORMAT write posix (pax, default) or ustar
               --posix        select pax format
               --mtime=DATE   override member modification time (e.g. @0)
@@ -277,7 +286,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('m' or 'a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C' or 'H'))
+                    if (option is not ('r' or 'u' or 'm' or 'a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C' or 'H'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T' or 'X' or 'C' or 'H')
@@ -413,24 +422,29 @@ public sealed partial class Tar : IShellTool
             return new Error(Utf8Text.Encode($"tar: {ex.Message}\n"), invocation, 64);
         }
 
-        var selectedModes = (args.Create ? 1 : 0) + (args.Extract ? 1 : 0) + (args.List ? 1 : 0);
+        var selectedModes = (args.Create ? 1 : 0) + (args.Extract ? 1 : 0) + (args.List ? 1 : 0) +
+            (args.Append ? 1 : 0) + (args.Update ? 1 : 0) + (args.Delete ? 1 : 0);
         if (selectedModes > 1)
             return Invalid(invocation, "tar: conflicting operation options\n");
 
-        var mode = args.Create ? Mode.Create : args.Extract ? Mode.Extract : args.List ? Mode.List : Mode.None;
+        var mode = args.Create ? Mode.Create : args.Extract ? Mode.Extract : args.List ? Mode.List :
+            args.Append ? Mode.Append : args.Update ? Mode.Update : args.Delete ? Mode.Delete : Mode.None;
         if (mode == Mode.None)
-            return Invalid(invocation, "tar: You must specify one of -c, -t, or -x\n");
+            return Invalid(invocation, "tar: You must specify one of -c, -r, -u, -t, -x or --delete\n");
 
         ResolvedPath? archive = null;
         if (args.ArchiveFile is { } archiveName && archiveName != "-")
         {
-            var valid = mode == Mode.Create
+            var valid = mode is Mode.Create or Mode.Append or Mode.Update or Mode.Delete
                 ? PathResolution.TryResolveArgument(archiveName, invocation.CurrentDirectory, out var path)
                 : PathResolution.TryResolveReadArgument(archiveName, invocation.CurrentDirectory, out path);
             if (!valid)
                 return Invalid(invocation, "tar: invalid archive path\n");
             archive = path;
         }
+        if (mode is Mode.Append or Mode.Update or Mode.Delete &&
+            (archive == null || args.Gzip || args.IgnoreZeros || args.ToStdout))
+            return Invalid(invocation, "tar: updates require a named uncompressed archive without -i or -O\n");
         if (mode != Mode.Create && archive == null && stdinList)
             return Invalid(invocation, "tar: Options '-f' and '-T' both want standard input\n");
         if (mode == Mode.Create && !sources.Any(source => source is Literal or FileList))
@@ -447,7 +461,7 @@ public sealed partial class Tar : IShellTool
                     CultureInfo.InvariantCulture, out occurrence) || occurrence < 0))
                 return Invalid(invocation, "tar: Invalid occurrence number\n");
         }
-        if (occurrence != 0 && (mode == Mode.Create || !sources.Any(source => source is Literal or FileList)))
+        if (occurrence != 0 && (mode is Mode.Create or Mode.Append or Mode.Update || !sources.Any(source => source is Literal or FileList)))
             return Invalid(invocation, "tar: --occurrence requires member names when listing or extracting\n");
         if (args.StripComponents.Any(count => count < 0))
             return Invalid(invocation, "tar: Invalid number of elements\n");
@@ -680,7 +694,7 @@ public sealed partial class Tar : IShellTool
 
     private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);
     private static bool IsTarName(string name) => name is "tar" || name.EndsWith("/tar", StringComparison.Ordinal);
-    private enum Mode { None, Create, Extract, List }
+    private enum Mode { None, Create, Extract, List, Append, Update, Delete }
 
     // TarWriter requires seekable entry streams when its archive output is not seekable.
     // The host stream is forward-only, but the metadata gives TarWriter the length it needs.

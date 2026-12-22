@@ -138,6 +138,7 @@ public sealed partial class Tar
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var directory = ResolvedPath.FromDirectory(_currentDirectory);
+        var writingSources = _mode is Mode.Create or Mode.Append or Mode.Update;
         var groups = new List<InputGroup>();
         InputGroup? group = null;
         var filters = new List<MemberRequest>();
@@ -225,7 +226,7 @@ public sealed partial class Tar
 
             if (source is Literal literal)
             {
-                if (_mode != Mode.Create)
+                if (!writingSources)
                     filters.Add(new MemberRequest(literal.Name, directory, recursive, literal.Matching));
                 else if (PathResolution.TryResolveArgument(literal.Name, directory, out var resolved))
                     Append(resolved);
@@ -245,7 +246,7 @@ public sealed partial class Tar
             }
             if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, separator, (name, path) =>
                 {
-                    if (_mode == Mode.Create)
+                    if (writingSources)
                         Append(path);
                     else
                         filters.Add(new MemberRequest(name, directory, recursive, list.Matching));
@@ -254,10 +255,14 @@ public sealed partial class Tar
                 return 1;
         }
 
-        var status = _mode == Mode.Create
-            ? await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false)
-            : await ReadArchiveAsync(host, new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count)),
-                diagnostics, cancellationToken).ConfigureAwait(false);
+        var selection = new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count));
+        var status = _mode switch
+        {
+            Mode.Create => await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false),
+            Mode.Append or Mode.Update or Mode.Delete => duplicate ? 2 :
+                await RewriteAsync(host, groups, selection, diagnostics, cancellationToken).ConfigureAwait(false),
+            _ => await ReadArchiveAsync(host, selection, diagnostics, cancellationToken).ConfigureAwait(false)
+        };
         if (status == 0 && _mode == Mode.Create && _sources[^1] is not (Literal or FileList))
         {
             var option = _sources[^1] switch

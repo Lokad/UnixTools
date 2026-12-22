@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar` accepts `-r` / `--append`, `-u` / `--update` and `--delete` for named, uncompressed archives. These operations can replace the archive. Failed or incomplete rewrites discard their temporary file. `--delete` leaves the original intact if any requested member is missing.
+
 - `unzip -B` enables replacement with a backup even with `-n`. `-Bo` can replace an earlier backup. `--B` cancels backup mode.
 
 - `tar --backup[=CONTROL]` and `--suffix=TEXT` can now replace existing regular files during extraction, including with keep or skip flags. The default control is `existing`. An occupied recovery path blocks replacement.
