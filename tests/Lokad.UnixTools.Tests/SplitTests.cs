@@ -15,13 +15,44 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class SplitTests
 {
     [Theory]
+    [InlineData("-2", "xaa", "a\nb\n", "xab", "c\n")]
+    [InlineData("-2 -1", "xaa", "a\n", "xab", "b\n")]
+    [InlineData("-1 -2", "xaa", "a\nb\n", "xab", "c\n")]
+    [InlineData("-2 -1 -2", "xaa", "a\nb\n", "xab", "c\n")]
+    [InlineData("-0 -2 -2", "xaa", "a\nb\n", "xab", "c\n")]
+    [InlineData("-d2 -1d", "x00", "a\n", "x01", "b\n")]
+    [InlineData("-1d2", "x00", "a\nb\nc\n", "x01", null)]
+    [InlineData("-10", "xaa", "a\nb\nc\n", "xab", null)]
+    public async Task HistoricalCountsAccumulateDigitsOnlyWithinOneWord(
+        string flags, string first, string firstContent, string next, string? nextContent)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/-3", "a\nb\nc\n");
+        var tool = CreateSplit([.. flags.Split(' '), "--", "-3"]);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(firstContent, host.ReadFile("/" + first));
+        if (nextContent == null)
+            Assert.False(host.FileExists("/" + next));
+        else
+            Assert.Equal(nextContent, host.ReadFile("/" + next));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-2 -0")]
+    [InlineData("-2 -l1")]
+    [InlineData("-l2 -2")]
+    [InlineData("-l2 -l1")]
+    [InlineData("-2 -b2")]
+    [InlineData("-2 -C2")]
+    [InlineData("-n2 -2")]
     [InlineData("-l=1")]
     [InlineData("-dl=1")]
     [InlineData("-b=1")]
     [InlineData("-n=2")]
     [InlineData("-C=2")]
     [InlineData("-a=2")]
-    public async Task InvalidAttachedCountsLeaveExistingOutputsAlone(string option)
+    public async Task InvalidOrConflictingCountsLeaveExistingOutputsAlone(string option)
     {
         var host = new MockFileSystem
         {
@@ -29,7 +60,7 @@ public sealed partial class SplitTests
         };
         host.AddFile("/input", "a\nb\n");
         host.AddFile("/xaa", "keep");
-        var tool = Assert.IsType<Error>(Split.TryParse(BuildInvocation("split", option, "input")));
+        var tool = Assert.IsType<Error>(Split.TryParse(BuildInvocation("split", [.. option.Split(' '), "input"])));
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("keep", host.ReadFile("/xaa"));
         Assert.False(host.FileExists("/xab"));

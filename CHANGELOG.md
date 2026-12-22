@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `split -N` now selects a line count. The last historical count wins. Combining it with `-l`, `-b`, `-C` or `-n` fails before output creation.
+
 - A leading `tail +N`, `+Nl`, `+Nc` or `+Nb` selects a starting position in the single-input form. Use `--` before filenames resembling these options.
 
 - `cmp --print-chars` is accepted as an alias of `--print-bytes`.

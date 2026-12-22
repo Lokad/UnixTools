@@ -81,6 +81,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## Dates
 
+`split -2 -1` uses the last historical count and writes one line per file. Repeating `-l` or mixing `-N` with modern chunk options is an error.
+
 `tail +2` starts at line two, `tail +2c` at byte two. The historical count must come first and allows at most one file, optionally after `--`. Use `tail -- +2` to read a file named `+2`.
 
 `cmp --print-chars`, `--print-bytes` and `-b` show the differing byte values and their character representations. Add `-l` to list every difference.

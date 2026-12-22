@@ -23,6 +23,10 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record SplitArgs
 {
+    [Argument("Historical -N line count.",
+        ShortNames = new[] { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' }, AllowRepeated = true)]
+    public bool NumericLines { get; init; }
+
     [Argument("Lines per output file.", Short = 'l', Long = "lines", ConsumeNextValueVerbatim = true)]
     public int[] Lines { get; init; } = [];
 
@@ -87,6 +91,7 @@ public sealed partial class Split : IShellTool
         Default: 1000 lines per file, prefix 'x', alphabetic suffixes starting at 'aa'.
 
           -l, --lines=N                lines per output file
+          -N                           historical line count (last -N wins)
           -b, --bytes=SIZE             bytes per output file
           -C, --line-bytes=SIZE        fit complete records where possible within SIZE bytes
           -n, --number=CHUNKS          split into N parts or print part K/N (numbered from 1)
@@ -154,6 +159,7 @@ public sealed partial class Split : IShellTool
         }
 
         SplitArgs args;
+        long? historicalLines = null;
         var suffixKind = SuffixKind.Alphabetic;
         string? explicitStart = null;
         try
@@ -179,11 +185,21 @@ public sealed partial class Split : IShellTool
                 switch (token)
                 {
                     case ShortArgSet flags:
+                        // Digits in one option word form a count, even around switches.
+                        // A new word replaces that count. Larger limits cannot be reached.
+                        long? countInWord = null;
                         foreach (var flag in flags.Options)
                         {
+                            if (char.IsAsciiDigit(flag))
+                            {
+                                var digit = flag - '0';
+                                var prefix = countInWord ?? 0;
+                                countInWord = prefix > (long.MaxValue - digit) / 10 ? long.MaxValue : prefix * 10 + digit;
+                            }
                             if (flag == 'd') suffixKind = SuffixKind.Numeric;
                             if (flag == 'x') suffixKind = SuffixKind.Hexadecimal;
                         }
+                        historicalLines = countInWord ?? historicalLines;
                         break;
                     case LongArg { Name: "numeric-suffixes" }: suffixKind = SuffixKind.Numeric; break;
                     case LongArg { Name: "hex-suffixes" }: suffixKind = SuffixKind.Hexadecimal; break;
@@ -203,9 +219,10 @@ public sealed partial class Split : IShellTool
         }
 
         // Help ignores subsequent arguments; validate preceding option values first.
-        if (args.Lines.Length + args.Bytes.Length + args.LineBytes.Length + args.Numbers.Length > 1)
+        if (args.Lines.Length + args.Bytes.Length + args.LineBytes.Length + args.Numbers.Length +
+            (historicalLines.HasValue ? 1 : 0) > 1)
             return Failure("cannot split in more than one way");
-        var limit = new ChunkLimit(ChunkKind.Lines, args.Lines.Length == 0 ? DefaultLineCount : args.Lines[0]);
+        var limit = new ChunkLimit(ChunkKind.Lines, historicalLines ?? args.Lines.FirstOrDefault(DefaultLineCount));
         if (limit.Count <= 0)
             return Failure("line count must be greater than zero");
         var byteCount = args.Bytes.FirstOrDefault() ?? args.LineBytes.FirstOrDefault();
