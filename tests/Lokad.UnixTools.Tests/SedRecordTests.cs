@@ -8,6 +8,38 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SedRecordTests
 {
     [Theory]
+    [InlineData("F", "./a\nb\n")]
+    [InlineData("F;N;F", "./a\nb\n")]
+    [InlineData("F;n;F", "./a\nb\n")]
+    [InlineData("$!F", "b\n")]
+    public async Task FileNameUsesTheActiveInputIncludingLastLineLookahead(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "1");
+        host.AddFile("/b", "2");
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-n", script, "./a", "b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("abcde\n", "abc\\\nde$\n", "-nl4", "l")]
+    [InlineData("abcde\n", "abc\\\nde$\n", "-n", "-l2", "--line-length=4", "l")]
+    [InlineData("abcde\n", "abcde$\n", "-n", "-l2", "-l", "0", "l")]
+    [InlineData("abcde\n", "abc\\\nde$\n", "-n", "-l2", "l 4")]
+    [InlineData("α\t\n", "\\316\\\n\\261\\\n\\t$\n", "-n", "l5")]
+    [InlineData("abc\t\0", "abc\\\0\\t$\0", "-znl4", "l")]
+    [InlineData("abc\0d", "/input\0/input\0", "-zn", "F")]
+    public Task ListWrapsWithoutSplittingEscapesAndHonorsRecordSeparators(string input, string expected,
+        params string[] arguments) => CheckAsync(input, expected, arguments);
+
+    [Fact]
+    public Task DefaultListWidthReservesTheLastColumnForContinuation() =>
+        CheckAsync(new string('x', 70), new string('x', 69) + "\\\nx$\n", "-n", "l");
+
+    [Theory]
     [InlineData("1,/a/p", "a\nb\na\n")]
     [InlineData("0,/a/p", "a\n")]
     [InlineData("/a/,/a/p", "a\nb\na\n")]

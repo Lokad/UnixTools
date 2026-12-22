@@ -82,6 +82,7 @@ internal sealed record SedInvocation(
     SedInPlaceEdit? Edit,
     bool Separate,
     byte Terminator,
+    long ListWidth,
     bool SuppressAutoPrint,
     UnixRegexSyntax RegexMode,
     bool ShowHelp)

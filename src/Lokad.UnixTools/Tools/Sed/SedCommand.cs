@@ -13,7 +13,7 @@ internal enum SedCommandKind
     Exchange,
     Clear,
     Delete,
-    List,
+    FileName,
     Next,
     AppendNext,
     PrintFirst,
@@ -35,6 +35,7 @@ internal enum SedTextAction { Insert, Append, Change }
 internal abstract record SedCommand(SedSelector Selector)
 {
     internal sealed record Simple(SedSelector Selector, SedCommandKind Kind) : SedCommand(Selector);
+    internal sealed record ListLine(SedSelector Selector, long? Width) : SedCommand(Selector);
     internal sealed record Group(SedSelector Selector, int End) : SedCommand(Selector);
     internal sealed record Jump(SedSelector Selector, SedBranch Condition, int Target) : SedCommand(Selector);
     internal sealed record Quit(SedSelector Selector, bool Silent, int ExitCode) : SedCommand(Selector);

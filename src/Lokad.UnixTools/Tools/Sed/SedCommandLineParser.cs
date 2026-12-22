@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Text;
 using System.Collections.Generic;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Helpers;
@@ -20,6 +21,7 @@ internal static class SedCommandLineParser
         var regexMode = UnixRegexSyntax.Basic;
         var showHelp = false;
         var separate = false;
+        long listWidth = 70;
         var terminator = (byte)'\n';
 
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
@@ -52,11 +54,12 @@ internal static class SedCommandLineParser
                     "file" => 'f',
                     "in-place" => 'i',
                     "regexp-extended" => 'E',
+                    "line-length" => 'l',
                     "separate" => 's',
                     "null-data" => 'z',
                     _ => '\0'
                 });
-                if (item.HasValue && option is not ((byte)'e' or (byte)'f' or (byte)'i'))
+                if (item.HasValue && option is not ((byte)'e' or (byte)'f' or (byte)'i' or (byte)'l'))
                     option = 0;
             }
 
@@ -85,6 +88,7 @@ internal static class SedCommandLineParser
                         && !invocation.TryDecodeArgument(suffix, out backupSuffix, out error))
                         break;
                     continue;
+                case (byte)'l':
                 case (byte)'e':
                 case (byte)'f':
                     var value = item.Value;
@@ -94,7 +98,14 @@ internal static class SedCommandLineParser
                         error = SedMessages.ErrorMissingValue;
                         break;
                     }
-                    if (option == (byte)'e')
+                    if (option == (byte)'l')
+                    {
+                        // GNU sed uses the initial decimal prefix. Zero disables wrapping.
+                        var width = value.Bytes.Span.TrimStart(" \t\n\r\f\v"u8);
+                        if (!Utf8Parser.TryParse(width, out listWidth, out _) || listWidth < 0)
+                            listWidth = 0;
+                    }
+                    else if (option == (byte)'e')
                         scripts.Add(SedScriptSource.Inline(value.Bytes));
                     else
                     {
@@ -116,7 +127,7 @@ internal static class SedCommandLineParser
             error = SedMessages.ErrorMissingScript;
         var edit = backupSuffix == null ? null : new SedInPlaceEdit(backupSuffix, currentDirectory);
         return new SedInvocation(paths, scripts, error, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            edit, separate, terminator, suppressAutoPrint, regexMode, showHelp);
+            edit, separate, terminator, listWidth, suppressAutoPrint, regexMode, showHelp);
     }
 
     private static ReadOnlyMemory<byte> FormatLongOptionName(ShellValue name) =>

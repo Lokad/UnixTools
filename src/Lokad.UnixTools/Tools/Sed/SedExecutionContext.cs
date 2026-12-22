@@ -2,6 +2,8 @@ namespace Lokad.UnixTools.Tools;
 
 internal sealed class SedExecutionContext
 {
+    internal ReadOnlyMemory<byte> InputName { get; set; } = "-"u8.ToArray();
+
     internal long LineNumber { get; private set; }
 
     internal bool IsLastLine { get; private set; }

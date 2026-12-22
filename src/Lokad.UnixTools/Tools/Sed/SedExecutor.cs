@@ -203,6 +203,7 @@ internal static class SedExecutor
                 context = new SedExecutionContext();
                 Array.Clear(selectorStates);
             }
+            context.InputName = path.Display;
             if (!invocation.InPlace)
             {
                 var activeDescriptor = openedDescriptor;
@@ -278,6 +279,7 @@ internal static class SedExecutor
                         {
                             continue;
                         }
+                        context.InputName = activePath.Display;
                         activeDescriptor = nextDescriptor;
                         ownsActiveDescriptor = !IsStandardInput(activePath);
                         return CreateInputReader(nextDescriptor);
@@ -832,7 +834,7 @@ internal static class SedExecutor
                             break;
                         default:
                             current = ApplyCommand(command, current, context, selectorStates[index].Range,
-                                commandOutput, appendOutput, patternMemory, invocation.Terminator, cancellationToken, out var printSubstitution);
+                                commandOutput, appendOutput, patternMemory, invocation.Terminator, invocation.ListWidth, cancellationToken, out var printSubstitution);
                             if (printSubstitution)
                                 yield return SedOutputChunk.Line(current);
                             break;
@@ -903,6 +905,7 @@ internal static class SedExecutor
         ByteMemoryBuilder appendOutput,
         MemoryCapacity memoryBudget,
         byte terminator,
+        long listWidth,
         CancellationToken cancellationToken,
         out bool printSubstitution)
     {
@@ -936,8 +939,11 @@ internal static class SedExecutor
                 var length = NumberFormatting.WritePaddedNumber(context.LineNumber, 0, digits);
                 commandOutput.Append(digits[..length]).Append(terminator);
                 return line;
-            case SedCommand.Simple { Kind: SedCommandKind.List }:
-                AppendListedLine();
+            case SedCommand.Simple { Kind: SedCommandKind.FileName }:
+                commandOutput.Append(context.InputName).Append(terminator);
+                return line;
+            case SedCommand.ListLine list:
+                AppendListedLine(list.Width ?? listWidth);
                 return line;
             case SedCommand.Substitute action:
                 var substitution = ApplySubstitution(action);
@@ -968,62 +974,43 @@ internal static class SedExecutor
                 commandOutput.Append(text[..^1]).Append(terminator);
         }
 
-        void AppendListedLine()
+        void AppendListedLine(long width)
         {
-            var span = line.Content.Span;
-
-            void AppendListedByte(byte value)
+            var column = 0;
+            foreach (var value in line.Content.Span)
             {
-                switch (value)
+                cancellationToken.ThrowIfCancellationRequested();
+                var escape = value switch
                 {
-                    case (byte)'\\':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'\\');
-                        return;
-                    case (byte)'\a':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'a');
-                        return;
-                    case (byte)'\b':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'b');
-                        return;
-                    case (byte)'\t':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'t');
-                        return;
-                    case (byte)'\n':
-                        commandOutput.Append("\\n"u8);
-                        return;
-                    case (byte)'\r':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'r');
-                        return;
-                    case (byte)'\f':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'f');
-                        return;
-                    case (byte)'\v':
-                        commandOutput.Append((byte)'\\');
-                        commandOutput.Append((byte)'v');
-                        return;
+                    (byte)'\\' => '\\',
+                    (byte)'\a' => 'a',
+                    (byte)'\b' => 'b',
+                    (byte)'\t' => 't',
+                    (byte)'\n' => 'n',
+                    (byte)'\r' => 'r',
+                    (byte)'\f' => 'f',
+                    (byte)'\v' => 'v',
+                    _ => '\0'
+                };
+                var size = escape != '\0' ? 2 : value is < 32 or >= 127 ? 4 : 1;
+                // Keep the entire escape on one line and leave a column for the continuation or '$'.
+                if (width > 0 && column + size >= width)
+                {
+                    commandOutput.Append((byte)'\\').Append(terminator);
+                    column = 0;
                 }
-
-                if (value is < 32 or 127)
+                column += size;
+                if (size == 1)
+                    commandOutput.Append(value);
+                else if (size == 2)
+                    commandOutput.Append((byte)'\\').Append((byte)escape);
+                else
                 {
                     commandOutput.Append((byte)'\\');
                     commandOutput.Append((byte)('0' + (value >> 6)));
                     commandOutput.Append((byte)('0' + ((value >> 3) & 7)));
                     commandOutput.Append((byte)('0' + (value & 7)));
-                    return;
                 }
-
-                commandOutput.Append(value);
-            }
-
-            for (var index = 0; index < span.Length; index++)
-            {
-                AppendListedByte(span[index]);
             }
 
             commandOutput.Append((byte)'$');

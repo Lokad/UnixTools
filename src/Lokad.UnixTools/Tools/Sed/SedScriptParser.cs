@@ -223,13 +223,32 @@ internal static class SedScriptParser
             return true;
         }
 
-        if (commandText is "p" or "d" or "l" or "n" or "N" or "P" or "D" or "=" or "h" or "H" or "g" or "G" or "x" or "z")
+        if (commandText[0] == 'l')
+        {
+            var offset = 1;
+            while (offset < commandText.Length && IsScriptWhitespace(commandText[offset]))
+                offset++;
+            long? width = null;
+            if (offset < commandText.Length)
+            {
+                if (!TryReadNumber(commandText, ref offset, out var length) || offset != commandText.Length)
+                {
+                    errorMessage = SedScriptError.Syntax(SedMessages.ErrorExtraCharactersAfterCommand);
+                    return false;
+                }
+                width = length;
+            }
+            commands.Add(new SedCommand.ListLine(selector, width));
+            return true;
+        }
+
+        if (commandText is "p" or "d" or "F" or "n" or "N" or "P" or "D" or "=" or "h" or "H" or "g" or "G" or "x" or "z")
         {
             var kind = commandText[0] switch
             {
                 'p' => SedCommandKind.Print,
                 'd' => SedCommandKind.Delete,
-                'l' => SedCommandKind.List,
+                'F' => SedCommandKind.FileName,
                 '=' => SedCommandKind.LineNumber,
                 'h' => SedCommandKind.Hold,
                 'H' => SedCommandKind.AppendHold,
