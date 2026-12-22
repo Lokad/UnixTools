@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `diff` compares directories and supports `-r`, `-x` and `-X`.
 - `diff` emits RCS and ed scripts and conditional merges with `-D NAME`.
 - `column -K` reads the first row as headings. Repeated `-C` defines
   successive columns, including alignment and visibility. `-T` truncates

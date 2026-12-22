@@ -95,11 +95,17 @@ internal sealed class SideBySideComparison
 
     internal async Task<int> ExecuteAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
     {
+        using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+        return await ExecuteAsync(host, rules, output, default, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<int> ExecuteAsync(IShellHost host, DiffComparison rules, ShellOutputBuffer output,
+        ReadOnlyMemory<byte> command, CancellationToken cancellationToken)
+    {
         var sameInput = TextToolIO.ReferToSameStandardInput(_operands);
         if (sameInput && _args.SuppressCommon)
             return 0;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
-        using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var writer = new DiffTextWriter(output, _columnWidth, _args.ExpandTabs, TabSize, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
@@ -371,6 +377,11 @@ internal sealed class SideBySideComparison
         {
             if (common && (_args.SuppressCommon || _args.LeftColumn && !left.HasValue))
                 return;
+            if (!command.IsEmpty)
+            {
+                await Diff.WriteCommandAsync(output, command, DisplayName(0), DisplayName(1)).ConfigureAwait(false);
+                command = default;
+            }
             var leftContent = left is { } a ? rules.Comparer.GetLineContent(a) : default;
             var rightContent = right is { } b ? rules.Comparer.GetLineContent(b) : default;
             var leftColumn = await writer.WriteColumnAsync(leftContent, 0).ConfigureAwait(false);

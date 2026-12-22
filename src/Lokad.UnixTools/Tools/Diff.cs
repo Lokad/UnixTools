@@ -107,6 +107,15 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Treat one absent file as empty.", Short = 'N', Long = "new-file", AllowRepeated = true)]
     public bool NewFile { get; init; }
 
+    [Argument("Compare subdirectories recursively.", Short = 'r', Long = "recursive", AllowRepeated = true)]
+    public bool Recursive { get; init; }
+
+    [Argument("Skip names matching PATTERN.", Short = 'x', Long = "exclude", ConsumeNextValueVerbatim = true)]
+    public string[] Exclude { get; init; } = [];
+
+    [Argument("Read exclusion patterns from FILE.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
+    public RawShellPath[] ExcludeFrom { get; init; } = [];
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -170,6 +179,9 @@ public sealed partial class Diff : IShellTool
               --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs           expand tabs to spaces
           -N, --new-file             treat one missing file as empty
+          -r, --recursive            compare subdirectories recursively
+          -x, --exclude=PATTERN      skip matching directory entry names
+          -X, --exclude-from=FILE    read exclusion patterns, one per line
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
               --strip-trailing-cr     strip a carriage return before each input newline
           -b, --ignore-space-change   ignore changes in the amount of whitespace
@@ -183,8 +195,9 @@ public sealed partial class Diff : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly DiffArgs _args;
-    private readonly int _tabSize;
-    private readonly SideBySideComparison? _sideBySide;
+    private readonly DiffLayout _layout;
+    private readonly IReadOnlyList<TextInputOperand> _excludeFiles;
+    private readonly IReadOnlyList<ShellValue> _options;
     private readonly IUnixRegexEngine? _regexEngine;
     private readonly UnixRegexTextMode _textMode;
 
@@ -194,6 +207,8 @@ public sealed partial class Diff : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DiffArgs args,
+        IReadOnlyList<TextInputOperand> excludeFiles,
+        IReadOnlyList<ShellValue> options,
         DiffLayout layout,
         IUnixRegexEngine? regexEngine,
         UnixRegexTextMode textMode)
@@ -203,9 +218,9 @@ public sealed partial class Diff : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
-        _tabSize = layout.TabSize;
-        if (args.SideBySide && !args.Brief)
-            _sideBySide = new SideBySideComparison("diff", args.Labels, operands, stdIn, stdOut, stdErr, args, layout);
+        _layout = layout;
+        _excludeFiles = excludeFiles;
+        _options = options;
         _regexEngine = regexEngine;
         _textMode = textMode;
     }
@@ -226,6 +241,8 @@ public sealed partial class Diff : IShellTool
 
         int? requestedContext = null;
         int? requestedTraditional = null;
+        var firstFile = -1;
+        var secondFile = -1;
         DiffArgs args;
         try
         {
@@ -264,6 +281,8 @@ public sealed partial class Diff : IShellTool
             return new Error(Utf8Text.Encode("diff: expected exactly two file operands\n"), invocation, 2);
         }
 
+        if (!invocation.TryChargeArgumentCopies(16L * (invocation.Arguments.Count - 2), out var copyError))
+            return new Error(copyError, invocation, 2);
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
         return new Diff(
             operands,
@@ -275,7 +294,9 @@ public sealed partial class Diff : IShellTool
                 Unified = requestedContext.HasValue,
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
-            }, layout, regexEngine, textMode);
+            }, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
+            invocation.Arguments.Where((_, index) => index != firstFile && index != secondFile).ToArray(),
+            layout, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
         bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
@@ -286,7 +307,7 @@ public sealed partial class Diff : IShellTool
             var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
             var shortOptions = new StringBuilder();
             static bool NeedsValue(byte name) => name is (byte)'L' or (byte)'U' or (byte)'C'
-                or (byte)'I' or (byte)'W' or (byte)'D';
+                or (byte)'I' or (byte)'W' or (byte)'D' or (byte)'x' or (byte)'X';
 
             while (parser.TryRead(LongOptions, out var item))
             {
@@ -303,6 +324,12 @@ public sealed partial class Diff : IShellTool
                 {
                     if (!invocation.TryDecodeArgument(item.ArgumentValue, out var operand, out error))
                         return false;
+                    // Preserve original option words for the directory diff preamble.
+                    if (tokens.Count == 0 || tokens[^1] is not ShortArgSet flags || !flags.Options.Contains('U'))
+                    {
+                        firstFile = secondFile;
+                        secondFile = parser.ArgumentsConsumed - 1;
+                    }
                     tokens.Add(new ValueArg(operand));
                     continue;
                 }
@@ -330,6 +357,8 @@ public sealed partial class Diff : IShellTool
                 else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("exclude"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("exclude-from"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ifdef"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
@@ -390,27 +419,30 @@ public sealed partial class Diff : IShellTool
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
-        new DiffComparison(_args, _tabSize, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
+        new DiffComparison(_args, _layout.TabSize, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
             new ShellDiagnosticWriter(host, _stdErr), rules => CompareAsync(host, rules, cancellationToken));
 
-    private async Task<int> CompareAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
+    private async Task<int> CompareFilesAsync(IShellHost host, DiffComparison rules,
+        IReadOnlyList<TextInputOperand> operands, ShellOutputBuffer output, ReadOnlyMemory<byte> command,
+        CancellationToken cancellationToken)
     {
         var binary = false;
-        if (_sideBySide != null)
+        if (_args.SideBySide && !_args.Brief)
         {
-            var status = await _sideBySide.ExecuteAsync(host, rules, cancellationToken).ConfigureAwait(false);
+            var sideBySide = new SideBySideComparison("diff", _args.Labels, operands, _stdIn, _stdOut, _stdErr, _args, _layout);
+            var status = await sideBySide.ExecuteAsync(host, rules, output, command, cancellationToken).ConfigureAwait(false);
             return status == 0 ? await ReportComparisonAsync(equal: true).ConfigureAwait(false) : status;
         }
         var merge = !_args.Brief && _args.Defines.Length != 0;
         var ed = !_args.Brief && _args.Ed;
-        if (!merge && TextToolIO.ReferToSameStandardInput(_operands))
+        if (!merge && TextToolIO.ReferToSameStandardInput(operands))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
 
         var comparer = rules.Comparer;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
-                _operands,
+                operands,
                 _stdIn,
                 _stdOut,
                 _stdErr,
@@ -592,9 +624,10 @@ public sealed partial class Diff : IShellTool
         if (_args.Brief)
             return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
 
-        using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
+        if (!command.IsEmpty)
+            await WriteCommandAsync(output, command, DisplayName(0), DisplayName(1)).ConfigureAwait(false);
         var prefixes = _args.InitialTab ? Tabbed : Spaced;
-        var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, _tabSize, cancellationToken) : null;
+        var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, _layout.TabSize, cancellationToken) : null;
         if (ed || _args.Rcs || merge)
         {
             var changed = await WriteScriptAsync(output, operations, originalOffset, rules,
@@ -633,11 +666,12 @@ public sealed partial class Diff : IShellTool
 
         ReadOnlyMemory<byte> DisplayName(int index) =>
             index < _args.Labels.Length ? Utf8Text.Encode(_args.Labels[index])
-                : _operands[index].Path?.Display ?? Utf8Text.Encode("-");
+                : operands[index].Path?.Display ?? Utf8Text.Encode("-");
 
         async ValueTask WriteHeaderNameAsync(int index)
         {
-            await output.WriteAsync(DisplayName(index)).ConfigureAwait(false);
+            var display = DisplayName(index);
+            await output.WriteAsync(index < _args.Labels.Length ? display : HeaderPath(display)).ConfigureAwait(false);
             if (index < _args.Labels.Length || inputs[index].ModifiedAt is not { } modified)
                 return;
             // diffutils 3.12 uses the epoch for both timestamps if the
@@ -647,14 +681,16 @@ public sealed partial class Diff : IShellTool
                 CultureInfo.InvariantCulture).AsMemory()).ConfigureAwait(false);
         }
 
+        ReadOnlyMemory<byte> SummaryName(int index) =>
+            index < _args.Labels.Length ? DisplayName(index) : UnixPathFormatting.ListingName(DisplayName(index), ListingStyle.Shell, false);
+
         async ValueTask<int> ReportComparisonAsync(bool equal)
         {
             if (equal && !_args.ReportIdentical)
                 return 0;
             var message = equal ? ComparisonMessage.Identical
                 : binary && !_args.Brief ? ComparisonMessage.BinaryDifference : ComparisonMessage.Different;
-            using var summary = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-            return await TextToolIO.ReportComparisonAsync(summary, DisplayName(0), DisplayName(1), message)
+            return await TextToolIO.ReportComparisonAsync(output, SummaryName(0), SummaryName(1), message)
                 .ConfigureAwait(false);
         }
 

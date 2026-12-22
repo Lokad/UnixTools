@@ -97,6 +97,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Unified and context headers append UTC modification times from the host to unlabelled file names. Stdin and files without timestamp metadata keep just the operand name. Use `diff -u -Lold -Lnew a b` for stable headers. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
 
+Compare directory entries with `diff d e` or descend into subdirectories with `diff -r d e`. Repeated `-x GLOB` and `-X FILE` exclude matching basenames at every level. Use `-X -` for patterns from standard input. `diff -rq` reports differing files and unpaired names. `-N` compares missing entries against empty files. Incomplete listings and directory link cycles return status 2.
+
 Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter reports an unterminated input line with status 2. `diff -D NAME` merges both texts with conditional directives and keeps unchanged lines. It retains the common prefix within the comparison budget. Repeated names must agree.
 
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.

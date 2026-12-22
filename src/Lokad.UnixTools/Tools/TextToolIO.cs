@@ -597,14 +597,14 @@ internal static class TextToolIO
                 FileSnapshotResult? captured = null;
                 var allowFifo = true;
                 DateTimeOffset? modifiedAt = null;
-                if (errorMode == TextInputErrorMode.EmptyMissing || request == FilePathInfoRequest.Metadata)
+                if (operand.Resolution.HasValue || errorMode == TextInputErrorMode.EmptyMissing || request == FilePathInfoRequest.Metadata)
                 {
                     // Only a lookup can establish absence. Reuse its capture so a later
                     // open or read failure cannot turn into a successful empty comparison.
                     FilePathResolutionResult result;
                     try
                     {
-                        result = await host.ResolveFileAsync(path.Lookup, request, cancellationToken).ConfigureAwait(false);
+                        result = operand.Resolution ?? await host.ResolveFileAsync(path.Lookup, request, cancellationToken).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is PermissionDeniedException or MissingPathException or IOException)
                     {
@@ -1407,6 +1407,9 @@ internal sealed class TextToolHelp(ReadOnlyMemory<byte> message, FileDescriptor 
 /// <summary>A resolved file or standard-input operand.</summary>
 internal readonly record struct TextInputOperand(ResolvedPath? Path)
 {
+    // A caller that inspected the operand must open that same version.
+    internal FilePathResolutionResult? Resolution { get; init; }
+
     public static TextInputOperand StandardInput { get; } = default;
 
     public bool IsStandardInput => Path == null;
