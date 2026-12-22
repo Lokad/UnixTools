@@ -81,7 +81,7 @@ public sealed partial class Zip
         }
 
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
-            ShellDiagnosticWriter writer, CancellationToken token)
+            ShellDiagnosticWriter writer, ReadOnlyMemory<byte> archiveName, CancellationToken token)
         {
             const int MaxAttempts = 32;
             for (var index = 0; index < MaxAttempts; index++)

@@ -33,6 +33,8 @@
 - `uniq INPUT OUTPUT` now writes the selected records to OUTPUT. Extra operands
   fail. Output aliases receive the filtered input snapshot.
 - `zip` updates an existing regular archive, preserving unselected members.
+  An extensionless output such as `reports` now selects `reports.zip`.
+  Readers first try the literal name and then the suffixed names.
   It skips unmatched input names when other names match. Add `-MM` to
   require every input. Conflicting names fail before any archive is written.
   `unzip` and `zipinfo` match entire names. Use `dir/*` for descendants and

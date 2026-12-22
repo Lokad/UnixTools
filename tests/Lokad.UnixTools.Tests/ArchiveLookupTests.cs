@@ -50,7 +50,7 @@ public sealed partial class ArchiveLookupTests
         }
         else
         {
-            var contents = await ReadContentsAsync(command, files.ReadFileBytes("/archive"));
+            var contents = await ReadContentsAsync(command, files.ReadFileBytes(command == "zip" ? "/archive.zip" : "/archive"));
             Assert.Equal("data/input", Assert.Single(contents).Key);
             Assert.Equal("match\n", contents["data/input"].Content);
         }
@@ -79,7 +79,7 @@ public sealed partial class ArchiveLookupTests
 
         Assert.Equal(0, await tool.ExecuteAsync(files, CancellationToken.None));
 
-        var contents = await ReadContentsAsync(command, files.ReadFileBytes("/archive"));
+        var contents = await ReadContentsAsync(command, files.ReadFileBytes(command == "zip" ? "/archive.zip" : "/archive"));
         Assert.Equal("input", Assert.Single(contents).Key);
         Assert.Equal("match\n", contents["input"].Content);
         Assert.Empty(files.GetOutput(FileDescriptor.StdErr));
@@ -96,26 +96,26 @@ public sealed partial class ArchiveLookupTests
     public async Task Creation_ExcludesOnlyTheActualOutput(string command, bool sameFile, bool knownIdentity)
     {
         var files = new MockFileSystem();
-        files.AddFile("/physical/archive", "match\n");
+        files.AddFile("/physical/archive.bin", "match\n");
         var selected = await files.ResolveFileAsync(
-            new FilePathLookup(new ShellPath("/physical/archive"), FileLinkFollowing.Follow), CancellationToken.None);
+            new FilePathLookup(new ShellPath("/physical/archive.bin"), FileLinkFollowing.Follow), CancellationToken.None);
         var output = await files.OpenWritableFileAsync(
-            new FilePathLookup(new ShellPath("/archive"), FileLinkFollowing.Follow), WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, CancellationToken.None);
+            new FilePathLookup(new ShellPath("/archive.bin"), FileLinkFollowing.Follow), WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, CancellationToken.None);
         var host = new TestOperationVisitor([]) { FileHost = files, PathResolutions = [selected], RecordAppends = true };
         host.EnqueueFileOpenResult(output);
-        // /alias can lead to /physical/nested: /alias/../archive then differs from /archive.
+        // /alias can lead to /physical/nested: /alias/../archive.bin then differs from /archive.bin.
         // When the identities match instead, this traversal reaches the output itself.
         host.EnqueuePathInfo(Info(FilePathKind.Directory, null));
         host.EnqueuePathInfo(Info(FilePathKind.File,
             knownIdentity ? new FileIdentity(files, sameFile ? "output" : "input") : null));
         if (knownIdentity)
             host.EnqueuePathInfo(Info(FilePathKind.File, new FileIdentity(files, "output")));
-        host.EnqueueDirectoryEntries([new DirectoryEntry("archive", FilePathKind.File)]);
+        host.EnqueueDirectoryEntries([new DirectoryEntry("archive.bin", FilePathKind.File)]);
         for (var i = 0; i < 128; i++)
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
         string[] arguments = command == "tar"
-            ? ["-cf", "/archive", "/alias/.."]
-            : ["-r", "/archive", "/alias/.."];
+            ? ["-cf", "/archive.bin", "/alias/.."]
+            : ["-r", "/archive.bin", "/alias/.."];
         var invocation = new CommandInvocation(command, arguments.Select(ShellValue.FromText).ToArray(),
             ShellPath.Root, [], null, null, null);
         var tool = Assert.IsAssignableFrom<IShellTool>(command == "tar" ? Tar.TryParse(invocation) : Zip.TryParse(invocation));
@@ -143,10 +143,10 @@ public sealed partial class ArchiveLookupTests
         }
         else
         {
-            Assert.Equal("archive", Assert.Single(contents).Key);
-            Assert.Equal("match\n", contents["archive"].Content);
+            Assert.Equal("archive.bin", Assert.Single(contents).Key);
+            Assert.Equal("match\n", contents["archive.bin"].Content);
         }
-        Assert.Equal(new[] { "/alias/..", "/alias/../archive" },
+        Assert.Equal(new[] { "/alias/..", "/alias/../archive.bin" },
             host.ResolutionBatches.SelectMany(batch => batch).Select(path => path.Path));
         Assert.Equal(0, files.OpenFileCount);
     }

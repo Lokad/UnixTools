@@ -52,7 +52,7 @@ public sealed class ArchiveOutputLookupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(host.StandardError.TextContent);
-        Assert.Equal(FilePathKind.File, await host.GetPathKindAsync(new FilePathLookup(new ShellPath("/archive"), FileLinkFollowing.Follow), CancellationToken.None));
+        Assert.Equal(FilePathKind.File, await host.GetPathKindAsync(new FilePathLookup(new ShellPath(script.StartsWith("zip ", StringComparison.Ordinal) ? "/archive.zip" : "/archive"), FileLinkFollowing.Follow), CancellationToken.None));
         Assert.Equal("payload", await host.ReadFileAsync(
             new FilePathLookup(new ShellPath("/input"), FileLinkFollowing.Follow), CancellationToken.None));
     }

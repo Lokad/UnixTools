@@ -11,6 +11,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
+using Lokad.UnixTools.Hosting.Tree;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -20,6 +21,72 @@ internal static class ZipArchiveOperations
     public static readonly DateTimeOffset ZipEpoch = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
     public static readonly DateTimeOffset ZipMaximumTimestamp = new(2107, 12, 31, 23, 59, 58, TimeSpan.Zero);
 
+    private const string DefaultSuffix = ".zip";
+
+    internal static bool TryResolveOutput(string name, ShellPath directory, out ResolvedPath? archive)
+    {
+        archive = null;
+        if (name == "-")
+            return true;
+        if (!PathResolution.TryResolveArgument(name, directory, out var path))
+            return false;
+        // Info-ZIP always chooses the suffixed output, even when an
+        // extensionless literal exists. Preserve the virtual null device.
+        if (CanAppendSuffix(path) && !path.Absolute.FileName.Contains('.'))
+        {
+            if (!PathResolution.TryResolveArgument(name + DefaultSuffix, directory, out path))
+                return false;
+        }
+        archive = path;
+        return true;
+    }
+
+    private static bool CanAppendSuffix(ResolvedPath path) =>
+        !path.Lookup.Path.EndsWith('/') && !path.Lookup.HasFinalDotComponent &&
+        !path.Absolute.Equals(FileDescriptor.DevNullPath);
+
+    private static async Task<(ResolvedPath Path, FileOpenResult Opened)> OpenNamedAsync(
+        IShellHost host, ResolvedPath original, FileSnapshotResult? captured, CancellationToken ct)
+    {
+        if (captured != null)
+            return (original, await host.OpenInputAsync(original.Lookup, captured, allowFifo: false, ct).ConfigureAwait(false));
+
+        var path = original;
+        try
+        {
+            var resolved = await host.ResolveFileAsync(path.Lookup, ct).ConfigureAwait(false);
+            if (Missing(resolved) && CanAppendSuffix(original))
+            {
+                foreach (var suffix in new[] { DefaultSuffix, ".ZIP" })
+                {
+                    if (!PathResolution.TryResolveReadArgument(original.Lookup.Path + suffix, ShellPath.Root, out var candidate))
+                        break;
+                    var alternative = await host.ResolveFileAsync(candidate.Lookup, ct).ConfigureAwait(false);
+                    if (Missing(alternative))
+                        continue;
+                    path = candidate.WithDisplay(Utf8Text.Encode(Utf8Text.Decode(original.Display) + suffix));
+                    resolved = alternative;
+                    break;
+                }
+            }
+
+            // Do not retry an access, snapshot, open, or content failure with
+            // another name. Open the exact version selected by the lookup.
+            if (resolved.Error is { } failure)
+                return (path, FileOpenResult.Failed(failure));
+            var opened = await host.OpenInputAsync(path.Lookup, resolved.File,
+                resolved.Info.Kind == FilePathKind.Fifo, ct).ConfigureAwait(false);
+            return (path, opened);
+        }
+        catch (Exception exception) when (exception is PermissionDeniedException or MissingPathException or IOException)
+        {
+            return (path, FileOpenResult.Failed(OperationError.FromException(exception)));
+        }
+
+        static bool Missing(FilePathResolutionResult result) => result.Error is { } error
+            ? error.Kind == OperationErrorKind.NotFound : result.Info.Kind == FilePathKind.Missing;
+    }
+
     public static async Task<int> ReadArchiveAsync(
         IShellHost host,
         ResolvedPath? archive,
@@ -28,14 +95,20 @@ internal static class ZipArchiveOperations
         FileDescriptor standardError,
         string errorPrefix,
         FileSnapshotResult? captured,
-        Func<IShellHost, ZipArchive, ZipArchiveInput, ShellDiagnosticWriter, CancellationToken, Task<int>> operation,
+        Func<IShellHost, ZipArchive, ZipArchiveInput, ShellDiagnosticWriter, ReadOnlyMemory<byte>, CancellationToken, Task<int>> operation,
         CancellationToken ct)
     {
         var diagnostics = new ShellDiagnosticWriter(host, standardError);
-        var display = archive?.Display ?? ReadOnlyMemory<byte>.Empty;
-        var opened = archive is { } path
-            ? await host.OpenInputAsync(path.Lookup, captured, allowFifo: captured == null, ct).ConfigureAwait(false)
-            : FileOpenResult.Opened(standardInput, readSize: null);
+        var display = (ReadOnlyMemory<byte>)"-"u8.ToArray();
+        FileOpenResult opened;
+        if (archive is { } path)
+        {
+            var result = await OpenNamedAsync(host, path, captured, ct).ConfigureAwait(false);
+            display = result.Path.Display;
+            opened = result.Opened;
+        }
+        else
+            opened = FileOpenResult.Opened(standardInput, readSize: null);
         if (opened.FileDescriptor is not { } descriptor)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(errorPrefix, display, opened.Error), ct).ConfigureAwait(false);
@@ -59,7 +132,7 @@ internal static class ZipArchiveOperations
                 using var input = await ZipArchiveInput.ReadAsync(host, descriptor, allowSeeking: archive is not null, ct).ConfigureAwait(false);
                 await using var zip = await ZipArchive.CreateAsync(input.Stream, ZipArchiveMode.Read,
                     leaveOpen: true, entryNameEncoding: null, ct).ConfigureAwait(false);
-                var result = await operation(host, zip, input, diagnostics, ct).ConfigureAwait(false);
+                var result = await operation(host, zip, input, diagnostics, display, ct).ConfigureAwait(false);
                 if (input.Stream is HostDescriptorReadStream source)
                     source.ReadFailure.ThrowIfError();
                 completed = result == 0;

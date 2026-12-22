@@ -55,7 +55,8 @@ public sealed class ArchiveOutputTests
         else
         {
             Assert.Equal(1, await tool.ExecuteAsync(host, cancellation.Token));
-            Assert.Equal($"{name}: archive: final write failed\n", files.GetOutput(FileDescriptor.StdErr));
+            var outputName = name == "zip" ? "archive.zip" : "archive";
+            Assert.Equal($"{name}: {outputName}: final write failed\n", files.GetOutput(FileDescriptor.StdErr));
         }
         Assert.True(injected);
         Assert.Equal(2, closed);

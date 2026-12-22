@@ -254,18 +254,19 @@ public sealed class Unzip : IShellTool
             _stdErr,
             "unzip",
             captured: null,
-            (host, archive, input, diagnostics, ct) => _mode == Mode.List
+            (host, archive, input, diagnostics, name, ct) => _mode == Mode.List
                 ? new ZipArchiveListing(new ZipinfoListingOptions(ZipinfoFormat.NamesOnly,
                         ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: _ignoreCase,
                         _memberFilters, _exclusions),
-                    _archive?.Display ?? "-"u8.ToArray(), _stdOut, ZipArchiveListingKind.Unzip, "unzip")
-                    .ListAsync(host, archive, input, diagnostics, ct)
-                : ProcessMembersAsync(host, archive, input, diagnostics, ct),
+                    _stdOut, ZipArchiveListingKind.Unzip, "unzip")
+                    .ListAsync(host, archive, input, diagnostics, name, ct)
+                : ProcessMembersAsync(host, archive, input, diagnostics, name, ct),
             cancellationToken);
     }
 
     private async Task<int> ProcessMembersAsync(
-        IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics,
+        ReadOnlyMemory<byte> archiveName, CancellationToken ct)
     {
         var extract = _mode == Mode.Extract;
         if (_replacement == Replacement.IgnoreOverwriteFlag)
@@ -389,7 +390,7 @@ public sealed class Unzip : IShellTool
         var filtered = _memberFilters.Count != 0 || _exclusions.Count != 0;
         if (_testSummary && status == 0)
         {
-            var name = _archive is { } file ? Utf8Text.Decode(file.Display) : "-";
+            var name = Utf8Text.Decode(archiveName);
             var message = !filtered ? $"No errors detected in compressed data of {name}.\n"
                 : selected == 0 ? $"Caution:  zero files tested in {name}.\n"
                 : FormattableString.Invariant($"No errors detected in {name} for the {selected} file{(selected == 1 ? "" : "s")} tested.\n");

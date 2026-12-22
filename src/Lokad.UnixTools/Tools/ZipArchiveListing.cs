@@ -13,12 +13,12 @@ internal enum ZipArchiveListingKind { Unzip, Zipinfo }
 
 /// <summary>Shared names-only and detailed listings over the bounded ZIP reader.</summary>
 internal sealed class ZipArchiveListing(
-    ZipinfoListingOptions args, ReadOnlyMemory<byte> archiveName, FileDescriptor standardOutput,
+    ZipinfoListingOptions args, FileDescriptor standardOutput,
     ZipArchiveListingKind kind, string command)
 {
     public async Task<int> ListAsync(
         IShellHost host, ZipArchive archive, ZipArchiveInput input,
-        ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> archiveName, CancellationToken ct)
     {
         await using var output = diagnostics.CreateOutputStream(standardOutput, ct);
         if (args.ShowHeader)

@@ -192,9 +192,8 @@ public sealed partial class Zip : IShellTool
         if (paths.Length == 0 && !args.NamesFromStdin)
             return Invalid(invocation, "zip: Nothing to do\n");
 
-        ResolvedPath? archive = args.ArchiveFile == "-"
-            ? null
-            : PathResolution.ResolveArgument(args.ArchiveFile, invocation.CurrentDirectory);
+        if (!ZipArchiveOperations.TryResolveOutput(args.ArchiveFile, invocation.CurrentDirectory, out var archive))
+            return Invalid(invocation, "zip: invalid archive path\n");
         var compressionLevel = level switch
         {
             0 => CompressionLevel.NoCompression,

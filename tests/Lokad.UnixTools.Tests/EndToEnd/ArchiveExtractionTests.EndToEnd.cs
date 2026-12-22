@@ -9,7 +9,7 @@ public sealed class ArchiveExtractionTestsEndToEnd
     [InlineData("tar -czf /archive /src", "tar -xzf /archive", "/tmp/copy")]
     [InlineData("tar -cf /archive /src", "cat /archive | tar -xf -", "/tmp/copy")]
     [InlineData("zip -r /archive /src", "unzip /archive", "/tmp/copy")]
-    [InlineData("zip -r /archive /src", "cat /archive | unzip -", "/tmp/copy")]
+    [InlineData("zip -r /archive /src", "cat /archive.zip | unzip -", "/tmp/copy")]
     [InlineData("zip -r /archive /src", "unzip /archive -d out", "/tmp/copy/out")]
     [InlineData("zip -r /archive /src", "unzip /archive -d /out", "/out")]
     public async Task ExtractionAfterCd_PreservesOriginals(
