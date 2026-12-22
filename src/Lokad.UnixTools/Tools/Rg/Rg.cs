@@ -257,10 +257,8 @@ public sealed partial class Rg : IShellTool
             return null;
         }
 
-        if (!TextToolIO.TryGetUnixArguments(invocation,
-            [('t', "type"), ('T', "type-not"), ('r', "replace"), ('g', "glob"), ('e', "regexp"), ('f', "file"), ('E', "encoding"),
-             ('M', "max-columns"), ('C', "context"), ('B', "before-context"), ('A', "after-context"),
-             ('m', "max-count"), ('d', "max-depth")], out var arguments, out var decodeError))
+        // ripgrep accepts '=' as a short-option separator (for example -r=X).
+        if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
         var boundary = LiteralBoundary.None;
