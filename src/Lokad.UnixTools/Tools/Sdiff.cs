@@ -26,6 +26,9 @@ public partial record SdiffArgs : ISideBySideOptions
     [Argument("Expand tabs to spaces.", Short = 't', Long = "expand-tabs", AllowRepeated = true)]
     public bool ExpandTabs { get; init; }
 
+    [Argument("Set the tab stop interval.", Long = "tabsize", ConsumeNextValueVerbatim = true)]
+    public string[] TabSizes { get; init; } = [];
+
     [Argument("Show only the first column on common rows.", Short = 'l', Long = "left-column", AllowRepeated = true)]
     public bool LeftColumn { get; init; }
 
@@ -80,19 +83,20 @@ public sealed class Sdiff : IShellTool
           -I, --ignore-matching-lines=RE  ignore lines covered by basic expressions
               --strip-trailing-cr      strip CR immediately preceding LF
           -w, --width=NUM              maximum display width (default 130)
+              --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs            expand tabs to spaces
           -a, --text                   treat binary inputs as text
               --help  display this help and exit
         """);
 
     private Sdiff(CommandInvocation invocation, IReadOnlyList<TextInputOperand> operands, SdiffArgs args,
-        int width, IUnixRegexEngine? engine, UnixRegexTextMode mode)
+        DiffLayout layout, IUnixRegexEngine? engine, UnixRegexTextMode mode)
     {
         _args = args;
         _regexEngine = engine;
         _textMode = mode;
         _stdErr = invocation.StdErr;
-        _comparison = new SideBySideComparison("sdiff", [], operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, width);
+        _comparison = new SideBySideComparison("sdiff", [], operands, invocation.StdIn, invocation.StdOut, invocation.StdErr, args, layout);
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation) => TryParse(invocation, null, UnixRegexTextMode.Utf8);
@@ -113,7 +117,7 @@ public sealed class Sdiff : IShellTool
         try
         {
             if (!TextToolIO.TryGetUnixArguments(invocation,
-                [('w', "width"), ('I', "ignore-matching-lines")],
+                [('w', "width"), ('I', "ignore-matching-lines"), (null, "tabsize")],
                 out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             args = Parser.Parse<SdiffArgs>(textArguments);
@@ -128,13 +132,13 @@ public sealed class Sdiff : IShellTool
             return new Error(Utf8Text.Encode("sdiff: expected exactly two file operands\n"), invocation, 2);
         }
 
-        if (!SideBySideComparison.TryWidth(args.Widths, out var width, out var error))
+        if (!DiffLayout.TryParse(args.Widths, args.TabSizes, out var layout, out var error))
             return new Error(Utf8Text.Encode($"sdiff: {error}\n"), invocation, 2);
         var operands = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
-        return new Sdiff(invocation, operands, args, width, engine, mode);
+        return new Sdiff(invocation, operands, args, layout, engine, mode);
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
-        new DiffComparison(_args, cancellationToken).RunAsync("sdiff", _regexEngine, _textMode, host.MemoryBudget,
+        new DiffComparison(_args, _comparison.TabSize, cancellationToken).RunAsync("sdiff", _regexEngine, _textMode, host.MemoryBudget,
             new ShellDiagnosticWriter(host, _stdErr), rules => _comparison.ExecuteAsync(host, rules, cancellationToken));
 }

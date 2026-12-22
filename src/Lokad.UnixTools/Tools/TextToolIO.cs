@@ -31,14 +31,15 @@ internal enum TextWhitespaceComparison
     IgnoreAll
 }
 
-/// <summary>Compares text records in place. Only case-insensitive comparisons decode UTF-8.</summary>
+/// <summary>Compares text records in place. Case and tab comparisons decode UTF-8.</summary>
 internal sealed class DelimitedRecordEqualityComparer(
     TextWhitespaceComparison whitespaceComparison,
     bool stripTrailingCr,
-    bool ignoreCase) : IEqualityComparer<DelimitedRecord>
+    bool ignoreCase,
+    int tabSize) : IEqualityComparer<DelimitedRecord>
 {
     public static DelimitedRecordEqualityComparer Instance { get; } =
-        new(TextWhitespaceComparison.Exact, stripTrailingCr: false, ignoreCase: false);
+        new(TextWhitespaceComparison.Exact, stripTrailingCr: false, ignoreCase: false, tabSize: 8);
 
     public bool Equals(DelimitedRecord left, DelimitedRecord right)
     {
@@ -79,7 +80,7 @@ internal sealed class DelimitedRecordEqualityComparer(
         else
         {
             var index = new Cursor();
-            int value;
+            long value;
             while ((value = ReadComparisonValue(content, ref index)) >= 0)
                 hash.Add(value);
         }
@@ -109,28 +110,38 @@ internal sealed class DelimitedRecordEqualityComparer(
     private struct Cursor
     {
         public int Index;
-        public int Column;
-        public int Spaces;
+        public long Column;
     }
 
-    private int ReadComparisonValue(ReadOnlySpan<byte> content, ref Cursor cursor)
+    private long ReadComparisonValue(ReadOnlySpan<byte> content, ref Cursor cursor)
     {
         if (whitespaceComparison == TextWhitespaceComparison.IgnoreTabExpansion)
         {
-            if (cursor.Spaces > 0)
-            {
-                cursor.Spaces--;
-                return ' ';
-            }
             if (cursor.Index == content.Length)
                 return -1;
             var next = content[cursor.Index];
-            if (next == '\t')
+            if (next is (byte)' ' or (byte)'\t')
             {
+                // A run compares and hashes as a single width, even for very
+                // large tab stops. Keep it outside the range of scalar/byte tokens.
+                var start = cursor.Column;
+                do
+                {
+                    cursor.Column += content[cursor.Index++] == '\t' ? tabSize - cursor.Column % tabSize : 1;
+                } while (cursor.Index < content.Length && content[cursor.Index] is (byte)' ' or (byte)'\t');
+                return 0x110100L + cursor.Column - start;
+            }
+            if (next >= 0x80)
+            {
+                if (Rune.DecodeFromUtf8(content[cursor.Index..], out var scalar, out var length) == OperationStatus.Done)
+                {
+                    cursor.Column += TextDisplayWidth.GetWidth(scalar);
+                    cursor.Index += length;
+                    return ignoreCase ? Rune.ToLowerInvariant(scalar).Value : scalar.Value;
+                }
+                cursor.Column++;
                 cursor.Index++;
-                cursor.Spaces = 7 - (cursor.Column & 7);
-                cursor.Column += cursor.Spaces + 1;
-                return ' ';
+                return 0x110000 + next;
             }
             cursor.Column = next switch
             {

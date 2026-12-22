@@ -3,6 +3,57 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class DiffModesTests
 {
     [Theory]
+    [InlineData("diff -T", "1c1\n<\tx\ty\n---\n>\tx\tz\n")]
+    [InlineData("diff -T --initial-tab -t --tabsize=2", "1c1\n<\tx y\n---\n>\tx z\n")]
+    [InlineData("diff --normal --normal --color=auto --color=never", "1c1\n< x\ty\n---\n> x\tz\n")]
+    [InlineData("diff --color=never --color=auto -t --tabsize 2 --tabsize=02", "1c1\n< x y\n---\n> x z\n")]
+    [InlineData("diff -Tu -L a -L b", "--- a\n+++ b\n@@ -1 +1 @@\n-\tx\ty\n+\tx\tz\n")]
+    [InlineData("diff -Tc -L a -L b", "*** a\n--- b\n***************\n*** 1 ****\n!\tx\ty\n--- 1 ----\n!\tx\tz\n")]
+    [InlineData("diff -y --tabsize=3 -W20", "x\ty\t\t|\tx\tz\n")]
+    [InlineData("sdiff --tabsize 3 -w20 --tabsize=3", "x\ty\t\t|\tx\tz\n")]
+    [InlineData("sdiff -tw20 --tabsize=3", "x  y     |  x  z\n")]
+    public async Task TabStopsApplyToContentAndSideBySidePadding(string command, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "x\ty\n"), ("/b", "x\tz\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} /a /b", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("diff --tabsize=2 -E", "x", " ")]
+    [InlineData("diff -E --tabsize=4", "界", "  ")]
+    [InlineData("diff -E --tabsize=4", "é", "   ")]
+    [InlineData("sdiff -sE --tabsize=2", "x", " ")]
+    [InlineData("sdiff --tabsize=4 --tabsize 4 -sE", "x", "   ")]
+    public async Task TabEquivalenceUsesDisplayWidths(string command, string start, string spaces)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", start + "\tend\n"), ("/b", start + spaces + "end\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} /a /b", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("diff --tabsize=2 --tabsize=4", "conflicting tabsize")]
+    [InlineData("diff --tabsize=4 --tabsize=2 --tabsize=4", "conflicting tabsize")]
+    [InlineData("sdiff --tabsize=4 --tabsize 2", "conflicting tabsize")]
+    [InlineData("diff --tabsize=0 --tabsize=2", "invalid tabsize")]
+    [InlineData("sdiff --tabsize=bad --tabsize=3", "invalid tabsize")]
+    [InlineData("diff --normal -u", "conflicting output")]
+    [InlineData("diff -y --normal", "conflicting output")]
+    [InlineData("diff --color=bad --color=auto", "unsupported color")]
+    public async Task ConflictingSettingsFailBeforeOpeningOperands(string command, string diagnostic)
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync($"{command} /a /b", EndToEndHarness.BuildTree([]));
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Contains(diagnostic, result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-ci")]
     [InlineData("-i --context=1")]
     [InlineData("-iC1 -C0")]

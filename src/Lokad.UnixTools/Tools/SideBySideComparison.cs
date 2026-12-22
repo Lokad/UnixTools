@@ -19,8 +19,41 @@ internal interface ISideBySideOptions : IDiffOptions
     bool Text { get; }
 }
 
+internal readonly record struct DiffLayout(int Width, int TabSize)
+{
+    internal static bool TryParse(IReadOnlyList<string> widths, IReadOnlyList<string> tabs,
+        out DiffLayout layout, out string error)
+    {
+        layout = default;
+        if (!TrySize(widths, "width", 130, out var width, out error) ||
+            !TrySize(tabs, "tabsize", 8, out var tabSize, out error))
+            return false;
+        layout = new(width, tabSize);
+        return true;
+
+        static bool TrySize(IReadOnlyList<string> values, string name, int fallback, out int size, out string error)
+        {
+            size = fallback;
+            error = "";
+            for (var index = 0; index < values.Count; index++)
+            {
+                if (!int.TryParse(values[index], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
+                        out var parsed) || parsed <= 0)
+                    error = $"invalid {name}";
+                else if (index > 0 && size != parsed)
+                    error = $"conflicting {name} options";
+                if (error.Length > 0)
+                    return false;
+                size = parsed;
+            }
+            return true;
+        }
+    }
+}
+
 internal sealed class SideBySideComparison
 {
+    internal int TabSize { get; }
     private readonly int _rightStart;
     private readonly int _columnWidth;
     private readonly int _markerColumn;
@@ -41,39 +74,23 @@ internal sealed class SideBySideComparison
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         ISideBySideOptions args,
-        int width)
+        DiffLayout layout)
     {
+        TabSize = layout.TabSize;
+        var width = layout.Width;
         _command = command;
         _labels = labels;
         _args = args;
         // Leave at least three columns for the gutter. With tabs the right column
         // starts at the nearest tab stop so tabs in either input align naturally.
-        _rightStart = (int)Math.Min(width, args.ExpandTabs ? (width + 4L) / 2 : Math.Max(8, (width + 11L) / 16 * 8));
+        var step = args.ExpandTabs ? 1 : TabSize;
+        _rightStart = (int)Math.Min(width, Math.Max(step, (width + 3L + step) / (2L * step) * step));
         _columnWidth = Math.Max(0, Math.Min(_rightStart - 3, width - _rightStart));
         _markerColumn = (_columnWidth + _rightStart - 1) / 2;
         _operands = operands;
         _stdIn = stdIn;
         _stdOut = stdOut;
         _stdErr = stdErr;
-    }
-
-    internal static bool TryWidth(IReadOnlyList<string> values, out int width, out string error)
-    {
-        width = 130;
-        error = "";
-        var assigned = false;
-        foreach (var value in values)
-        {
-            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
-                error = "invalid width";
-            else if (assigned && width != parsed)
-                error = "conflicting width options";
-            if (error.Length > 0)
-                return false;
-            width = parsed;
-            assigned = true;
-        }
-        return true;
     }
 
     internal async Task<int> ExecuteAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
@@ -83,7 +100,7 @@ internal sealed class SideBySideComparison
             return 0;
         using var budget = new TextDiffMemoryBudget(host.MemoryBudget);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-        var writer = new DiffTextWriter(output, _columnWidth, _args.ExpandTabs, cancellationToken);
+        var writer = new DiffTextWriter(output, _columnWidth, _args.ExpandTabs, TabSize, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(
                 host,
                 _operands,

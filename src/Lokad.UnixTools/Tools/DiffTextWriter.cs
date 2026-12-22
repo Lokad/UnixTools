@@ -8,7 +8,7 @@ using Lokad.UnixTools.Helpers;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>Renders original line bytes while tracking display columns for tabs and truncation.</summary>
-internal sealed class DiffTextWriter(ShellOutputBuffer output, int maxWidth, bool expandTabs, CancellationToken cancellationToken)
+internal sealed class DiffTextWriter(ShellOutputBuffer output, int maxWidth, bool expandTabs, int tabSize, CancellationToken cancellationToken)
 {
     internal readonly record struct ColumnSlice(ReadOnlyMemory<byte> Content, int Width, bool Rewritten);
 
@@ -17,10 +17,10 @@ internal sealed class DiffTextWriter(ShellOutputBuffer output, int maxWidth, boo
 
     internal async ValueTask PadAsync(int position, int target)
     {
-        if (!expandTabs && target / 8 > position / 8)
+        if (!expandTabs && target / tabSize > position / tabSize)
         {
-            await output.WriteRepeatedByteAsync((byte)'\t', target / 8 - position / 8).ConfigureAwait(false);
-            position = target / 8 * 8;
+            await output.WriteRepeatedByteAsync((byte)'\t', target / tabSize - position / tabSize).ConfigureAwait(false);
+            position = target / tabSize * tabSize;
         }
         await output.WriteRepeatedByteAsync((byte)' ', target - position).ConfigureAwait(false);
     }
@@ -38,7 +38,7 @@ internal sealed class DiffTextWriter(ShellOutputBuffer output, int maxWidth, boo
             var length = 1;
             var advance = value switch
             {
-                (byte)'\t' => 8 - width % 8,
+                (byte)'\t' => tabSize - width % tabSize,
                 (byte)'\r' => -width,
                 (byte)'\b' => width > 0 ? -1 : 0,
                 < 32 or 127 => 0,

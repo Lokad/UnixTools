@@ -22,7 +22,7 @@ internal interface IDiffOptions
 }
 
 /// <summary>Shares comparison and change suppression between diff and sdiff.</summary>
-internal sealed class DiffComparison(IDiffOptions options, CancellationToken token)
+internal sealed class DiffComparison(IDiffOptions options, int tabSize, CancellationToken token)
 {
     private readonly List<IUnixCompiledRegex> _patterns = [];
     public DelimitedRecordEqualityComparer Comparer { get; } = new(
@@ -30,7 +30,7 @@ internal sealed class DiffComparison(IDiffOptions options, CancellationToken tok
         : options.IgnoreSpaceChange ? TextWhitespaceComparison.IgnoreChange
         : options.IgnoreTrailingSpace ? TextWhitespaceComparison.IgnoreTrailing
         : options.IgnoreTabExpansion ? TextWhitespaceComparison.IgnoreTabExpansion
-        : TextWhitespaceComparison.Exact, options.StripTrailingCr, options.IgnoreCase);
+        : TextWhitespaceComparison.Exact, options.StripTrailingCr, options.IgnoreCase, tabSize);
 
     public bool CanIgnore => options.IgnoreBlankLines || _patterns.Count != 0;
 

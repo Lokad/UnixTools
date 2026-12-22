@@ -20,6 +20,15 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Compares two text files line by line.", AllowSingleDashLongOptions = false)]
 public partial record DiffArgs : ISideBySideOptions
 {
+    [Argument("Select normal output.", Long = "normal", AllowRepeated = true)]
+    public bool Normal { get; init; }
+
+    [Argument("Start line contents at a tab stop.", Short = 'T', Long = "initial-tab", AllowRepeated = true)]
+    public bool InitialTab { get; init; }
+
+    [Argument("Use uncolored pipe output.", Long = "color")]
+    public IReadOnlyList<OptionalValue<string>> Colors { get; init; } = [];
+
     [Argument("Emit a unified diff.", Short = 'u', Long = "unified", AllowRepeated = true)]
     public bool Unified { get; init; }
 
@@ -83,6 +92,9 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Expand tabs to spaces.", Short = 't', Long = "expand-tabs", AllowRepeated = true)]
     public bool ExpandTabs { get; init; }
 
+    [Argument("Set the tab stop interval.", Long = "tabsize", ConsumeNextValueVerbatim = true)]
+    public string[] TabSizes { get; init; } = [];
+
     [Argument("Treat one absent file as empty.", Short = 'N', Long = "new-file", AllowRepeated = true)]
     public bool NewFile { get; init; }
 
@@ -101,13 +113,19 @@ public sealed class Diff : IShellTool
         .Where(property => property.PropertyType == typeof(bool))
         .Select(property => property.GetCustomAttribute<ArgumentAttribute>()?.Short)
         .OfType<char>().Where(name => name != '\0').Select(name => (byte)name).ToArray();
-    private static readonly ReadOnlyMemory<byte> ContextSpace = "  "u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> ContextChanged = "! "u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> ContextRemoved = "- "u8.ToArray();
-    private static readonly ReadOnlyMemory<byte> ContextAdded = "+ "u8.ToArray();
+    private sealed class LinePrefixes(string separator)
+    {
+        public readonly ReadOnlyMemory<byte> Space = Utf8Text.Encode(" " + separator);
+        public readonly ReadOnlyMemory<byte> Changed = Utf8Text.Encode("!" + separator);
+        public readonly ReadOnlyMemory<byte> Removed = Utf8Text.Encode("-" + separator);
+        public readonly ReadOnlyMemory<byte> Added = Utf8Text.Encode("+" + separator);
+        public readonly ReadOnlyMemory<byte> Deleted = Utf8Text.Encode("<" + separator);
+        public readonly ReadOnlyMemory<byte> Inserted = Utf8Text.Encode(">" + separator);
+    }
+
+    private static readonly LinePrefixes Spaced = new(" ");
+    private static readonly LinePrefixes Tabbed = new("\t");
     private static readonly ReadOnlyMemory<byte> NormalSeparator = Utf8Text.Encode("---\n");
-    private static readonly ReadOnlyMemory<byte> NormalDeletedPrefix = Utf8Text.Encode("< ");
-    private static readonly ReadOnlyMemory<byte> NormalInsertedPrefix = Utf8Text.Encode("> ");
     private static readonly ReadOnlyMemory<byte> UnifiedOriginalPrefix = Utf8Text.Encode("--- ");
     private static readonly ReadOnlyMemory<byte> UnifiedCurrentPrefix = Utf8Text.Encode("+++ ");
     private static readonly ReadOnlyMemory<byte> UnifiedHunkOriginalPrefix = Utf8Text.Encode("@@ -");
@@ -119,6 +137,9 @@ public sealed class Diff : IShellTool
         Usage: diff [OPTION]... FILES
         Compare two files line by line.
 
+              --normal               select normal output
+              --color[=WHEN]         accept auto or never for pipe output
+          -T, --initial-tab          align line contents with an initial tab
           -u, --unified[=N]  output a unified diff with N context lines (default 3)
           -U N, -UN     output a unified diff with N context lines (N >= 0)
           -c, --context[=N]   output both sides with N context lines (default 3)
@@ -134,6 +155,7 @@ public sealed class Diff : IShellTool
           -W, --width=NUM             set the side-by-side width (default 130)
               --suppress-common-lines omit equal side-by-side rows
               --left-column           show only the left column on common rows
+              --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs           expand tabs to spaces
           -N, --new-file             treat one missing file as empty
           -L, --label LABEL           use LABEL for an input name; repeat for the second input
@@ -149,6 +171,7 @@ public sealed class Diff : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly DiffArgs _args;
+    private readonly int _tabSize;
     private readonly SideBySideComparison? _sideBySide;
     private readonly IUnixRegexEngine? _regexEngine;
     private readonly UnixRegexTextMode _textMode;
@@ -159,7 +182,7 @@ public sealed class Diff : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DiffArgs args,
-        int width,
+        DiffLayout layout,
         IUnixRegexEngine? regexEngine,
         UnixRegexTextMode textMode)
     {
@@ -168,8 +191,9 @@ public sealed class Diff : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        _tabSize = layout.TabSize;
         if (args.SideBySide && !args.Brief)
-            _sideBySide = new SideBySideComparison("diff", args.Labels, operands, stdIn, stdOut, stdErr, args, width);
+            _sideBySide = new SideBySideComparison("diff", args.Labels, operands, stdIn, stdOut, stdErr, args, layout);
         _regexEngine = regexEngine;
         _textMode = textMode;
     }
@@ -207,10 +231,14 @@ public sealed class Diff : IShellTool
 
         if (args.ContextFormat)
             requestedTraditional = Math.Max(3, requestedTraditional ?? 0);
-        if (requestedContext.HasValue && requestedTraditional.HasValue
-            || args.SideBySide && (requestedContext.HasValue || requestedTraditional.HasValue))
+        foreach (var color in args.Colors)
+            if (color.TryGetValue(out var when) && when is not ("never" or "auto"))
+                return new Error("diff: unsupported color option\n"u8.ToArray(), invocation, 2);
+        var styles = (requestedContext.HasValue ? 1 : 0) + (requestedTraditional.HasValue ? 1 : 0)
+            + (args.SideBySide ? 1 : 0) + (args.Normal ? 1 : 0);
+        if (styles > 1)
             return new Error("diff: conflicting output style options\n"u8.ToArray(), invocation, 2);
-        if (!SideBySideComparison.TryWidth(args.Widths, out var width, out var error))
+        if (!DiffLayout.TryParse(args.Widths, args.TabSizes, out var layout, out var error))
             return new Error(Utf8Text.Encode($"diff: {error}\n"), invocation, 2);
 
         if (args.Labels.Length > 2)
@@ -232,7 +260,7 @@ public sealed class Diff : IShellTool
                 Unified = requestedContext.HasValue,
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
-            }, width, regexEngine, textMode);
+            }, layout, regexEngine, textMode);
 
         // Read label values verbatim, then let Lokad.Cli bind and validate the options.
         bool TryTokenizeArguments(out TokenizedArguments arguments, out ReadOnlyMemory<byte> error)
@@ -283,6 +311,7 @@ public sealed class Diff : IShellTool
                 }
                 else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
 
@@ -342,7 +371,7 @@ public sealed class Diff : IShellTool
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
-        new DiffComparison(_args, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
+        new DiffComparison(_args, _tabSize, cancellationToken).RunAsync("diff", _regexEngine, _textMode, host.MemoryBudget,
             new ShellDiagnosticWriter(host, _stdErr), rules => CompareAsync(host, rules, cancellationToken));
 
     private async Task<int> CompareAsync(IShellHost host, DiffComparison rules, CancellationToken cancellationToken)
@@ -521,7 +550,8 @@ public sealed class Diff : IShellTool
             return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
 
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-        var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, cancellationToken) : null;
+        var prefixes = _args.InitialTab ? Tabbed : Spaced;
+        var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, _tabSize, cancellationToken) : null;
         if (_args.ContextFormat)
             await FormatContextAsync().ConfigureAwait(false);
         else if (_args.Unified)
@@ -653,7 +683,7 @@ public sealed class Diff : IShellTool
                             hunkStart,
                             index,
                             SequenceDiffKind.Delete,
-                            NormalDeletedPrefix,
+                            prefixes.Deleted,
                             cancellationToken)
                         .ConfigureAwait(false);
                     await output.WriteAsync(NormalSeparator).ConfigureAwait(false);
@@ -663,7 +693,7 @@ public sealed class Diff : IShellTool
                             hunkStart,
                             index,
                             SequenceDiffKind.Insert,
-                            NormalInsertedPrefix,
+                            prefixes.Inserted,
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -682,7 +712,7 @@ public sealed class Diff : IShellTool
                             hunkStart,
                             index,
                             SequenceDiffKind.Delete,
-                            NormalDeletedPrefix,
+                            prefixes.Deleted,
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -701,7 +731,7 @@ public sealed class Diff : IShellTool
                             hunkStart,
                             index,
                             SequenceDiffKind.Insert,
-                            NormalInsertedPrefix,
+                            prefixes.Inserted,
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -770,7 +800,7 @@ public sealed class Diff : IShellTool
                         if (operation.Kind == SequenceDiffKind.Equal)
                         {
                             var value = before ? operation.Value : current[operation.CurrentIndex];
-                            await LineAsync(ContextSpace, value).ConfigureAwait(false);
+                            await LineAsync(prefixes.Space, value).ConfigureAwait(false);
                             index++;
                             continue;
                         }
@@ -781,7 +811,7 @@ public sealed class Diff : IShellTool
                             cancellationToken.ThrowIfCancellationRequested();
                             replacement |= operations[index++].Kind != operation.Kind;
                         }
-                        var prefix = replacement ? ContextChanged : before ? ContextRemoved : ContextAdded;
+                        var prefix = replacement ? prefixes.Changed : before ? prefixes.Removed : prefixes.Added;
                         for (var i = begin; output.IsOpen && i < index; i++)
                             if (operations[i].Kind == side)
                                 await LineAsync(prefix, operations[i].Value).ConfigureAwait(false);
@@ -846,7 +876,10 @@ public sealed class Diff : IShellTool
                         SequenceDiffKind.Delete => (byte)'-',
                         _ => (byte)' '
                     };
-                    await output.WriteByteAsync(prefix).ConfigureAwait(false);
+                    if (!_args.InitialTab || operation.Kind != SequenceDiffKind.Equal)
+                        await output.WriteByteAsync(prefix).ConfigureAwait(false);
+                    if (_args.InitialTab)
+                        await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
                     await WriteRecordAsync(output, operation.Value, default).ConfigureAwait(false);
                 }
             }

@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- `diff` and `sdiff` support `--tabsize` for comparison, expansion and layout.
+  `diff` accepts `-T`, `--normal` and `--color=never/auto`. `-E` accounts
+  for Unicode display widths before a tab.
 - `mv --no-copy` accepts the existing rename-only behavior. `cp` and `mv`
   can now replace destinations when given abbreviated `--update` or `--backup`
   values. In particular, `--update=a` allows replacement and `--backup=no`

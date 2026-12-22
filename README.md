@@ -89,7 +89,7 @@ Use `diff -c` or `diff -C N` for traditional context output. Repeated context op
 
 `diff -I PATTERN` uses the optional basic regular expression engine. Patterns accumulate. A change is ignored only if every inserted or deleted line matches one of them or qualifies as blank under `-B`. Use `-E` to compare tabs with spaces expanded at eight-column stops.
 
-`sdiff` shares these filters and supports `-i`, `-b`, `-Z` and `--strip-trailing-cr`. Its `-W` ignores all whitespace and `-w` sets the width. `-l` prints just the left column on common rows and `-s` omits them. Use `diff -y -W30` for the same layout at width 30. With `diff`, the corresponding common-row options are `--left-column` and `--suppress-common-lines`. Both commands expand output tabs with `-t`.
+`sdiff` shares these filters and supports `-i`, `-b`, `-Z` and `--strip-trailing-cr`. Its `-W` ignores all whitespace and `-w` sets the width. `-l` prints just the left column on common rows and `-s` omits them. Use `diff -y -W30` for the same layout at width 30. With `diff`, the corresponding common-row options are `--left-column` and `--suppress-common-lines`. Both commands expand output tabs with `-t`. Use `diff -t --tabsize=4 a b` or `sdiff -t --tabsize=4 a b` to set tab stops for output, side-by-side alignment and `-E` comparisons. Equal repeats are accepted. Conflicting sizes fail. `diff -T` starts line contents at a tab stop. `--normal` explicitly selects the default format and conflicts with other styles. Pipe output supports `--color=auto` and `--color=never`.
 
 ## Columns
 
