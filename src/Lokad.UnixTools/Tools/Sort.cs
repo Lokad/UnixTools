@@ -43,6 +43,7 @@ public sealed partial class Sort : IShellTool
           -z, --zero-terminated           end records with NUL, not newline
           -t, --field-separator=SEP       use SEP as the field separator
           -k, --key=KEY                   sort by FIELD[.BYTE][,FIELD[.BYTE]] in priority order
+              --sort=WORD                 numeric, general-numeric, human-numeric, month or version
               --files0-from=FILE          read NUL-terminated input names from FILE, or - for stdin
               --help                      display this help and exit
 
@@ -147,6 +148,33 @@ public sealed partial class Sort : IShellTool
                 continue;
             }
 
+            if (item.Kind == CommandLineOptionKind.LongOption && item.LongName.Bytes.Span.SequenceEqual("sort"u8))
+            {
+                var value = item.Value;
+                if (!item.HasValue && !parser.TryReadRaw(out value))
+                    return OptionError("option "u8, item, " requires an argument\n"u8);
+                var word = value.Bytes.Span;
+                // The supported modes have distinct initials, so every nonempty
+                // prefix is unambiguous. Validate even modes superseded by a key.
+                if (!word.IsEmpty && "random"u8.StartsWith(word))
+                    return RandomSortError();
+                var modeFlag = word.IsEmpty ? OrderFlags.None
+                    : "numeric"u8.StartsWith(word) ? OrderFlags.Numeric
+                    : "general-numeric"u8.StartsWith(word) ? OrderFlags.GeneralNumeric
+                    : "human-numeric"u8.StartsWith(word) ? OrderFlags.HumanNumeric
+                    : "month"u8.StartsWith(word) ? OrderFlags.Month
+                    : "version"u8.StartsWith(word) ? OrderFlags.Version
+                    : OrderFlags.None;
+                if (modeFlag == OrderFlags.None)
+                {
+                    var message = ByteMemoryBuilder.CreateUnaccounted(0).Append("sort: invalid argument '"u8)
+                        .Append(value.Bytes).Append("' for '--sort'\n"u8);
+                    return new Error(message.ToMemory(), invocation, 1);
+                }
+                globalComparison |= modeFlag;
+                continue;
+            }
+
             var listOption = item.Kind == CommandLineOptionKind.LongOption && item.LongName.Bytes.Span.SequenceEqual("files0-from"u8);
             var option = item.Kind == CommandLineOptionKind.ShortOption
                 ? item.ShortName
@@ -245,7 +273,7 @@ public sealed partial class Sort : IShellTool
                 case (byte)'u': unique = true; break;
                 case (byte)'z': zeroTerminated = true; break;
                 case (byte)'R':
-                    return new Error("sort: random sort (-R) is not supported because Lokad.UnixTools execution is deterministic.\n"u8.ToArray(), invocation, 2);
+                    return RandomSortError();
                 default:
                     return OptionError("unknown short option "u8, item, "\n"u8);
             }
@@ -275,6 +303,9 @@ public sealed partial class Sort : IShellTool
         return new Sort(
             paths, invocation, mode, output, filesFrom, unique, stable, zeroTerminated,
             keys, (globalComparison & OrderFlags.Reverse) != 0, separator);
+
+        Error RandomSortError() =>
+            new("sort: random sort (-R) is not supported because Lokad.UnixTools execution is deterministic.\n"u8.ToArray(), invocation, 2);
 
         Error OptionError(ReadOnlySpan<byte> prefix, CommandLineOptionItem item, ReadOnlySpan<byte> suffix)
         {

@@ -57,6 +57,10 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `date` prints UTC and preserves up to nine fractional digits in explicit timestamps. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
 
+## Ordering records
+
+`sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode.
+
 ## Columns
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.

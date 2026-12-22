@@ -12,6 +12,40 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SortTests
 {
     [Theory]
+    [InlineData("--sort=version", "-V", "v2\nv10\n", "v2\nv10\n")]
+    [InlineData("--sort=v", "--sort=version", "v10\nv2\n", "v2\nv10\n")]
+    [InlineData("--sort", "numeric", "10\n2\n", "2\n10\n")]
+    [InlineData("--sort=general-numeric", "-g", "1e2\n2\n", "2\n1e2\n")]
+    [InlineData("--sort=human-numeric", "-h", "1M\n2K\n", "2K\n1M\n")]
+    [InlineData("--sort=month", "-M", "Apr\nFeb\n", "Feb\nApr\n")]
+    [InlineData("--sort=version", "-k1n", "v2\nv10\n", "v10\nv2\n")]
+    public async Task Sort_WordModesShareShortFlagAndKeySemantics(string first, string last, string input, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", first, last)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData(2, "--sort=numeric", "--sort=version")]
+    [InlineData(2, "--sort=version", "-n")]
+    [InlineData(2, "--sort=random")]
+    [InlineData(2, "--sort")]
+    [InlineData(1, "--sort=", "-V")]
+    [InlineData(1, "--sort=invalid", "--sort=version")]
+    public async Task Sort_InvalidWordModesFailBeforeReading(int status, params string[] arguments)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Sort.TryParse(BuildInvocation("sort", arguments)));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData("./míssing file")]
     [InlineData("/a/../missing.txt")]
     public async Task Sort_MissingInputKeepsDisplayPath(string path)
