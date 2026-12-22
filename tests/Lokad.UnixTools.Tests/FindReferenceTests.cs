@@ -6,6 +6,82 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FindReferenceTests
 {
+    [Theory]
+    [InlineData("-anewer", "a\n")]
+    [InlineData("-neweram", "a\n")]
+    [InlineData("-cnewer", "")]
+    [InlineData("-newercm", "")]
+    [InlineData("-newerma", "")]
+    [InlineData("-newermc", "a\n")]
+    [InlineData("-newerac", "a\n")]
+    [InlineData("-newerca", "")]
+    public async Task NewerSelectsEachSideAndBatchesTheReference(string predicate, string expected)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(Times(1, 2, 0));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(Times(2, 3, 1));
+        Assert.Equal(0, await RunAsync(host, "a", "-newermm", "ref", predicate, "ref"));
+        Assert.Equal(expected, files.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(files.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(["/ref", "/a", "/a"], host.PathInfoRequests.Select(request => request.Path));
+    }
+
+    [Theory]
+    [InlineData("-newerat", "@0", "a\n")]
+    [InlineData("-newerat", "@2", "")]
+    [InlineData("-newerct", "@0", "")]
+    [InlineData("-newerct", "@-1", "a\n")]
+    [InlineData("-printf", "%A@ %C@ %T@", "2.0000000000 0.0000000000 1.0000000000")]
+    [InlineData("-printf", "%AY %CY %TY", "1970 1970 1970")]
+    public async Task DatePredicatesAndFormattingUseIndependentTimestamps(string option, string argument, string expected)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(Times(1, 2, 0));
+        Assert.Equal(0, await RunAsync(host, "a", option, argument));
+        Assert.Equal(expected, files.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(files.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(2, host.PathInfoRequests.Count);
+    }
+
+    [Theory]
+    [InlineData("!", "-newerat", "@0", "-delete")]
+    [InlineData("-newerct", "@0", "-o", "-delete")]
+    [InlineData("!", "-anewer", "ref", "-delete")]
+    [InlineData("-delete", "-o", "-newerma", "ref")]
+    public async Task UnknownFileTimeCannotAuthorizeDeletion(params string[] expression)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        if (expression.Contains("ref"))
+            host.EnqueuePathInfo(Info(FileAccessRights.Read, null));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(Info(FileAccessRights.Read, null));
+
+        Assert.Equal(1, await RunAsync(host, ["a", .. expression]));
+        Assert.Contains("time unavailable", files.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.DeleteFileRequests);
+    }
+
+    [Fact]
+    public async Task FormattingUnknownFileTimesDoesNotInventEpochValues()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(Info(FileAccessRights.Read, null));
+        Assert.Equal(0, await RunAsync(host, "a", "-printf", "%a %c %A@ %C@ %T@"));
+        Assert.Equal("- - - - 0.0000000000", files.GetOutput(FileDescriptor.StdOut));
+    }
+
+    private static FilePathInfo Times(int modified, int accessed, int changed) =>
+        new(FilePathKind.File, new FileMetadata(0, DateTimeOffset.FromUnixTimeSeconds(modified),
+            FileAccessRights.Read, DateTimeOffset.FromUnixTimeSeconds(changed), DateTimeOffset.FromUnixTimeSeconds(accessed),
+            null, null, null));
+
     [Fact]
     public async Task NewerIsStrictAndUsesTheReferenceBeforeAnyVisits()
     {

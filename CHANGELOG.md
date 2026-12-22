@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `find` supports `-anewer`, `-cnewer`, `-newerXY` for access, change and modification times, and matching date predicates and output fields. An unavailable timestamp cannot satisfy a test or its negation.
+
 - `ls -u`, `-c` and `--time` select access, change or modification times. An explicit selection adds timestamps to long listings and selects time order for short listings without another sort.
 
 - `tree --gitignore` applies bounded ignore files within visited directories to text and JSON listings.

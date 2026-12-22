@@ -14,6 +14,22 @@ internal static class FileTimeFields
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
+    internal static FileTimeField FromLetter(char code) => code switch
+    {
+        'm' => FileTimeField.Modified,
+        'a' => FileTimeField.Accessed,
+        'c' => FileTimeField.Changed,
+        _ => throw new ArgumentOutOfRangeException(nameof(code))
+    };
+
+    internal static char Letter(this FileTimeField field) => field switch
+    {
+        FileTimeField.Modified => 'm',
+        FileTimeField.Accessed => 'a',
+        FileTimeField.Changed => 'c',
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
     internal static FileTimeField? ParseName(string name)
     {
         if (name.Length == 0)

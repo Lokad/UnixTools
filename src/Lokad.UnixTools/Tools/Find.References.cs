@@ -9,6 +9,9 @@ public sealed partial class Find
 {
     private static readonly OperationError UnknownIdentity = new("File identity unavailable for -samefile\n");
 
+    private static OperationError UnknownTime(FileTimeField field) =>
+        new(field == FileTimeField.Accessed ? "Access time unavailable\n" : "Status change time unavailable\n");
+
     private sealed record RegexTerm(string Text, bool IgnoreCase) : Term
     {
         public bool Matches(EvaluationContext context)
@@ -29,7 +32,7 @@ public sealed partial class Find
     private sealed class SearchSetup(IReadOnlyList<ExpressionToken> tokens, IUnixRegexEngine? engine, UnixRegexTextMode mode)
     {
         public ReferenceTerm[] References { get; } = tokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray();
-        public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().Distinct().ToArray();
+        public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().DistinctBy(term => term.Text).ToArray();
         public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<PrintfTerm>()
             .Select(print => print.Report).OfType<NamedOutput>().ToArray();
         public RegexTerm[] Patterns { get; } = tokens.Select(token => token.Term).OfType<RegexTerm>().Distinct().ToArray();
@@ -51,7 +54,7 @@ public sealed partial class Find
         public DateTimeOffset StartTime { get; } = startTime;
         public NamedOutputs Reports { get; } = new(host);
         public Dictionary<RegexTerm, IUnixCompiledRegex> Patterns { get; } = [];
-        public Dictionary<TimestampTerm, DateTimeOffset> Timestamps { get; } = [];
+        public Dictionary<string, DateTimeOffset> Timestamps { get; } = new(StringComparer.Ordinal);
         public Dictionary<FilePathLookup, FileMetadata> References { get; } = [];
 
         public void Dispose()
@@ -95,9 +98,16 @@ public sealed partial class Find
         }
         foreach (var reference in _setup.References)
         {
-            if (reference.Test == ReferenceTest.SameFile && facts.References[reference.Path.Lookup].Identity == null)
+            var metadata = facts.References[reference.Path.Lookup];
+            OperationError? failure = reference switch
             {
-                await ReportPathErrorAsync(diagnostics, output, reference.Path.Display, UnknownIdentity, token)
+                SameFileTerm when metadata.Identity == null => UnknownIdentity,
+                NewerTerm newer when newer.Reference.Select(metadata) == null => UnknownTime(newer.Reference),
+                _ => null
+            };
+            if (failure.HasValue)
+            {
+                await ReportPathErrorAsync(diagnostics, output, reference.Path.Display, failure, token)
                     .ConfigureAwait(false);
                 return false;
             }

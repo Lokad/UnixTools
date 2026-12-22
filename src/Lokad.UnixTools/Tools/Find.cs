@@ -39,7 +39,9 @@ public sealed partial class Find : IShellTool
           -wholename, -iwholename    aliases for -path and -ipath
           -readable, -writable, -executable    test effective access
           -newer FILE, -newermm FILE  modification time strictly after FILE
-          -newermt DATE             strictly after a UTC date expression or @seconds
+          -anewer FILE, -cnewer FILE  access or status change after FILE modification
+          -newerXY FILE             compare timestamps (a access, c status, m modification)
+          -newerXt DATE             compare X with a UTC date expression or @seconds
           -daystart                 measure subsequent ages from the next UTC midnight
           -samefile FILE            same object as FILE, requires host identities
           -mtime [+|-]N             age in complete 24-hour periods
@@ -72,7 +74,7 @@ public sealed partial class Find : IShellTool
         Printf fields: %p %f %h %H %P %s %b %k %S %d %M %m %t %y %Y %%.
         Use %10p, %-5s or %.8f for byte width, left alignment or precision.
         %Y reports the target kind, N for missing and ? for other lookup errors.
-        Time fields include %TY, %Tm, %Td and %T@. Escapes include \n, \t, \0, \c, \\.
+        Time fields include %a, %c, %t, %A@, %C@, %TY, %Tm, %Td and %T@. Escapes include \n, \t, \0, \c, \\.
         Include \n or \0 explicitly to terminate each formatted record.
 
         -P inspects links (default). -H follows links on starting paths only.
@@ -208,11 +210,11 @@ public sealed partial class Find : IShellTool
             {
                 if (!DateExpression.TryParse(term.Text, facts.StartTime, out var stamp))
                 {
-                    await diagnostics.WriteAsync("find: invalid date for -newermt\n"u8.ToArray(), cancellationToken)
+                    await diagnostics.WriteAsync($"find: invalid date for -newer{term.Field.Letter()}t\n", cancellationToken)
                         .ConfigureAwait(false);
                     return 1;
                 }
-                facts.Timestamps.Add(term, stamp.Value);
+                facts.Timestamps.Add(term.Text, stamp.Value);
             }
             foreach (var term in _setup.Patterns)
             {
@@ -818,7 +820,7 @@ public sealed partial class Find : IShellTool
                 result = term switch
                 {
                     AccessTerm access => await HasAccessAsync(access.Required).ConfigureAwait(false),
-                    TimestampTerm timestamp => await IsNewerAsync(context.VisitCache.Facts.Timestamps[timestamp])
+                    TimestampTerm timestamp => await IsNewerAsync(timestamp.Field, context.VisitCache.Facts.Timestamps[timestamp.Text])
                         .ConfigureAwait(false),
                     ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
                     TypeTerm type => type.Kinds.Contains(type.Complementary
@@ -878,20 +880,26 @@ public sealed partial class Find : IShellTool
                 return (visit.Metadata.EffectiveAccess & required) != 0;
             }
 
-            async Task<bool> IsNewerAsync(DateTimeOffset baseline)
+            async Task<bool> IsNewerAsync(FileTimeField field, DateTimeOffset baseline)
             {
                 var visit = context.VisitCache;
                 await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
                     .ConfigureAwait(false);
-                return visit.Metadata.ModifiedAt > baseline;
+                if (field.Select(visit.Metadata) is { } time)
+                    return time > baseline;
+                // Negation or an OR branch must never authorize effects on an unknown time.
+                context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
+                    visit.Path.Display, UnknownTime(field), context.CancellationToken).ConfigureAwait(false);
+                return false;
             }
 
             async Task<bool> MatchesReferenceAsync(ReferenceTerm reference)
             {
                 var visit = context.VisitCache;
                 var baseline = visit.Facts.References[reference.Path.Lookup];
-                if (reference.Test == ReferenceTest.Newer)
-                    return await IsNewerAsync(baseline.ModifiedAt).ConfigureAwait(false);
+                if (reference is NewerTerm newer)
+                    return newer.Reference.Select(baseline) is { } time &&
+                        await IsNewerAsync(newer.Field, time).ConfigureAwait(false);
                 await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
                     .ConfigureAwait(false);
                 if (visit.Metadata.Identity is { } identity)
@@ -1105,10 +1113,11 @@ public sealed partial class Find : IShellTool
     private sealed record SimpleTerm(SimpleKind Kind) : Term;
     private sealed record PatternTerm(PatternSubject Subject, FileNamePattern Pattern) : Term;
     private sealed record AccessTerm(FileAccessRights Required) : Term;
-    private enum ReferenceTest { Newer, SameFile }
-    private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
+    private abstract record ReferenceTerm(ResolvedPath Path) : Term;
+    private sealed record SameFileTerm(ResolvedPath Path) : ReferenceTerm(Path);
+    private sealed record NewerTerm(ResolvedPath Path, FileTimeField Field, FileTimeField Reference) : ReferenceTerm(Path);
     private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds, bool Complementary) : Term;
-    private sealed record TimestampTerm(string Text) : Term;
+    private sealed record TimestampTerm(FileTimeField Field, string Text) : Term;
     private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, decimal Count, bool DayStart) : Term
     {
         public bool Matches(TimeSpan age)
@@ -1363,15 +1372,17 @@ public sealed partial class Find : IShellTool
                         return false;
                     }
                     return AddSimple(SimpleKind.True);
-                case "newermt":
+                case "newermt" or "newerat" or "newerct":
                     if (!TryReadValue(parser, value, hasValue, out var date))
                     {
                         return false;
                     }
-                    AddTerm(new TimestampTerm(date));
+                    AddTerm(new TimestampTerm(FileTimeFields.FromLetter(name[5]), date));
                     return true;
-                case "newermm":
-                case "newer":
+                case "newermm" or "newerma" or "newermc":
+                case "neweram" or "neweraa" or "newerac":
+                case "newercm" or "newerca" or "newercc":
+                case "newer" or "anewer" or "cnewer":
                 case "samefile":
                     if (!TryReadValue(parser, value, hasValue, out var raw)
                         || !PathResolution.TryResolveReadArgument(raw, _currentDirectory, out var path))
@@ -1379,8 +1390,14 @@ public sealed partial class Find : IShellTool
                         return false;
                     }
                     var policy = _linkMode == LinkMode.Physical ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow;
-                    AddTerm(new ReferenceTerm(name == "samefile" ? ReferenceTest.SameFile : ReferenceTest.Newer,
-                        path.WithLinkFollowing(policy)));
+                    path = path.WithLinkFollowing(policy);
+                    AddTerm(name switch
+                    {
+                        "samefile" => new SameFileTerm(path),
+                        "newer" => new NewerTerm(path, FileTimeField.Modified, FileTimeField.Modified),
+                        "anewer" or "cnewer" => new NewerTerm(path, FileTimeFields.FromLetter(name[0]), FileTimeField.Modified),
+                        _ => new NewerTerm(path, FileTimeFields.FromLetter(name[5]), FileTimeFields.FromLetter(name[6]))
+                    });
                     return true;
                 case "type":
                 case "xtype":

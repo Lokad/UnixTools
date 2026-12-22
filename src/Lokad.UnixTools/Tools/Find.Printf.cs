@@ -115,16 +115,17 @@ public sealed partial class Find
                     break;
                 }
                 code = (char)bytes[index++];
-                if (code == 'T' && index == bytes.Length)
+                var timed = code is 'T' or 'A' or 'C';
+                if (timed && index == bytes.Length)
                 {
                     bytes[written++] = value;
                     bytes[written++] = (byte)code;
                     continue;
                 }
-                var field = new Field(code, code == 'T' ? (char)bytes[index++] : '\0',
+                var field = new Field(code, timed ? (char)bytes[index++] : '\0',
                     code == 'S' ? Math.Clamp(precision ?? 6, 1, 99) : null);
                 NeedsSize |= code is 's' or 'b' or 'k' or 'S';
-                _needsMetadata |= NeedsSize || code is 'T' or 't' or 'M' or 'm';
+                _needsMetadata |= NeedsSize || timed || code is 't' or 'a' or 'c' or 'M' or 'm';
                 if (!fields.TryGetValue(field, out var slot))
                     fields.Add(field, slot = fields.Count);
                 FlushLiteral();
@@ -238,6 +239,16 @@ public sealed partial class Find
             // Flush before the next action can mutate this path or dispatch a command.
             await output.FlushAsync().ConfigureAwait(false);
 
+            static string FormatTime(DateTimeOffset? stamp, Field field)
+            {
+                if (stamp is not { } value)
+                    return "-";
+                if (char.IsAsciiLetterLower(field.Code))
+                    return GnuDateFormatting.FormatFindTimestamp(value);
+                return GnuDateFormatting.TryFormatFindTimeDirective(value, field.Time, out var time)
+                    ? time : throw new FindRuntimeErrorException($"'%{field.Code}{field.Time}' is not supported on this system.");
+            }
+
             string Render(Field field) => field.Code switch
             {
                 's' => size.ToString(CultureInfo.InvariantCulture),
@@ -248,9 +259,9 @@ public sealed partial class Find
                 'd' => context.Depth.ToString(CultureInfo.InvariantCulture),
                 'M' => PermissionFormatting.FormatSymbolic(context.Kind, metadata.EffectiveAccess),
                 'm' => PermissionFormatting.FormatOctal(metadata.EffectiveAccess),
-                't' => GnuDateFormatting.FormatFindTimestamp(metadata.ModifiedAt),
-                'T' => GnuDateFormatting.TryFormatFindTimeDirective(metadata.ModifiedAt, field.Time, out var time)
-                    ? time : throw new FindRuntimeErrorException($"'%T{field.Time}' is not supported on this system."),
+                'a' or 'A' => FormatTime(metadata.AccessedAt, field),
+                'c' or 'C' => FormatTime(metadata.StatusChangedAt, field),
+                't' or 'T' => FormatTime(metadata.ModifiedAt, field),
                 'y' or 'Y' => Kind(context.Kind),
                 _ => throw new FindRuntimeErrorException($"'%{field.Code}' is not supported on this system.")
             };
