@@ -12,7 +12,7 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Zip
 {
-    private sealed record Deletion(ZipMemberSelection Names, ZipMemberSelection? Filters);
+    private sealed record Deletion(ZipMemberSelection Names, ZipMemberSelection? Filters, ShellDiagnosticWriter? Sizes);
 
     private abstract record SourceMember(string Name, DateTimeOffset ModifiedAt);
     private sealed record FileMember(string Name, ResolvedPath Root, FileTreeEntry Entry)
@@ -27,7 +27,7 @@ public sealed partial class Zip
         Dictionary<string, SourceMember> members,
         Deletion? deletion,
         Func<ZipArchive, Task<int>>? prepareUpdates,
-        Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
+        Func<ZipArchive, SourceMember, Action, Task<bool>> writeEntry,
         CancellationToken ct)
     {
         if (archivePath.Absolute.IsRoot)
@@ -191,12 +191,18 @@ public sealed partial class Zip
                 for (var index = 0; index < original.Entries.Count; index++)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (remove?[index] == true)
-                        continue;
                     var entry = original.Entries[index];
+                    if (remove?[index] == true)
+                    {
+                        if (deletion?.Sizes is { } sizes &&
+                            !await WriteSizeAsync(sizes, diagnostics, Action.Delete, entry.FullName, entry.Length, token)
+                                .ConfigureAwait(false))
+                            return false;
+                        continue;
+                    }
                     if (members.Remove(entry.FullName, out var replacement))
                     {
-                        if (!await writeEntry(target, replacement).ConfigureAwait(false))
+                        if (!await writeEntry(target, replacement, Action.Update).ConfigureAwait(false))
                             return false;
                         continue;
                     }
@@ -222,7 +228,7 @@ public sealed partial class Zip
                 foreach (var addition in members.Values)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!await writeEntry(target, addition).ConfigureAwait(false))
+                    if (!await writeEntry(target, addition, Action.Add).ConfigureAwait(false))
                         return false;
                 }
                 return true;

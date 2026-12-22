@@ -198,6 +198,8 @@ Named output requires a regular input. By default an occupied destination is ski
 
 Check exclusions when using `zip -j`. Info-ZIP drops directory components of each `-i` and `-x` pattern, then matches it against the full source name. For example, `zip -jr t.zip dir -x dir/x.txt` still archives `dir/x.txt` as `x.txt`. Use `-x '*.txt'` to exclude text files throughout the tree. The same rule applies to patterns loaded with `@FILE`.
 
+`zip -du t.zip a` reports uncompressed sizes. `-du` or `--display-usize` is a single progress flag. The last of `-du` and `-du-` controls size reporting, and `-q` suppresses it. Sizes come from the captured metadata. Unknown file sizes appear as `?` and stdin as `0`. Separate `-d -u` actions conflict.
+
 `zip -u t.zip a b` adds missing names and replaces entries whose source is newer. `-f` only replaces existing names. With no file operands, both check the archive’s relative names beneath the working directory. Pattern operands select existing archive names. Unchanged archives return 12. Timestamps use UTC DOS fields with two-second precision. Odd seconds round up.
 
 `zip -dd t.zip a` adds or replaces `a`. `-dd` is one progress option, also spelled `--display-dots`. UnixTools emits one dot per 10 MiB of each source, followed by a newline for files that produced dots. It omits Info-ZIP’s per-file summaries. Dots go to stdout for a named archive and stderr for a streamed archive, unless both share the archive descriptor. `-q` suppresses dots. Two separate `-d` flags conflict. `-ddd` combines the progress flag with one deletion.

@@ -13,6 +13,8 @@
 - `date` and `find -newermt` accept English month names and slash-separated dates.
 - `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
+- `zip -du` and `--display-usize` now select size reporting and can
+  write archives. `-du` adds or replaces entries. `-d -u` remains invalid.
 - `zip -dd` is now a progress option. Previously rejected commands can
   write archives. `-dd` alone adds or replaces entries, `-ddd` deletes
   them and `-d -d` remains an error.

@@ -8,6 +8,12 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ZipUpdateTests
 {
     [Theory]
+    [InlineData("-du")]
+    [InlineData("-qdu")]
+    [InlineData("-duq")]
+    [InlineData("-dudu")]
+    [InlineData("-du -dd")]
+    [InlineData("--display-usize")]
     [InlineData("-dd")]
     [InlineData("-qdd")]
     [InlineData("-ddq")]
@@ -19,7 +25,7 @@ public sealed class ZipUpdateTests
     [InlineData("-dd -xneverdd")]
     [InlineData("-dd -xdd")]
     [InlineData("-dd -xdd--delete")]
-    public async Task DisplayDotsReplacesSourceWithoutDeletingOtherMembers(string flags)
+    public async Task DisplayOptionsReplaceSourceWithoutDeletingOtherMembers(string flags)
     {
         var host = new MockFileSystem();
         host.AddFile("/t.zip", ExistingArchive());
@@ -56,6 +62,29 @@ public sealed class ZipUpdateTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-du", "updating: a (4)\n  adding: b (1.4K)\n")]
+    [InlineData("--display-usize", "updating: a (4)\n  adding: b (1.4K)\n")]
+    [InlineData("-du -du", "updating: a (4)\n  adding: b (1.4K)\n")]
+    [InlineData("-du -du-", "")]
+    [InlineData("--display-usize- -du", "updating: a (4)\n  adding: b (1.4K)\n")]
+    [InlineData("-du -du- -du", "updating: a (4)\n  adding: b (1.4K)\n")]
+    [InlineData("-du -d", "deleting: a (5)\n")]
+    [InlineData("-duq", "")]
+    public async Task DisplaySizeTracksMemberActionsWithoutReopeningPayloads(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.AddFile("/a", "new\n");
+        host.AddFile("/b", new byte[1524]);
+        var tool = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip",
+            [.. flags.Split(' '), "t.zip", "a", "b"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task FailedDotWritePreventsUpdateAndReleasesStagingFile()
     {
@@ -74,6 +103,8 @@ public sealed class ZipUpdateTests
     }
 
     [Theory]
+    [InlineData("-dud t.zip a", "d/b.txt,d/c.txt")]
+    [InlineData("-du -d t.zip a", "d/b.txt,d/c.txt")]
     [InlineData("-ddd t.zip a", "d/b.txt,d/c.txt")]
     [InlineData("-d -dd t.zip a", "d/b.txt,d/c.txt")]
     [InlineData("-dd -d t.zip a", "d/b.txt,d/c.txt")]
@@ -122,6 +153,10 @@ public sealed class ZipUpdateTests
 
     [Theory]
     [InlineData("-d -d t.zip a")]
+    [InlineData("-d -u t.zip a")]
+    [InlineData("-ud t.zip a")]
+    [InlineData("-dMMu t.zip a")]
+    [InlineData("-du--delete t.zip a")]
     [InlineData("-dMMd t.zip a")]
     [InlineData("-dd--delete t.zip a")]
     [InlineData("-MM-delete t.zip a")]

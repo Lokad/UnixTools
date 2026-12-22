@@ -43,6 +43,9 @@ public partial record ZipArgs
     [Argument("Recurse into directories.", Short = 'r', Long = "recurse", AllowRepeated = true)]
     public bool Recursive { get; init; }
 
+    [Argument("Show uncompressed member sizes unless quiet.", Long = "display-usize", AllowRepeated = true)]
+    public bool DisplaySize { get; init; }
+
     [Argument("Show one dot per 10 MiB of each input unless quiet.", Long = "display-dots", AllowRepeated = true)]
     public bool DisplayDots { get; init; }
 
@@ -87,6 +90,7 @@ public sealed partial class Zip : IShellTool
           -f, --freshen                 update newer members only
           -d, --delete                  delete selected archive members without reading source files
           -r, --recurse                 recurse into directories
+          -du, --display-usize          display uncompressed member sizes
           -dd, --display-dots           one progress dot per 10 MiB per file (two -d actions conflict)
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
@@ -121,6 +125,7 @@ public sealed partial class Zip : IShellTool
     private readonly bool _omitDirectories;
     private readonly bool _mustMatch;
     private readonly bool _displayDots;
+    private readonly bool _displaySize;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdIn;
@@ -148,6 +153,7 @@ public sealed partial class Zip : IShellTool
         _junkPaths = args.JunkPaths;
         _omitDirectories = args.OmitDirectories || args.JunkPaths;
         _mustMatch = args.MustMatch;
+        _displaySize = args.DisplaySize && !args.Quiet;
         _displayDots = args.DisplayDots && !args.Quiet;
         _includes = args.Includes;
         _excludes = args.Excludes;
@@ -248,12 +254,18 @@ public sealed partial class Zip : IShellTool
             error = default;
             var mustMatch = false;
             var displayDots = false;
+            var displaySize = false;
             result = new List<string>(words.Count);
             for (var index = 0; index < words.Count; index++)
             {
                 var option = words[index];
                 // Recognize two-letter flags in the original group. Stripping MM
                 // first could turn two conflicting actions in -dMMd into -dd.
+                if (option is "--display-usize" or "--display-usize-")
+                {
+                    displaySize = option == "--display-usize";
+                    continue;
+                }
                 if (option == "--display-dots-")
                     continue;
                 if (option.Length > 2 && option[0] == '-' && option[1] != '-')
@@ -270,22 +282,22 @@ public sealed partial class Zip : IShellTool
                             error = "zip: invalid '-' in short option group\n"u8.ToArray();
                             return false;
                         }
-                        if (first is not ('M' or 'd') || i + 1 == option.Length || option[i + 1] != first)
+                        if (i + 1 == option.Length)
+                            continue;
+                        var pair = option.AsSpan(i, 2);
+                        if (pair is not ("MM" or "dd" or "du"))
                             continue;
                         remaining ??= new StringBuilder(option.Length);
                         remaining.Append(option, start, i - start);
                         i++;
-                        if (first == 'd' && i + 1 < option.Length && option[i + 1] == '-')
-                            i++; // Info-ZIP ignores a negated dot request.
-                        else if (first == 'M' && !mustMatch)
+                        var negate = first == 'd' && i + 1 < option.Length && option[i + 1] == '-';
+                        if (negate)
+                            i++;
+                        switch (pair)
                         {
-                            result.Add("--must-match");
-                            mustMatch = true;
-                        }
-                        else if (first == 'd' && !displayDots)
-                        {
-                            result.Add("--display-dots");
-                            displayDots = true;
+                            case "MM": mustMatch = true; break;
+                            case "dd": displayDots |= !negate; break;
+                            case "du": displaySize = !negate; break;
                         }
                         start = i + 1;
                     }
@@ -333,6 +345,13 @@ public sealed partial class Zip : IShellTool
                     result.Add(words[index]);
                 }
             }
+            // Emit each resolved flag once, before any end-of-options marker.
+            if (mustMatch)
+                result.Insert(0, "--must-match");
+            if (displayDots)
+                result.Insert(0, "--display-dots");
+            if (displaySize)
+                result.Insert(0, "--display-usize");
             return true;
         }
     }
@@ -440,7 +459,11 @@ public sealed partial class Zip : IShellTool
         // Snapshot names and references, never the input payloads. Complete
         // discovery before claiming an output or creating an update sibling.
         var prepared = new Dictionary<string, SourceMember>(StringComparer.Ordinal);
-        ShellDiagnosticWriter? dots = null;
+        // A streamed archive owns stdout, even when stderr aliases it.
+        ShellDiagnosticWriter? progress = null;
+        if ((_displayDots || _displaySize) && (_archive != null || _stdOut != _stdErr))
+            progress = _archive == null || _stdOut == _stdErr ? diagnostics : new ShellDiagnosticWriter(host, _stdOut);
+        var sizes = _displaySize ? progress : null;
         byte[]? copyBuffer = null;
         if (_deletePatterns != null && _archive is { } original)
         {
@@ -452,7 +475,7 @@ public sealed partial class Zip : IShellTool
                 return 1;
             if (names.Count == 0)
                 return await NothingSelectedAsync().ConfigureAwait(false);
-            var deletion = new Deletion(new ZipMemberSelection(names, [], false, ct), filters);
+            var deletion = new Deletion(new ZipMemberSelection(names, [], false, ct), filters, sizes);
             return await UpdateAsync(host, original, diagnostics, memory, prepared, deletion, null, WriteEntryAsync, ct)
                 .ConfigureAwait(false);
 
@@ -467,14 +490,12 @@ public sealed partial class Zip : IShellTool
             }
         }
 
-        // A streamed archive owns stdout, even when stderr aliases it.
-        if (_displayDots && (_archive != null || _stdOut != _stdErr))
+        if (_displayDots && progress != null)
         {
             const int bufferSize = 64 * 1024;
             if (!memory.TryResize(memory.Bytes + bufferSize))
                 return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
             copyBuffer = new byte[bufferSize];
-            dots = _archive == null || _stdOut == _stdErr ? diagnostics : new ShellDiagnosticWriter(host, _stdOut);
         }
 
         var failureStatus = 1;
@@ -583,7 +604,7 @@ public sealed partial class Zip : IShellTool
                 foreach (var member in prepared.Values)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!await WriteEntryAsync(archive, member).ConfigureAwait(false))
+                    if (!await WriteEntryAsync(archive, member, Action.Add).ConfigureAwait(false))
                         return false;
                 }
                 completed = true;
@@ -765,8 +786,14 @@ public sealed partial class Zip : IShellTool
             }
         }
 
-        async Task<bool> WriteEntryAsync(ZipArchive archive, SourceMember member)
+        async Task<bool> WriteEntryAsync(ZipArchive archive, SourceMember member, Action action)
         {
+            if (sizes != null)
+            {
+                var size = member is FileMember { Entry.IsDirectory: false } source ? source.Entry.Metadata.Size : 0;
+                if (!await WriteSizeAsync(sizes, diagnostics, action, member.Name, size, ct).ConfigureAwait(false))
+                    return false;
+            }
             var zipEntry = archive.CreateEntry(member.Name, _compressionLevel);
             zipEntry.LastWriteTime = ZipTimestamp(member.ModifiedAt);
             ArchiveInputResult result;
@@ -785,10 +812,10 @@ public sealed partial class Zip : IShellTool
                     return true;
                 result = await creation.CopyAsync(file.Root, file.Entry, CopyAsync).ConfigureAwait(false);
             }
-            if (dots?.Result.IsError == true)
+            if (progress?.Result.IsError == true)
             {
-                if (dots != diagnostics)
-                    await diagnostics.ReportOutputFailureAsync("zip", _stdOut, dots.Result, ct).ConfigureAwait(false);
+                if (progress != diagnostics)
+                    await diagnostics.ReportOutputFailureAsync("zip", _stdOut, progress.Result, ct).ConfigureAwait(false);
                 return false;
             }
             return result == ArchiveInputResult.Written;
@@ -799,7 +826,7 @@ public sealed partial class Zip : IShellTool
                 var readCompleted = false;
                 try
                 {
-                    if (dots == null || copyBuffer == null || !dots.Result.CanAcceptMore)
+                    if (progress == null || copyBuffer == null || !progress.Result.CanAcceptMore)
                         await input.CopyToAsync(target, ct).ConfigureAwait(false);
                     else
                     {
@@ -814,13 +841,13 @@ public sealed partial class Zip : IShellTool
                             if (pending >= interval)
                             {
                                 pending -= interval;
-                                if ((await dots.WriteAsync(".", ct).ConfigureAwait(false)).IsError)
+                                if ((await progress.WriteAsync(".", ct).ConfigureAwait(false)).IsError)
                                     return;
                                 printed = true;
                             }
                         }
                         if (printed)
-                            await dots.WriteAsync("\n", ct).ConfigureAwait(false);
+                            await progress.WriteAsync("\n", ct).ConfigureAwait(false);
                     }
                     readCompleted = true;
                 }
@@ -835,6 +862,44 @@ public sealed partial class Zip : IShellTool
         {
             await diagnostics.WriteAsync(message, token).ConfigureAwait(false);
             return 1;
+        }
+    }
+
+    private async Task<bool> WriteSizeAsync(ShellDiagnosticWriter output, ShellDiagnosticWriter diagnostics,
+        Action action, string name, long? size, CancellationToken token)
+    {
+        if (!output.Result.CanAcceptMore)
+            return !output.Result.IsError;
+        var verb = action switch
+        {
+            Action.Delete => "deleting",
+            Action.Update => "updating",
+            _ => "  adding"
+        };
+        var result = await output.WriteAsync($"{verb}: {name} ({DisplaySize(size)})\n", token).ConfigureAwait(false);
+        if (result.IsError && output != diagnostics)
+            await diagnostics.ReportOutputFailureAsync("zip", _stdOut, result, token).ConfigureAwait(false);
+        return !result.IsError;
+
+        static string DisplaySize(long? size)
+        {
+            if (size is not { } bytes)
+                return "?";
+            if (bytes < 1000)
+                return bytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Info-ZIP truncates tenths and changes units at 1000.
+            const string units = "KMGTPE";
+            var unit = 0;
+            var divisor = 1024L;
+            while (bytes / divisor >= 1000)
+            {
+                unit++;
+                divisor *= 1024;
+            }
+            var whole = bytes / divisor;
+            return whole < 10
+                ? FormattableString.Invariant($"{whole}.{(long)((decimal)(bytes % divisor) * 10 / divisor)}{units[unit]}")
+                : FormattableString.Invariant($"{whole}{units[unit]}");
         }
     }
 
