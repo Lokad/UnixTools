@@ -28,6 +28,14 @@ public sealed partial class DateTests
 
     [Theory]
     [InlineData("2026-01-05", "2026-01-05T00:00:00.000000000")]
+    [InlineData("Feb 28 2021", "2021-02-28T00:00:00.000000000")]
+    [InlineData("february 29, 2024 UTC", "2024-02-29T00:00:00.000000000")]
+    [InlineData("1 Jan 1970 UTC", "1970-01-01T00:00:00.000000000")]
+    [InlineData("1\tJanuary  1970Z", "1970-01-01T00:00:00.000000000")]
+    [InlineData("12/31/2023", "2023-12-31T00:00:00.000000000")]
+    [InlineData("1/2/2020", "2020-01-02T00:00:00.000000000")]
+    [InlineData("2024/2/29 UTC", "2024-02-29T00:00:00.000000000")]
+    [InlineData("Feb 28 2021 +1 day", "2021-03-01T00:00:00.000000000")]
     [InlineData("20260105", "2026-01-05T00:00:00.000000000")]
     [InlineData("2026-01-05T13+00:00", "2026-01-05T13:00:00.000000000")]
     [InlineData("2026-01-05T13:12+00:00", "2026-01-05T13:12:00.000000000")]
@@ -86,6 +94,11 @@ public sealed partial class DateTests
 
     [Theory]
     [InlineData("2026-02-29")]
+    [InlineData("Feb 29 2021")]
+    [InlineData("Feb282021")]
+    [InlineData("1 Jan 1970 EST")]
+    [InlineData("31/12/2023")]
+    [InlineData("2/29/2023 UTC")]
     [InlineData("2026-01-05T24:00:00Z")]
     [InlineData("2026-01-05 24")]
     [InlineData("2026-01-05T23:59:60Z")]
@@ -143,6 +156,7 @@ public sealed partial class DateTests
 
     [Theory]
     [InlineData("-d", "invalid", "--date=@1", "1\n")]
+    [InlineData("-d", "invalid", "--date=1 Jan 1970 UTC", "0\n")]
     [InlineData("-f", "/missing", "--file=/dates", "2\n")]
     [InlineData("-r", "/missing", "--reference=/dates", "3\n")]
     public async Task OnlyTheLastSourceInOneFamilyIsEvaluated(string option, string first, string last, string expected)

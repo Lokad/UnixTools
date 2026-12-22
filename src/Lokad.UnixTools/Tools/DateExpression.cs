@@ -9,6 +9,12 @@ internal static class DateExpression
     private readonly record struct RelativeUnit(int Factor, bool Calendar);
 
     internal const int MaximumInputCharacters = 4096;
+    private static readonly string[] CalendarFormats =
+    [
+        "M/d/yyyy", "yyyy/M/d",
+        "MMM d yyyy", "MMMM d yyyy", "MMM d, yyyy", "MMMM d, yyyy",
+        "d MMM yyyy", "d MMMM yyyy"
+    ];
     private static readonly string[] TimestampFormats =
     [
         "yyyy-MM-dd", "yyyy-MM-ddzzz",
@@ -154,7 +160,14 @@ internal static class DateExpression
         {
             timestamp = default;
             const DateTimeStyles styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces;
-            if (DateOnly.TryParseExact(source, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            var calendar = source;
+            if (source.EndsWith("UTC", StringComparison.OrdinalIgnoreCase))
+                calendar = source[..^3].TrimEnd(" \t");
+            else if (source.EndsWith("Z", StringComparison.OrdinalIgnoreCase))
+                calendar = source[..^1].TrimEnd(" \t");
+            if (DateOnly.TryParseExact(calendar, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
+                calendar.IndexOfAny('/', ' ', '\t') >= 0 && DateOnly.TryParseExact(calendar, CalendarFormats,
+                    CultureInfo.InvariantCulture, DateTimeStyles.AllowInnerWhite, out date))
             {
                 timestamp = new NanosecondTimestamp(new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
                 return true;

@@ -63,6 +63,8 @@ public sealed partial class Date : IShellTool
         Inputs: YYYY-MM-DD, YYYYMMDD, ISO timestamps with optional Z, UTC or
         numeric offsets (+HH:MM or +HHMM), signed @seconds with fractions,
         and the default, ISO and RFC output forms. Missing zones mean UTC.
+        Also accepts M/D/YYYY, YYYY/M/D and English dates such as
+        Feb 28 2021 or 1 January 1970 UTC.
         Relative inputs: now, today, yesterday, tomorrow, next/last weekday,
         or integer seconds/minutes/hours/days/weeks/months/years, signed or
         followed by 'ago'. Arithmetic may follow a calendar date/time.

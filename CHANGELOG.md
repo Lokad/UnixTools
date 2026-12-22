@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `date` and `find -newermt` accept English month names and slash-separated dates.
 - `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
 - `unzip -u` and `-f` select entries by destination age. Overwriting still requires `-o`.
