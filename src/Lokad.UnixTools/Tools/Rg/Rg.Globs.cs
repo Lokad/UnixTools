@@ -13,11 +13,13 @@ public sealed partial class Rg
     private sealed class GlobRules
     {
         public RgGlob[] Rules { get; }
+        public IReadOnlyList<RgGlob> ExplicitIgnores { get; }
         public bool HasIncludes { get; }
         public bool HasPaths { get; }
 
-        public GlobRules(RgArgs args, CancellationToken cancellationToken)
+        public GlobRules(RgArgs args, IReadOnlyList<RgGlob> extra, CancellationToken cancellationToken)
         {
+            ExplicitIgnores = extra;
             // ripgrep applies the entire --iglob group after --glob, in group order.
             Rules = new RgGlob[args.Globs.Length + args.IgnoreCaseGlobs.Length];
             for (var index = 0; index < Rules.Length; index++)
@@ -28,7 +30,8 @@ public sealed partial class Rg
                     : ParseGlob(args.IgnoreCaseGlobs[index - args.Globs.Length], true);
             }
             HasIncludes = Rules.Any(glob => glob.Action == RgGlobAction.Include);
-            HasPaths = Rules.Any(glob => glob.Target == RgGlobTarget.Path);
+            HasPaths = Rules.Any(glob => glob.Target == RgGlobTarget.Path) ||
+                extra.Any(glob => glob.Target == RgGlobTarget.Path);
         }
 
         private static RgGlob ParseGlob(string value, bool ignoreCase)
@@ -61,13 +64,14 @@ public sealed partial class Rg
         if (entry.Kind is not (FilePathKind.File or FilePathKind.Directory))
             return false;
         var hidden = !_args.IncludeHidden && entry.Name.StartsWith('.');
-        if (hidden && !globs.HasIncludes && !ignore.HasRules)
+        var hasIgnores = ignore.HasRules || globs.ExplicitIgnores.Count != 0;
+        if (hidden && !globs.HasIncludes && !hasIgnores)
             return false;
         // Listing names never requires opening files or checking binary extensions.
         if (entry.Kind == FilePathKind.File && !_args.ListFiles
             && _binaryMode == RgBinaryMode.Automatic && HasBinaryExtension(entry.Name))
             return false;
-        if (globs.Rules.Length == 0 && !ignore.HasRules)
+        if (globs.Rules.Length == 0 && !hasIgnores)
             return true;
 
         var name = Utf8Text.Encode(entry.Name);
@@ -76,7 +80,8 @@ public sealed partial class Rg
             return action == RgGlobAction.Include;
         if (!entry.IsDirectory && globs.HasIncludes)
             return false;
-        var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git);
+        var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git)
+            ?? Match(globs.ExplicitIgnores, directory, 0);
         return local is { } rule ? rule == RgGlobAction.Include : !hidden;
 
         RgGlobAction? MatchLocal(IgnoreList? list)

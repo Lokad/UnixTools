@@ -30,7 +30,36 @@ public sealed partial class Rg
     private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
         SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
-        var globs = new GlobRules(_args, cancellationToken);
+        // User-supplied files are explicit host operands. Never probe ancestors of
+        // a search root or consult process-wide ignore locations.
+        var extra = new List<RgGlob>();
+        if (!_args.NoIgnoreFiles)
+        {
+            foreach (var name in _args.IgnoreFiles)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!PathResolution.TryResolveArgument(name, _defaultPath.Absolute, out var file))
+                {
+                    await ReportFileErrorAsync(diagnostics, "rg: invalid ignore file path\n"u8.ToArray(), cancellationToken)
+                        .ConfigureAwait(false);
+                    return 2;
+                }
+                var (rules, failure) = await LoadIgnoreFileAsync(host, file, null, budget.MemoryBudget, cancellationToken)
+                    .ConfigureAwait(false);
+                if (failure is { } error)
+                {
+                    await ReportFileErrorAsync(diagnostics, ShellToolErrors.FormatPathError("rg", file.Display, error),
+                        cancellationToken).ConfigureAwait(false);
+                    if (error.Kind != OperationErrorKind.NotFound || diagnostics.Result.IsError)
+                        return 2;
+                    if (!diagnostics.CanWriteTo(_stdOut))
+                        return 0;
+                    continue;
+                }
+                extra.AddRange(rules);
+            }
+        }
+        var globs = new GlobRules(_args, extra, cancellationToken);
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
         var hadError = false;
         var output = DescriptorWriteResult.Open;

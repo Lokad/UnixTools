@@ -211,6 +211,8 @@ Use `rg --json-flat` for the original UnixTools JSON format. It emits one flat o
 
 Recursive `rg` searches apply local `.rgignore`, `.ignore` and `.gitignore` files in that priority order, starting at each search root. Git rules need a `.git` marker in the visited tree unless `--no-require-git` is set. Command-line globs take precedence. Each control file is limited to 1 MiB and 4,096 lines. Read or close failures skip that subtree and report status 2. Use `--no-ignore` to skip these reads. Parent directories outside the search roots and user-wide Git settings are outside this lookup.
 
+Repeated `rg --ignore-file FILE` options add lower-priority rules in command order, relative to the working directory. `--no-ignore` only disables local discovery. Use `--no-ignore-files` to disable explicit files. The host resolves only named operands and control files inside visited directories. An absent explicit file produces a warning. A failed read or close stops discovery with status 2.
+
 The inclusive limit counts files selected for content search after filtering. It excludes pattern files, standard input and `rg --files`. Exceeding it returns status 2 and preserves earlier output. Use the execution cancellation token to impose a deadline.
 
 ## Bash integration

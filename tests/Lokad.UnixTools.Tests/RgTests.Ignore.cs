@@ -100,4 +100,56 @@ public sealed partial class RgTests
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
     }
+
+    [Theory]
+    [InlineData("dir/b\ndir/c\n", "--ignore-file=p")]
+    [InlineData("dir/a\ndir/b\n", "--ignore-file=p", "--ignore-file", "q")]
+    [InlineData("dir/b\n", "--ignore-file=q", "--ignore-file=p")]
+    [InlineData("dir/c\n", "--ignore-file=p", "--no-ignore")]
+    [InlineData("dir/a\n", "--ignore-file=p", "-g", "a")]
+    [InlineData("dir/a\ndir/b\ndir/c\n", "--ignore-file=p", "--no-ignore-files")]
+    [InlineData("dir/b\ndir/c\n", "--no-ignore-files", "--ignore-file=p", "--ignore-files")]
+    [InlineData("dir/b\ndir/c\n", "--ignore-file=relative")]
+    [InlineData("dir/a\ndir/b\ndir/c\n", "--ignore-file=anchored")]
+    public async Task ExplicitIgnoreFilesRespectCommandOrderAndLocalPriority(string output, params string[] flags)
+    {
+        var memory = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/dir/a", "a");
+        host.AddFile("/dir/b", "b");
+        host.AddFile("/dir/c", "c");
+        host.AddFile("/dir/.ignore", "!b\n");
+        host.AddFile("/p", "a\nb\n");
+        host.AddFile("/q", "!a\nc\n");
+        host.AddFile("/relative", "dir/a\n");
+        host.AddFile("/anchored", "/a\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", "--sort=path", .. flags, "dir"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("..//outside", false)]
+    [InlineData("deny", false)]
+    [InlineData("close", false)]
+    [InlineData("missing", true)]
+    public async Task IgnoreReadErrorsPreserveHostBoundariesAndDescriptorOwnership(string name, bool missing)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/dir/secret", "a");
+        host.AddReadOpenError("/deny", "denied\n");
+        host.AddFile("/close", "secret\n");
+        host.AfterDescriptorClose = _ => new OperationError("failed\n");
+        host.BeforeGetPathInfo = path => Assert.NotEqual("/outside", path.Path);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "--files", "--ignore-file", name, "dir")));
+        Assert.Equal(missing ? 0 : 2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(missing ? "dir/secret\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
 }

@@ -118,6 +118,12 @@ public partial record RgArgs
     [Argument("Write ripgrep JSON events.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
     [Argument("Use the original flat JSON record format.", Long = "json-flat", AllowRepeated = true)] public bool FlatJson { get; init; }
     [Argument("Disable JSON output.", Long = "no-json", AllowRepeated = true)] public bool NoJson { get; init; }
+    [Argument("Add an ignore file relative to the working directory.", Long = "ignore-file", ConsumeNextValueVerbatim = true)]
+    public string[] IgnoreFiles { get; init; } = [];
+    [Argument("Skip explicit ignore files.", Long = "no-ignore-files", AllowRepeated = true)]
+    public bool NoIgnoreFiles { get; init; }
+    [Argument("Use explicit ignore files.", Long = "ignore-files", AllowRepeated = true)]
+    public bool UseIgnoreFiles { get; init; }
     [Argument("Skip local ignore files.", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
     [Argument("Use local ignore files.", Long = "ignore", AllowRepeated = true)] public bool Ignore { get; init; }
     [Argument("Skip .ignore and .rgignore.", Long = "no-ignore-dot", AllowRepeated = true)] public bool NoIgnoreDot { get; init; }
@@ -268,6 +274,7 @@ public sealed partial class Rg : IShellTool
         var follow = false;
         var includeZero = false;
         var ignoreGlobCase = false;
+        var skipExplicit = false;
         var skipDot = false;
         var skipVcs = false;
         var requireGit = true;
@@ -334,6 +341,7 @@ public sealed partial class Rg : IShellTool
             FlatJson = outputMode == OutputMode.FlatJson,
             IncludeHidden = includeHidden,
             Follow = follow,
+            NoIgnoreFiles = skipExplicit,
             NoIgnore = skipDot && skipVcs,
             NoIgnoreDot = skipDot,
             NoIgnoreVcs = skipVcs,
@@ -556,6 +564,8 @@ public sealed partial class Rg : IShellTool
                         case "no-follow": follow = false; break;
                         case "glob-case-insensitive": ignoreGlobCase = true; break;
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
+                        case "no-ignore-files": skipExplicit = true; break;
+                        case "ignore-files": skipExplicit = false; break;
                         case "no-ignore": skipDot = skipVcs = true; break;
                         case "ignore": skipDot = skipVcs = false; break;
                         case "no-ignore-dot": skipDot = true; break;

@@ -58,31 +58,13 @@ public sealed partial class Rg
 
             // Consume only regular snapshots. A replacement FIFO cannot turn an
             // implicit control file into a blocking read.
-            var loader = new SearchPatternLoader(memory);
             var captured = file.Snapshot is { } snapshot ? FileSnapshotResult.Success(snapshot) : null;
-            var opened = await host.OpenFileAsync(path.Lookup, captured, cancellationToken).ConfigureAwait(false);
-            OperationError? failure;
-            try
-            {
-                failure = await loader.LoadOwnedAsync(host, opened, cancellationToken).ConfigureAwait(false);
-            }
-            catch (SearchPatternLoader.LimitExceededException)
-            {
-                failure = new OperationError("ignore file exceeds the limit of 1MiB or 4096 lines\n");
-            }
+            var (compiled, failure) = await LoadIgnoreFileAsync(host, path, captured, memory, cancellationToken)
+                .ConfigureAwait(false);
             // Incomplete rules could expose excluded paths. Skip this subtree and
             // resume at its next sibling if the diagnostic channel is still usable.
             if (failure.HasValue)
                 return (null, await onError(path, failure).ConfigureAwait(false));
-
-            var lines = loader.ReserveCompilation();
-            var compiled = new List<RgGlob>(lines.Count);
-            foreach (var line in lines)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (TryParseIgnore(line.Span, out var glob))
-                    compiled.Add(glob);
-            }
             if (compiled.Count == 0)
                 continue;
             rules = file.Name switch
@@ -93,6 +75,31 @@ public sealed partial class Rg
             };
         }
         return (rules, true);
+    }
+
+    private static async Task<(IReadOnlyList<RgGlob> Rules, OperationError? Error)> LoadIgnoreFileAsync(
+        IShellHost host, ResolvedPath path, FileSnapshotResult? captured, IMemoryBudget memory, CancellationToken token)
+    {
+        var loader = new SearchPatternLoader(memory);
+        var opened = await host.OpenFileAsync(path.Lookup, captured, token).ConfigureAwait(false);
+        try
+        {
+            if (await loader.LoadOwnedAsync(host, opened, token).ConfigureAwait(false) is { } failure)
+                return ([], failure);
+        }
+        catch (SearchPatternLoader.LimitExceededException)
+        {
+            return ([], new OperationError("ignore file exceeds the limit of 1MiB or 4096 lines\n"));
+        }
+        var lines = loader.ReserveCompilation();
+        var compiled = new List<RgGlob>(lines.Count);
+        foreach (var line in lines)
+        {
+            token.ThrowIfCancellationRequested();
+            if (TryParseIgnore(line.Span, out var glob))
+                compiled.Add(glob);
+        }
+        return (compiled, null);
     }
 
     private static bool TryParseIgnore(ReadOnlySpan<byte> line, out RgGlob glob)
