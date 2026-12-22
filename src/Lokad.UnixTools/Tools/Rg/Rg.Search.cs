@@ -38,7 +38,10 @@ public sealed partial class Rg
 
     // Retain the original bytes: an added output LF must not change the column threshold.
     private readonly record struct LineInfo(
-        int LineNumber, ReadOnlyMemory<byte> Content, LineKind Kind, long ByteOffset, int? Column);
+        int LineNumber, ReadOnlyMemory<byte> Content, LineKind Kind, long ByteOffset, int? Column)
+    {
+        public ReplacementCounts? Replacements { get; init; }
+    }
 
     private readonly record struct SearchOutcome(bool Matched, bool HadError, DescriptorWriteResult Output);
 }

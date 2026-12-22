@@ -69,11 +69,61 @@ public sealed partial class Rg
         }
     }
 
+    // A replacement may change the line length. Only previews and records
+    // spanning several lines need the start offsets in the resulting text.
+    private sealed class ReplacementCounts(bool keepOffsets, SearchBudget budget)
+    {
+        private readonly List<int>? _starts = keepOffsets ? [] : null;
+        private int _total;
+        private int _first;
+        private int _offset;
+        public int Count { get; private set; }
+
+        public void Add(int start)
+        {
+            _total++;
+            if (_starts == null)
+                return;
+            if (_starts.Count == _starts.Capacity)
+                budget.Charge(4L * Math.Max(4L, 2L * _starts.Capacity));
+            _starts.Add(start);
+        }
+
+        public void BeginPart(int offset, int length)
+        {
+            _first += Count;
+            _offset = offset;
+            Count = _starts == null ? _total : CountBefore(length);
+        }
+
+        public int Hidden(int visible) => Count - CountBefore(visible);
+
+        private int CountBefore(int length)
+        {
+            if (_starts == null)
+                return 0;
+            var low = _first;
+            var high = _starts.Count;
+            while (low < high)
+            {
+                var mid = low + (high - low) / 2;
+                if (_starts[mid] < _offset + length)
+                    low = mid + 1;
+                else
+                    high = mid;
+            }
+            return low - _first;
+        }
+    }
+
     private async ValueTask<DescriptorWriteResult> WriteReplacementsAsync(
         IShellHost host, InputName path, LineInfo line, SearchOutput groups, SearchBudget budget,
         Replacement replacement, IEnumerator<MatchSpan> positioned, bool onlyMatching, CancellationToken token)
     {
         using var buffer = new ByteMemoryBuilder(0, budget.MemoryBudget);
+        using var temporary = budget.BeginTemporaryAllocation();
+        var counts = !onlyMatching && _args.MaxColumns is { Bytes: > 0 }
+            ? new ReplacementCounts(_args.MaxColumnsPreview || _args.Multiline, budget) : null;
         var previousEnd = 0;
         var delta = 0L;
         var lineNumber = line.LineNumber;
@@ -92,6 +142,7 @@ public sealed partial class Rg
                 lineNumber += line.Content.Span[previousEnd..span.Start].Count(Terminator);
             if (!onlyMatching)
                 buffer.Append(line.Content[previousEnd..span.Start]);
+            counts?.Add(buffer.Length);
             replacement.Append(buffer, line.Content.Slice(span.Start, span.Length), token);
             previousEnd = span.Start + span.Length;
             if (onlyMatching)
@@ -112,15 +163,18 @@ public sealed partial class Rg
         if (onlyMatching)
             return result;
         buffer.Append(line.Content[previousEnd..]);
-        return await WritePartsAsync(line with { Content = buffer.ToMemory() }).ConfigureAwait(false);
+        return await WritePartsAsync(line with { Content = buffer.ToMemory(), Replacements = counts }).ConfigureAwait(false);
 
         async ValueTask<DescriptorWriteResult> WritePartsAsync(LineInfo record)
         {
+            var offset = 0;
             while (_args.Multiline)
             {
                 var next = record.Content.Span.IndexOf(Terminator) + 1;
                 if (next == 0 || next == record.Content.Length)
                     break;
+                counts?.BeginPart(offset, next);
+                offset += next;
                 var first = record with { Content = record.Content[..next] };
                 var written = await WriteOutputLineAsync(host, path, first, groups, budget, token).ConfigureAwait(false);
                 if (!written.CanAcceptMore)
@@ -132,6 +186,7 @@ public sealed partial class Rg
                     ByteOffset = onlyMatching ? record.ByteOffset : record.ByteOffset + next
                 };
             }
+            counts?.BeginPart(offset, record.Content.Length);
             return await WriteOutputLineAsync(host, path, record, groups, budget, token).ConfigureAwait(false);
         }
     }

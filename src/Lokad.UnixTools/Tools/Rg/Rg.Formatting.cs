@@ -156,6 +156,7 @@ public sealed partial class Rg
                 start++;
             content = content[start..];
         }
+        var trimmed = line.Content.Length - content.Length;
         ReadOnlyMemory<byte> suffix = ReadOnlyMemory<byte>.Empty;
         if (_args.MaxColumns is { Bytes: > 0 } limit && (ulong)content.Length > limit.Bytes)
         {
@@ -164,9 +165,17 @@ public sealed partial class Rg
                 // The threshold counts bytes, but native previews count grapheme clusters.
                 var body = !content.IsEmpty && content.Span[^1] == Terminator ? content[..^1] : content;
                 content = body[..PreviewLength(body.Span, (int)limit.Bytes)];
-                suffix = line.Kind == LineKind.OnlyMatching
-                    ? OnlyMatchPreviewSuffix : PreviewSuffix;
+                if (line.Replacements is { } preview)
+                {
+                    var hidden = preview.Hidden(trimmed + content.Length);
+                    suffix = Utf8Text.Encode(FormattableString.Invariant(
+                        $" [... {hidden} more {(hidden == 1 ? "match" : "matches")}]"));
+                }
+                else
+                    suffix = line.Kind == LineKind.OnlyMatching ? OnlyMatchPreviewSuffix : PreviewSuffix;
             }
+            else if (line.Replacements is { Count: > 0 } replacements)
+                content = Utf8Text.Encode(FormattableString.Invariant($"[Omitted long line with {replacements.Count} matches]"));
             else
                 content = line.Kind == LineKind.Context
                     ? OmittedContextLine : OmittedMatchingLine;

@@ -10,6 +10,16 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("-rXX -M2", "[Omitted long line with 2 matches]\n[Omitted long line with 1 matches]\n")]
+    [InlineData("-M2 -rXX", "[Omitted long line with 2 matches]\n[Omitted long line with 1 matches]\n")]
+    [InlineData("-M2 -rXX -U", "[Omitted long line with 2 matches]\n[Omitted long line with 1 matches]\n")]
+    [InlineData("-M2 -rXX --max-columns-preview", "XX [... 1 more match]\nXX [... 0 more matches]\n")]
+    [InlineData("-M1 -orXX", "[Omitted long matching line]\n[Omitted long matching line]\n[Omitted long matching line]\n")]
+    [InlineData("-M2", "[Omitted long matching line]\na\n")]
+    public Task ReplacementNoticesCountTheExistingMatches(string flags, string expected) =>
+        CheckRecordsAsync("a a\na\n", 0, expected, [.. flags.Split(' '), "a"]);
+
+    [Theory]
     [InlineData("3:éred red\n", "-bb")]
     [InlineData("2:3:éred red\n", "--column", "--column")]
     [InlineData("2:3:3:éred red\n", "--column", "--byte-offset")]

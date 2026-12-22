@@ -28,7 +28,8 @@
   `IUnixSedRegexEngine` interface. Existing providers continue to work.
 - `rg` adds ordered type filters, custom types, explicit ignore files and
   modification-time sorting. `-r` supports literal text and the whole match.
-  Capture references beyond `$0` are rejected.
+  Capture references beyond `$0` are rejected. `-M` reports replacement counts
+  for omitted lines. `--sortr=path` also sorts explicit search roots.
 - `rg` adds CRLF, trimming, headings, custom separators, passthrough and
   stop-on-nonmatch. Negations for fixed strings, inversion, PCRE2, multiline
   and gzip search now participate in option order. `-U` and `--stop-on-nonmatch`
