@@ -72,6 +72,84 @@ public sealed partial class TarTests
     }
 
     [Theory]
+    [InlineData(null, "new", false)]
+    [InlineData(9, "new", false)]
+    [InlineData(10, "old", true)]
+    [InlineData(11, "old", true)]
+    public async Task KeepNewerComparesMemberTimeBeforeOpeningOutput(int? seconds, string expected, bool warned)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        if (seconds.HasValue)
+            host.AddFile("/a", "old", DateTimeOffset.FromUnixTimeSeconds(seconds.Value));
+        if (warned)
+            host.BeforeWritableOpen = _ => Assert.Fail("Unexpected file creation");
+        host.AddFile("/a.tar-tmp", "reserved");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xf", "t", "--keep-newer-files", "--keep-newer-files")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.ReadFile("/a"));
+        Assert.Equal("reserved", host.ReadFile("/a.tar-tmp"));
+        Assert.False(host.FileExists("/a.tar-tmp.1"));
+        Assert.Equal(warned, host.GetOutput(FileDescriptor.StdErr).Length > 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("arrival", "other")]
+    [InlineData("change", "other")]
+    [InlineData("write", "old")]
+    [InlineData("close", "old")]
+    [InlineData("rename", "old")]
+    [InlineData("cancel", "old")]
+    public async Task KeepNewerPreservesChangedFilesAndCleansUpFailures(string failure, string expected)
+    {
+        using var cancel = new CancellationTokenSource();
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        if (failure == "arrival")
+            host.BeforeWritableOpen = path => host.AddFile(path.Path, "other");
+        else
+            host.AddFile("/a", "old", DateTimeOffset.UnixEpoch);
+        host.FailOpenFileAppends = failure == "write";
+        host.AfterDescriptorClose = _ =>
+        {
+            if (failure == "change")
+                host.AddFile("/a", "other", DateTimeOffset.FromUnixTimeSeconds(12));
+            if (failure == "cancel")
+                cancel.Cancel();
+            return failure == "close" ? new OperationError("close failed\n") : null;
+        };
+        if (failure == "rename")
+            host.RenameEntryError = (_, _, _) => new FileTransferError(
+                new OperationError("rename denied\n"), FileTransferOperand.Destination);
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xf", "t", "--keep-newer-files")));
+        if (failure == "cancel")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancel.Token));
+        else
+        {
+            Assert.Equal(1, await tool.ExecuteAsync(host, cancel.Token));
+            Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        }
+        Assert.Equal(expected, host.ReadFile("/a"));
+        Assert.False(host.FileExists("/a.tar-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    private static async Task<byte[]> TimedArchiveAsync()
+    {
+        using var data = new MemoryStream("new"u8.ToArray());
+        return await CreateArchiveAsync(new PaxTarEntry(TarEntryType.RegularFile, "a")
+        {
+            DataStream = data,
+            ModificationTime = DateTimeOffset.FromUnixTimeSeconds(10)
+        });
+    }
+
+    [Theory]
+    [InlineData("-xkf t --keep-newer-files")]
+    [InlineData("-xf t --keep-newer-files -k")]
+    [InlineData("-xf t --skip-old-files --keep-newer-files")]
+    [InlineData("-xf t --keep-newer-files --skip-old-files")]
     [InlineData("-xkf t --skip-old-files")]
     [InlineData("-xf t --skip-old-files -k")]
     [InlineData("-xf t --strip-components=-1 --strip-components=1")]

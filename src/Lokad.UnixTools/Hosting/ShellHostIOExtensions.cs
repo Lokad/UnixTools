@@ -473,6 +473,14 @@ public static class ShellHostIOExtensions
         if (opened.FileDescriptor is not { } descriptor)
             return new FileWriteFailure(opened.Error ?? new OperationError("Cannot create\n"), DuringOpen: true);
 
+        var close = await host.WriteAndCloseAsync(descriptor, write, cancel).ConfigureAwait(false);
+        return close is { } error ? new FileWriteFailure(error, DuringOpen: false) : null;
+    }
+
+    /// <summary>Takes ownership of the descriptor, including on failure or cancellation.</summary>
+    internal static async Task<OperationError?> WriteAndCloseAsync(
+        this IShellHost host, int descriptor, Func<Stream, Task> write, CancellationToken cancel)
+    {
         Exception? failure = null;
         OperationError? closeError = null;
         try
@@ -489,7 +497,7 @@ public static class ShellHostIOExtensions
         {
             closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: failure != null).ConfigureAwait(false);
         }
-        return closeError is { } error ? new FileWriteFailure(error, DuringOpen: false) : null;
+        return closeError;
     }
 
     /// <summary>

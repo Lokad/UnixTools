@@ -51,7 +51,7 @@ public sealed partial class Zip
             return 1;
         }
 
-        ShellPath? temporary = null;
+        TemporaryOutput? temporary = null;
         var ready = false;
         try
         {
@@ -61,15 +61,15 @@ public sealed partial class Zip
             // descriptors must have closed successfully to authorize replacement.
             if (result != 0)
                 return result;
-            if (!ready || temporary == null)
+            if (!ready || temporary is not { } staged)
                 return 1;
 
             ct.ThrowIfCancellationRequested();
-            var rename = await host.RenameEntryAsync(new FileEntryPath(temporary), existing.Lookup.EntryPath,
+            var rename = await host.RenameEntryAsync(staged.Path.Lookup.EntryPath, existing.Lookup.EntryPath,
                 FileOverwriteMode.ReplaceExisting, ct).ConfigureAwait(false);
             if (rename is { } failure)
             {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatTransferError("zip", Utf8Text.Encode(temporary.Path),
+                await diagnostics.WriteAsync(ShellToolErrors.FormatTransferError("zip", Utf8Text.Encode(staged.Path.Lookup.Path),
                     archivePath.Display, failure), ct).ConfigureAwait(false);
                 return 1;
             }
@@ -78,21 +78,8 @@ public sealed partial class Zip
         }
         finally
         {
-            if (temporary != null)
-            {
-                try
-                {
-                    var error = await host.DeleteFileAsync(new FileEntryPath(temporary), CancellationToken.None)
-                        .ConfigureAwait(false);
-                    if (error is { Kind: not OperationErrorKind.NotFound } failure)
-                        await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", Utf8Text.Encode(temporary.Path),
-                            failure), ct).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Cleanup cannot replace an earlier failure or cancellation.
-                }
-            }
+            if (temporary is { } pending)
+                await pending.DiscardAsync(host, diagnostics, "zip", ct).ConfigureAwait(false);
         }
 
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
@@ -133,11 +120,12 @@ public sealed partial class Zip
                 }
             }
 
-            var (candidate, opened) = await TemporaryOutput.CreateAsync(host, archivePath.Absolute, ".zip-tmp", token)
+            var candidate = await TemporaryOutput.CreateAsync(host, archivePath, ".zip-tmp", token)
                 .ConfigureAwait(false);
+            var opened = candidate.Opened;
             if (opened.FileDescriptor is not { } descriptor)
             {
-                await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", Utf8Text.Encode(candidate.Path),
+                await writer.WriteAsync(ShellToolErrors.FormatPathError("zip", Utf8Text.Encode(candidate.Path.Lookup.Path),
                     opened.Error), token).ConfigureAwait(false);
                 return 1;
             }

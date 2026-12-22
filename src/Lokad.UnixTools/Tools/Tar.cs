@@ -46,6 +46,8 @@ public partial record TarArgs
     public bool KeepOld { get; init; }
     [Argument("Skip existing files without failing.", Long = "skip-old-files", AllowRepeated = true)]
     public bool SkipOld { get; init; }
+    [Argument("Preserve files at least as new as the member.", Long = "keep-newer-files", AllowRepeated = true)]
+    public bool KeepNewer { get; init; }
     [Argument("Resolve following operands relative to DIR.", Short = 'C', Long = "directory", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] Directories { get; init; } = [];
     [Argument("Insert a literal file operand.", Long = "add-file", ConsumeNextValueVerbatim = true)]
@@ -128,6 +130,8 @@ public sealed partial class Tar : IShellTool
                             preserve existing files and report an error
               --skip-old-files
                             preserve existing files without failing
+              --keep-newer-files
+                            warn and skip files at least as new as the member
               --one-top-level[=DIR]
                             place extracted files beneath DIR or the archive basename
               --strip-components=N
@@ -409,7 +413,10 @@ public sealed partial class Tar : IShellTool
             return Invalid(invocation, "tar: Invalid number of elements\n");
         if (args.KeepOld && args.SkipOld)
             return Invalid(invocation, "tar: '--skip-old-files' cannot be used with '--keep-old-files'\n");
-        var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip : ExistingFile.Overwrite;
+        if (args.KeepNewer && (args.KeepOld || args.SkipOld))
+            return Invalid(invocation, "tar: incompatible existing file options with '--keep-newer-files'\n");
+        var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip :
+            args.KeepNewer ? ExistingFile.KeepNewer : ExistingFile.Overwrite;
         var top = string.Empty;
         if (mode == Mode.Extract && args.TopLevels.Count > 0)
         {

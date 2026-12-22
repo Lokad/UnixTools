@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar --keep-newer-files` now compares member and host modification times before extraction. It conflicts with `-k` and `--skip-old-files`.
+
 - `tar -i` and `--ignore-zeros` continue across aligned zero records when listing or extracting concatenated archives.
 
 - `tar` honors `--[no-]anchored` and `--[no-]wildcards-match-slash` for subsequent patterns. During creation an unused trailing match switch reports status 2 after writing the archive.

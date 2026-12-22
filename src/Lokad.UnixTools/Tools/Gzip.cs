@@ -713,10 +713,10 @@ public sealed partial class Gzip : IShellTool
                 target.Info.HasMetadata && identity == target.Info.Metadata.Identity)
                 return FileOpenResult.Failed(new OperationError("Input and output are the same file\n"));
 
-            var result = await TemporaryOutput.CreateAsync(host, destination.Absolute, ".gzip-tmp", token)
+            var result = await TemporaryOutput.CreateAsync(host, destination, ".gzip-tmp", token)
                 .ConfigureAwait(false);
             if (result.Opened.FileDescriptor.HasValue)
-                Temporary = new ResolvedPath(destination.Display, result.Path);
+                Temporary = result.Path;
             return result.Opened;
         }
     }
