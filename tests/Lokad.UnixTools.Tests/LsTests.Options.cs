@@ -121,6 +121,8 @@ public sealed partial class LsTests
     }
 
     [Theory]
+    [InlineData("--format=bad", "--format=long")]
+    [InlineData("--quoting-style=bad", "--quoting-style=literal")]
     [InlineData("--sort=bad", "--sort=time")]
     [InlineData("--indicator-style=bad", "--indicator-style=slash")]
     [InlineData("--classify=bad", "--classify")]

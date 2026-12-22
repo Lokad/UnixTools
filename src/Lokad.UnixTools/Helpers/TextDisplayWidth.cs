@@ -10,6 +10,19 @@ internal static class TextDisplayWidth
     public static bool IsBlank(Rune rune) => rune.Value == '\t' || (rune.Value is not (0xa0 or 0x2007 or 0x202f)
         && Rune.GetUnicodeCategory(rune) == UnicodeCategory.SpaceSeparator);
 
+    public static int Measure(ReadOnlySpan<byte> text)
+    {
+        var width = 0;
+        while (!text.IsEmpty)
+        {
+            Rune.DecodeFromUtf8(text, out var rune, out var consumed);
+            if (!Rune.IsControl(rune))
+                width += GetWidth(rune);
+            text = text[consumed..];
+        }
+        return width;
+    }
+
     public static int GetWidth(Rune rune)
     {
         // In the GNU UTF-8 profile the soft hyphen occupies one column

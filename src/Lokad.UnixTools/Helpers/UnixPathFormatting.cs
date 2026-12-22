@@ -5,7 +5,10 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Helpers;
 
-internal enum ListingStyle { Literal, Escape, Quote, Question }
+internal enum ListingStyle
+{
+    Literal, Escape, Quote, Question, QuoteMaybe, Shell, ShellAlways, ShellEscape, ShellEscapeAlways, Locale
+}
 
 /// <summary>Formats path bytes for GNU-style diagnostic and listing output.</summary>
 internal static class UnixPathFormatting
@@ -67,6 +70,39 @@ internal static class UnixPathFormatting
     public static void WriteEscapedListingPath(ReadOnlySpan<byte> path, Span<byte> destination) =>
         FormatListingPath(path, ListingStyle.Escape, destination);
 
+    internal static ReadOnlyMemory<byte> ListingName(ReadOnlyMemory<byte> path, ListingStyle style, bool hideControls)
+    {
+        if (style == ListingStyle.Literal)
+            return path;
+        if (style is ListingStyle.Shell or ListingStyle.ShellAlways or ListingStyle.ShellEscape
+            or ListingStyle.ShellEscapeAlways or ListingStyle.QuoteMaybe)
+        {
+            var text = Utf8Text.Decode(path);
+            var control = text.AsSpan().IndexOfAnyInRange('\u0080', '\u009f') >= 0;
+            if (style == ListingStyle.QuoteMaybe)
+            {
+                if (!control && !text.Contains('"'))
+                    return path;
+                style = ListingStyle.Quote;
+            }
+            else
+            {
+                if (control && style is ListingStyle.ShellEscape or ListingStyle.ShellEscapeAlways)
+                    return Utf8Text.Encode(QuotePath(text));
+                if (style is ListingStyle.ShellAlways or ListingStyle.ShellEscapeAlways
+                    || text is "{" or "}" || text.StartsWith('~') || text.StartsWith('#')
+                    || text.AsSpan().IndexOfAny(" !\"$&'()*;<=>?[\\^`|") >= 0)
+                    path = Utf8Text.Encode(Quote(text));
+                if (!control || !hideControls)
+                    return path;
+                style = ListingStyle.Question;
+            }
+        }
+        var result = new byte[FormatListingPath(path.Span, style, default)];
+        FormatListingPath(path.Span, style, result);
+        return result;
+    }
+
     /// <summary>Measures the formatted path, also writing it when a destination is supplied.</summary>
     internal static int FormatListingPath(ReadOnlySpan<byte> path, ListingStyle style, Span<byte> destination)
     {
@@ -81,6 +117,9 @@ internal static class UnixPathFormatting
         var offset = 0;
         if (quoted)
             Put(destination, ref offset, (byte)'"');
+        if (style == ListingStyle.Locale)
+            foreach (var part in "‘"u8)
+                Put(destination, ref offset, part);
         while (!path.IsEmpty)
         {
             var value = path[0];
@@ -92,7 +131,7 @@ internal static class UnixPathFormatting
             if (style == ListingStyle.Question && control)
                 Put(destination, ref offset, (byte)'?');
             else if (style != ListingStyle.Question &&
-                (control || value == '\\' || value == (quoted ? '"' : ' ')))
+                (control || value == '\\' || quoted && value == '"' || style == ListingStyle.Escape && value == ' '))
             {
                 var escaped = control ? EscapeLetter(value) : value;
                 if (escaped != 0)
@@ -112,6 +151,8 @@ internal static class UnixPathFormatting
             }
             else
             {
+                if (style == ListingStyle.Locale && path.StartsWith("’"u8))
+                    Put(destination, ref offset, (byte)'\\');
                 if (!destination.IsEmpty)
                     path[..count].CopyTo(destination[offset..]);
                 offset += count;
@@ -120,6 +161,9 @@ internal static class UnixPathFormatting
         }
         if (quoted)
             Put(destination, ref offset, (byte)'"');
+        if (style == ListingStyle.Locale)
+            foreach (var part in "’"u8)
+                Put(destination, ref offset, part);
         return offset;
 
         static void Put(Span<byte> output, ref int index, byte value)

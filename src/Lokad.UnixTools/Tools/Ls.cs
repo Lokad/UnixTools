@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -29,7 +30,14 @@ public partial record LsArgs
     [Argument("Sort by modification time.", Short = 't', AllowRepeated = true)] public bool SortTime { get; init; }
     [Argument("Reverse sort.", Short = 'r', Long = "reverse", AllowRepeated = true)] public bool Reverse { get; init; }
     [Argument("Sort by size.", Short = 'S', AllowRepeated = true)] public bool SortSize { get; init; }
-    [Argument("One entry per line (ignored).", Short = '1', AllowRepeated = true)] public bool OnePerLine { get; init; }
+    [Argument("One entry per line unless in long format.", Short = '1', AllowRepeated = true)] public bool OnePerLine { get; init; }
+    [Argument("Separate names with commas.", Short = 'm', AllowRepeated = true)] public bool Commas { get; init; }
+    [Argument("List entries down columns.", Short = 'C', AllowRepeated = true)] public bool Columns { get; init; }
+    [Argument("List entries across rows.", Short = 'x', AllowRepeated = true)] public bool Across { get; init; }
+    [Argument("Use long, single-column, commas, vertical or horizontal output.", Long = "format", ConsumeNextValueVerbatim = true)] public string? Format { get; init; }
+    [Argument("Output width in cells (default 80, zero for unlimited).", Short = 'w', Long = "width", ConsumeNextValueVerbatim = true)] public string? Width { get; init; }
+    [Argument("Tab stops for column alignment (default 8, zero for spaces).", Short = 'T', Long = "tabsize", ConsumeNextValueVerbatim = true)] public string? TabSize { get; init; }
+    [Argument("Use literal, escape, C, shell or locale quoting.", Long = "quoting-style", ConsumeNextValueVerbatim = true)] public string? QuotingStyle { get; init; }
     [Argument("Recursive listing.", Short = 'R', Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Escape nongraphic characters.", Short = 'b', Long = "escape", AllowRepeated = true)] public bool EscapeNames { get; init; }
     [Argument("Hide names ending in ~.", Short = 'B', Long = "ignore-backups", AllowRepeated = true)]
@@ -51,7 +59,7 @@ public partial record LsArgs
     [Argument("Sort by version.", Short = 'v', AllowRepeated = true)] public bool SortVersion { get; init; }
     [Argument("Sort by extension.", Short = 'X', AllowRepeated = true)] public bool SortExtension { get; init; }
     [Argument("Keep directory order.", Short = 'U', AllowRepeated = true)] public bool Unsorted { get; init; }
-    [Argument("Sort by name, time, size, extension, version or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
+    [Argument("Sort by name, time, size, extension, version, width or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
     public string? Sort { get; init; }
     [Argument("Group directories before files.", Long = "group-directories-first", AllowRepeated = true)]
     public bool DirectoriesFirst { get; init; }
@@ -85,7 +93,9 @@ public partial record LsArgs
 /// <summary>Lists operands and directory entries in the selected order.</summary>
 public sealed partial class Ls : IShellTool
 {
-    private enum Order { Name, Time, Size, Extension, Version, None }
+    private enum Order { Name, Time, Size, Extension, Version, Width, None }
+    private enum Layout { Single, Long, Commas, Vertical, Across }
+    private readonly record struct Presentation(Layout Layout, ulong Width, ulong TabSize, ListingStyle Style, bool HideControls);
     private enum Indicators { None, Slash, FileType, Classify }
 
     private readonly ResolvedPath[] _paths;
@@ -95,15 +105,15 @@ public sealed partial class Ls : IShellTool
     private readonly LsTimeStyle? _timeStyle;
     private readonly Order _order;
     private readonly Indicators _indicators;
-    private readonly ListingStyle _style;
+    private readonly Presentation _presentation;
     private readonly FileNamePattern[] _ignore;
     private readonly LinkMode _links;
 
     private Ls(CommandInvocation invocation, LsArgs args, LsTimeStyle? timeStyle, Order order,
-        Indicators indicators, LinkMode links, ListingStyle style)
+        Indicators indicators, LinkMode links, Presentation presentation)
     {
         _links = links;
-        _style = style;
+        _presentation = presentation;
         var policy = links is LinkMode.FollowRoots or LinkMode.FollowAll
             ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow;
         _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
@@ -127,7 +137,8 @@ public sealed partial class Ls : IShellTool
         if (!IsLsName(invocation.CommandName))
             return null;
         if (!TextToolIO.TryGetUnixArguments(invocation,
-            [(null, "hide"), (null, "sort"), ('I', "ignore"), (null, "indicator-style")],
+            [(null, "hide"), (null, "sort"), ('I', "ignore"), (null, "indicator-style"),
+             (null, "format"), (null, "quoting-style"), ('w', "width"), ('T', "tabsize"), (null, "time-style")],
             out var textArguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
@@ -135,6 +146,9 @@ public sealed partial class Ls : IShellTool
         var indicators = Indicators.None;
         LinkMode? links = null;
         var includeDot = false;
+        var layout = Layout.Single;
+        ulong width = 80;
+        ulong tabSize = 8;
         var style = ListingStyle.Literal;
         var hideControls = false;
         LsArgs args;
@@ -154,6 +168,11 @@ public sealed partial class Ls : IShellTool
                         {
                             switch (flag)
                             {
+                                case 'l': layout = Layout.Long; break;
+                                case '1' when layout != Layout.Long: layout = Layout.Single; break;
+                                case 'm': layout = Layout.Commas; break;
+                                case 'x': layout = Layout.Across; break;
+                                case 'C': layout = Layout.Vertical; break;
                                 case 'H': links = LinkMode.FollowRoots; break;
                                 case 'L': links = LinkMode.FollowAll; break;
                                 case 't': order = Order.Time; break;
@@ -180,7 +199,12 @@ public sealed partial class Ls : IShellTool
                             case "dereference-command-line-symlink-to-dir": links = LinkMode.FollowRootDirectories; break;
                             case "all": includeDot = true; break;
                             case "almost-all": includeDot = false; break;
-                            case "zero": style = ListingStyle.Literal; hideControls = false; break;
+                            case "zero":
+                                if (layout != Layout.Long)
+                                    layout = Layout.Single;
+                                style = ListingStyle.Literal;
+                                hideControls = false;
+                                break;
                             case "literal": style = ListingStyle.Literal; break;
                             case "escape": style = ListingStyle.Escape; break;
                             case "quote-name": style = ListingStyle.Quote; break;
@@ -188,12 +212,46 @@ public sealed partial class Ls : IShellTool
                             case "show-control-chars": hideControls = false; break;
                             case "file-type": indicators = Indicators.FileType; break;
                             case "classify": indicators = Indicators.Classify; break;
-                            case "full-time": expanded.Add(new LongArgWithValue("time-style", "full-iso")); break;
+                            case "full-time": layout = Layout.Long; expanded.Add(new LongArgWithValue("time-style", "full-iso")); break;
                         }
+                        break;
+                    case ShortArgWithValue { Name: 'w' or 'T' } size:
+                        if (!SetSize(size.Name == 'w', size.Value))
+                            return InvalidSize(size.Name == 'w', size.Value);
                         break;
                     case LongArgWithValue option:
                         switch (option.Name)
                         {
+                            case "width" or "tabsize":
+                                if (!SetSize(option.Name == "width", option.Value))
+                                    return InvalidSize(option.Name == "width", option.Value);
+                                break;
+                            case "format":
+                                switch (option.Value)
+                                {
+                                    case "long" or "verbose": layout = Layout.Long; break;
+                                    case "single-column": layout = Layout.Single; break;
+                                    case "commas": layout = Layout.Commas; break;
+                                    case "vertical": layout = Layout.Vertical; break;
+                                    case "horizontal" or "across": layout = Layout.Across; break;
+                                    default: return Invalid(option);
+                                }
+                                break;
+                            case "quoting-style":
+                                switch (option.Value)
+                                {
+                                    case "literal": style = ListingStyle.Literal; break;
+                                    case "c": style = ListingStyle.Quote; break;
+                                    case "c-maybe": style = ListingStyle.QuoteMaybe; break;
+                                    case "escape": style = ListingStyle.Escape; break;
+                                    case "shell": style = ListingStyle.Shell; break;
+                                    case "shell-always": style = ListingStyle.ShellAlways; break;
+                                    case "shell-escape": style = ListingStyle.ShellEscape; break;
+                                    case "shell-escape-always": style = ListingStyle.ShellEscapeAlways; break;
+                                    case "locale" or "clocale": style = ListingStyle.Locale; break;
+                                    default: return Invalid(option);
+                                }
+                                break;
                             case "sort":
                                 switch (option.Value)
                                 {
@@ -201,6 +259,7 @@ public sealed partial class Ls : IShellTool
                                     case "none": order = Order.None; break;
                                     case "size": order = Order.Size; break;
                                     case "time": order = Order.Time; break;
+                                    case "width": order = Order.Width; break;
                                     case "version": order = Order.Version; break;
                                     case "extension": order = Order.Extension; break;
                                     default: return Invalid(option);
@@ -238,7 +297,7 @@ public sealed partial class Ls : IShellTool
             return new Error(Utf8Text.Encode($"ls: {ex.Message}\n"), invocation, 2);
         }
 
-        args = args with { LongFormat = args.LongFormat || args.FullTime, IncludeDot = includeDot };
+        args = args with { LongFormat = layout == Layout.Long, IncludeDot = includeDot };
         if (style == ListingStyle.Literal && hideControls)
             style = ListingStyle.Question;
         if (!TryParseTimeStyle(args.LongFormat ? args.TimeStyle : null, out var timeStyle, out var error))
@@ -246,7 +305,24 @@ public sealed partial class Ls : IShellTool
 
         links ??= args.DirectoryAsEntry || args.LongFormat || indicators == Indicators.Classify
             ? LinkMode.Physical : LinkMode.FollowRootDirectories;
-        return new Ls(invocation, args, timeStyle, order, indicators, links.Value, style);
+        return new Ls(invocation, args, timeStyle, order, indicators, links.Value,
+            new Presentation(layout, width, tabSize, style, hideControls));
+
+        bool SetSize(bool lineWidth, string text)
+        {
+            if (text.StartsWith('-') || !ulong.TryParse(text, NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out var value))
+                return false;
+
+            if (lineWidth)
+                width = value;
+            else
+                tabSize = value;
+            return true;
+        }
+
+        Error InvalidSize(bool lineWidth, string value) =>
+            new(Utf8Text.Encode($"ls: invalid {(lineWidth ? "line width" : "tab size")}: '{value}'\n"), invocation, 2);
 
         Error Invalid(LongArgWithValue option) =>
             new(Utf8Text.Encode($"ls: invalid argument '{option.Value}' for '--{option.Name}'\n"), invocation, 1);

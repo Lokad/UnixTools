@@ -71,9 +71,36 @@ public sealed partial class Ls
                         ? operand with { DirectoryLink = true }
                         : new Operand(target, info, operand.Index)).ConfigureAwait(false);
             }
-            operands.SortWithCancellation(CompareOperands, cancellationToken);
-            foreach (var operand in operands)
+            if (NeedsWidths)
             {
+                for (var index = 0; index < operands.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var operand = operands[index];
+                    operands[index] = operand with { Label = Measure(operand.Path.Display, memory) };
+                }
+            }
+            operands.SortWithCancellation(CompareOperands, cancellationToken);
+            var firstDirectory = 0;
+            if (MultiEntry)
+            {
+                while (firstDirectory < operands.Count
+                    && (_args.DirectoryAsEntry || operands[firstDirectory].Info.Kind != FilePathKind.Directory))
+                    firstDirectory++;
+                await WriteRowsAsync(output, firstDirectory, index =>
+                {
+                    var item = operands[index];
+                    return new Cell(item.Label, Indicator(item.Info.Kind, item.Metadata.EffectiveAccess));
+                }, host.MemoryBudget, cancellationToken).ConfigureAwait(false);
+                if (firstDirectory != 0)
+                {
+                    await output.FlushAsync().ConfigureAwait(false);
+                    wroteOutput = true;
+                }
+            }
+            for (var index = firstDirectory; index < operands.Count; index++)
+            {
+                var operand = operands[index];
                 if (!output.IsOpen)
                     break;
                 cancellationToken.ThrowIfCancellationRequested();
@@ -81,7 +108,7 @@ public sealed partial class Ls
                     await WriteDirectoriesAsync(operand).ConfigureAwait(false);
                 else
                 {
-                    await output.WriteAsync(FormatEntry(operand.Path.Display, operand.Info.Kind, operand.Metadata, now))
+                    await output.WriteAsync(FormatEntry(NeedsWidths ? operand.Label.Bytes : Display(operand.Path.Display), operand.Info.Kind, operand.Metadata, now))
                         .ConfigureAwait(false);
                     await output.FlushAsync().ConfigureAwait(false);
                     wroteOutput = true;
@@ -256,15 +283,36 @@ public sealed partial class Ls
                         item => item.Kind == FilePathKind.SymbolicLink ? directory.Child(item.Entry.Name) : null,
                         static (item, _, _) => item with { DirectoryLink = true }).ConfigureAwait(false);
                 }
+                using var labels = new MemoryCapacity(host.MemoryBudget, 0);
+                if (NeedsWidths)
+                {
+                    for (var index = 0; index < listed.Count; index++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var entry = listed[index];
+                        listed[index] = entry with { Label = Measure(entry.DisplayName, labels) };
+                    }
+                }
                 listed.SortWithCancellation(CompareEntries, cancellationToken);
 
-                foreach (var entry in listed)
+                if (MultiEntry)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!output.IsOpen)
-                        break;
-                    await output.WriteAsync(FormatEntry(entry.DisplayName, entry.Kind, entry.Metadata, now))
-                        .ConfigureAwait(false);
+                    await WriteRowsAsync(output, listed.Count, index =>
+                    {
+                        var item = listed[index];
+                        return new Cell(item.Label, Indicator(item.Kind, item.Metadata.EffectiveAccess));
+                    }, host.MemoryBudget, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    foreach (var entry in listed)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!output.IsOpen)
+                            break;
+                        await output.WriteAsync(FormatEntry(NeedsWidths ? entry.Label.Bytes : Display(entry.DisplayName), entry.Kind, entry.Metadata, now))
+                            .ConfigureAwait(false);
+                    }
                 }
                 // Publish this directory before loading any descendants.
                 await output.FlushAsync().ConfigureAwait(false);
@@ -336,6 +384,7 @@ public sealed partial class Ls
 
     private readonly record struct Operand(ResolvedPath Path, FilePathInfo Info, int Index)
     {
+        public Label Label { get; init; }
         public bool DirectoryLink { get; init; }
         public bool GroupAsDirectory => DirectoryLink || Info.Kind == FilePathKind.Directory;
         public FileMetadata Metadata => Info.HasMetadata ? Info.Metadata : default;
@@ -347,8 +396,8 @@ public sealed partial class Ls
             return left.Info.Kind == FilePathKind.Directory ? 1 : -1;
         return _order == Order.None
             ? left.Index.CompareTo(right.Index)
-            : Compare(left.Path.Display.Span, left.GroupAsDirectory, left.Metadata,
-                right.Path.Display.Span, right.GroupAsDirectory, right.Metadata);
+            : Compare(left.Path.Display.Span, left.GroupAsDirectory, left.Metadata, left.Label.Width,
+                right.Path.Display.Span, right.GroupAsDirectory, right.Metadata, right.Label.Width);
     }
 
     private bool Ignored(ReadOnlySpan<byte> name, CancellationToken token)
@@ -363,15 +412,16 @@ public sealed partial class Ls
 
     private int CompareEntries(DirectoryEntryInfo left, DirectoryEntryInfo right) => _order == Order.None
         ? left.Index.CompareTo(right.Index)
-        : Compare(left.DisplayName.Span, left.GroupAsDirectory, left.Metadata, right.DisplayName.Span, right.GroupAsDirectory, right.Metadata);
+        : Compare(left.DisplayName.Span, left.GroupAsDirectory, left.Metadata, left.Label.Width, right.DisplayName.Span, right.GroupAsDirectory, right.Metadata, right.Label.Width);
 
-    private int Compare(ReadOnlySpan<byte> left, bool leftDirectory, in FileMetadata leftMetadata,
-        ReadOnlySpan<byte> right, bool rightDirectory, in FileMetadata rightMetadata)
+    private int Compare(ReadOnlySpan<byte> left, bool leftDirectory, in FileMetadata leftMetadata, int leftWidth,
+        ReadOnlySpan<byte> right, bool rightDirectory, in FileMetadata rightMetadata, int rightWidth)
     {
         if (_args.DirectoriesFirst && leftDirectory != rightDirectory)
             return leftDirectory ? -1 : 1;
         var result = _order switch
         {
+            Order.Width => leftWidth.CompareTo(rightWidth),
             Order.Time => rightMetadata.ModifiedAt.CompareTo(leftMetadata.ModifiedAt),
             Order.Size => rightMetadata.GetRequiredSize().CompareTo(leftMetadata.GetRequiredSize()),
             Order.Extension => ByteMemoryComparer.Compare(Extension(left), Extension(right)),
@@ -405,7 +455,7 @@ public sealed partial class Ls
         DateTimeOffset now)
     {
         var indicator = Indicator(kind, metadata.EffectiveAccess);
-        var length = GetDisplayLength(displayName.Span) + (indicator == 0 ? 1 : 2);
+        var length = displayName.Length + (indicator == 0 ? 1 : 2);
         ReadOnlyMemory<byte> permission = default, size = default, timestamp = default;
         if (_args.LongFormat)
         {
@@ -429,7 +479,7 @@ public sealed partial class Ls
             if (_timeStyle != null)
                 AppendColumn(timestamp);
         }
-        WriteDisplay(displayName.Span, buffer.AsSpan(offset));
+        displayName.CopyTo(buffer.AsMemory(offset));
         if (indicator != 0)
             buffer[^2] = indicator;
         buffer[^1] = _args.Zero ? (byte)0 : (byte)'\n';
@@ -448,19 +498,16 @@ public sealed partial class Ls
     /// </summary>
     private ReadOnlyMemory<byte> FormatHeader(ReadOnlyMemory<byte> path)
     {
-        var displayPathLength = GetDisplayLength(path.Span);
-        var buffer = new byte[displayPathLength + 2];
-        WriteDisplay(path.Span, buffer);
+        var display = Display(path);
+        var buffer = new byte[display.Length + 2];
+        display.CopyTo(buffer);
         buffer[^2] = (byte)':';
         buffer[^1] = (byte)'\n';
         return buffer;
     }
 
-    private int GetDisplayLength(ReadOnlySpan<byte> value) =>
-        UnixPathFormatting.FormatListingPath(value, _style, default);
-
-    private void WriteDisplay(ReadOnlySpan<byte> value, Span<byte> destination) =>
-        UnixPathFormatting.FormatListingPath(value, _style, destination);
+    private ReadOnlyMemory<byte> Display(ReadOnlyMemory<byte> value) =>
+        UnixPathFormatting.ListingName(value, _presentation.Style, _presentation.HideControls);
 
     /// <summary>Retains one immediate child's name and sort metadata, without copying its full path.</summary>
     private readonly record struct DirectoryEntryInfo(
@@ -470,6 +517,7 @@ public sealed partial class Ls
         int Index)
     {
         public FilePathKind Kind { get; init; } = Entry.Kind;
+        public Label Label { get; init; }
         public bool DirectoryLink { get; init; }
         public bool GroupAsDirectory => DirectoryLink || Kind == FilePathKind.Directory;
     }

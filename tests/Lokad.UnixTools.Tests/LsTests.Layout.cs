@@ -1,0 +1,103 @@
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.UnixTools.Tools;
+
+namespace Lokad.UnixTools.Tests;
+
+public sealed partial class LsTests
+{
+    [Theory]
+    [InlineData("-m1", "A.cs\nB.txt\nc.log\nm\n")]
+    [InlineData("-1m", "A.cs, B.txt, c.log, m\n")]
+    [InlineData("-lm", "A.cs, B.txt, c.log, m\n")]
+    [InlineData("-l --format=single-column", "A.cs\nB.txt\nc.log\nm\n")]
+    [InlineData("--width 40 -w12 --format=commas", "A.cs, B.txt,\nc.log, m\n")]
+    [InlineData("-w12 --width=40 -m", "A.cs, B.txt, c.log, m\n")]
+    [InlineData("-m --zero", "A.cs\0B.txt\0c.log\0m\0")]
+    [InlineData("--zero -mw12", "A.cs, B.txt,\0c.log, m\0")]
+    [InlineData("-C --format=across -w13", "A.cs   B.txt\nc.log  m\n")]
+    [InlineData("-x --format=vertical -w13", "A.cs   c.log\nB.txt  m\n")]
+    [InlineData("--sort=width", "m\nA.cs\nB.txt\nc.log\n")]
+    public async Task FormatsApplyInOrderToBothOperandsAndChildren(string options, string output)
+    {
+        foreach (var explicitFiles in new[] { true, false })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            var host = new MockFileSystem { MemoryBudget = governor };
+            string[] names = ["B.txt", "m", "c.log", "A.cs"];
+            foreach (var name in names)
+                host.AddFile("/" + name, "");
+            var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls",
+                [.. options.Split(' '), .. explicitFiles ? names : Array.Empty<string>()])));
+
+            Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Theory]
+    [InlineData("-xw17", "a  bb\tccccc\nd  eee\tffff\ng\n")]
+    [InlineData("-xw17 -T0", "a  bb   ccccc\nd  eee  ffff\ng\n")]
+    [InlineData("-Cw17", "a      d     g\nbb     eee\nccccc  ffff\n")]
+    [InlineData("-xw0", "a  bb  ccccc  d  eee  ffff  g\n")]
+    [InlineData("-Cw0", "a  bb  ccccc  d  eee  ffff  g\n")]
+    [InlineData("-xw10", "a\nbb\nccccc\nd\neee\nffff\ng\n")]
+    public async Task GridFitsCompleteColumnsAndLeavesNoTrailingPadding(string options, string output)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a", "bb", "ccccc", "d", "eee", "ffff", "g" })
+            host.AddFile("/" + name, "");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options.Split(' '))));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-xw10", "a  b c\nd  é\né  界\n")]
+    [InlineData("-mw10", "a, b c, d,\né, é, 界\n")]
+    [InlineData("-x --quoting-style=shell", " a  'b c'   d   é   é   界\n")]
+    [InlineData("--sort=width --quoting-style=escape", "a\nd\né\né\n界\nb\\ c\n")]
+    public async Task DisplayWidthsAccountForEscapingWideAndCombiningCharacters(string options, string output)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a", "b c", "d", "界", "é", "é" })
+            host.AddFile("/" + name, "");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options.Split(' '))));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("--quoting-style=shell", "a\n'b\"'\n'c d'\n\"e'\"\n'f\\g'\n")]
+    [InlineData("--quoting-style=c", "\"a\"\n\"b\\\"\"\n\"c d\"\n\"e'\"\n\"f\\\\g\"\n")]
+    [InlineData("--quoting-style=c-maybe", "a\n\"b\\\"\"\nc d\ne'\nf\\g\n")]
+    [InlineData("-Q --quoting-style=literal", "a\nb\"\nc d\ne'\nf\\g\n")]
+    public async Task ListingQuotesFollowTheLastStyle(string options, string output)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a", "b\"", "c d", "e'", "f\\g" })
+            host.AddFile("/" + name, "");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", options.Split(' '))));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("--width=-1")]
+    [InlineData("-w=5")]
+    [InlineData("-Tbad")]
+    public async Task InvalidEarlierWidthsFailBeforeListing(string invalid)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsAssignableFrom<IShellTool>(Ls.TryParse(BuildInvocation("ls", invalid, "-w80", "-T8")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.PathInfoBatches);
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+}
