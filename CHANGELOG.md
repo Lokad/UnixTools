@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `file` checks bounded JSON, table structure, XML and HTML markup and the PNG header before assigning these descriptions and MIME types. Misleading extensions and truncated data may receive different classifications.
+
 - `gzip -N` and `gunzip -N` now opt into original header names and timestamps. Extraction can create a different sibling. A header redirect cannot replace an occupied name. The default continues to omit and ignore stored metadata.
 
 - `unzip` recognizes pre-archive `-x`, `--o` and `--n`. Repeating `-o` twice and undoing it once still permits replacement. Member patterns cannot change this policy.

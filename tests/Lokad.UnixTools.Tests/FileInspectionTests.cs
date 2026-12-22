@@ -38,6 +38,17 @@ public sealed partial class FileInspectionTests
     [InlineData("a", "é\n", "text/plain; charset=utf-8")]
     [InlineData("a", "\ufeffabc", "text/plain; charset=utf-8")]
     [InlineData("a", "abc\0xyz", "application/octet-stream; charset=binary")]
+    [InlineData("a", "{\"x\":5}\n", "application/json; charset=us-ascii")]
+    [InlineData("a", "[1,2]\n{}\n", "application/x-ndjson; charset=us-ascii")]
+    [InlineData("a.json", "{} junk\n", "text/plain; charset=us-ascii")]
+    [InlineData("a.json", "{\"nested\":[}\n", "text/plain; charset=us-ascii")]
+    [InlineData("a.json", "hello\n", "text/plain; charset=us-ascii")]
+    [InlineData("a.json", "42\n", "text/plain; charset=us-ascii")]
+    [InlineData("a.xml", "hello\n", "text/plain; charset=us-ascii")]
+    [InlineData("a", "<?xml version=\"1.0\"?><r/>\n", "text/xml; charset=us-ascii")]
+    [InlineData("a.csv", "hello\n", "text/plain; charset=us-ascii")]
+    [InlineData("a.csv", "a,b\n1,2,3\n", "text/plain; charset=us-ascii")]
+    [InlineData("a", "a,b\n1,\"2,3\"\n", "text/csv; charset=us-ascii")]
     [InlineData("a.csv", "x,y\n1,2\n", "text/csv; charset=us-ascii")]
     [InlineData("a.json", "{\"key\":\"é\"}\n", "application/json; charset=utf-8")]
     [InlineData("a.pdf", "%PDF-1.6\n", "application/pdf; charset=us-ascii")]
@@ -69,6 +80,46 @@ public sealed partial class FileInspectionTests
         Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(status != 0, host.GetOutputBytes(FileDescriptor.StdErr).Length > 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-b", "JSON text data")]
+    [InlineData("-ib", "application/json; charset=us-ascii")]
+    public async Task JsonOnStdinUsesTheSameSampleForDescriptionAndMime(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("{\"x\":5}\n");
+        Assert.Equal(0, await ParseFile([flags, "-"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(8192, "application/json")]
+    [InlineData(8193, "text/plain")]
+    public async Task JsonRequiresCompleteBoundedInput(int length, string mediaType)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a.json", "{}" + new string(' ', length - 2));
+        Assert.Equal(0, await ParseFile(["-b", "--mime-type", "a.json"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(mediaType + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task PngNeedsAnInitialHeaderChunk()
+    {
+        var host = new MockFileSystem();
+        byte[] signature = [0x89, .."PNG\r\n\x1a\n"u8];
+        host.AddFile("/sig", signature);
+        host.AddFile("/wrong", (byte[])[..signature, .."\0\0\0\rNOPE"u8]);
+        host.AddFile("/png", (byte[])[..signature, .."\0\0\0\rIHDR"u8]);
+        Assert.Equal(0, await ParseFile(["-ib", "sig", "wrong", "png"], FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("text/plain; charset=unknown-8bit\napplication/octet-stream; charset=binary\nimage/png; charset=binary\n",
+            host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 

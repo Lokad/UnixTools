@@ -10,7 +10,7 @@ public sealed class FileInspectionTestsEndToEnd
         var tree = TreeSource.Source(
             TreeSource.File(
                 "image.png",
-                [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00],
+                [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 73, 72, 68, 82],
                 DateTimeOffset.UnixEpoch),
             TreeSource.File("table.csv", "a,b\n1,2\n"u8.ToArray(), DateTimeOffset.UnixEpoch),
             TreeSource.File("renamed.xlsx", [0x50, 0x4B, 0x03, 0x04], DateTimeOffset.UnixEpoch),
@@ -25,7 +25,7 @@ public sealed class FileInspectionTestsEndToEnd
 
         Assert.Equal(
             "/image.png:     PNG image data\n"
-            + "/table.csv:     CSV text\n"
+            + "/table.csv:     CSV ASCII text\n"
             + "/renamed.xlsx:  Zip archive data, Microsoft Excel .xlsx extension\n"
             + "/binary.sample: data\n"
             + "/text.sample:   ASCII text\n"
