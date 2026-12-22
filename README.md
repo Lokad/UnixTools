@@ -63,6 +63,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## Dates
 
+`stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.
+
 `date` prints UTC and preserves up to nine fractional digits in explicit timestamps. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
 
 ## Ordering records

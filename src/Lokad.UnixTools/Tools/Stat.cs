@@ -34,7 +34,7 @@ public partial record StatArgs
 /// Displays a constrained subset of file status information.
 /// </summary>
 /// <remarks>Unknown access times print as '-' for both %x and %X, including default and terse output.</remarks>
-public sealed class Stat : IShellTool
+public sealed partial class Stat : IShellTool
 {
     private const string DefaultFormat = "  File: %n\n  Size: %s\n  Type: %F\nAccess: (%A/%a)\n"
         + "Owner: %U:%G\nAccess: %x\nModify: %y\nChange: %z\n";
@@ -156,7 +156,7 @@ public sealed class Stat : IShellTool
                 sizeRequest = FileSizeRequest.KnownOnly;
                 break;
             }
-            if (part.SizeRequest == FileSizeRequest.Exact)
+            if (part.Specifier == 's')
                 sizeRequest = FileSizeRequest.Exact;
         }
 
@@ -199,8 +199,7 @@ public sealed class Stat : IShellTool
                 cancellationToken.ThrowIfCancellationRequested();
                 // The immutable format has already passed the same parser above.
                 TryReadFormatPart(_format, interpretEscapes, ref offset, out var part, out _);
-                var text = part.Directive is { } directive ? directive(entry).AsMemory() : part.Literal;
-                await output.WriteUtf8Async(text).ConfigureAwait(false);
+                await part.WriteAsync(output, entry).ConfigureAwait(false);
             }
             if (_outputMode is OutputMode.Terse or OutputMode.Format)
                 await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
@@ -226,50 +225,15 @@ public sealed class Stat : IShellTool
             error = "";
             if (format[position] == '%')
             {
-                if (++position == format.Length)
-                {
-                    error = "dangling '%' in format";
-                    return false;
-                }
-
-                var specifier = format[position++];
-                Func<StatEntry, string>? directive = specifier switch
-                {
-                    '%' => static _ => "%",
-                    'A' => static entry => entry.SymbolicPermission,
-                    'a' => static entry => entry.OctalPermission,
-                    'F' => static entry => entry.FileType,
-                    'G' => static _ => UnixMetadataFormatting.GroupName,
-                    'n' => static entry => entry.Path,
-                    's' => static entry => entry.Metadata.GetRequiredSize().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    'U' => static _ => UnixMetadataFormatting.OwnerName,
-                    'X' => static entry => entry.Metadata.AccessedAt is { } time
-                        ? time.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture) : "-",
-                    'x' => static entry => entry.Metadata.AccessedAt is { } time
-                        ? UnixMetadataFormatting.FormatStatTimestamp(time) : "-",
-                    'Y' => static entry => entry.Metadata.ModifiedAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    'y' => static entry => UnixMetadataFormatting.FormatStatTimestamp(entry.Metadata.ModifiedAt),
-                    'Z' => static entry => entry.Metadata.StatusChangedAt is { } time
-                        ? time.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture) : "-",
-                    'z' => static entry => entry.Metadata.StatusChangedAt is { } time
-                        ? UnixMetadataFormatting.FormatStatTimestamp(time) : "-",
-                    _ => null
-                };
-                if (directive == null)
-                {
-                    error = $"'%{specifier}' is not supported on this system.";
-                    return false;
-                }
-                part = new FormatPart(default, directive,
-                    specifier == 's' ? FileSizeRequest.Exact : FileSizeRequest.KnownOnly);
-                return true;
+                position++;
+                return FormatPart.TryReadDirective(format, ref position, out part, out error);
             }
 
             if (interpretEscapes && format[position] == '\\')
             {
                 if (++position == format.Length)
                 {
-                    part = new FormatPart("\\".AsMemory(), null, FileSizeRequest.KnownOnly);
+                    part = new FormatPart("\\".AsMemory());
                     return true;
                 }
                 var escaped = format[position] switch
@@ -284,7 +248,7 @@ public sealed class Stat : IShellTool
                 if (escaped != null)
                 {
                     position++;
-                    part = new FormatPart(escaped.AsMemory(), null, FileSizeRequest.KnownOnly);
+                    part = new FormatPart(escaped.AsMemory());
                     return true;
                 }
                 // Unknown escapes drop the backslash. Keep the escaped character with
@@ -296,7 +260,7 @@ public sealed class Stat : IShellTool
                 ? format.AsSpan(position).IndexOfAny('%', '\\')
                 : format.AsSpan(position).IndexOf('%');
             position = next < 0 ? format.Length : position + next;
-            part = new FormatPart(format.AsMemory(start, position - start), null, FileSizeRequest.KnownOnly);
+            part = new FormatPart(format.AsMemory(start, position - start));
             return true;
         }
     }
@@ -322,9 +286,6 @@ public sealed class Stat : IShellTool
         Printf,
         Terse
     }
-
-    private readonly record struct FormatPart(
-        ReadOnlyMemory<char> Literal, Func<StatEntry, string>? Directive, FileSizeRequest SizeRequest);
 
     private readonly record struct StatEntry(string Path, FilePathKind Kind, FileMetadata Metadata)
     {

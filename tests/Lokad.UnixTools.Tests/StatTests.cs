@@ -11,6 +11,60 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class StatTests
 {
+    [Theory]
+    [InlineData("%10s|%-10s|%010s|%.5s", "         2|2         |0000000002|00002")]
+    [InlineData("%010.3s|%+s|%-10.3F|%08n", "       002|2|reg       |       a")]
+    [InlineData("%N|%6N|%-6.2N", "'a'|   'a'|'a    ")]
+    [InlineData("%.3Y|%.Y|%15.6Y", "1700000000.123|1700000000.123456700|1700000000.123456")]
+    [InlineData("%+.0Y|%+.3Y|%.12Y", "+1700000000|+1700000000.123|1700000000.123456700000")]
+    [InlineData("%5.3X|%-5.1Z", "    -|-    ")]
+    public async Task Stat_FormatsWidthAndPrecisionByFieldType(string format, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "ab", DateTimeOffset.FromUnixTimeSeconds(1700000000).AddTicks(1234567));
+
+        Assert.Equal(0, await Parse("--printf", format, "a").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task Stat_SignedFractionsNearEpochAndOctalPermissions()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var metadata = new FileMetadata(0, DateTimeOffset.UnixEpoch.AddTicks(-1234567), FileAccessRights.Read,
+            statusChangedAt: DateTimeOffset.UnixEpoch.AddTicks(1), accessedAt: DateTimeOffset.UnixEpoch,
+            specialModeBits: null, ownershipMatch: null, identity: null);
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, metadata));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Parse("-c%Y|%.0Y|%010.3Y|%.7X|%.7Z|%#a|%#.5a|%.s", "a");
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("-1|-1|-00000.123|0.0000000|0.0000001|0444|00444|\n",
+            Encoding.UTF8.GetString(Assert.Single(host.Appends).Content));
+    }
+
+    [Theory]
+    [InlineData("it's here", "\"it's here\"")]
+    [InlineData("a'\"b", "'a'\\''\"b'")]
+    [InlineData("a\u0085b", "'a'$'\\302\\205''b'")]
+    public async Task Stat_QuotesTheOperandSpelling(string name, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/" + name, "");
+        Assert.Equal(0, await Parse("-c%N", name).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task Stat_StringPrecisionAndWidthCountBytes()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/é", "");
+        Assert.Equal(0, await Parse("--printf", "%2.1n", "é").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 32, 0xc3 }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task Stat_ModificationTimeShowsHostTicksAndOffset()
     {
@@ -147,6 +201,8 @@ public sealed class StatTests
     }
 
     [Theory]
+    [InlineData("-c", "%1048577s", "stat: field width or precision exceeds 1048576\n")]
+    [InlineData("--printf", "%.9999999999999Y", "stat: field width or precision exceeds 1048576\n")]
     [InlineData("-c", "%q", "'%q' is not supported on this system.\n")]
     [InlineData("--printf", "%q", "'%q' is not supported on this system.\n")]
     [InlineData("-c", "%", "dangling '%' in format\n")]

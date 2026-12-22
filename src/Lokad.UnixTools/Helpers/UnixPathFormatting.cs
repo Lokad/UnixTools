@@ -22,6 +22,45 @@ internal static class UnixPathFormatting
         return "'" + text.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
+    /// <summary>Quote a host path for stat %N, using shell escapes for nongraphic bytes.</summary>
+    internal static string QuotePath(string path)
+    {
+        // The host already excludes C0 controls and DEL from names.
+        if (path.AsSpan().IndexOfAnyInRange('\u0080', '\u009f') < 0)
+            return Quote(path);
+
+        var text = new StringBuilder();
+        var escaping = false;
+        Span<byte> octal = stackalloc byte[4];
+        foreach (var rune in path.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune))
+            {
+                if (!escaping)
+                    text.Append(text.Length == 0 ? "$'" : "'$'");
+                escaping = true;
+                foreach (var value in Utf8Text.Encode(rune.ToString()).Span)
+                {
+                    if (EscapeLetter(value) is var letter and > 0)
+                        text.Append('\\').Append((char)letter);
+                    else
+                    {
+                        WriteOctalEscape(value, octal);
+                        text.Append(Encoding.ASCII.GetString(octal));
+                    }
+                }
+            }
+            else
+            {
+                if (escaping || text.Length == 0)
+                    text.Append(escaping ? "''" : "'");
+                escaping = false;
+                text.Append(rune.Value == '\'' ? "'\\''" : rune.ToString());
+            }
+        }
+        return text.Append('\'').ToString();
+    }
+
     public static int GetEscapedListingPathLength(ReadOnlySpan<byte> path) =>
         FormatListingPath(path, ListingStyle.Escape, default);
 
