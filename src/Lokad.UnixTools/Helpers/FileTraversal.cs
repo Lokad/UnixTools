@@ -22,6 +22,8 @@ internal sealed class FileTraversal(
     IReadOnlyList<string> excludedDirectories,
     FileTraversal.DirectoryMode directories)
 {
+    internal bool SkipDevices { get; init; }
+
     internal enum DirectoryMode { Read, Recurse, Dereference, Skip }
     internal readonly record struct Rule(ReadOnlyMemory<byte> Pattern, bool Include);
 
@@ -104,6 +106,8 @@ internal sealed class FileTraversal(
             return await ReportErrorAsync(path, new OperationError("No such file or directory\n"), onError).ConfigureAwait(false);
         }
 
+        if (SkipDevices && kind is FilePathKind.Fifo or FilePathKind.Socket or FilePathKind.BlockDevice or FilePathKind.CharacterDevice)
+            return true;
         if (kind is not (FilePathKind.File or FilePathKind.Fifo))
         {
             return await ReportErrorAsync(path, new OperationError("Not a regular file\n"), onError).ConfigureAwait(false);
