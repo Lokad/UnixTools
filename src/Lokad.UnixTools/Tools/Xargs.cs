@@ -268,6 +268,8 @@ public sealed partial class Xargs : IShellTool
                 if (arguments.Count >= CommandArgumentLimits.MaximumCount)
                     throw new XargsException("xargs: input exceeds the 65536-item limit");
                 // External argument strings end at their first NUL. Only ordinary quoted mode warns.
+                // The command-size limit still charges the complete input item.
+                var byteCount = input.Length;
                 var nul = input.Span.IndexOf((byte)0);
                 if (nul >= 0)
                 {
@@ -275,7 +277,7 @@ public sealed partial class Xargs : IShellTool
                     input = input[..nul];
                 }
                 argumentMemory.Grow(ParsedArgumentOverheadBytes);
-                arguments.Add(new InputItem(ShellValue.FromBytes(input), endsLine));
+                arguments.Add(new InputItem(ShellValue.FromBytes(input), byteCount, endsLine));
             }
 
             IEnumerable<IReadOnlyList<ShellValue>> GenerateArguments()
@@ -310,9 +312,9 @@ public sealed partial class Xargs : IShellTool
                     {
                         var value = item.Value;
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (commandBytes + value.Bytes.Length + 1 > _dispatch.MaxBytes)
+                        if (item.ByteCount >= _dispatch.MaxBytes)
                             throw new XargsException("xargs: argument line too long");
-                        if (literalBytes + occurrences * value.Bytes.Length > _dispatch.MaxBytes)
+                        if (literalBytes + occurrences * item.ByteCount > _dispatch.MaxBytes)
                             throw new XargsException("xargs: argument list too long");
                         CheckArgumentLimits(_initialArguments.Count, literalCharacters
                             + occurrences * Encoding.UTF8.GetCharCount(value.Bytes.Span));
@@ -320,13 +322,14 @@ public sealed partial class Xargs : IShellTool
                         using var commandMemory = memory.CreateScope();
                         var arguments = CreateArguments(_initialArguments.Count, commandMemory);
                         foreach (var argument in _initialArguments)
-                            arguments.Add(Replace(argument, value, commandMemory));
+                            arguments.Add(Replace(argument, item, commandMemory));
                         yield return arguments;
                     }
                     yield break;
 
-                    ShellValue Replace(ShellValue argument, ShellValue value, IMemoryBudget commandMemory)
+                    ShellValue Replace(ShellValue argument, InputItem item, IMemoryBudget commandMemory)
                     {
+                        var value = item.Value;
                         if (replacement.IsEmpty)
                             return value;
                         var remaining = argument.Bytes;
@@ -340,6 +343,8 @@ public sealed partial class Xargs : IShellTool
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             output.Append(remaining[..offset]).Append(value.Bytes);
+                            if (value.Bytes.Length < item.ByteCount)
+                                return ShellValue.FromBytes(output.DetachSnapshot());
                             remaining = remaining[(offset + replacement.Bytes.Length)..];
                             offset = remaining.Span.IndexOf(replacement.Bytes.Span);
                         }
@@ -372,7 +377,7 @@ public sealed partial class Xargs : IShellTool
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var item = parsed.Arguments[start + count];
-                        var size = item.Value.Bytes.Length + 1L;
+                        var size = item.ByteCount + 1L;
                         if (bytes + size > _dispatch.MaxBytes)
                         {
                             if (count == 0 || (strict && initialBytes + size > _dispatch.MaxBytes))
@@ -535,7 +540,7 @@ public sealed partial class Xargs : IShellTool
 
     private sealed class XargsException(string message) : Exception(message);
 
-    private readonly record struct InputItem(ShellValue Value, bool EndsLine);
+    private readonly record struct InputItem(ShellValue Value, int ByteCount, bool EndsLine);
 
     private readonly record struct InputParseResult(
         IReadOnlyList<InputItem> Arguments,

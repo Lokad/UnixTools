@@ -287,7 +287,7 @@ public sealed partial class Xargs
             grouping = next;
         }
 
-        static ReadOnlyMemory<byte> ReadLimit(ShellValue value, char option, out int count)
+        ReadOnlyMemory<byte> ReadLimit(ShellValue value, char option, out int count)
         {
             var bytes = value.Bytes.Span;
             var cursor = 0;
@@ -309,8 +309,16 @@ public sealed partial class Xargs
                 return ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: invalid number \""u8).Append(value.Bytes)
                     .Append("\" for -"u8).Append((byte)option).Append(" option\n"u8).ToMemory();
             if (negative || count == 0)
-                return ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: value "u8).Append(value.Bytes)
+            {
+                var message = ByteMemoryBuilder.CreateUnaccounted(0).Append("xargs: value "u8).Append(value.Bytes)
                     .Append(" for -"u8).Append((byte)option).Append(" option should be >= 1\n"u8).ToMemory();
+                if (option != 's')
+                    return message;
+                // GNU diagnoses the range immediately but a later -s can replace the
+                // unusable size. A final zero fails the command-size check before I/O.
+                diagnostics.Append(message);
+                count = 0;
+            }
 
             return ReadOnlyMemory<byte>.Empty;
         }

@@ -33,7 +33,11 @@ public sealed class XargsSizeTests
     [InlineData("-s9 --exit -n2 echo", "a b cc ddd", "a b\n", "argument list too long")]
     [InlineData("-s9 -L1 echo", "a b c", "", "argument list too long")]
     [InlineData("-s9 -I% echo %-%", "a\nab", "a-a\n", "argument list too long")]
-    [InlineData("-s0 -s9 echo", "a", "", "should be >= 1")]
+    [InlineData("-s9 -s0 echo", "a", "", "cannot fit single argument")]
+    [InlineData("-sbad -s9 echo", "a", "", "invalid number")]
+    [InlineData("-s10 echo", "a\0b\0\0c\0", "", "argument line too long")]
+    [InlineData("-s10 -d, echo", "a\0b\0\0c\0", "", "argument line too long")]
+    [InlineData("-s10 -I@ echo @", "a\0b\0\0c\0", "", "argument list too long")]
     public async Task OversizeBatchPreservesCompletedCommands(string command, string input, string prior, string error)
     {
         await using var result = await EndToEndHarness.RunScriptAsync(
@@ -41,6 +45,30 @@ public sealed class XargsSizeTests
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(prior, result.StdOut);
         Assert.Contains(error, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-s0 -s12", "0")]
+    [InlineData("--max-chars=-1 -s12", "-1")]
+    public async Task ReplacedSizeLimitRetainsTheRangeWarning(string options, string value)
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            $"xargs {options} echo", EndToEndHarness.BuildTree([]), "a b\nc d\n"u8.ToArray());
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("a b c\nd\n", result.StdOut);
+        Assert.Equal($"xargs: value {value} for -s option should be >= 1\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("-s10 echo", "a\0b c\n", "a\nc\n")]
+    [InlineData("-s11 -I@ echo @-x", "a\0b\n", "a\n")]
+    public async Task CountBytesAfterNulButNeverLaunchWithThem(string command, string input, string output)
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            $"xargs {command}", EndToEndHarness.BuildTree([]), Encoding.UTF8.GetBytes(input));
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Contains("NUL character", result.StdErr);
     }
 
     [Fact]
