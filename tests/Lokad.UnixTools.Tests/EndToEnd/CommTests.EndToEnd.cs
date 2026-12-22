@@ -7,7 +7,7 @@ public sealed class CommTestsEndToEnd
     [InlineData("--total", "a", "b", "\t\tz\na\n\tb\n1\t1\t1\ttotal\n", 1)]
     [InlineData("-z", "b", "a", "\t\tz\0\ta\0b\0", 2)]
     [InlineData("-123", "b", "a", "", 2)]
-    public async Task FirstUnequalPairChecksBothIncomingTransitions(
+    public async Task FirstUnequalFinalPairChecksBothIncomingTransitions(
         string options, string left, string right, string output, int first)
     {
         var end = options == "-z" ? '\0' : '\n';
@@ -17,6 +17,21 @@ public sealed class CommTestsEndToEnd
         Assert.Equal(output, result.StdOut);
         Assert.Equal($"comm: file {first} is not in sorted order\ncomm: file {3 - first} is not in sorted order\n" +
             "comm: input is not in sorted order\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("", "a\n\nb\n", "a\nc\n", "\t\ta\n\nb\n\tc\n")]
+    [InlineData("--total", "a\n\nb\n", "a\nc\n", "\t\ta\n\nb\n\tc\n2\t1\t1\ttotal\n")]
+    [InlineData("", "c\nd\n", "c\na\nb\n", "\t\tc\n\ta\n\tb\nd\n")]
+    [InlineData("-z", "c\0a\0b\0", "c\0", "\t\tc\0a\0b\0")]
+    public async Task SuccessfulReadAfterFirstDifferenceChecksOnlyTheNewTransition(
+        string flags, string left, string right, string output)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", left), ("/r", right)]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {flags} l r", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]

@@ -26,7 +26,7 @@ internal sealed class MergeOrder(OrderCheck check, bool ignoreCase)
         _previous[index] = key;
     }
 
-    /// <summary>Claim a diagnostic at most once per input, when the current key is consumed.</summary>
+    /// <summary>Claim a diagnostic at most once per input, when the caller checks the latest transition.</summary>
     public bool TryReportDisorder(int index)
     {
         if (!_descending[index] || (check == OrderCheck.Automatic && !SawUnpaired))
