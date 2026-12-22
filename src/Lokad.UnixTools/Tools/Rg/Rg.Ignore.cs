@@ -1,11 +1,8 @@
-using System.Text;
-using System.Text.Unicode;
-using Lokad.UnixTools.Files;
-using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
+using static Lokad.UnixTools.Tools.IgnoreFiles;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
@@ -13,7 +10,6 @@ public sealed partial class Rg
 {
     // Each directory owns its compiled additions until all descendants return.
     // Separate chains give file type priority over depth, then nearest rule first.
-    private sealed record IgnoreList(int Start, IReadOnlyList<RgGlob> Rules, IgnoreList? Parent);
     private readonly record struct IgnoreRules(IgnoreList? Ripgrep, IgnoreList? Dot, IgnoreList? Git,
         IgnoreList? Exclude, bool Repository)
     {
@@ -49,9 +45,7 @@ public sealed partial class Rg
         if (!await flushFiles().ConfigureAwait(false))
             return (null, false);
 
-        var start = directory.Display.Length;
-        if (start > 0 && directory.Display.Span[^1] != (byte)'/')
-            start++;
+        var start = IgnoreList.RelativeStart(directory);
         foreach (var candidate in new[] { ripgrep, dot, git })
         {
             if (candidate is not { Kind: FilePathKind.File } file || HasBinaryExtension(file.Name))
@@ -79,77 +73,13 @@ public sealed partial class Rg
         }
         if (readExclude)
         {
-            // Only descend into actual directories observed under this search root.
-            // Never interpret gitdir pointers, chase control links or open a FIFO.
-            if (!directory.TryChild(".git", FileLinkFollowing.NoFollow, out var marker) ||
-                !marker.TryChild("info", FileLinkFollowing.NoFollow, out var info) ||
-                !info.TryChild("exclude", FileLinkFollowing.NoFollow, out var exclude))
-                return (null, await onError(directory, DirectoryEntry.InvalidName).ConfigureAwait(false));
-            var parent = (await host.ResolvePathsAsync([info.Lookup], FilePathInfoRequest.KindOnly,
-                FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
-            if (parent.Error is { } infoError)
-                return (null, await onError(info, infoError).ConfigureAwait(false));
-            if (parent.Info.Kind != FilePathKind.Directory)
-                return (rules, true);
-            var file = await host.ResolveFileAsync(exclude.Lookup, cancellationToken).ConfigureAwait(false);
-            if (file.Error is { } excludeError)
-                return (null, await onError(exclude, excludeError).ConfigureAwait(false));
-            if (file.Info.Kind == FilePathKind.File)
-            {
-                var (compiled, failure) = await LoadIgnoreFileAsync(host, exclude, file.File,
-                    _args.IgnoreFileCaseInsensitive, memory, cancellationToken).ConfigureAwait(false);
-                if (failure.HasValue)
-                    return (null, await onError(exclude, failure).ConfigureAwait(false));
-                if (compiled.Count != 0)
-                    rules = rules with { Exclude = new IgnoreList(start, compiled, rules.Exclude) };
-            }
+            var (path, compiled, failure) = await LoadRepositoryExcludeAsync(host, directory,
+                _args.IgnoreFileCaseInsensitive, memory, cancellationToken).ConfigureAwait(false);
+            if (failure.HasValue)
+                return (null, await onError(path, failure).ConfigureAwait(false));
+            if (compiled.Count != 0)
+                rules = rules with { Exclude = new IgnoreList(start, compiled, rules.Exclude) };
         }
         return (rules, true);
-    }
-
-    private static async Task<(IReadOnlyList<RgGlob> Rules, OperationError? Error)> LoadIgnoreFileAsync(
-        IShellHost host, ResolvedPath path, FileSnapshotResult? captured, bool ignoreCase,
-        IMemoryBudget memory, CancellationToken token)
-    {
-        var loader = new SearchPatternLoader(memory);
-        var opened = await host.OpenFileAsync(path.Lookup, captured, token).ConfigureAwait(false);
-        try
-        {
-            if (await loader.LoadOwnedAsync(host, opened, token).ConfigureAwait(false) is { } failure)
-                return ([], failure);
-        }
-        catch (SearchPatternLoader.LimitExceededException)
-        {
-            return ([], new OperationError("ignore file exceeds the limit of 1MiB or 4096 lines\n"));
-        }
-        var lines = loader.ReserveCompilation();
-        var compiled = new List<RgGlob>(lines.Count);
-        foreach (var line in lines)
-        {
-            token.ThrowIfCancellationRequested();
-            if (TryParseIgnore(line.Span, ignoreCase, out var glob))
-                compiled.Add(glob);
-        }
-        return (compiled, null);
-    }
-
-    private static bool TryParseIgnore(ReadOnlySpan<byte> line, bool ignoreCase, out RgGlob glob)
-    {
-        glob = default;
-        if (line.EndsWith("\r"u8))
-            line = line[..^1];
-        while (line.EndsWith(" "u8) && !line.EndsWith("\\ "u8))
-            line = line[..^1];
-        if (line.IsEmpty || line[0] == '#' || !Utf8.IsValid(line))
-            return false;
-        var negate = line[0] == '!';
-        if (negate)
-            line = line[1..];
-        if (line.IsEmpty || line.SequenceEqual("/"u8))
-            return false;
-
-        var text = Encoding.UTF8.GetString(line);
-        glob = CompileGlob(text, negate ? RgGlobAction.Include : RgGlobAction.Exclude, ignoreCase);
-        return true;
     }
 }

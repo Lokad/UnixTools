@@ -1,5 +1,6 @@
 using System.Text;
 using Lokad.UnixTools.Helpers;
+using static Lokad.UnixTools.Tools.IgnoreFiles;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
@@ -8,7 +9,7 @@ public sealed partial class Rg
     private enum TypeAction { Add, Clear, Include, Exclude }
     private readonly record struct TypeOption(TypeAction Action, string Value);
 
-    private string? BuildTypes(SearchBudget budget, List<RgGlob> selected, CancellationToken token,
+    private string? BuildTypes(SearchBudget budget, List<PathGlob> selected, CancellationToken token,
         out SortedDictionary<string, List<string>> definitions)
     {
         const string invalid = "invalid definition (expected type:glob or type:include:other,...)";
@@ -82,7 +83,7 @@ public sealed partial class Rg
             token.ThrowIfCancellationRequested();
             if (action is not (TypeAction.Include or TypeAction.Exclude))
                 continue;
-            var choice = action == TypeAction.Include ? RgGlobAction.Include : RgGlobAction.Exclude;
+            var choice = action == TypeAction.Include ? GlobAction.Include : GlobAction.Exclude;
             if (name == "all")
             {
                 foreach (var group in definitions.Values)
@@ -96,7 +97,7 @@ public sealed partial class Rg
         }
         return null;
 
-        string? AddPatterns(IReadOnlyList<string> patterns, RgGlobAction choice)
+        string? AddPatterns(IReadOnlyList<string> patterns, GlobAction choice)
         {
             foreach (var pattern in patterns)
                 if (compiler.Add(pattern, choice, ignoreCase: false) is { } problem)

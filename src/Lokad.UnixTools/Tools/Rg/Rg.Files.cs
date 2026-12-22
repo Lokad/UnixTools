@@ -11,6 +11,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
+using static Lokad.UnixTools.Tools.IgnoreFiles;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
@@ -30,7 +31,7 @@ public sealed partial class Rg
     private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
         SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
-        var types = new List<RgGlob>();
+        var types = new List<PathGlob>();
         if (_typeOptions.Count > 0 || _args.ListTypes)
         {
             if (BuildTypes(budget, types, cancellationToken, out var definitions) is { } problem)
@@ -42,7 +43,7 @@ public sealed partial class Rg
                 return await WriteTypesAsync(host, definitions, budget, cancellationToken).ConfigureAwait(false);
         }
 
-        var rules = new List<RgGlob>();
+        var rules = new List<PathGlob>();
         if (BuildGlobs(budget, rules, cancellationToken) is { } globError)
         {
             await diagnostics.WriteAsync($"rg: {globError}\n", cancellationToken).ConfigureAwait(false);
@@ -51,7 +52,7 @@ public sealed partial class Rg
 
         // User-supplied files are explicit host operands. Never probe ancestors of
         // a search root or consult process-wide ignore locations.
-        var extra = new List<RgGlob>();
+        var extra = new List<PathGlob>();
         if (!_args.NoIgnoreFiles)
         {
             foreach (var name in _args.IgnoreFiles)

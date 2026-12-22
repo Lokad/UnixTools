@@ -6,6 +6,7 @@ using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using static Lokad.UnixTools.Tools.IgnoreFiles;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
@@ -13,28 +14,28 @@ public sealed partial class Rg
 {
     private sealed class GlobRules
     {
-        public IReadOnlyList<RgGlob> Rules { get; }
-        public IReadOnlyList<RgGlob> ExplicitIgnores { get; }
-        public IReadOnlyList<RgGlob> Types { get; }
+        public IReadOnlyList<PathGlob> Rules { get; }
+        public IReadOnlyList<PathGlob> ExplicitIgnores { get; }
+        public IReadOnlyList<PathGlob> Types { get; }
         public bool HasPositiveType { get; }
         public bool HasIncludes { get; }
         public bool HasPaths { get; }
 
-        public GlobRules(IReadOnlyList<RgGlob> rules, IReadOnlyList<RgGlob> extra, IReadOnlyList<RgGlob> types)
+        public GlobRules(IReadOnlyList<PathGlob> rules, IReadOnlyList<PathGlob> extra, IReadOnlyList<PathGlob> types)
         {
             ExplicitIgnores = extra;
             Types = types;
-            HasPositiveType = types.Any(glob => glob.Action == RgGlobAction.Include);
+            HasPositiveType = types.Any(glob => glob.Action == GlobAction.Include);
             Rules = rules;
-            HasIncludes = Rules.Any(glob => glob.Action == RgGlobAction.Include);
-            HasPaths = Rules.Any(glob => glob.Target == RgGlobTarget.Path) ||
-                extra.Any(glob => glob.Target == RgGlobTarget.Path);
+            HasIncludes = Rules.Any(glob => glob.Action == GlobAction.Include);
+            HasPaths = Rules.Any(glob => glob.Target == GlobTarget.Path) ||
+                extra.Any(glob => glob.Target == GlobTarget.Path);
         }
     }
 
     private readonly record struct GlobOption(string Value, bool Reverse);
 
-    private string? BuildGlobs(SearchBudget budget, List<RgGlob> rules, CancellationToken token)
+    private string? BuildGlobs(SearchBudget budget, List<PathGlob> rules, CancellationToken token)
     {
         if (_globs.Count == 0 && _args.IgnoreCaseGlobs.Length == 0)
             return null;
@@ -51,7 +52,7 @@ public sealed partial class Rg
         string? Add(GlobOption option, bool ignoreCase)
         {
             var negated = option.Value.StartsWith('!');
-            var action = negated ^ option.Reverse ? RgGlobAction.Exclude : RgGlobAction.Include;
+            var action = negated ^ option.Reverse ? GlobAction.Exclude : GlobAction.Include;
             return compiler.Add(negated ? option.Value[1..] : option.Value, action, ignoreCase);
         }
     }
@@ -60,14 +61,14 @@ public sealed partial class Rg
 
     // Debit intermediate expansions as well as leaves. Even deeply nested braces
     // use bounded heap storage and cannot exhaust the call stack.
-    private sealed class GlobCompiler(SearchBudget budget, List<RgGlob> selected, GlobSource source, CancellationToken token)
+    private sealed class GlobCompiler(SearchBudget budget, List<PathGlob> selected, GlobSource source, CancellationToken token)
     {
         private readonly Stack<string> _pending = new();
         private readonly List<Range> _alternatives = new();
         private int _remaining = SearchPatternLoader.MaximumCount;
         private int _bytes = SearchPatternLoader.MaximumBytes;
 
-        public string? Add(string pattern, RgGlobAction action, bool ignoreCase)
+        public string? Add(string pattern, GlobAction action, bool ignoreCase)
         {
             var kind = source == GlobSource.FileType ? "type" : "glob";
             var length = Encoding.UTF8.GetByteCount(pattern);
@@ -133,7 +134,7 @@ public sealed partial class Rg
                 if (open < 0)
                 {
                     var rule = CompileGlob(glob, action, ignoreCase);
-                    selected.Add(source == GlobSource.FileType ? rule with { Target = RgGlobTarget.Basename } : rule);
+                    selected.Add(source == GlobSource.FileType ? rule with { Target = GlobTarget.Basename } : rule);
                     continue;
                 }
 
@@ -164,22 +165,6 @@ public sealed partial class Rg
         }
     }
 
-    private static RgGlob CompileGlob(string pattern, RgGlobAction action, bool ignoreCase)
-    {
-        var scope = pattern.EndsWith('/') ? RgGlobScope.DirectoriesOnly : RgGlobScope.FilesAndDirectories;
-        if (scope == RgGlobScope.DirectoriesOnly)
-            pattern = pattern[..^1];
-        var target = pattern.Contains('/') ? RgGlobTarget.Path : RgGlobTarget.Basename;
-        // rg's trailing /** requires a descendant; the shared matcher allows zero segments.
-        if (pattern.EndsWith("/**", StringComparison.Ordinal))
-            pattern += "/*";
-        if (pattern.StartsWith('/'))
-            pattern = pattern[1..];
-        var compiled = ByteGlobMatcher.CompileRipgrep(Utf8Text.Encode(pattern));
-        return new RgGlob(compiled, target, action, scope,
-            ignoreCase ? ByteGlobCaseSensitivity.AsciiInsensitive : ByteGlobCaseSensitivity.Sensitive);
-    }
-
     private bool ShouldIncludeEntry(GlobRules globs, ReadOnlyMemory<byte> directory, IgnoreRules ignore,
         ReadOnlyMemory<byte> display, DirectoryEntry entry, CancellationToken cancellationToken)
     {
@@ -199,23 +184,23 @@ public sealed partial class Rg
         var name = Utf8Text.Encode(entry.Name);
         // A matching command-line glob takes priority over local ignore rules.
         if (Match(globs.Rules, directory, 0) is { } action)
-            return action == RgGlobAction.Include;
+            return action == GlobAction.Include;
         if (!entry.IsDirectory && globs.HasIncludes)
             return false;
         var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git)
             ?? MatchLocal(ignore.Exclude) ?? Match(globs.ExplicitIgnores, directory, 0);
-        if (local == RgGlobAction.Exclude)
+        if (local == GlobAction.Exclude)
             return false;
         if (!entry.IsDirectory && globs.Types.Count > 0)
         {
             if (Match(globs.Types, ReadOnlyMemory<byte>.Empty, 0) is { } selection)
-                return selection == RgGlobAction.Include;
+                return selection == GlobAction.Include;
             if (globs.HasPositiveType)
                 return false;
         }
-        return local == RgGlobAction.Include || !hidden;
+        return local == GlobAction.Include || !hidden;
 
-        RgGlobAction? MatchLocal(IgnoreList? list)
+        GlobAction? MatchLocal(IgnoreList? list)
         {
             for (; list != null; list = list.Parent)
                 if (Match(list.Rules, display, list.Start) is { } found)
@@ -223,18 +208,17 @@ public sealed partial class Rg
             return null;
         }
 
-        RgGlobAction? Match(IReadOnlyList<RgGlob> rules, ReadOnlyMemory<byte> parent, int start)
+        GlobAction? Match(IReadOnlyList<PathGlob> rules, ReadOnlyMemory<byte> parent, int start)
         {
             ReadOnlyMemory<byte> path = default;
             for (var index = rules.Count - 1; index >= 0; index--)
             {
                 var glob = rules[index];
-                if (glob.Scope == RgGlobScope.DirectoriesOnly && !entry.IsDirectory)
+                if (glob.Scope == GlobScope.DirectoriesOnly && !entry.IsDirectory)
                     continue;
-                if (glob.Target == RgGlobTarget.Path && path.IsEmpty)
+                if (glob.Target == GlobTarget.Path && path.IsEmpty)
                     path = CombinePath(parent, name)[start..];
-                if (ByteGlobMatcher.IsMatch(glob.Pattern, glob.Target == RgGlobTarget.Path ? path.Span : name.Span,
-                        glob.Sensitivity, ByteGlobSeparatorMode.RequireGlobStar, cancellationToken))
+                if (glob.Matches(name.Span, path.Span, cancellationToken))
                     return glob.Action;
             }
             return null;
@@ -258,10 +242,4 @@ public sealed partial class Rg
             return buffer;
         }
     }
-
-    private enum RgGlobTarget { Basename, Path }
-    private enum RgGlobAction { Include, Exclude }
-    private enum RgGlobScope { FilesAndDirectories, DirectoriesOnly }
-    private readonly record struct RgGlob(
-        ByteGlobPattern Pattern, RgGlobTarget Target, RgGlobAction Action, RgGlobScope Scope, ByteGlobCaseSensitivity Sensitivity);
 }
