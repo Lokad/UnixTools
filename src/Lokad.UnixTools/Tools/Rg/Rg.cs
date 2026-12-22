@@ -55,6 +55,16 @@ public partial record RgArgs
     [Argument("Ignore case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Smart case.", Short = 'S', Long = "smart-case", AllowRepeated = true)] public bool SmartCase { get; init; }
     [Argument("Case sensitive.", Short = 's', Long = "case-sensitive", AllowRepeated = true)] public bool CaseSensitive { get; init; }
+    [Argument("Select files of this type.", Short = 't', Long = "type", ConsumeNextValueVerbatim = true)]
+    public string[] Types { get; init; } = [];
+    [Argument("Exclude files of this type.", Short = 'T', Long = "type-not", ConsumeNextValueVerbatim = true)]
+    public string[] ExcludedTypes { get; init; } = [];
+    [Argument("Add NAME:GLOB or NAME:include:TYPE,...", Long = "type-add", ConsumeNextValueVerbatim = true)]
+    public string[] TypeAdditions { get; init; } = [];
+    [Argument("Remove the definition of a type.", Long = "type-clear", ConsumeNextValueVerbatim = true)]
+    public string[] ClearedTypes { get; init; } = [];
+    [Argument("List file types and their globs.", Long = "type-list", AllowRepeated = true)]
+    public bool ListTypes { get; init; }
     [Argument("Glob patterns.", Short = 'g', Long = "glob", ConsumeNextValueVerbatim = true)] public string[] Globs { get; init; } = [];
     [Argument("ASCII case-insensitive globs.", Long = "iglob", ConsumeNextValueVerbatim = true)] public string[] IgnoreCaseGlobs { get; init; } = [];
     [Argument("Ignore ASCII case in --glob.", Long = "glob-case-insensitive", AllowRepeated = true)] public bool GlobCaseInsensitive { get; init; }
@@ -162,6 +172,7 @@ public sealed partial class Rg : IShellTool
     /// <summary> Stores the input paths to search. </summary>
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly ResolvedPath _defaultPath;
+    private readonly IReadOnlyList<TypeOption> _typeOptions;
     private readonly long _globMemory;
     private readonly PathOrder _order;
     private readonly OutputSeparators _separators;
@@ -193,6 +204,7 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<SearchPatternFile> patternFiles,
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
+        IReadOnlyList<TypeOption> typeOptions,
         int globBytes,
         Replacement? replacement,
         OutputSeparators separators,
@@ -212,6 +224,7 @@ public sealed partial class Rg : IShellTool
         _paths = paths;
         _defaultPath = defaultPath;
         // Include per-pattern tables, owned token/segment copies and compiler scratch space.
+        _typeOptions = typeOptions;
         _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
         _replacement = replacement;
         _separators = separators;
@@ -245,7 +258,7 @@ public sealed partial class Rg : IShellTool
         }
 
         if (!TextToolIO.TryGetUnixArguments(invocation,
-            [('r', "replace"), ('g', "glob"), ('e', "regexp"), ('f', "file"), ('E', "encoding"),
+            [('t', "type"), ('T', "type-not"), ('r', "replace"), ('g', "glob"), ('e', "regexp"), ('f', "file"), ('E', "encoding"),
              ('M', "max-columns"), ('C', "context"), ('B', "before-context"), ('A', "after-context"),
              ('m', "max-count"), ('d', "max-depth")], out var arguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
@@ -285,6 +298,7 @@ public sealed partial class Rg : IShellTool
         var outputMode = OutputMode.Lines;
         FileSizeLimit? maxFileSize = null;
         RgArgs args;
+        var typeOptions = new List<TypeOption>();
         var parserArguments = new List<ITokenizedArguments>();
         try
         {
@@ -352,9 +366,9 @@ public sealed partial class Rg : IShellTool
         };
 
         // Pattern and file resolution
-        var patterns = args.ListFiles ? [] : args.Patterns;
+        var patterns = args.ListFiles || args.ListTypes ? [] : args.Patterns;
         string[] filePaths;
-        if (args.ListFiles || patterns.Length > 0 || args.PatternFiles.Length > 0)
+        if (args.ListFiles || args.ListTypes || patterns.Length > 0 || args.PatternFiles.Length > 0)
         {
             filePaths = args.Args;
         }
@@ -443,6 +457,7 @@ public sealed partial class Rg : IShellTool
             patternFiles,
             paths,
             defaultPath,
+            typeOptions,
             globBytes,
             replacement,
             OutputSeparators.Create(args, pathSeparator),
@@ -476,6 +491,27 @@ public sealed partial class Rg : IShellTool
             while (tokens.Shift() is { } token)
             {
                 parserArguments.Add(token);
+                switch (token)
+                {
+                    case ShortArgWithValue { Name: 't' } include:
+                        typeOptions.Add(new(TypeAction.Include, include.Value));
+                        break;
+                    case ShortArgWithValue { Name: 'T' } exclude:
+                        typeOptions.Add(new(TypeAction.Exclude, exclude.Value));
+                        break;
+                    case LongArgWithValue { Name: "type" } include:
+                        typeOptions.Add(new(TypeAction.Include, include.Value));
+                        break;
+                    case LongArgWithValue { Name: "type-not" } exclude:
+                        typeOptions.Add(new(TypeAction.Exclude, exclude.Value));
+                        break;
+                    case LongArgWithValue { Name: "type-add" } add:
+                        typeOptions.Add(new(TypeAction.Add, add.Value));
+                        break;
+                    case LongArgWithValue { Name: "type-clear" } clear:
+                        typeOptions.Add(new(TypeAction.Clear, clear.Value));
+                        break;
+                }
                 if (token is ShortArgSet flags)
                 {
                     foreach (var option in flags.Options)

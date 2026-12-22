@@ -14,12 +14,17 @@ public sealed partial class Rg
     {
         public RgGlob[] Rules { get; }
         public IReadOnlyList<RgGlob> ExplicitIgnores { get; }
+        public IReadOnlyList<RgGlob> Types { get; }
+        public bool HasPositiveType { get; }
         public bool HasIncludes { get; }
         public bool HasPaths { get; }
 
-        public GlobRules(RgArgs args, IReadOnlyList<RgGlob> extra, CancellationToken cancellationToken)
+        public GlobRules(RgArgs args, IReadOnlyList<RgGlob> extra, IReadOnlyList<RgGlob> types,
+            CancellationToken cancellationToken)
         {
             ExplicitIgnores = extra;
+            Types = types;
+            HasPositiveType = types.Any(glob => glob.Action == RgGlobAction.Include);
             // ripgrep applies the entire --iglob group after --glob, in group order.
             Rules = new RgGlob[args.Globs.Length + args.IgnoreCaseGlobs.Length];
             for (var index = 0; index < Rules.Length; index++)
@@ -65,13 +70,13 @@ public sealed partial class Rg
             return false;
         var hidden = !_args.IncludeHidden && entry.Name.StartsWith('.');
         var hasIgnores = ignore.HasRules || globs.ExplicitIgnores.Count != 0;
-        if (hidden && !globs.HasIncludes && !hasIgnores)
+        if (hidden && !globs.HasIncludes && !hasIgnores && !globs.HasPositiveType)
             return false;
         // Listing names never requires opening files or checking binary extensions.
         if (entry.Kind == FilePathKind.File && !_args.ListFiles
             && _binaryMode == RgBinaryMode.Automatic && HasBinaryExtension(entry.Name))
             return false;
-        if (globs.Rules.Length == 0 && !hasIgnores)
+        if (globs.Rules.Length == 0 && !hasIgnores && globs.Types.Count == 0)
             return true;
 
         var name = Utf8Text.Encode(entry.Name);
@@ -82,7 +87,16 @@ public sealed partial class Rg
             return false;
         var local = MatchLocal(ignore.Ripgrep) ?? MatchLocal(ignore.Dot) ?? MatchLocal(ignore.Git)
             ?? Match(globs.ExplicitIgnores, directory, 0);
-        return local is { } rule ? rule == RgGlobAction.Include : !hidden;
+        if (local == RgGlobAction.Exclude)
+            return false;
+        if (!entry.IsDirectory && globs.Types.Count > 0)
+        {
+            if (Match(globs.Types, ReadOnlyMemory<byte>.Empty, 0) is { } selection)
+                return selection == RgGlobAction.Include;
+            if (globs.HasPositiveType)
+                return false;
+        }
+        return local == RgGlobAction.Include || !hidden;
 
         RgGlobAction? MatchLocal(IgnoreList? list)
         {

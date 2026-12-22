@@ -13,6 +13,9 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `rg` adds ordered type filters, custom types, explicit ignore files and
+  modification-time sorting. `-r` supports literal text and the whole match.
+  Capture references beyond `$0` are rejected.
 - `rg` adds CRLF, trimming, headings, custom separators, passthrough and
   stop-on-nonmatch. Negations for fixed strings, inversion, PCRE2, multiline
   and gzip search now participate in option order.

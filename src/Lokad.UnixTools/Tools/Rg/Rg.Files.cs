@@ -30,6 +30,18 @@ public sealed partial class Rg
     private async Task<int> ExecuteCoreAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
         SearchBudget budget, Action<int>? scanProgress, CancellationToken cancellationToken)
     {
+        var types = new List<RgGlob>();
+        if (_typeOptions.Count > 0 || _args.ListTypes)
+        {
+            if (BuildTypes(budget, types, cancellationToken, out var definitions) is { } problem)
+            {
+                await diagnostics.WriteAsync($"rg: {problem}\n", cancellationToken).ConfigureAwait(false);
+                return 2;
+            }
+            if (_args.ListTypes)
+                return await WriteTypesAsync(host, definitions, budget, cancellationToken).ConfigureAwait(false);
+        }
+
         // User-supplied files are explicit host operands. Never probe ancestors of
         // a search root or consult process-wide ignore locations.
         var extra = new List<RgGlob>();
@@ -59,7 +71,7 @@ public sealed partial class Rg
                 extra.AddRange(rules);
             }
         }
-        var globs = new GlobRules(_args, extra, cancellationToken);
+        var globs = new GlobRules(_args, extra, types, cancellationToken);
         var paths = _paths.Count == 0 ? [_defaultPath] : _paths;
         var hadError = false;
         var output = DescriptorWriteResult.Open;
