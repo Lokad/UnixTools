@@ -32,7 +32,7 @@ internal static class ZipArchiveOperations
             return false;
         // Info-ZIP always chooses the suffixed output, even when an
         // extensionless literal exists. Preserve the virtual null device.
-        if (CanAppendSuffix(path) && !path.Absolute.FileName.Contains('.'))
+        if (ArchiveInputNames.CanAppendSuffix(path) && !path.Absolute.FileName.Contains('.'))
         {
             if (!PathResolution.TryResolveArgument(name + DefaultSuffix, directory, out path))
                 return false;
@@ -40,10 +40,6 @@ internal static class ZipArchiveOperations
         archive = path;
         return true;
     }
-
-    private static bool CanAppendSuffix(ResolvedPath path) =>
-        !path.Lookup.Path.EndsWith('/') && !path.Lookup.HasFinalDotComponent &&
-        !path.Absolute.Equals(FileDescriptor.DevNullPath);
 
     private static async Task<(ResolvedPath Path, FileOpenResult Opened)> OpenNamedAsync(
         IShellHost host, ResolvedPath original, FileSnapshotResult? captured, CancellationToken ct)
@@ -54,21 +50,9 @@ internal static class ZipArchiveOperations
         var path = original;
         try
         {
-            var resolved = await host.ResolveFileAsync(path.Lookup, ct).ConfigureAwait(false);
-            if (Missing(resolved) && CanAppendSuffix(original))
-            {
-                foreach (var suffix in new[] { DefaultSuffix, ".ZIP" })
-                {
-                    if (!PathResolution.TryResolveReadArgument(original.Lookup.Path + suffix, ShellPath.Root, out var candidate))
-                        break;
-                    var alternative = await host.ResolveFileAsync(candidate.Lookup, ct).ConfigureAwait(false);
-                    if (Missing(alternative))
-                        continue;
-                    path = candidate.WithDisplay(Utf8Text.Encode(Utf8Text.Decode(original.Display) + suffix));
-                    resolved = alternative;
-                    break;
-                }
-            }
+            var (candidate, resolved) = await ArchiveInputNames.ResolveAsync(host, original, [DefaultSuffix, ".ZIP"], ct)
+                .ConfigureAwait(false);
+            path = ArchiveInputNames.IsMissing(resolved) ? original : candidate;
 
             // Do not retry an access, snapshot, open, or content failure with
             // another name. Open the exact version selected by the lookup.
@@ -83,8 +67,6 @@ internal static class ZipArchiveOperations
             return (path, FileOpenResult.Failed(OperationError.FromException(exception)));
         }
 
-        static bool Missing(FilePathResolutionResult result) => result.Error is { } error
-            ? error.Kind == OperationErrorKind.NotFound : result.Info.Kind == FilePathKind.Missing;
     }
 
     public static async Task<int> ReadArchiveAsync(

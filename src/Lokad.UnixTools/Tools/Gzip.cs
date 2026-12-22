@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -28,9 +29,12 @@ public readonly record struct GzipArguments(
 {
     /// <summary>Validate all gzip members and discard decoded bytes.</summary>
     public bool Test { get; init; }
+
+    /// <summary>Preferred suffix for compression and decompression lookup.</summary>
+    public string Suffix { get; init; } = ".gz";
 }
 
-[Arguments("Compresses or decompresses files.", AllowSingleDashLongOptions = false)]
+[Arguments("Compresses or decompresses files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record GzipArgs
 {
     [Argument("Decompress.", Short = 'd', LongNames = new[] { "decompress", "uncompress" }, AllowRepeated = true)]
@@ -45,6 +49,8 @@ public partial record GzipArgs
     public bool Fast { get; init; }
     [Argument("Use optimal compression.", ShortNames = new[] { '6', '7', '8', '9' }, Long = "best", AllowRepeated = true)]
     public bool Best { get; init; }
+    [Argument("Use this filename suffix instead of .gz.", Short = 'S', Long = "suffix", ConsumeNextValueVerbatim = true)]
+    public string[] Suffixes { get; init; } = [];
     [Argument("Input files.", Name = "file")]
     public IReadOnlyList<string> Paths { get; init; } = [];
 }
@@ -75,6 +81,12 @@ public sealed class Gzip : IShellTool
     private enum OutputMode { Files, StandardOutput, Test }
     private readonly OutputMode _outputMode;
     private readonly CompressionLevel _level;
+    private readonly string _suffix;
+    private readonly string[] _lookupSuffixes;
+    // GNU gzip recognizes these suffixes on explicit operands. Only a
+    // subset participate in fallback when the literal operand is absent.
+    private static readonly string[] KnownSuffixes = [".tgz", ".taz", ".gz", ".z", "-gz", "-z", "_z"];
+    private static readonly string[] DefaultLookupSuffixes = [".gz", ".z", "-z", ".Z"];
 
     private Gzip(IReadOnlyList<TextInputOperand> paths, CommandInvocation invocation, GzipArguments args)
     {
@@ -86,6 +98,9 @@ public sealed class Gzip : IShellTool
         _keepOriginal = args.KeepOriginal;
         _outputMode = args.Test ? OutputMode.Test : args.Stdout ? OutputMode.StandardOutput : OutputMode.Files;
         _level = args.CompressionLevel;
+        _suffix = args.Suffix;
+        _lookupSuffixes = _suffix == ".gz" ? DefaultLookupSuffixes
+            : new[] { _suffix }.Concat(DefaultLookupSuffixes).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>
@@ -133,7 +148,8 @@ public sealed class Gzip : IShellTool
         out ReadOnlyMemory<byte> error)
     {
         parsed = default;
-        if (!TextToolIO.TryTokenizeFlags<GzipArgs>(invocation, "gzip", out var tokens, out var flagError))
+        if (!TextToolIO.TryTokenizeOptions<GzipArgs>(invocation, "gzip", [('S', "suffix")],
+            out var tokens, out var flagError))
         {
             error = flagError.Message;
             return false;
@@ -157,9 +173,15 @@ public sealed class Gzip : IShellTool
                     level = CompressionLevel.Optimal;
             }
             var args = Parser.ParseTokenized<GzipArgs>(new TokenizedArguments(tokens));
+            var suffix = args.Suffixes.LastOrDefault() ?? ".gz";
+            if (suffix.Length == 0 || suffix.Contains('/') || Encoding.UTF8.GetByteCount(suffix) > 30)
+            {
+                error = Utf8Text.Encode($"gzip: invalid suffix '{suffix}'\n");
+                return false;
+            }
             error = ReadOnlyMemory<byte>.Empty;
             parsed = new GzipArguments(decompressByDefault || args.Decompress || args.Test,
-                args.KeepOriginal, args.Stdout, level, args.Paths) { Test = args.Test };
+                args.KeepOriginal, args.Stdout, level, args.Paths) { Test = args.Test, Suffix = suffix };
             return true;
         }
         catch (ParseException ex)
@@ -168,6 +190,19 @@ public sealed class Gzip : IShellTool
             return false;
         }
     }
+
+    private string? FindSuffix(string name)
+    {
+        foreach (var suffix in KnownSuffixes)
+            if (name.Length > suffix.Length && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return name[^suffix.Length..];
+        return name.Length > _suffix.Length && name.EndsWith(_suffix, StringComparison.OrdinalIgnoreCase)
+            ? name[^_suffix.Length..] : null;
+    }
+
+    private static string StripSuffix(string name, string suffix) =>
+        name[..^suffix.Length] + (suffix.Equals(".tgz", StringComparison.OrdinalIgnoreCase)
+            || suffix.Equals(".taz", StringComparison.OrdinalIgnoreCase) ? ".tar" : "");
 
     /// <summary> Executes the gzip/gunzip tool using the provided host. </summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -205,7 +240,9 @@ public sealed class Gzip : IShellTool
             FilePathResolutionResult resolved;
             try
             {
-                resolved = await host.ResolveFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
+                var alternatives = _decompress && FindSuffix(path.Absolute.FileName) == null ? _lookupSuffixes : [];
+                (path, resolved) = await ArchiveInputNames.ResolveAsync(host, path, alternatives, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception error) when (error is PermissionDeniedException or MissingPathException or IOException)
             {
@@ -257,28 +294,29 @@ public sealed class Gzip : IShellTool
                 if (namedOutput)
                 {
                     var name = path.Absolute.FileName;
-                    var hasSuffix = name.Length > 3 && name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase);
-                    if (!_decompress && hasSuffix)
+                    var suffix = FindSuffix(name);
+                    if (!_decompress && suffix != null)
                     {
-                        await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {name[^3..]} suffix -- unchanged\n",
+                        await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {suffix} suffix -- unchanged\n",
                             cancellationToken).ConfigureAwait(false);
                         continue;
                     }
-                    if (_decompress && (!hasSuffix || name[..^3] is "." or ".."))
+                    if (_decompress && (suffix == null || name[..^suffix.Length] is "." or ".."))
                     {
                         hadWarning = true;
                         await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
                         continue;
                     }
 
-                    var outputName = _decompress ? name[..^3] : name + ".gz";
+                    var outputName = suffix == null ? name + _suffix : StripSuffix(name, suffix);
                     if (path.Absolute.Parent?.TryChild(outputName) is not { } output)
                     {
                         await ReportAsync(path.Display, new OperationError("Invalid output name\n")).ConfigureAwait(false);
                         continue;
                     }
-                    destination = new ResolvedPath(_decompress ? path.Display[..^3]
-                        : ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display).Append(".gz"u8).ToMemory(), output);
+                    var display = Utf8Text.Decode(path.Display);
+                    destination = new ResolvedPath(Utf8Text.Encode(suffix == null
+                        ? display + _suffix : StripSuffix(display, suffix)), output);
                 }
                 var outcome = await ProcessInputAsync(inputFd, path.Display, destination).ConfigureAwait(false);
                 hadError |= outcome == Outcome.Failed;

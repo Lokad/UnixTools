@@ -263,21 +263,23 @@ internal static class TextToolIO
     /// <summary>Tokenizes an ASCII flag-only schema, retaining legacy byte-valued errors.</summary>
     public static bool TryTokenizeFlags<TArgs>(CommandInvocation invocation, string commandName,
         out IReadOnlyList<ITokenizedArguments> arguments, out FlagError error)
+        where TArgs : ICliParsed<TArgs> =>
+        TryTokenizeOptions<TArgs>(invocation, commandName, [], out arguments, out error);
+
+    /// <summary>Tokenizes flags and required values while retaining byte-valued option errors.
+    /// Value options use attached short syntax and consume the next word verbatim.</summary>
+    internal static bool TryTokenizeOptions<TArgs>(CommandInvocation invocation, string commandName,
+        IReadOnlyList<(char Short, string Long)> valueOptions,
+        out IReadOnlyList<ITokenizedArguments> arguments, out FlagError error)
         where TArgs : ICliParsed<TArgs>
     {
         arguments = [];
         error = default;
 
-        // Reject assignments even if the value is empty or non-UTF-8. Preserve
-        // raw diagnostics and the first error in argument order.
-        var parsingOptions = true;
         foreach (var value in invocation.Arguments)
         {
             var bytes = value.Bytes.Span;
-            if (bytes.SequenceEqual("--"u8))
-                parsingOptions = false;
-            if (!System.Text.Unicode.Utf8.IsValid(bytes)
-                || (parsingOptions && bytes.StartsWith("--"u8) && bytes.Contains((byte)'=')))
+            if (!System.Text.Unicode.Utf8.IsValid(bytes))
             {
                 error = FindFlagError();
                 return false;
@@ -290,15 +292,56 @@ internal static class TextToolIO
             return false;
         }
 
+        // Lokad.Cli consumes an optional '=' after an attached short
+        // option. Unix tools keep it as the first byte of the value.
+        if (valueOptions.Count != 0)
+        {
+            string[]? normalized = null;
+            for (var index = 0; index < decoded.Count; index++)
+            {
+                var word = decoded[index];
+                if (word == "--")
+                    break;
+                if (word.StartsWith("--", StringComparison.Ordinal))
+                {
+                    if (!word.Contains('=') && TakesValue(null, word[2..]))
+                        index++;
+                    continue;
+                }
+                if (!word.StartsWith('-'))
+                    continue;
+                for (var offset = 1; offset < word.Length; offset++)
+                {
+                    if (!TakesValue(word[offset], null))
+                        continue;
+                    if (++offset == word.Length)
+                        index++;
+                    else if (word[offset] == '=')
+                    {
+                        if (!invocation.TryChargeArgumentCopies(word.Length + 1L, out var copyError))
+                        {
+                            error = new FlagError(copyError, InvalidOption: false);
+                            return false;
+                        }
+                        normalized ??= System.Linq.Enumerable.ToArray(decoded);
+                        normalized[index] = word.Insert(offset, "=");
+                    }
+                    break;
+                }
+            }
+            if (normalized != null)
+                decoded = normalized;
+        }
+
         try
         {
             var cursor = Parser.Tokenize<TArgs>(decoded);
             var tokens = new List<ITokenizedArguments>(decoded.Count);
             while (cursor.Shift() is { } token)
             {
-                // GroupedValues can reinterpret an unknown trailing flag as a
-                // value for the first flag. These schemas contain no value options.
-                if (token is ShortArgWithValue or LongArgWithValue)
+                // The CLI tokenizer accepts --flag=value even for switches.
+                if (token is ShortArgWithValue shortValue && !TakesValue(shortValue.Name, null)
+                    || token is LongArgWithValue longValue && !TakesValue(null, longValue.Name))
                 {
                     error = FindFlagError();
                     return false;
@@ -311,6 +354,14 @@ internal static class TextToolIO
         catch (ParseException)
         {
             error = FindFlagError();
+            return false;
+        }
+
+        bool TakesValue(char? shortName, string? longName)
+        {
+            foreach (var option in valueOptions)
+                if (option.Short == shortName || option.Long == longName)
+                    return true;
             return false;
         }
 
@@ -332,6 +383,20 @@ internal static class TextToolIO
                 }
 
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
+                if (valueOptions.Count > 0 && (shortOption
+                    ? TakesValue((char)item.ShortName, null)
+                    : item.LongName.TryGetUtf8Text(out var longName) && TakesValue(null, longName)))
+                {
+                    var value = item.Value;
+                    if (!item.HasValue && !parser.TryReadShortGroupRemainder(out value) && !parser.TryReadRaw(out value))
+                        return new FlagError(Utf8Text.Encode($"{commandName}: missing option argument\n"), InvalidOption: true);
+                    if (!System.Text.Unicode.Utf8.IsValid(value.Bytes.Span))
+                    {
+                        invocation.TryDecodeArgument(value, out _, out var decodeError);
+                        return new FlagError(decodeError, InvalidOption: false);
+                    }
+                    continue;
+                }
                 var valid = shortOption ? knownShort.Contains(item.ShortName)
                     : !item.HasValue && knownLong.Contains(item.LongName);
                 if (!valid && !item.HasValue)
@@ -364,7 +429,7 @@ internal static class TextToolIO
                 else message.Append(item.LongName.Bytes);
                 return new FlagError(message.Append((byte)'\n').ToMemory(), InvalidOption: true);
             }
-            throw new InvalidOperationException("The flag-only tokenizer failed without an invalid flag or operand.");
+            throw new InvalidOperationException("The tokenizer failed without an invalid option or operand.");
         }
     }
 
