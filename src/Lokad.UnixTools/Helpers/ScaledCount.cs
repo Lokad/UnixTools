@@ -6,16 +6,21 @@ namespace Lokad.UnixTools.Helpers;
 /// <summary>GNU decimal counts with an optional block, SI or binary multiplier.</summary>
 internal static class ScaledCount
 {
+    private enum Syntax { Count, Comparison, DiskUsage }
+
     // Slice limits beyond the host's maximum length still select all or none.
     // Split must represent the actual chunk boundary and rejects overflow.
     public static bool TryParse(ReadOnlySpan<char> text, bool saturate, out long count) =>
-        TryParse(text, saturate, diffutils: false, out count);
+        TryParse(text, saturate, Syntax.Count, out count);
 
     /// <summary>Diffutils recognizes base prefixes and has a narrower set of units.</summary>
     public static bool TryParseComparisonSize(ReadOnlySpan<char> text, out long count) =>
-        TryParse(text, saturate: true, diffutils: true, out count);
+        TryParse(text, saturate: true, Syntax.Comparison, out count);
 
-    private static bool TryParse(ReadOnlySpan<char> text, bool saturate, bool diffutils, out long count)
+    public static bool TryParseDiskSize(ReadOnlySpan<char> text, out long count) =>
+        TryParse(text, saturate: false, Syntax.DiskUsage, out count);
+
+    private static bool TryParse(ReadOnlySpan<char> text, bool saturate, Syntax syntax, out long count)
     {
         count = 0;
         var originalLength = text.Length;
@@ -25,7 +30,7 @@ internal static class ScaledCount
 
         var start = text[0] == '+' ? 1 : 0;
         var radix = 10;
-        if (diffutils && start < text.Length && text[start] == '0')
+        if (syntax != Syntax.Count && start < text.Length && text[start] == '0')
         {
             radix = 8;
             if (start + 1 < text.Length && text[start + 1] is 'x' or 'X' or 'b' or 'B')
@@ -57,7 +62,8 @@ internal static class ScaledCount
             return true;
 
         var unit = text[index++];
-        if (diffutils && unit is 'b' or 'm' or 'R' or 'Q')
+        if (syntax == Syntax.Comparison && unit is 'b' or 'm' or 'R' or 'Q'
+            || syntax == Syntax.DiskUsage && unit == 'b')
             return false;
         var exponent = "KMGTPEZYRQ".IndexOf(unit switch { 'k' => 'K', 'm' => 'M', _ => unit }) + 1;
         var factor = 1024;

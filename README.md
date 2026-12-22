@@ -77,6 +77,10 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
 
+## Apparent disk usage
+
+`du` uses file lengths because the host does not expose allocated disk blocks. `-B SIZE` rounds up to whole blocks and `-m` selects MiB. `-t SIZE` filters rows by the original byte count. Negative thresholds select sizes at or below their magnitude. `-c` includes filtered entries in the total.
+
 ## File operations
 
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.

@@ -12,6 +12,49 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class DuTests
 {
+    [Theory]
+    [InlineData("-b -B2 -B4", "1\tfile\n")]
+    [InlineData("-b -B4 --block-size=2", "2\tfile\n")]
+    [InlineData("-b -B0x2", "2\tfile\n")]
+    [InlineData("-b -B010", "1\tfile\n")]
+    [InlineData("-b -BK", "1K\tfile\n")]
+    [InlineData("-b -BKB", "1kB\tfile\n")]
+    [InlineData("-b -B1KiB", "1\tfile\n")]
+    [InlineData("-b -BKiB", "1KiB\tfile\n")]
+    [InlineData("-b -m", "1\tfile\n")]
+    [InlineData("-m -b", "3\tfile\n")]
+    [InlineData("-b -B4 -t3", "1\tfile\n")]
+    [InlineData("-b -t-3", "3\tfile\n")]
+    [InlineData("-b -t-2", "")]
+    [InlineData("-b -t10 --threshold=1", "3\tfile\n")]
+    [InlineData("-b -t1 -t10", "")]
+    [InlineData("-b -t1K -c", "3\ttotal\n")]
+    public async Task Du_ThresholdUsesBytesBeforeRoundingAndDoesNotFilterTotals(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/file", "abc");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [.. flags.Split(' '), "file"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-B0")]
+    [InlineData("-B08")]
+    [InlineData("-B2b")]
+    [InlineData("--block-size=invalid")]
+    [InlineData("-t-0")]
+    [InlineData("--threshold=bad")]
+    public async Task Du_InvalidValuesFailBeforeReplacementOrLookup(string invalid)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Du.TryParse(BuildInvocation("du", invalid, "-B1", "-t1", "file")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Empty(host.ResolutionBatches);
+    }
+
     [Fact]
     public async Task Du_AllListsFilesAndDirectories()
     {

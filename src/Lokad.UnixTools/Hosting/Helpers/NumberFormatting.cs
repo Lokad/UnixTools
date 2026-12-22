@@ -12,7 +12,9 @@ public static class NumberFormatting
     /// <summary>
     /// Gets the number of fixed-size blocks required to contain a non-negative value.
     /// </summary>
-    public static long GetBlockCount(long value, int blockSize)
+    public static long GetBlockCount(long value, int blockSize) => GetBlockCount(value, (long)blockSize);
+
+    internal static long GetBlockCount(long value, long blockSize)
     {
         if (value < 0)
             throw new ArgumentOutOfRangeException(nameof(value));

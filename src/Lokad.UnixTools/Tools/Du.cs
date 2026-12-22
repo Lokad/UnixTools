@@ -24,6 +24,12 @@ public partial record DuArgs
 
     [Argument("Count all files.", Short = 'a', Long = "all", AllowRepeated = true)] public bool All { get; init; }
     [Argument("Display sizes in bytes.", Short = 'b', Long = "bytes", AllowRepeated = true)] public bool Bytes { get; init; }
+    [Argument("Round up to blocks of SIZE.", Short = 'B', Long = "block-size", ConsumeNextValueVerbatim = true)]
+    public string[] BlockSizes { get; init; } = [];
+    [Argument("Use mebibytes.", Short = 'm', AllowRepeated = true)] public bool Mebibytes { get; init; }
+    [Argument("Show sizes at least SIZE, or at most SIZE when negative.", Short = 't',
+        Long = "threshold", ConsumeNextValueVerbatim = true)]
+    public string[] Thresholds { get; init; } = [];
     [Argument("Show grand total.", Short = 'c', Long = "total", AllowRepeated = true)] public bool Total { get; init; }
     [Argument("Max depth.", Short = 'd', Long = "max-depth", ConsumeNextValueVerbatim = true)] public int? MaxDepth { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
@@ -51,9 +57,55 @@ public partial record DuArgs
 /// <summary> A minimal implementation of the du tool. </summary>
 public sealed class Du : IShellTool
 {
-    private enum Units { Bytes, Kibibytes, Human, Si }
+    private enum Scale { Fixed, Human, Si }
+
+    private readonly record struct Units(Scale Scale, long BlockSize, string Suffix)
+    {
+        public static Units Bytes => new(Scale.Fixed, 1, "");
+        public static Units Kibibytes => new(Scale.Fixed, 1024, "");
+        public static Units Mebibytes => new(Scale.Fixed, 1024 * 1024, "");
+        public static Units Human => new(Scale.Human, 1024, "");
+        public static Units Si => new(Scale.Si, 1000, "");
+
+        public static bool TryParse(string value, out Units units)
+        {
+            units = default;
+            if (value is "human-readable" or "si")
+            {
+                units = value == "si" ? Si : Human;
+                return true;
+            }
+            if (!ScaledCount.TryParseDiskSize(value, out var size) || size == 0)
+                return false;
+            // A bare unit requests a suffix in the output, unlike -B1K.
+            var suffix = char.IsAsciiLetter(value[0]) ? value switch
+            {
+                "k" => "K", "m" => "M", "KB" => "kB", "kiB" => "KiB",
+                "mB" => "MB", "miB" => "MiB", _ => value
+            } : "";
+            units = new Units(Scale.Fixed, size, suffix);
+            return true;
+        }
+    }
+
+    private readonly record struct Threshold(long Bytes, bool Maximum)
+    {
+        public bool Includes(long bytes) => Maximum ? bytes <= Bytes : bytes >= Bytes;
+
+        public static bool TryParse(string value, out Threshold threshold)
+        {
+            threshold = default;
+            var maximum = value.StartsWith('-');
+            if (!ScaledCount.TryParseDiskSize(value.AsSpan(maximum ? 1 : 0), out var bytes)
+                || maximum && bytes == 0)
+                return false;
+            threshold = new Threshold(bytes, maximum);
+            return true;
+        }
+    }
 
     private readonly Units _units;
+    private readonly Threshold _threshold;
     private readonly FileNamePattern[] _exclude;
     private readonly record struct Usage(long Bytes, bool IsDirectory);
 
@@ -69,7 +121,8 @@ public sealed class Du : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DuArgs args,
-        Units units)
+        Units units,
+        Threshold threshold)
     {
         _paths = paths;
         _links = links;
@@ -77,6 +130,7 @@ public sealed class Du : IShellTool
         _stdErr = stdErr;
         _args = args;
         _units = units;
+        _threshold = threshold;
         _exclude = args.Exclude.Select(pattern => new FileNamePattern(pattern, false)).ToArray();
     }
 
@@ -87,6 +141,7 @@ public sealed class Du : IShellTool
 
         DuArgs args;
         Units? units = null;
+        var threshold = default(Threshold);
         var links = LinkMode.Physical;
         try
         {
@@ -109,7 +164,7 @@ public sealed class Du : IShellTool
                         };
                         units = flag switch
                         {
-                            'b' => Units.Bytes, 'k' => Units.Kibibytes, 'h' => Units.Human,
+                            'b' => Units.Bytes, 'k' => Units.Kibibytes, 'm' => Units.Mebibytes, 'h' => Units.Human,
                             _ => units
                         };
                     }
@@ -127,6 +182,26 @@ public sealed class Du : IShellTool
                         _ => units
                     };
                 }
+                var block = token switch
+                {
+                    ShortArgWithValue { Name: 'B' } value => value.Value,
+                    LongArgWithValue { Name: "block-size" } value => value.Value,
+                    _ => null
+                };
+                if (block != null)
+                {
+                    if (!Units.TryParse(block, out var selected))
+                        return new Error(Utf8Text.Encode($"du: invalid block size '{block}'\n"), invocation, 1);
+                    units = selected;
+                }
+                var limit = token switch
+                {
+                    ShortArgWithValue { Name: 't' } value => value.Value,
+                    LongArgWithValue { Name: "threshold" } value => value.Value,
+                    _ => null
+                };
+                if (limit != null && !Threshold.TryParse(limit, out threshold))
+                    return new Error(Utf8Text.Encode($"du: invalid threshold '{limit}'\n"), invocation, 1);
                 var depth = token switch
                 {
                     ShortArgWithValue { Name: 'd' } value => value.Value,
@@ -160,7 +235,7 @@ public sealed class Du : IShellTool
         // Preserve the established byte default. Explicit --apparent-size, like GNU du,
         // uses 1 KiB blocks in the absence of a unit option.
         units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
-        return new Du(paths, links, invocation.StdOut, invocation.StdErr, args, units.Value);
+        return new Du(paths, links, invocation.StdOut, invocation.StdErr, args, units.Value, threshold);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -352,10 +427,10 @@ public sealed class Du : IShellTool
                 total = metadata?.GetRequiredSize() ?? 0;
             }
 
-            if (output.IsOpen && (depth == 0 ||
+            var displayed = _args.SeparateDirectories ? total - subdirectories : total;
+            if (output.IsOpen && _threshold.Includes(displayed) && (depth == 0 ||
                     (!_args.Summary && (directory || _args.All) && ShouldEmitAtDepth(depth))))
-                await WriteLineAsync(output, _args.SeparateDirectories ? total - subdirectories : total,
-                    path.Display).ConfigureAwait(false);
+                await WriteLineAsync(output, displayed, path.Display).ConfigureAwait(false);
             // The grand total includes every file even with -S and hidden directory rows.
             return new Usage(total, directory);
         }
@@ -368,21 +443,18 @@ public sealed class Du : IShellTool
         long size,
         ReadOnlyMemory<byte> path)
     {
-        var sizeBytes = FormatSize(size);
-        var buffer = new byte[sizeBytes.Length + 1 + path.Length + 1];
-        sizeBytes.CopyTo(buffer.AsMemory());
-        buffer[sizeBytes.Length] = (byte)'\t';
-        path.CopyTo(buffer.AsMemory(sizeBytes.Length + 1));
-        buffer[^1] = _args.Null ? (byte)0 : (byte)'\n';
-        await output.WriteAsync(buffer).ConfigureAwait(false);
+        if (_units.Scale == Scale.Fixed)
+        {
+            await output.WriteIntegerAsync(NumberFormatting.GetBlockCount(size, _units.BlockSize)).ConfigureAwait(false);
+            if (_units.Suffix.Length != 0)
+                await output.WriteUtf8Async(_units.Suffix.AsMemory()).ConfigureAwait(false);
+        }
+        else
+            await output.WriteAsync(NumberFormatting.FormatScaledSize(size, (int)_units.BlockSize,
+                _units.Scale == Scale.Si ? "kMGTPE" : "KMGTPE")).ConfigureAwait(false);
+        await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
+        await output.WriteAsync(path).ConfigureAwait(false);
+        await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
     }
-
-    private ReadOnlyMemory<byte> FormatSize(long size) => _units switch
-    {
-        Units.Human => NumberFormatting.FormatScaledSize(size, 1024, "KMGTPE"),
-        Units.Si => NumberFormatting.FormatScaledSize(size, 1000, "kMGTPE"),
-        Units.Kibibytes => NumberFormatting.FormatNumber(NumberFormatting.GetBlockCount(size, 1024)),
-        _ => NumberFormatting.FormatNumber(size)
-    };
 }
