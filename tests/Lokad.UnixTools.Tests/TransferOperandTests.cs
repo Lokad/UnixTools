@@ -8,6 +8,39 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TransferOperandTests
 {
     [Theory]
+    [InlineData("cp", "target", "target/a")]
+    [InlineData("cp", "-t target", "target/a")]
+    [InlineData("mv", "target", "target/a")]
+    [InlineData("mv", "existing", "existing")]
+    [InlineData("mv", "-T exact", "exact")]
+    public async Task StripTrailingSlashesChangesTheExplicitSourceLookupAndDisplay(string name, string args, string path)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        host.AddFile("/existing", "old");
+        host.AddDirectory("/target");
+        Assert.Equal(0, await RunAsync(host, name, ["--strip-trailing-slashes", "-v", "a///", .. args.Split(' ')]));
+        Assert.Equal("new", host.ReadFile("/" + path));
+        Assert.Contains($"'a' -> '{path}'", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("cp", "existing")]
+    [InlineData("cp", "new")]
+    [InlineData("mv", "new")]
+    public async Task ImplicitDirectTransferStillRequiresDirectoryTraversal(string command, string destination)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "source");
+        host.AddFile("/existing", "old");
+        Assert.Equal(1, await RunAsync(host, command, "--strip-trailing-slashes", "a/", destination));
+        Assert.Equal("source", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/existing"));
+        Assert.False(host.FileExists("/new"));
+    }
+
+    [Theory]
     [InlineData("cp", false)]
     [InlineData("cp", true)]
     [InlineData("mv", false)]

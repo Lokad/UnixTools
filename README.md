@@ -136,6 +136,8 @@ In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma eva
 
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
+`--strip-trailing-slashes` removes trailing slashes on explicit sources copied or moved into a directory. For a direct transfer, GNU `cp` keeps the directory requirement. `mv` strips when replacing an existing entry or using `-T`.
+
 `mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive copies reject symbolic links because the host cannot create them. A closed verbose output stops further mutations, preserving completed operations.
 
 ## Archives and compression

@@ -1,5 +1,6 @@
 using Lokad.Cli;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
@@ -67,6 +68,18 @@ internal enum TargetMode { Infer, Directory, Exact }
 internal readonly record struct TransferOperands(
     IReadOnlyList<ResolvedPath> Sources, ResolvedPath Target, TargetMode Mode)
 {
+    internal static ResolvedPath StripTrailingSlashes(ResolvedPath operand)
+    {
+        if (!operand.Display.Span.EndsWith("/"u8))
+            return operand;
+        var length = operand.Display.Span.TrimEnd((byte)'/').Length;
+        if (length == 0)
+            return operand;
+        var raw = RawShellPath.Parse(operand.Lookup.Path.TrimEnd('/'));
+        return new ResolvedPath(operand.Display[..length], operand.Absolute,
+            new FilePathLookup(raw, ShellPath.Root, operand.Lookup.LinkFollowing));
+    }
+
     internal static bool TryResolve(
         IReadOnlyList<RawShellPath> paths, IReadOnlyList<RawShellPath> targets, bool exact, bool parents,
         ShellPath currentDirectory, out TransferOperands operands, out string error)

@@ -21,6 +21,8 @@ public partial record MvArgs
     public bool Update { get; init; }
     [Argument("Control replacement (all, older, none or none-fail).", Long = "update")]
     public IReadOnlyList<OptionalValue<string>> Updates { get; init; } = [];
+    [Argument("Remove trailing slashes on source operands.", Long = "strip-trailing-slashes", AllowRepeated = true)]
+    public bool StripTrailingSlashes { get; init; }
     [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
     [Argument("Place all sources in this directory.", Short = 't', Long = "target-directory", ConsumeNextValueVerbatim = true)]
@@ -113,6 +115,8 @@ public sealed class Mv : IShellTool
             if (!verbose.CanContinue)
                 break;
             var source = operand.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            if (_args.StripTrailingSlashes && !transfers.InferredMissingTarget)
+                source = TransferOperands.StripTrailingSlashes(source);
             var target = destinationIsDirectory && !source.Absolute.IsRoot
                 ? _operands.Target.Child(source.Absolute.FileName, FileLinkFollowing.NoFollow)
                 : _operands.Target.WithLinkFollowing(FileLinkFollowing.NoFollow);

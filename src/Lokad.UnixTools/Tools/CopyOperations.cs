@@ -23,6 +23,7 @@ internal sealed class CopyOperations(
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
     private FilePathInfo? _copyTarget;
+    internal bool InferredMissingTarget { get; private set; }
     private FilePathInfoRequest InfoRequest => update == TransferUpdate.Older
         ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
 
@@ -42,6 +43,7 @@ internal sealed class CopyOperations(
             return TargetMode.Directory;
         if (operands.Mode == TargetMode.Infer)
         {
+            InferredMissingTarget = info.Value.Kind == FilePathKind.Missing;
             // A rename targets the link itself. Only cp reuses this followed lookup.
             if (operation == TransferKind.Copy)
                 _copyTarget = info;

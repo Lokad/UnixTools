@@ -24,6 +24,8 @@ public partial record CpArgs
     public bool Update { get; init; }
     [Argument("Control replacement (all, older, none or none-fail).", Long = "update")]
     public IReadOnlyList<OptionalValue<string>> Updates { get; init; } = [];
+    [Argument("Remove trailing slashes on source operands.", Long = "strip-trailing-slashes", AllowRepeated = true)]
+    public bool StripTrailingSlashes { get; init; }
     [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
     [Argument("Place all sources in this directory.", Short = 't', Long = "target-directory", ConsumeNextValueVerbatim = true)]
@@ -121,9 +123,17 @@ public sealed class Cp : IShellTool
             var source = _args.Recursive
                 ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)
                 : _operands.Sources[index];
+            // GNU cp applies this normalization when building a child of a target directory.
+            var argument = _args.Paths[index];
+            if (_args.StripTrailingSlashes && destinationIsDirectory)
+            {
+                source = TransferOperands.StripTrailingSlashes(source);
+                if (argument.Raw.EndsWith('/') && argument.Raw.AsSpan().TrimEnd('/').Length != 0)
+                    argument = RawShellPath.Parse(argument.Raw.TrimEnd('/'));
+            }
             try
             {
-                var result = await CopyPathAsync(source, _args.Paths[index])
+                var result = await CopyPathAsync(source, argument)
                     .ConfigureAwait(false);
                 hadError |= !result;
             }
