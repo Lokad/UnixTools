@@ -164,7 +164,7 @@ internal static class SedScriptParser
         }
 
         var commandText = script[index..].TrimStart(ScriptWhitespace);
-        if (commandText.Length > 0 && commandText[0] is not ('a' or 'c' or 'i'))
+        if (commandText.Length > 0 && commandText[0] is not ('a' or 'c' or 'i' or 'w' or 'W' or 's'))
         {
             commandText = commandText.TrimEnd(ScriptWhitespace);
         }
@@ -293,9 +293,18 @@ internal static class SedScriptParser
             return true;
         }
 
+        if (commandText[0] is 'w' or 'W')
+        {
+            if (!commands.TryFile(commandText[1..], out var destination, out errorMessage))
+                return false;
+            commands.Add(new SedCommand.Write(selector, new NamedOutput(destination), commandText[0] == 'W'));
+            return true;
+        }
+
         if (TryParseSubstitute(
                 commandText,
                 selector,
+                commands,
                 regexMode,
                 regexCache,
                 out command,
@@ -372,7 +381,7 @@ internal static class SedScriptParser
                     }
                 }
 
-                return commandIndex < candidate.Length && candidate[commandIndex] is 'a' or 'c' or 'i';
+                return commandIndex < candidate.Length && candidate[commandIndex] is 'a' or 'c' or 'i' or 'w' or 'W' or 's';
             }
         }
 
@@ -422,6 +431,13 @@ internal static class SedScriptParser
 
             while (scan < script.Length && script[scan] != ';' && script[scan] != '\n')
             {
+                if (script[index] == 's' && script[scan] == 'w')
+                {
+                    // A filename extends through the rest of the physical script line.
+                    while (scan < script.Length && script[scan] != '\n')
+                        scan++;
+                    break;
+                }
                 scan++;
             }
 
@@ -497,6 +513,13 @@ internal static class SedScriptParser
                     index = scan;
                     continue;
                 }
+            }
+
+            if (c is 'w' or 'W' && IsTextCommandPosition(index))
+            {
+                while (index + 1 < script.Length && script[index + 1] != '\n')
+                    index++;
+                continue;
             }
 
             if ((c == 'a' || c == 'c' || c == 'i') && IsTextCommandPosition(index))
@@ -695,6 +718,7 @@ internal static class SedScriptParser
     private static bool TryParseSubstitute(
         string script,
         SedSelector selector,
+        SedProgramBuilder commands,
         UnixRegexSyntax regexMode,
         SedRegexCache regexCache,
         [NotNullWhen(true)] out SedCommand? command,
@@ -728,6 +752,7 @@ internal static class SedScriptParser
         var global = false;
         var ignoreCase = false;
         var print = false;
+        NamedOutput? target = null;
         long first = 0;
         while (index < script.Length)
         {
@@ -742,6 +767,13 @@ internal static class SedScriptParser
                 continue;
             }
             index++;
+            if (flag == 'w')
+            {
+                if (!commands.TryFile(script[index..], out var file, out errorMessage))
+                    return false;
+                target = new NamedOutput(file);
+                break;
+            }
             if (flag is 'i' or 'I')
                 ignoreCase = true;
             else if (flag == 'g' && !global)
@@ -769,7 +801,7 @@ internal static class SedScriptParser
             selector,
             regex,
             template,
-            new SubstitutionFlags(first == 0 ? 1 : first, global, print));
+            new SubstitutionFlags(first == 0 ? 1 : first, global, print), target);
         return true;
     }
 

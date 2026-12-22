@@ -79,6 +79,8 @@ internal sealed record SedInvocation(
     FileDescriptor StdIn,
     FileDescriptor StdOut,
     FileDescriptor StdErr,
+    ShellPath Directory,
+    bool Sandbox,
     SedInPlaceEdit? Edit,
     bool Separate,
     byte Terminator,

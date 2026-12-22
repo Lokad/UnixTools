@@ -27,9 +27,9 @@ internal static class SedMessages
     internal static readonly ReadOnlyMemory<byte> ErrorUnterminatedGroup = Utf8Text.Encode("sed: unterminated group\n");
     internal static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode(
         "Usage: sed [OPTION]... SCRIPT [FILE]...\n" +
-        "Supported options: -n, -u, --unbuffered, -l N, --line-length=N, -s, --separate, -z, --null-data, -e SCRIPT, -f FILE, -i[SUFFIX], -E, -r, --quiet, --silent, --expression, --file, --in-place, --regexp-extended, --help.\n" +
+        "Supported options: --sandbox, -n, -u, --unbuffered, -l N, --line-length=N, -s, --separate, -z, --null-data, -e SCRIPT, -f FILE, -i[SUFFIX], -E, -r, --quiet, --silent, --expression, --file, --in-place, --regexp-extended, --help.\n" +
         "Each * in an in-place backup suffix expands to the input name. A single * disables backups.\n" +
-        "Supported commands: p, =, d, l [WIDTH], F, y/SOURCE/DEST/, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D, h, H, g, G, x, z.\n" +
+        "Supported commands: p, =, d, l [WIDTH], F, y/SOURCE/DEST/, w FILE, W FILE, s///w FILE, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D, h, H, g, G, x, z.\n" +
         "Use s///i or /pattern/I for case-insensitive matching with a supporting provider.\n" +
         "Substitutions accept byte escapes, & and numbered captures, and \\u, \\l, \\U, \\L, \\E case controls.\n" +
         "b branches unconditionally; t/T branch after a successful/unsuccessful substitution.\n" +

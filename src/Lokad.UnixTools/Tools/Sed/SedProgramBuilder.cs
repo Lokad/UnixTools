@@ -1,10 +1,12 @@
 using System.Text;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>Resolves labels across all script sources before the first input is opened.</summary>
-internal sealed class SedProgramBuilder(IMemoryBudget memory)
+internal sealed class SedProgramBuilder(IMemoryBudget memory, SedInvocation invocation)
 {
     internal IMemoryBudget Memory { get; } = memory;
     private readonly List<SedCommand?> _slots = [];
@@ -12,6 +14,27 @@ internal sealed class SedProgramBuilder(IMemoryBudget memory)
     private readonly List<PendingBranch> _branches = [];
 
     private readonly record struct PendingBranch(int Index, SedSelector Selector, SedBranch Condition, string Label);
+
+    internal bool TryFile(string argument, out ResolvedPath path, out SedScriptError error)
+    {
+        path = default;
+        if (invocation.Sandbox)
+        {
+            error = SedScriptError.Syntax("sed: file commands disabled in sandbox mode\n"u8.ToArray());
+            return false;
+        }
+        var name = argument.TrimStart(' ', '\t');
+        Memory.Reserve(128L + 16L * (name.Length + invocation.Directory.Path.Length));
+        var bytes = ShellValue.FromBytes(Encoding.Latin1.GetBytes(name));
+        if (name.Length == 0 || !bytes.TryGetUtf8Text(out var text)
+            || !PathResolution.TryResolveArgument(text, invocation.Directory, out path))
+        {
+            error = SedScriptError.Syntax("sed: missing or invalid filename\n"u8.ToArray());
+            return false;
+        }
+        error = default;
+        return true;
+    }
 
     internal void Add(SedCommand command) => _slots.Add(command);
 

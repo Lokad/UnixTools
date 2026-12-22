@@ -1,7 +1,9 @@
 namespace Lokad.UnixTools.Tools;
 
-internal sealed class SedExecutionContext
+internal sealed class SedExecutionContext(SedFiles files)
 {
+    internal SedFiles Files { get; } = files;
+
     internal ReadOnlyMemory<byte> InputName { get; set; } = "-"u8.ToArray();
 
     internal long LineNumber { get; private set; }

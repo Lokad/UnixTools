@@ -90,15 +90,6 @@ internal static class SedExecutor
             return 2;
         }
 
-        var errorStatus = 0;
-        // An unreadable operand (2) takes precedence over processing failures
-        // (1) and a later explicit quit code.
-        void RecordProcessingFailure()
-        {
-            if (errorStatus == 0)
-                errorStatus = 1;
-        }
-
         var commands = new List<SedCommand>();
         using var regexCache = new SedRegexCache(host.MemoryBudget, regexEngine, regexTextMode, cancellationToken);
         using var scriptMemory = host.MemoryBudget.CreateScope();
@@ -116,7 +107,42 @@ internal static class SedExecutor
             return scriptError.Status;
         }
 
-        var context = new SedExecutionContext();
+        if (invocation.InPlace && invocation.Paths.Count == 0)
+        {
+            await diagnostics.WriteAsync("sed: -i requires at least one input file\n"u8.ToArray(), cancellationToken)
+                .ConfigureAwait(false);
+            return 4;
+        }
+
+        var files = new SedFiles(host, invocation, diagnostics);
+        var status = 4;
+        try
+        {
+            if (await files.OpenAsync(commands, cancellationToken).ConfigureAwait(false))
+                status = await ProcessInputsAsync(host, invocation, diagnostics, commands, files, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!await files.CloseAsync(status != 0, cancellationToken).ConfigureAwait(false))
+                status = 4;
+        }
+        return status;
+    }
+
+    private static async Task<int> ProcessInputsAsync(IShellHost host, SedInvocation invocation,
+        ShellDiagnosticWriter diagnostics, List<SedCommand> commands, SedFiles files, CancellationToken cancellationToken)
+    {
+        var errorStatus = 0;
+        // An unreadable operand (2) takes precedence over processing failures
+        // (1) and a later explicit quit code.
+        void RecordProcessingFailure()
+        {
+            if (errorStatus == 0)
+                errorStatus = 1;
+        }
+
+        var context = new SedExecutionContext(files);
         var selectorStates = CreateSelectorStates(commands.Count);
         using var outputBuffers = new SedOutputBuffers(host.MemoryBudget);
         var joinInputs = !invocation.SeparateInputs && invocation.Paths.Count > 1
@@ -126,15 +152,6 @@ internal static class SedExecutor
 
         if (invocation.Paths.Count == 0)
         {
-            if (invocation.InPlace)
-            {
-                await diagnostics.WriteAsync(
-                        Utf8Text.Encode("sed: -i requires at least one input file\n"),
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return 4;
-            }
-
             var processResult = await ProcessDescriptorAsync(
                     host,
                     invocation,
@@ -149,6 +166,8 @@ internal static class SedExecutor
                     hasMoreInputs: static () => false,
                     cancellationToken)
                 .ConfigureAwait(false);
+            if (files.Failed)
+                return 4;
             if (processResult.Failed)
             {
                 await ReportProcessingErrorAsync(processResult, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
@@ -202,7 +221,7 @@ internal static class SedExecutor
 
             if (invocation.SeparateInputs && index > 0)
             {
-                context = new SedExecutionContext();
+                context = new SedExecutionContext(files);
                 Array.Clear(selectorStates);
             }
             context.InputName = path.Display;
@@ -229,7 +248,7 @@ internal static class SedExecutor
                             () => index + 1 < invocation.Paths.Count,
                             cancellationToken)
                         .ConfigureAwait(false);
-                    failed = processResult.Failed;
+                    failed = processResult.Failed || files.Failed;
                 }
                 catch
                 {
@@ -242,6 +261,8 @@ internal static class SedExecutor
                         await CloseInputAsync(activeDescriptor, activePath.Display, failed).ConfigureAwait(false);
                 }
 
+                if (files.Failed)
+                    return 4;
                 if (processResult.Failed)
                 {
                     RecordProcessingFailure();
@@ -333,7 +354,7 @@ internal static class SedExecutor
                         }
                     }
                     removeTemporary = writeError == null;
-                    inPlaceFailed = writeError != null || reader.ReadFailure.IsError;
+                    inPlaceFailed = writeError != null || reader.ReadFailure.IsError || files.Failed;
                 }
                 catch (ShellDescriptorReadException) when (reader.ReadFailure.IsError)
                 {
@@ -366,6 +387,8 @@ internal static class SedExecutor
                     inPlaceFailed |= await CloseInputAsync(openedDescriptor, path.Display, inPlaceFailed).ConfigureAwait(false);
                 }
 
+                if (files.Failed)
+                    return 4;
                 if (writeError is { } temporaryError)
                 {
                     var temporaryDisplay = ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display)
@@ -523,7 +546,7 @@ internal static class SedExecutor
         List<SedCommand> commands,
         CancellationToken cancellationToken)
     {
-        var builder = new SedProgramBuilder(scriptMemory);
+        var builder = new SedProgramBuilder(scriptMemory, invocation);
         var budget = new SedScriptBudget();
         for (var index = 0; index < invocation.Scripts.Count; index++)
         {
@@ -780,9 +803,14 @@ internal static class SedExecutor
                             yield return SedOutputChunk.Line(current);
                             break;
                         case SedCommand.Simple { Kind: SedCommandKind.PrintFirst }:
-                            var firstPrintEnd = current.Content.Span.IndexOf(invocation.Terminator);
-                            yield return SedOutputChunk.Line(firstPrintEnd < 0 ? current
-                                : new SedPatternSpace(current.Content[..firstPrintEnd], true));
+                            yield return SedOutputChunk.Line(FirstRecord());
+                            break;
+                        case SedCommand.Write write:
+                            yield return SedOutputChunk.Flush;
+                            var value = write.First ? FirstRecord() : current;
+                            if (!await context.Files.WriteAsync(write.Target, value.Content, value.HasTerminator, cancellationToken)
+                                .ConfigureAwait(false))
+                                yield break;
                             break;
                         case SedCommand.Quit quit:
                             context.Quit(printCurrentLine: !quit.Silent, quit.ExitCode);
@@ -849,9 +877,19 @@ internal static class SedExecutor
                             break;
                         default:
                             current = ApplyCommand(command, current, context, selectorStates[index].Range,
-                                commandOutput, appendOutput, patternMemory, invocation.Terminator, invocation.ListWidth, cancellationToken, out var printSubstitution);
-                            if (printSubstitution)
-                                yield return SedOutputChunk.Line(current);
+                                commandOutput, appendOutput, patternMemory, invocation.Terminator, invocation.ListWidth, cancellationToken, out var substitutedLine);
+                            if (substitutedLine && command is SedCommand.Substitute substitution)
+                            {
+                                if (substitution.Flags.Print)
+                                    yield return SedOutputChunk.Line(current);
+                                if (substitution.Target is { } target)
+                                {
+                                    yield return SedOutputChunk.Flush;
+                                    if (!await context.Files.WriteAsync(target, current.Content, current.HasTerminator,
+                                        cancellationToken).ConfigureAwait(false))
+                                        yield break;
+                                }
+                            }
                             break;
                     }
                     if (commandOutput.Length > 0)
@@ -887,6 +925,12 @@ internal static class SedExecutor
 
                 if (!nextKnown)
                     next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
+
+                SedPatternSpace FirstRecord()
+                {
+                    var end = current.Content.Span.IndexOf(invocation.Terminator);
+                    return end < 0 ? current : new SedPatternSpace(current.Content[..end], true);
+                }
 
                 SedOutputChunk PrintCurrentPattern()
                 {
@@ -925,9 +969,9 @@ internal static class SedExecutor
         byte terminator,
         long listWidth,
         CancellationToken cancellationToken,
-        out bool printSubstitution)
+        out bool substitutedLine)
     {
-        printSubstitution = false;
+        substitutedLine = false;
         SubstitutionResult ApplySubstitution(SedCommand.Substitute action)
         {
             var replacement = new SubstitutionOutput(line.Content, action.Replacement, action.Flags, memoryBudget, cancellationToken);
@@ -968,7 +1012,7 @@ internal static class SedExecutor
             case SedCommand.Substitute action:
                 var substitution = ApplySubstitution(action);
                 context.Substituted |= substitution.Succeeded;
-                printSubstitution = substitution.Succeeded && action.Flags.Print;
+                substitutedLine = substitution.Succeeded;
 
                 return substitution.Line;
             case SedCommand.Text { Action: SedTextAction.Insert } insert:

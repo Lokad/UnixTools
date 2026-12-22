@@ -21,6 +21,7 @@ internal static class SedCommandLineParser
         var regexMode = UnixRegexSyntax.Basic;
         var showHelp = false;
         var separate = false;
+        var sandbox = false;
         var unbuffered = false;
         long listWidth = 70;
         var terminator = (byte)'\n';
@@ -57,6 +58,7 @@ internal static class SedCommandLineParser
                     "regexp-extended" => 'E',
                     "line-length" => 'l',
                     "unbuffered" => 'u',
+                    "sandbox" => 'S',
                     "separate" => 's',
                     "null-data" => 'z',
                     _ => '\0'
@@ -75,6 +77,9 @@ internal static class SedCommandLineParser
                     continue;
                 case (byte)'u':
                     unbuffered = true;
+                    continue;
+                case (byte)'S' when !shortOption:
+                    sandbox = true;
                     continue;
                 case (byte)'s':
                     separate = true;
@@ -132,7 +137,7 @@ internal static class SedCommandLineParser
             error = SedMessages.ErrorMissingScript;
         var edit = backupSuffix == null ? null : new SedInPlaceEdit(backupSuffix, currentDirectory);
         return new SedInvocation(paths, scripts, error, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            edit, separate, terminator, listWidth, unbuffered, suppressAutoPrint, regexMode, showHelp);
+            currentDirectory, sandbox, edit, separate, terminator, listWidth, unbuffered, suppressAutoPrint, regexMode, showHelp);
     }
 
     private static ReadOnlyMemory<byte> FormatLongOptionName(ShellValue name) =>
