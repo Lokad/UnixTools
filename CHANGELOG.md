@@ -4,6 +4,10 @@
 
 ### Upgrading from 0.2.0
 
+- `zip out.zip -` now creates or updates a member from stdin. Spell the
+  literal file `./-` to keep reading it from the host. `-@` consumes the
+  list first, so a selected `-` member is empty. Listed names precede
+  explicit operands in the archive.
 - `tar` creation honors `--exclude-tag`, `--exclude-tag-under` and
   `--exclude-tag-all` before descending into marked directories.
 - `tar` accepts `-a`, `--no-auto-compress`, `--add-file`,

@@ -103,6 +103,8 @@ public sealed partial class Zip : IShellTool
         across directory separators. With -j, only the last component of each
         pattern is matched against the full input name before storing its basename.
         Use - as ARCHIVE to write the archive to standard output.
+        Use - as FILE to store stdin once in a member named -. Use ./- for a disk file.
+        With -@, stdin supplies names first, leaving an empty - member if selected.
         """);
 
     private enum Action { Add, Update, Freshen, Delete }
@@ -294,12 +296,10 @@ public sealed partial class Zip : IShellTool
         }
     }
 
-    public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
-    {
-        return CreateAsync(host, cancellationToken);
-    }
+    public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken) =>
+        ExecuteAsync(host, TimeProvider.System, cancellationToken);
 
-    private async Task<int> CreateAsync(IShellHost host, CancellationToken ct)
+    internal async Task<int> ExecuteAsync(IShellHost host, TimeProvider clock, CancellationToken ct)
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
@@ -307,6 +307,7 @@ public sealed partial class Zip : IShellTool
         var matchExisting = newer && _paths.Count == 0 && !_namesFromStdin;
         var memberPatterns = new List<string>();
         IReadOnlyList<ResolvedPath> paths;
+        int? stdinPosition = null;
         try
         {
             IReadOnlyList<ResolvedPath> inputs = _paths;
@@ -314,20 +315,24 @@ public sealed partial class Zip : IShellTool
             {
                 if (!memory.TryResize((long)ArchiveFileLists.FileListPathOverheadBytes * _paths.Count))
                     return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
-                var listedPaths = new List<ResolvedPath>(_paths);
+                var listedPaths = new List<ResolvedPath>();
                 if (!await ArchiveFileLists.TryVisitAsync(host, TextInputOperand.StandardInput, (byte)'\n',
                         (_, path) => listedPaths.Add(path), ResolvedPath.FromDirectory(_currentDirectory),
                         _stdIn, _stdOut, _stdErr, "zip", memory, ct)
                     .ConfigureAwait(false))
                     return 1;
+                // Info-ZIP processes the list before the command-line names.
+                listedPaths.AddRange(_paths);
                 inputs = listedPaths;
             }
-            if (newer && inputs.Count > 0)
+            if (inputs.Count > 0 && (newer || inputs.Any(p => p.Display.Span.SequenceEqual("-"u8))))
             {
                 var literals = new List<ResolvedPath>(inputs.Count);
                 foreach (var input in inputs)
                 {
-                    if (input.Display.Span.IndexOfAny((byte)'*', (byte)'?', (byte)'[') >= 0)
+                    if (input.Display.Span.SequenceEqual("-"u8))
+                        stdinPosition ??= literals.Count;
+                    else if (newer && input.Display.Span.IndexOfAny((byte)'*', (byte)'?', (byte)'[') >= 0)
                         memberPatterns.Add(Utf8Text.Decode(input.Display));
                     else
                         literals.Add(input);
@@ -335,13 +340,23 @@ public sealed partial class Zip : IShellTool
                 inputs = literals;
                 matchExisting = memberPatterns.Count > 0;
             }
-            if (inputs.Count == 0 && _deletePatterns == null && !matchExisting)
+            if (inputs.Count == 0 && stdinPosition == null && _deletePatterns == null && !matchExisting)
                 return await NothingSelectedAsync().ConfigureAwait(false);
 
             // A nonrecursive directory never covers an explicit child. Strict
             // selection must also resolve descendants that could be missing.
             paths = await PathResolution.PruneCreatePathsAsync(host, inputs,
                 pruneDescendants: _recursive && !_mustMatch, ct).ConfigureAwait(false);
+            // Pruning keeps the original path objects in order. Locate the
+            // stream between surviving roots without treating it as a file.
+            if (stdinPosition is { } before && inputs.Count != paths.Count)
+            {
+                var kept = 0;
+                for (var index = 0; index < before && kept < paths.Count; index++)
+                    if (paths[kept].Lookup == inputs[index].Lookup)
+                        kept++;
+                stdinPosition = kept;
+            }
             if (_archive is { } outputArchive)
             {
                 if (await PathResolution.CheckMutationParentAsync(host, outputArchive.Lookup, outputArchive.Absolute, ct)
@@ -564,7 +579,7 @@ public sealed partial class Zip : IShellTool
             {
                 ct.ThrowIfCancellationRequested();
                 if (prepared.TryGetValue(entry.FullName, out var source)
-                    && ZipTimestamp(source.Entry.Metadata.ModifiedAt).DateTime <= entry.LastWriteTime.DateTime)
+                    && ZipTimestamp(source.ModifiedAt).DateTime <= entry.LastWriteTime.DateTime)
                     prepared.Remove(entry.FullName);
             }
             if (_action == Action.Freshen)
@@ -581,8 +596,27 @@ public sealed partial class Zip : IShellTool
             var members = new ArchiveMemberSelector(roots, _currentDirectory, recursive, _archive?.Absolute,
                 _junkPaths ? ArchiveMemberNaming.FileNamesOnly : ArchiveMemberNaming.PreservePaths);
 
-            return await FileTreeWalker.WalkAsync(host, roots, VisitAsync, MissingAsync, StopAsync, FileSizeRequest.KnownOnly, ct)
-                .ConfigureAwait(false);
+            if (fromArchive || stdinPosition is not { } position || filters != null && !filters.Select("-", ct))
+                return await WalkAsync(roots).ConfigureAwait(false);
+
+            if (position > 0 && !await WalkAsync(roots.Take(position)).ConfigureAwait(false))
+                return false;
+            if (prepared.ContainsKey("-"))
+            {
+                failureStatus = 16;
+                await ReportAsync("zip: conflicting archive member: -\n", ct).ConfigureAwait(false);
+                return false;
+            }
+            if (!memory.TryResize(memory.Bytes + EntryOverheadBytes + 128))
+            {
+                await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
+                return false;
+            }
+            prepared.Add("-", new StandardInputMember(clock.GetUtcNow()));
+            return position == roots.Count || await WalkAsync(roots.Skip(position)).ConfigureAwait(false);
+
+            Task<bool> WalkAsync(IEnumerable<ResolvedPath> batch) =>
+                FileTreeWalker.WalkAsync(host, batch, VisitAsync, MissingAsync, StopAsync, FileSizeRequest.KnownOnly, ct);
 
             Task<bool> MissingAsync(ResolvedPath path, OperationError error)
             {
@@ -650,8 +684,8 @@ public sealed partial class Zip : IShellTool
                     return true;
                 if (prepared.TryGetValue(memberName, out var previous))
                 {
-                    if (entry.IsDirectory || previous.Entry.Lookup == entry.Lookup
-                        || entry.Metadata.Identity is { } identity && previous.Entry.Metadata.Identity == identity)
+                    if (previous is FileMember file && (entry.IsDirectory || file.Entry.Lookup == entry.Lookup
+                        || entry.Metadata.Identity is { } identity && file.Entry.Metadata.Identity == identity))
                         return true;
                     return await ConflictAsync().ConfigureAwait(false);
                 }
@@ -661,7 +695,7 @@ public sealed partial class Zip : IShellTool
                 var bytes = SnapshotOverheadBytes + 4L * entry.Lookup.Path.Length + EntryOverheadBytes + nameBytes;
                 if (!memory.TryResize(memory.Bytes + bytes))
                     return await RejectAsync("shared memory budget exhausted").ConfigureAwait(false);
-                prepared.Add(memberName, new SourceMember(memberName, root, entry));
+                prepared.Add(memberName, new FileMember(memberName, root, entry));
                 return true;
 
                 Task<bool> ConflictAsync()
@@ -680,13 +714,20 @@ public sealed partial class Zip : IShellTool
 
         async Task<bool> WriteEntryAsync(ZipArchive archive, SourceMember member)
         {
-            var (name, root, entry) = member;
-            var zipEntry = archive.CreateEntry(name, _compressionLevel);
-            zipEntry.LastWriteTime = ZipTimestamp(entry.Metadata.ModifiedAt);
-            if (entry.IsDirectory)
+            var zipEntry = archive.CreateEntry(member.Name, _compressionLevel);
+            zipEntry.LastWriteTime = ZipTimestamp(member.ModifiedAt);
+            if (member is StandardInputMember)
+            {
+                // -@ already consumed stdin through EOF. Do not issue a second
+                // read against a descriptor that might be a live stream.
+                return _namesFromStdin || await creation.CopyStandardInputAsync(_stdIn, CopyAsync).ConfigureAwait(false)
+                    == ArchiveInputResult.Written;
+            }
+            var file = (FileMember)member;
+            if (file.Entry.IsDirectory)
                 return true;
 
-            return await creation.CopyAsync(root, entry, CopyAsync).ConfigureAwait(false) == ArchiveInputResult.Written;
+            return await creation.CopyAsync(file.Root, file.Entry, CopyAsync).ConfigureAwait(false) == ArchiveInputResult.Written;
 
             async Task CopyAsync(Stream input)
             {

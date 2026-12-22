@@ -90,6 +90,21 @@ internal sealed class ArchiveCreation(
             return ArchiveInputResult.Unavailable;
         }
 
+        return await CopyDescriptorAsync(descriptor, owned: true, copy, ReportAsync).ConfigureAwait(false);
+
+        ValueTask<DescriptorWriteResult> ReportAsync(OperationError? error) =>
+            diagnostics.WriteAsync(ShellToolErrors.FormatPathError(command,
+                entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), error), token);
+    }
+
+    /// <summary>Streams borrowed stdin. The invoking shell retains the descriptor on every outcome.</summary>
+    public Task<ArchiveInputResult> CopyStandardInputAsync(FileDescriptor descriptor, Func<Stream, Task> copy) =>
+        CopyDescriptorAsync(descriptor, owned: false, copy, error =>
+            diagnostics.WriteAsync(ShellToolErrors.FormatPathError(command, "-"u8.ToArray(), error), token));
+
+    private async Task<ArchiveInputResult> CopyDescriptorAsync(FileDescriptor descriptor, bool owned,
+        Func<Stream, Task> copy, Func<OperationError?, ValueTask<DescriptorWriteResult>> report)
+    {
         var checkClose = false;
         using var input = new HostDescriptorReadStream(host, descriptor, token);
         try
@@ -104,7 +119,7 @@ internal sealed class ArchiveCreation(
             if (input.ReadFailure.Error is { } error)
             {
                 _inputFailed = true;
-                await ReportAsync(error).ConfigureAwait(false);
+                await report(error).ConfigureAwait(false);
             }
             else
                 checkClose = true; // Quiet closure succeeds, so a failed close still matters.
@@ -113,26 +128,22 @@ internal sealed class ArchiveCreation(
         catch (ShellDescriptorReadException error)
         {
             _inputFailed = true;
-            await ReportAsync(error.Error).ConfigureAwait(false);
+            await report(error.Error).ConfigureAwait(false);
         }
         finally
         {
-            var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
-            if (checkClose)
+            var close = owned ? await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false) : default;
+            if (owned && checkClose)
             {
                 token.ThrowIfCancellationRequested();
                 close.Exception?.Throw();
                 if (close.Error is { } error)
                 {
                     _inputFailed = true;
-                    await ReportAsync(error).ConfigureAwait(false);
+                    await report(error).ConfigureAwait(false);
                 }
             }
         }
         return _inputFailed ? ArchiveInputResult.Failed : ArchiveInputResult.Written;
-
-        ValueTask<DescriptorWriteResult> ReportAsync(OperationError? error) =>
-            diagnostics.WriteAsync(ShellToolErrors.FormatPathError(command,
-                entry.Path == root.Absolute ? root.Display : Utf8Text.Encode(entry.Path.Path), error), token);
     }
 }

@@ -46,7 +46,7 @@ internal static class FileTreeWalker
 {
     public static Task<bool> WalkAsync(
         IShellHost host,
-        IReadOnlyList<ResolvedPath> roots,
+        IEnumerable<ResolvedPath> roots,
         Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
         Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,
@@ -57,7 +57,7 @@ internal static class FileTreeWalker
 
     public static async Task<bool> WalkAsync(
         IShellHost host,
-        IReadOnlyList<ResolvedPath> roots,
+        IEnumerable<ResolvedPath> roots,
         Func<ResolvedPath, ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> onEntry,
         Func<ResolvedPath, OperationError, Task<bool>> onMissingOperand,
         Func<ResolvedPath, OperationError, Task<bool>> continueAfterError,

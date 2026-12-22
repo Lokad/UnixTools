@@ -14,7 +14,10 @@ public sealed partial class Zip
 {
     private sealed record Deletion(ZipMemberSelection Names, ZipMemberSelection? Filters);
 
-    private readonly record struct SourceMember(string Name, ResolvedPath Root, FileTreeEntry Entry);
+    private abstract record SourceMember(string Name, DateTimeOffset ModifiedAt);
+    private sealed record FileMember(string Name, ResolvedPath Root, FileTreeEntry Entry)
+        : SourceMember(Name, Entry.Metadata.ModifiedAt);
+    private sealed record StandardInputMember(DateTimeOffset CreatedAt) : SourceMember("-", CreatedAt);
 
     private async Task<int> UpdateAsync(
         IShellHost host,

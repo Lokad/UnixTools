@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
@@ -28,6 +29,167 @@ public sealed class ZipTests
     }
 
     [Theory]
+    [InlineData("out.zip")]
+    [InlineData("-")]
+    public async Task DashStreamsBorrowedBytesOnceBetweenOperands(string output)
+    {
+        var files = new MockFileSystem();
+        files.AddFile("/a", "a");
+        files.AddFile("/b", "b");
+        files.AddFile("/-", "literal");
+        var data = new byte[200000];
+        new Random(7).NextBytes(data);
+        files.SetStandardInputBytes(data);
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "-q", output, "a", "a", "-", "b", "-")));
+        Assert.Equal(0, await zip.ExecuteAsync(host, CancellationToken.None));
+        var result = output == "-" ? files.GetOutputBytes(FileDescriptor.StdOut) : files.ReadFileBytes("/out.zip");
+        using var archive = new ZipArchive(new MemoryStream(result));
+        Assert.Equal(["a", "-", "b"], archive.Entries.Select(e => e.FullName));
+        using var bytes = new MemoryStream();
+        await using var stream = archive.Entries[1].Open();
+        await stream.CopyToAsync(bytes);
+        Assert.Equal(data, bytes.ToArray());
+        Assert.DoesNotContain(FileDescriptor.StdIn, host.ClosedDescriptors);
+        Assert.DoesNotContain(FileDescriptor.StdOut, host.ClosedDescriptors);
+        Assert.Empty(files.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("a\n", "-@", "-")]
+    [InlineData("a\n", "-", "-@")]
+    [InlineData("a\n-\n", "-@")]
+    public async Task FilenameListConsumesInputBeforeTheDashMember(string input, params string[] args)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "file");
+        host.SetStandardInput(input);
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", ["out.zip", .. args])));
+        Assert.Equal(0, await zip.ExecuteAsync(host, CancellationToken.None));
+        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/out.zip")));
+        Assert.Equal(["a", "-"], archive.Entries.Select(e => e.FullName));
+        Assert.Equal(0, archive.Entries[1].Length);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-", "./-")]
+    [InlineData("./-", "-")]
+    public async Task DashCollisionFailsBeforeReadingInputOrReplacingAnArchive(string first, string second)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/-", "literal");
+        host.AddFile("/out.zip", "sentinel");
+        host.SetStandardInput("unread");
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", first, second)));
+        Assert.Equal(16, await zip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("sentinel", host.ReadFile("/out.zip"));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Contains("conflicting", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task FilteredDashDoesNotConsumeStdin()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("unread");
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "-", "-x-")));
+        Assert.Equal(12, await zip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.False(host.FileExists("/out.zip"));
+    }
+
+    [Fact]
+    public async Task FailedStdinAfterSomeBytesClosesOnlyTheOwnedOutput()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueueByteReadResult("abc"u8.ToArray(), ByteReadResult.Failure(3, new OperationError("partial read\n"), false));
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "-")));
+        Assert.Equal(1, await zip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("zip: -: partial read\n", files.GetOutput(FileDescriptor.StdErr));
+        Assert.NotEqual(FileDescriptor.StdIn, Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-f", 0, 12)]
+    [InlineData("-u", 0, 12)]
+    [InlineData("-f", 4, 0)]
+    [InlineData("-u", 4, 0)]
+    public async Task UpdatesCompareDashTimestampBeforeConsumingStdin(string flag, int seconds, int expected)
+    {
+        var host = new MockFileSystem();
+        var clock = new DateTestClock { Now = DateTimeOffset.FromUnixTimeSeconds(1700000000) };
+        host.SetStandardInput("old");
+        var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "-")));
+        Assert.Equal(0, await create.ExecuteAsync(host, clock, CancellationToken.None));
+        clock.Now = clock.Now.AddSeconds(seconds);
+        host.SetStandardInput("new");
+        var borrowed = false;
+        host.BeforeDescriptorRead = descriptor => borrowed |= descriptor == FileDescriptor.StdIn;
+        var update = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", flag, "out.zip", "-")));
+        Assert.Equal(expected, await update.ExecuteAsync(host, clock, CancellationToken.None));
+        Assert.Equal(expected == 0, borrowed);
+        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/out.zip")));
+        using var reader = new StreamReader(Assert.Single(archive.Entries).Open());
+        Assert.Equal(expected == 0 ? "new" : "old", await reader.ReadToEndAsync());
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task DashAdmissionFailureDoesNotReadOrClaimOutput()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(256);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "-")));
+        Assert.Equal(1, await zip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("memory budget", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.False(host.FileExists("/out.zip"));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task DashStopsOnStdoutClosureOrFailure(bool failed, int status)
+    {
+        var host = new TestOperationVisitor([]) { FileHost = new MockFileSystem() };
+        host.EnqueueByteReadResult("data"u8.ToArray(), ByteReadResult.Success(4, true));
+        host.EnqueueAppendResult(failed ? DescriptorWriteResult.Failure(new OperationError("write failed\n"))
+            : DescriptorWriteResult.Closed);
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "-", "-")));
+        Assert.Equal(status, await zip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task CancelledStdinUpdatePreservesPreviousArchive()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var host = new MockFileSystem();
+        host.AddFile("/a", "old");
+        var create = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "a")));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var previous = host.ReadFileBytes("/out.zip");
+        host.SetStandardInput("new");
+        host.BeforeDescriptorRead = descriptor =>
+        {
+            if (descriptor == FileDescriptor.StdIn)
+                cancellation.Cancel();
+        };
+        var update = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "out.zip", "-")));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => update.ExecuteAsync(host, cancellation.Token));
+        Assert.Equal(previous, host.ReadFileBytes("/out.zip"));
+        Assert.False(host.FileExists("/out.zip.zip-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("/archive.zip -@")]
     [InlineData("/archive.zip -qj@")]
     [InlineData("-@ /archive.zip -@")]
@@ -46,7 +208,7 @@ public sealed class ZipTests
         Assert.True(exitCode == 0, fs.GetOutput(FileDescriptor.StdErr));
 
         using var archive = new ZipArchive(new MemoryStream(fs.ReadFileBytes("/archive.zip")), ZipArchiveMode.Read);
-        Assert.Equal(["explicit.txt", " space ", "-option"], archive.Entries.Select(entry => entry.FullName));
+        Assert.Equal([" space ", "-option", "explicit.txt"], archive.Entries.Select(entry => entry.FullName));
         Assert.Empty(fs.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, fs.OpenFileCount);
     }

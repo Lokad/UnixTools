@@ -168,6 +168,8 @@ Backup and replacement are separate host operations. The tool renames the old en
 
 `zip reports a` writes `reports.zip`. A dot anywhere in the final component suppresses the suffix. When reading, `unzip` and `zipinfo` try the literal name first, then append `.zip` or `.ZIP` if it is absent. Use `-` for standard input or output.
 
+`zip -q out.zip -` streams stdin into a single member named `-`, even when the operand repeats. Use `./-` for a file with that name. `-@` reads the filename list first and adds listed files before explicit operands. A `-` member in either group then receives empty input. Filters and collisions are checked before reading the payload. `zip -d` always treats `-` as a member pattern.
+
 `zip` selects inputs before opening the output. It skips unmatched operands by default. Use `-MM` to require every operand to exist, or `-rD` to store a tree without directory entries. Conflicting member names, including collisions under `-j`, fail even during updates. A read or write failure can leave partial output on stdout or in a new file.
 
 Check exclusions when using `zip -j`. Info-ZIP drops directory components of each `-i` and `-x` pattern, then matches it against the full source name. For example, `zip -jr t.zip dir -x dir/x.txt` still archives `dir/x.txt` as `x.txt`. Use `-x '*.txt'` to exclude text files throughout the tree. The same rule applies to patterns loaded with `@FILE`.
