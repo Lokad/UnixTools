@@ -36,7 +36,7 @@ public sealed class UnixToolRegistry
         Add("dirname", static invocation => Dirname.TryParse(invocation));
         Add("du", static invocation => Du.TryParse(invocation));
         Add("echo", static invocation => Echo.TryParse(invocation));
-        Add("expr", static invocation => Expr.TryParse(invocation));
+        Add("expr", invocation => Expr.TryParse(invocation, options.RegexEngine, options.RegexTextMode));
         Add("file", invocation => FileInspection.TryParse(invocation, options));
         Add("find", static invocation => Find.TryParse(invocation));
         Add("fold", static invocation => Fold.TryParse(invocation));

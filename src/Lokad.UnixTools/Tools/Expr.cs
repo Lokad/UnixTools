@@ -1,4 +1,5 @@
 using System;
+using Lokad.UnixTools.Helpers;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -6,18 +7,28 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-/// <summary>Evaluates byte-preserving literals, character lengths and integer arithmetic.</summary>
-public sealed class Expr : IShellTool
+/// <summary>Evaluates byte-preserving string, logical and integer expressions.</summary>
+public sealed partial class Expr : IShellTool
 {
     // Bound recursive parsing of parenthesized input before it can exhaust the host stack.
     private const int MaximumParseDepth = 128;
 
     private readonly CommandInvocation _invocation;
 
-    private Expr(CommandInvocation invocation) => _invocation = invocation;
+    private readonly IUnixRegexEngine? _regexEngine;
+    private readonly UnixRegexTextMode _regexTextMode;
 
-    public static IShellTool? TryParse(CommandInvocation invocation) =>
-        invocation.CommandName == "expr" ? new Expr(invocation) : null;
+    private Expr(CommandInvocation invocation, IUnixRegexEngine? regexEngine, UnixRegexTextMode regexTextMode)
+    {
+        _invocation = invocation;
+        _regexEngine = regexEngine;
+        _regexTextMode = regexTextMode;
+    }
+
+    public static IShellTool? TryParse(CommandInvocation invocation) => TryParse(invocation, null, UnixRegexTextMode.Utf8);
+
+    internal static IShellTool? TryParse(CommandInvocation invocation, IUnixRegexEngine? engine, UnixRegexTextMode mode) =>
+        invocation.CommandName == "expr" ? new Expr(invocation, engine, mode) : null;
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
@@ -32,7 +43,9 @@ public sealed class Expr : IShellTool
                 "Signed 64-bit decimal arithmetic: + - * / % and parentheses.\n" +
                 "Pass each number, operator and parenthesis as a separate argument.\n" +
                 "length STRING counts characters. Use + TOKEN to quote a literal.\n" +
-                "Regex, comparison and logical operations are not supported.\n"),
+                "substr STRING POS LENGTH and index STRING CHARS use one-based positions.\n" +
+                "Use |, &, <, <=, =, ==, !=, >= and > for logical operations and comparisons.\n" +
+                "STRING : REGEX and match STRING REGEX require a basic regular expression engine.\n"),
                 cancellationToken).ConfigureAwait(false)).IsError ? 3 : 0;
         }
 
@@ -43,7 +56,12 @@ public sealed class Expr : IShellTool
         var success = false;
         try
         {
-            success = TryEvaluate(0, 0, out result) && index == arguments.Count;
+            success = TryEvaluate(0, 0, true, out result) && index == arguments.Count;
+        }
+        catch (UnixRegexMatchLimitException)
+        {
+            error = "regular expression match limit exceeded";
+            errorCode = 3;
         }
         catch (OverflowException)
         {
@@ -63,12 +81,46 @@ public sealed class Expr : IShellTool
         output.Append(bytes).Append((byte)'\n');
         if ((await host.WriteAsync(_invocation.StdOut, output.ToMemory(), cancellationToken).ConfigureAwait(false)).IsError)
             return 3;
-        var digits = bytes.Span;
-        if (digits.Length > 1 && digits[0] == (byte)'-')
-            digits = digits[1..];
-        return digits.ContainsAnyExcept((byte)'0') ? 0 : 1;
+        return result.IsTrue ? 0 : 1;
 
-        bool TryEvaluate(int minimumPrecedence, int depth, out Value value)
+        bool TryMatch(Value subject, Value pattern, out Value value)
+        {
+            value = default;
+            if (_regexEngine == null)
+            {
+                error = "a regular expression engine is required";
+                return false;
+            }
+            var expression = pattern.Bytes;
+            if (!_regexEngine.TryCompile(expression.Span, UnixRegexSyntax.Basic, _regexTextMode, true,
+                host.MemoryBudget, cancellationToken, out var regex))
+            {
+                error = "invalid regular expression";
+                return false;
+            }
+
+            var text = subject.Bytes;
+            (UnixRegexCapture Whole, UnixRegexCapture First) match = default;
+            using (regex)
+            {
+                regex.VisitMatches(text, ref match, static (ReadOnlySpan<UnixRegexCapture> captures,
+                    ref (UnixRegexCapture Whole, UnixRegexCapture First) state) =>
+                {
+                    if (captures[0].ByteIndex == 0)
+                        state = (captures[0], captures[1]);
+                    return false;
+                }, cancellationToken);
+            }
+
+            if (UnixRegexGroups.Count(expression.Span, UnixRegexSyntax.Basic) != 0)
+                value = new Value(match.First.Success ? text.Slice(match.First.ByteIndex, match.First.ByteLength) : default);
+            else
+                value = new Value(_regexTextMode == UnixRegexTextMode.Bytes ? match.Whole.ByteLength
+                    : CharacterCount(text.Span[..match.Whole.ByteLength], cancellationToken));
+            return true;
+        }
+
+        bool TryEvaluate(int minimumPrecedence, int depth, bool evaluate, out Value value)
         {
             cancellationToken.ThrowIfCancellationRequested();
             value = default;
@@ -85,7 +137,7 @@ public sealed class Expr : IShellTool
             var token = arguments[index++].Bytes;
             if (token.Span.SequenceEqual("("u8))
             {
-                if (!TryEvaluate(0, depth + 1, out value)
+                if (!TryEvaluate(0, depth + 1, evaluate, out value)
                     || index == arguments.Count || !arguments[index++].Bytes.Span.SequenceEqual(")"u8))
                     return false;
             }
@@ -99,46 +151,87 @@ public sealed class Expr : IShellTool
             }
             else if (token.Span.SequenceEqual("length"u8))
             {
-                if (!TryEvaluate(3, depth + 1, out var operand))
+                if (!TryEvaluate(Primary, depth + 1, evaluate, out var operand))
                     return false;
-                var text = operand.Bytes.Span;
-                var length = 0;
-                while (!text.IsEmpty)
-                {
-                    if ((length++ & 0x3fff) == 0)
-                        cancellationToken.ThrowIfCancellationRequested();
-                    text = text[Utf8Text.FirstCharacterLength(text)..];
-                }
-                value = new Value(length);
+                if (evaluate)
+                    value = new Value(CharacterCount(operand.Bytes.Span, cancellationToken));
+            }
+            else if (token.Span.SequenceEqual("substr"u8))
+            {
+                if (!TryEvaluate(Primary, depth + 1, evaluate, out var text)
+                    || !TryEvaluate(Primary, depth + 1, evaluate, out var start)
+                    || !TryEvaluate(Primary, depth + 1, evaluate, out var length))
+                    return false;
+                if (evaluate)
+                    value = Substring(text.Bytes, start, length, cancellationToken);
+            }
+            else if (token.Span.SequenceEqual("index"u8) || token.Span.SequenceEqual("match"u8))
+            {
+                if (!TryEvaluate(Primary, depth + 1, evaluate, out var text)
+                    || !TryEvaluate(Primary, depth + 1, evaluate, out var pattern))
+                    return false;
+                if (evaluate && token.Span[0] == 'i')
+                    value = new Value(CharacterIndex(text.Bytes.Span, pattern.Bytes.Span, host.MemoryBudget, cancellationToken));
+                else if (evaluate && !TryMatch(text, pattern, out value))
+                    return false;
             }
             else
                 value = new Value(token);
 
             while (index < arguments.Count)
             {
-                var operand = arguments[index].Bytes.Span;
-                if (operand.Length != 1)
-                    break;
-                var operation = (char)operand[0];
-                var precedence = operation switch
-                {
-                    '+' or '-' => 1,
-                    '*' or '/' or '%' => 2,
-                    _ => -1
-                };
+                var (operation, precedence) = BinaryOperator(arguments[index].Bytes.Span);
                 if (precedence < minimumPrecedence)
                     break;
 
                 index++;
-                if (!TryEvaluate(precedence + 1, depth + 1, out var right))
+                // The skipped operand still has to parse and consume the same number of tokens.
+                var skipRight = evaluate && (operation == Op.Or && value.IsTrue || operation == Op.And && !value.IsTrue);
+                if (!TryEvaluate(precedence + 1, depth + 1, evaluate && !skipRight, out var right))
                     return false;
+                if (!evaluate)
+                    continue;
+                if (operation == Op.Or)
+                {
+                    if (!skipRight)
+                        value = right.IsTrue ? right : new Value(0);
+                    continue;
+                }
+                if (operation == Op.And)
+                {
+                    if (skipRight || !right.IsTrue)
+                        value = new Value(0);
+                    continue;
+                }
+                if (operation == Op.Match)
+                {
+                    if (!TryMatch(value, right, out value))
+                        return false;
+                    continue;
+                }
+                if (precedence == Comparison)
+                {
+                    var order = Compare(value.Bytes.Span, right.Bytes.Span);
+                    var truth = operation switch
+                    {
+                        Op.Equal => order == 0,
+                        Op.NotEqual => order != 0,
+                        Op.Less => order < 0,
+                        Op.LessOrEqual => order <= 0,
+                        Op.Greater => order > 0,
+                        Op.GreaterOrEqual => order >= 0,
+                        _ => throw new InvalidOperationException()
+                    };
+                    value = new Value(truth ? 1 : 0);
+                    continue;
+                }
 
                 if (!value.TryGetNumber(out var x) || !right.TryGetNumber(out var y))
                 {
                     error = "expected a signed 64-bit decimal integer";
                     return false;
                 }
-                if (operation is '/' or '%' && y == 0)
+                if (operation is Op.Divide or Op.Modulo && y == 0)
                 {
                     error = "division by zero";
                     return false;
@@ -146,12 +239,12 @@ public sealed class Expr : IShellTool
 
                 var calculated = operation switch
                 {
-                    '+' => checked(x + y),
-                    '-' => checked(x - y),
-                    '*' => checked(x * y),
-                    '/' => checked(x / y),
+                    Op.Add => checked(x + y),
+                    Op.Subtract => checked(x - y),
+                    Op.Multiply => checked(x * y),
+                    Op.Divide => checked(x / y),
                     // Int64.MinValue % -1 is zero, although the corresponding quotient overflows.
-                    '%' => y == -1 ? 0 : x % y,
+                    Op.Modulo => y == -1 ? 0 : x % y,
                     _ => throw new InvalidOperationException("Unexpected arithmetic operator.")
                 };
                 value = new Value(calculated);
@@ -171,6 +264,19 @@ public sealed class Expr : IShellTool
         public Value(long number) => _number = number;
 
         public ReadOnlyMemory<byte> Bytes => _literal ?? NumberFormatting.FormatNumber(_number);
+
+        public bool IsTrue
+        {
+            get
+            {
+                if (_literal == null)
+                    return _number != 0;
+                var digits = _literal.Value.Span;
+                if (digits.Length > 1 && digits[0] == (byte)'-')
+                    digits = digits[1..];
+                return digits.ContainsAnyExcept((byte)'0');
+            }
+        }
 
         public bool TryGetNumber(out long number)
         {

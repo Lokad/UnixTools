@@ -91,11 +91,12 @@ public sealed class UnixToolRegistryTests
     [Theory]
     [InlineData("sed", "s/input/output/")]
     [InlineData("nl", "-bpinput")]
-    public async Task RegexOperationsRequireAnEngine(string name, string argument)
+    [InlineData("expr", "a", ":", "a")]
+    public async Task RegexOperationsRequireAnEngine(string name, params string[] arguments)
     {
         var host = new MockFileSystem();
         host.SetStandardInput("input\n");
-        var tool = UnixToolRegistry.All.Factories[name](Invoke(name, argument));
+        var tool = UnixToolRegistry.All.Factories[name](Invoke(name, arguments));
 
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal($"{name}: a regular expression engine is required\n", host.GetOutput(FileDescriptor.StdErr));

@@ -723,7 +723,7 @@ internal static class SedScriptParser
         if (!regexCache.TryGet(pattern, regexMode, ignoreCase, out var regex, out errorMessage))
             return false;
 
-        var maxBackreference = CountCaptureGroups(pattern, regexMode);
+        var maxBackreference = UnixRegexGroups.Count(pattern.AsSpan(), regexMode);
         if (!SedReplacement.TryParse(replacement, maxBackreference, regexCache.TextMode, out var template))
         {
             errorMessage = SedScriptError.Syntax(SedMessages.ErrorInvalidBackreference);
@@ -761,48 +761,6 @@ internal static class SedScriptParser
 
         command = new SedCommand.Quit(selector, silent, exitCode);
         return true;
-    }
-
-    private static int CountCaptureGroups(string pattern, UnixRegexSyntax regexMode)
-    {
-        var count = 0;
-        var inBracket = false;
-
-        for (var i = 0; i < pattern.Length; i++)
-        {
-            var c = pattern[i];
-
-            if (c == '\\' && i + 1 < pattern.Length)
-            {
-                var next = pattern[i + 1];
-                if (!inBracket && regexMode == UnixRegexSyntax.Basic && next == '(')
-                {
-                    count++;
-                }
-
-                i++;
-                continue;
-            }
-
-            if (c == '[' && !inBracket)
-            {
-                inBracket = true;
-                continue;
-            }
-
-            if (c == ']' && inBracket)
-            {
-                inBracket = false;
-                continue;
-            }
-
-            if (!inBracket && regexMode == UnixRegexSyntax.Extended && c == '(')
-            {
-                count++;
-            }
-        }
-
-        return count;
     }
 
     private static bool TryReadRegexAddressDelimiter(string script, ref int index, out char delimiter)
