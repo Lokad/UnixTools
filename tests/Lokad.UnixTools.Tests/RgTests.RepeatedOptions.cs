@@ -13,6 +13,8 @@ public sealed partial class RgTests
     [InlineData("1:red red\n2:red\n", "--no-line-number", "-Fn")]
     [InlineData("red red\nred\n", "-Fn", "--no-line-number")]
     [InlineData("blue\n", "-Fvvww")]
+    [InlineData("red red\nred\n", "-Fv", "--no-invert-match")]
+    [InlineData("blue\n", "--no-invert-match", "--invert-match", "-F")]
     [InlineData("2\n", "-Fllcc")]
     [InlineData("<stdin>\0", "-Fccll00")]
     [InlineData("2\n", "--json", "-Fc")]
@@ -55,6 +57,47 @@ public sealed partial class RgTests
         Assert.Equal(0, host.ReadCallCount);
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-F --no-fixed-strings", "a.b", "a.b\naXb\n")]
+    [InlineData("--no-fixed-strings --fixed-strings", "a.b", "a.b\n")]
+    [InlineData("-U --no-multiline", "a.b\naXb", "")]
+    [InlineData("--no-multiline --multiline", "a.b\naXb", "a.b\naXb\n")]
+    public async Task LastFixedAndMultilineSwitchSelectsTheMatcher(string flags, string pattern, string output)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a.b\naXb\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. flags.Split(' '), pattern, "-"])));
+        var status = await tool.ExecuteAsync(host, CancellationToken.None);
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(output.Length == 0 ? 1 : 0, status);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-P --no-pcre2", "regex parse error")]
+    [InlineData("--no-pcre2 --pcre2", "PCRE2")]
+    public async Task LastPcreSwitchSelectsTheProviderMode(string flags, string engine)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. flags.Split(' '), "(", "-"])));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.StartsWith($"rg: {engine}:", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-z --no-search-zip", 1)]
+    [InlineData("--no-search-zip --search-zip", 0)]
+    public async Task LastSearchZipSwitchControlsDecompression(string flags, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input.gz", GzipBytes("some searchable text\n"u8.ToArray()));
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            [.. flags.Split(' '), "-F", "searchable", "input.gz"])));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status == 0 ? "some searchable text\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Fact]

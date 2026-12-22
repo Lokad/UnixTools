@@ -58,14 +58,18 @@ public partial record RgArgs
     [Argument("Search for a pattern; repeat to match any pattern.", Short = 'e', Long = "regexp", ConsumeNextValueVerbatim = true)] public string[] Patterns { get; init; } = [];
     [Argument("Read patterns from file.", Short = 'f', Long = "file", ConsumeNextValueVerbatim = true)] public string[] PatternFiles { get; init; } = [];
     [Argument("Fixed strings.", Short = 'F', Long = "fixed-strings", AllowRepeated = true)] public bool FixedString { get; init; }
+    [Argument("Interpret patterns as regular expressions.", Long = "no-fixed-strings", AllowRepeated = true)] public bool NoFixedString { get; init; }
     [Argument("Search gzip-compressed (.gz) files; other compression formats are unsupported.", Short = 'z', Long = "search-zip", AllowRepeated = true)] public bool SearchZip { get; init; }
+    [Argument("Read compressed files as ordinary bytes.", Long = "no-search-zip", AllowRepeated = true)] public bool NoSearchZip { get; init; }
     [Argument("Word match.", Short = 'w', Long = "word-regexp", AllowRepeated = true)] public bool WordMatch { get; init; }
     [Argument("Match whole lines.", Short = 'x', Long = "line-regexp", AllowRepeated = true)] public bool WholeLine { get; init; }
     [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
+    [Argument("Restore positive selection.", Long = "no-invert-match", AllowRepeated = true)] public bool NoInvertMatch { get; init; }
     [Argument("Quiet.", Short = 'q', Long = "quiet", AllowRepeated = true)] public bool Quiet { get; init; }
     [Argument("Only matching.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
     [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count", AllowRepeated = true)] public bool Count { get; init; }
     [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline", AllowRepeated = true)] public bool Multiline { get; init; }
+    [Argument("Search each record independently.", Long = "no-multiline", AllowRepeated = true)] public bool NoMultiline { get; init; }
     [Argument("Source encoding; auto detects UTF-8/UTF-16 BOMs, none searches raw bytes. Names match iconv.", Short = 'E', Long = "encoding", ConsumeNextValueVerbatim = true)] public string[] Encodings { get; init; } = [];
     [Argument("Restore automatic BOM detection.", Long = "no-encoding", AllowRepeated = true)] public bool NoEncoding { get; init; }
     [Argument("Omit printed lines exceeding this byte length; zero disables the limit.", Short = 'M', Long = "max-columns", ConsumeNextValueVerbatim = true)] public RgColumnLimit? MaxColumns { get; init; }
@@ -90,6 +94,7 @@ public partial record RgArgs
     [Argument("Restore discovery order.", Long = "no-sort-files", AllowRepeated = true)] public bool NoSortFiles { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
     [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
+    [Argument("Use the default regex engine.", Long = "no-pcre2", AllowRepeated = true)] public bool NoPcre2 { get; init; }
     [Argument("Include hidden files.", Short = '.', Long = "hidden", AllowRepeated = true)] public bool IncludeHidden { get; init; }
     [Argument("List files.", Long = "files", AllowRepeated = true)] public bool ListFiles { get; init; }
     [Argument("List files with matches.", Short = 'l', Long = "files-with-matches", AllowRepeated = true)] public bool ListFilesWithMatches { get; init; }
@@ -207,6 +212,11 @@ public sealed partial class Rg : IShellTool
         var boundary = LiteralBoundary.None;
         var caseMode = RgCaseMode.CaseSensitive;
         var encoding = InputEncoding.Auto;
+        var invertMatch = false;
+        var fixedString = false;
+        var usePcre2 = false;
+        var multiline = false;
+        var searchZip = false;
         var columnsPreview = false;
         var order = PathOrder.Discovery;
         var binaryMode = RgBinaryMode.Automatic;
@@ -249,6 +259,11 @@ public sealed partial class Rg : IShellTool
             IgnoreCase = caseMode == RgCaseMode.IgnoreCase,
             SmartCase = caseMode == RgCaseMode.SmartCase,
             CaseSensitive = caseMode == RgCaseMode.CaseSensitive,
+            InvertMatch = invertMatch,
+            FixedString = fixedString,
+            UsePcre2 = usePcre2,
+            Multiline = multiline,
+            SearchZip = searchZip,
             MaxColumnsPreview = columnsPreview,
             ShowLineNumbers = showLineNumbers ?? showColumn,
             Column = showColumn,
@@ -396,6 +411,11 @@ public sealed partial class Rg : IShellTool
                             's' => RgCaseMode.CaseSensitive,
                             _ => caseMode
                         };
+                        if (option == 'v') invertMatch = true;
+                        if (option == 'F') fixedString = true;
+                        if (option == 'P') usePcre2 = true;
+                        if (option == 'U') multiline = true;
+                        if (option == 'z') searchZip = true;
                         if (option == 'x') boundary = LiteralBoundary.Line;
                         if (option == 'w') boundary = LiteralBoundary.Word;
                         if (option == 'b') byteOffset = true;
@@ -433,6 +453,16 @@ public sealed partial class Rg : IShellTool
                     };
                     switch (flag.Name)
                     {
+                        case "invert-match": invertMatch = true; break;
+                        case "no-invert-match": invertMatch = false; break;
+                        case "fixed-strings": fixedString = true; break;
+                        case "no-fixed-strings": fixedString = false; break;
+                        case "pcre2": usePcre2 = true; break;
+                        case "no-pcre2": usePcre2 = false; break;
+                        case "multiline": multiline = true; break;
+                        case "no-multiline": multiline = false; break;
+                        case "search-zip": searchZip = true; break;
+                        case "no-search-zip": searchZip = false; break;
                         case "line-regexp": boundary = LiteralBoundary.Line; break;
                         case "word-regexp": boundary = LiteralBoundary.Word; break;
                         case "column": showColumn = true; break;
