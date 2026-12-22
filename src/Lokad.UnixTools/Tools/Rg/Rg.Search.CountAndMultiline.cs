@@ -132,11 +132,12 @@ public sealed partial class Rg
             var summary = QuietSearch || ListsFilesByMatch || _args.Count || searchAsBinary;
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch && !_args.JsonOutput;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
-            var recountMatches = selectMultilineMatches && (summary || onlyMatching || _args.JsonOutput);
+            var useSpans = _args.JsonOutput || _replacement != null;
+            var recountMatches = selectMultilineMatches && (summary || onlyMatching || useSpans);
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
                 : MatchTraversal.Occurrences;
-            var retainSelectedLines = !summary && (!onlyMatching || HasContext || _args.Passthru);
+            var retainSelectedLines = !summary && (!onlyMatching || HasContext || _args.Passthru || useSpans);
             var selected = new List<(int Line, int? Column)>();
             var accepted = new List<MatchSpan>();
             var pendingMatchLines = new MatchSpan(0, 0);
@@ -222,7 +223,7 @@ public sealed partial class Rg
             void AcceptOccurrence(MatchSpan span)
             {
                 acceptedCount++;
-                if ((onlyMatching || _args.JsonOutput) && !summary)
+                if ((onlyMatching || useSpans) && !summary)
                 {
                     budget.Charge(32);
                     accepted.Add(span);
@@ -335,9 +336,9 @@ public sealed partial class Rg
                 if (isSelected)
                     selectedIndex++;
 
-                // Combine only lines joined by one match span into a single JSON
-                // event. Adjacent records with independent matches stay separate.
-                if (groups.Events is { } events)
+                // Combine lines joined by a match so an event or replacement
+                // sees the whole span, including any delimiters consumed.
+                if (useSpans)
                 {
                     var first = occurrenceIndex;
                     var firstLine = line;
@@ -349,8 +350,22 @@ public sealed partial class Rg
                         cancellationToken.ThrowIfCancellationRequested();
                         occurrenceIndex++;
                         var matchEnd = span.Start + span.Length;
-                        if (matchEnd <= end)
+                        if (matchEnd < end || matchEnd == end && (_replacement == null || groups.Events != null ||
+                            end == content.Length || occurrenceIndex == accepted.Count))
                             continue;
+                        if (matchEnd == end)
+                        {
+                            // A consumed delimiter can join this match to the next
+                            // selected line. Keep the two in one replacement buffer.
+                            var nextLine = content.Span[end..].IndexOf(Terminator);
+                            var nextEnd = nextLine < 0 ? content.Length : end + nextLine + 1;
+                            if (accepted[occurrenceIndex].Start < nextEnd)
+                            {
+                                end = nextEnd;
+                                line++;
+                            }
+                            continue;
+                        }
                         var lastByte = matchEnd - 1;
                         line += 1 + content.Span[end..lastByte].Count(Terminator);
                         var next = content.Span[lastByte..].IndexOf(Terminator);
@@ -363,10 +378,19 @@ public sealed partial class Rg
                     if (isSelected || before || after || _args.Passthru)
                     {
                         var kind = isSelected ? LineKind.Matching : LineKind.Context;
-                        var record = new LineInfo(firstLine + 1, content[start..end], kind, start, null);
+                        int? column = _args.Column && isSelected && first < occurrenceIndex
+                            ? accepted[first].Start - start + 1 : null;
+                        var record = new LineInfo(firstLine + 1, content[start..end], kind, start, column);
                         using var cursor = RelativeMatches(first, occurrenceIndex, start).GetEnumerator();
-                        output = await events.WriteRecordAsync(record, cursor.MoveNext() ? cursor : null,
-                            line - firstLine + 1).ConfigureAwait(false);
+                        var positioned = cursor.MoveNext() ? cursor : null;
+                        if (groups.Events is { } events)
+                            output = await events.WriteRecordAsync(record, positioned, line - firstLine + 1).ConfigureAwait(false);
+                        else if (_replacement is { } replacement && positioned != null)
+                            output = await WriteReplacementsAsync(host, path, record, groups, budget,
+                                replacement, positioned, onlyMatching, cancellationToken).ConfigureAwait(false);
+                        else
+                            output = await WriteOutputLineAsync(host, path, record, groups, budget, cancellationToken)
+                                .ConfigureAwait(false);
                     }
                 }
                 // Without context, -o needs only the occurrences, not a second list of line numbers.

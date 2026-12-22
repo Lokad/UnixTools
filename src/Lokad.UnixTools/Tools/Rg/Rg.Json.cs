@@ -4,6 +4,7 @@ using System.Text.Unicode;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
@@ -12,7 +13,7 @@ public sealed partial class Rg
     // One writer per invocation. Searches may prefetch concurrently but publish in
     // input order. Borrow each record and its match cursor only until the write completes.
     private sealed class JsonEvents(
-        RgArgs args, IShellHost host, FileDescriptor descriptor, SearchBudget budget, CancellationToken token)
+        RgArgs args, Replacement? replacement, IShellHost host, FileDescriptor descriptor, SearchBudget budget, CancellationToken token)
     {
         private readonly long _started = Stopwatch.GetTimestamp();
         private readonly Statistics _total = new();
@@ -69,6 +70,7 @@ public sealed partial class Rg
             await WriteAsync(",\"submatches\":[").ConfigureAwait(false);
             if (positioned != null && Output.IsOpen)
             {
+                using var buffer = replacement == null ? null : new ByteMemoryBuilder(0, budget.MemoryBudget);
                 var first = true;
                 do
                 {
@@ -80,7 +82,15 @@ public sealed partial class Rg
                         _file.Matches++;
                     await WriteAsync(first ? "{\"match\":" : ",{\"match\":").ConfigureAwait(false);
                     first = false;
-                    await WriteDataAsync(line.Content.Slice(span.Start, span.Length)).ConfigureAwait(false);
+                    var match = line.Content.Slice(span.Start, span.Length);
+                    await WriteDataAsync(match).ConfigureAwait(false);
+                    if (replacement != null && buffer != null)
+                    {
+                        buffer.Truncate(0);
+                        replacement.Append(buffer, match, token);
+                        await WriteAsync(",\"replacement\":").ConfigureAwait(false);
+                        await WriteDataAsync(buffer.ToMemory()).ConfigureAwait(false);
+                    }
                     await WriteAsync(",\"start\":").ConfigureAwait(false);
                     await Output.WriteIntegerAsync(span.Start).ConfigureAwait(false);
                     await WriteAsync(",\"end\":").ConfigureAwait(false);

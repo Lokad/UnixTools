@@ -199,6 +199,8 @@ For `rg`, regular files keep NUL bytes within lines. Streamed input such as stdi
 
 `rg --passthru` prints nonmatching lines as context. A later `-A`, `-B` or `-C` returns to bounded context. `--stop-on-nonmatch` stops a line search after its first run of matches. `--trim` leaves reported byte columns unchanged. `--heading` groups results under the filename when filename output is enabled. Customize text output with `--path-separator`, `--field-match-separator`, `--field-context-separator` and `--context-separator`. Separators accept `\t`, `\n`, `\r`, `\0`, `\\` and `\xNN` byte escapes. `--no-context-separator` removes the group separator record entirely.
 
+`rg -r TEXT` or `--replace TEXT` replaces each printed occurrence. The last template wins. Quote `'$0'` or `'${0}'` for the matched bytes and `'$$'` for a literal dollar sign. JSON retains the input and adds a replacement to each submatch. Numbered and named captures beyond the whole match require a richer provider and are rejected.
+
 `rg --crlf` recognizes CRLF while preserving original records and byte positions. Newly terminated records use CRLF. A later `--null-data` switches to NUL framing. Regex providers receive the selected convention through `RgRegexOptions.Crlf`.
 
 Use `rg --json` for ripgrep-style JSON Lines events. Each matching input has `begin` and `end` events around the `match` and `context` records. A final `summary` includes totals even when nothing matched. Paths, lines and submatches use `text` for UTF-8 or Base64 in `bytes` for malformed input. Offsets count bytes after decoding. Configured binary extensions still suppress payloads unless you use `-a`.

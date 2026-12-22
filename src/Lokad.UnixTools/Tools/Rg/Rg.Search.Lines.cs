@@ -49,7 +49,7 @@ public sealed partial class Rg
             {
                 var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
                 var contextOnly = trailing && owner._args.Passthru;
-                var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput) && !owner._args.InvertMatch;
+                var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput || owner._replacement != null) && !owner._args.InvertMatch;
                 using var occurrences = needSpans && !Binary && !contextOnly
                     ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
                 // After reaching -m, classify the remaining context normally
@@ -69,7 +69,7 @@ public sealed partial class Rg
                         await WriteAsync(before, null).ConfigureAwait(false);
                         Release(before.Content.Length);
                     }
-                    if (Output.CanAcceptMore && _onlyMatching && occurrences != null)
+                    if (Output.CanAcceptMore && _onlyMatching && occurrences != null && owner._replacement == null)
                     {
                         do
                         {
@@ -122,13 +122,20 @@ public sealed partial class Rg
 
             async ValueTask WriteAsync(LineInfo value, IEnumerator<MatchSpan>? positioned)
             {
+                using var context = value.Kind == LineKind.Context && owner._args.InvertMatch &&
+                    (groups.Events != null || owner._replacement != null)
+                    ? patterns.EnumerateLineMatches(value.Content, cancellationToken).GetEnumerator() : null;
+                if (context?.MoveNext() == true)
+                    positioned = context;
                 if (groups.Events is { } events)
                 {
-                    using var context = value.Kind == LineKind.Context && owner._args.InvertMatch
-                        ? patterns.EnumerateLineMatches(value.Content, cancellationToken).GetEnumerator() : null;
-                    if (context?.MoveNext() == true)
-                        positioned = context;
                     Output = await events.WriteRecordAsync(value, positioned, 1).ConfigureAwait(false);
+                    return;
+                }
+                if (owner._replacement is { } replacement && positioned != null)
+                {
+                    Output = await owner.WriteReplacementsAsync(host, path, value, groups, budget,
+                        replacement, positioned, _onlyMatching, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 Output = await owner.WriteOutputLineAsync(host, path, value, groups, budget, cancellationToken)

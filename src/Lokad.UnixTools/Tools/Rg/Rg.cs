@@ -70,6 +70,8 @@ public partial record RgArgs
     [Argument("Invert match.", Short = 'v', Long = "invert-match", AllowRepeated = true)] public bool InvertMatch { get; init; }
     [Argument("Restore positive selection.", Long = "no-invert-match", AllowRepeated = true)] public bool NoInvertMatch { get; init; }
     [Argument("Quiet.", Short = 'q', Long = "quiet", AllowRepeated = true)] public bool Quiet { get; init; }
+    [Argument("Replace printed matches. Use $0 for the match and $$ for a dollar sign.", Short = 'r', Long = "replace", ConsumeNextValueVerbatim = true)]
+    public string? Replace { get; init; }
     [Argument("Only matching.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
     [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count", AllowRepeated = true)] public bool Count { get; init; }
     [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline", AllowRepeated = true)] public bool Multiline { get; init; }
@@ -157,6 +159,7 @@ public sealed partial class Rg : IShellTool
     private readonly long _globMemory;
     private readonly PathOrder _order;
     private readonly OutputSeparators _separators;
+    private readonly Replacement? _replacement;
     private readonly RgBinaryMode _binaryMode;
     /// <summary> Borrows the invocation's input; the command caller owns its lifetime. </summary>
     private readonly FileDescriptor _stdIn;
@@ -185,6 +188,7 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
         int globBytes,
+        Replacement? replacement,
         OutputSeparators separators,
         PathOrder order,
         RgBinaryMode binaryMode,
@@ -203,6 +207,7 @@ public sealed partial class Rg : IShellTool
         _defaultPath = defaultPath;
         // Include per-pattern tables, owned token/segment copies and compiler scratch space.
         _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
+        _replacement = replacement;
         _separators = separators;
         _order = order;
         _binaryMode = binaryMode;
@@ -233,7 +238,10 @@ public sealed partial class Rg : IShellTool
             return null;
         }
 
-        if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
+        if (!TextToolIO.TryGetUnixArguments(invocation,
+            [('r', "replace"), ('g', "glob"), ('e', "regexp"), ('f', "file"), ('E', "encoding"),
+             ('M', "max-columns"), ('C', "context"), ('B', "before-context"), ('A', "after-context"),
+             ('m', "max-count"), ('d', "max-depth")], out var arguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
         var boundary = LiteralBoundary.None;
@@ -407,6 +415,15 @@ public sealed partial class Rg : IShellTool
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
             .ToList();
 
+        Replacement? replacement = null;
+        if (args.Replace is { } template)
+        {
+            if (!invocation.TryChargeArgumentCopies(4L * template.Length, out var replacementError))
+                return new Error(replacementError, invocation, 2);
+            if (!Replacement.TryCompile(template, out replacement))
+                return new Error("rg: replacement supports only the whole match ($0 or ${0}) and $$\n"u8.ToArray(), invocation, 2);
+        }
+
         var separatorSize = (args.MatchSeparator?.Length ?? 0L) + (args.ContextFieldSeparator?.Length ?? 0L)
                             + (args.NoContextSeparator ? 0 : args.ContextSeparator?.Length ?? 0L);
         if (separatorSize > 0 && !invocation.TryChargeArgumentCopies(2 * separatorSize, out var separatorError))
@@ -419,6 +436,7 @@ public sealed partial class Rg : IShellTool
             paths,
             defaultPath,
             globBytes,
+            replacement,
             OutputSeparators.Create(args, pathSeparator),
             order,
             binaryMode,

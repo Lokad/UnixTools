@@ -102,7 +102,7 @@ public sealed partial class Rg
                 || !await reader.ReachedEof().ConfigureAwait(false) || input.HadReadError);
             var anyMatch = false;
             var groups = new SearchOutput(_args.JsonOutput
-                ? new JsonEvents(_args, host, _stdOut, budget, cancellationToken) : null);
+                ? new JsonEvents(_args, _replacement, host, _stdOut, budget, cancellationToken) : null);
             var fileCount = 0;
 
             for (var pathIndex = 0; pathIndex < paths.Count;)
