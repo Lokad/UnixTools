@@ -50,7 +50,8 @@ internal static class ZipArchiveOperations
         var path = original;
         try
         {
-            var (candidate, resolved) = await ArchiveInputNames.ResolveAsync(host, original, [DefaultSuffix, ".ZIP"], ct)
+            var (candidate, resolved) = await ArchiveInputNames.ResolveAsync(host, original, [DefaultSuffix, ".ZIP"],
+                    FilePathInfoRequest.KindOnly, ct)
                 .ConfigureAwait(false);
             path = ArchiveInputNames.IsMissing(resolved) ? original : candidate;
 

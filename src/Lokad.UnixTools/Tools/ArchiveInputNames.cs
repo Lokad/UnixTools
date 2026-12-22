@@ -22,9 +22,10 @@ internal static class ArchiveInputNames
     // Return the first alternative for diagnostics if no candidate exists.
     // Access errors and failed snapshots belong to the selected name and are terminal.
     internal static async Task<(ResolvedPath Path, FilePathResolutionResult Resolution)> ResolveAsync(
-        IShellHost host, ResolvedPath original, IReadOnlyList<string> suffixes, CancellationToken token)
+        IShellHost host, ResolvedPath original, IReadOnlyList<string> suffixes,
+        FilePathInfoRequest request, CancellationToken token)
     {
-        var resolved = await host.ResolveFileAsync(original.Lookup, token).ConfigureAwait(false);
+        var resolved = await host.ResolveFileAsync(original.Lookup, request, token).ConfigureAwait(false);
         var selected = original;
         if (IsMissing(resolved) && CanAppendSuffix(original))
         {
@@ -35,7 +36,7 @@ internal static class ArchiveInputNames
                     continue;
                 candidate = candidate.WithLinkFollowing(original.Lookup.LinkFollowing)
                     .WithDisplay(Utf8Text.Encode(Utf8Text.Decode(original.Display) + suffix));
-                var alternative = await host.ResolveFileAsync(candidate.Lookup, token).ConfigureAwait(false);
+                var alternative = await host.ResolveFileAsync(candidate.Lookup, request, token).ConfigureAwait(false);
                 if (!IsMissing(alternative))
                     return (candidate, alternative);
                 if (index == 0)

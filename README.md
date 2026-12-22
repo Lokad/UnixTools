@@ -84,7 +84,7 @@ existing directory. A lone `*` or a bare `-i` disables backups. The last `-i` wi
 
 ## Archives and compression
 
-`gzip` and `gunzip` read stdin with no operands or an explicit `-`. Use `-c` for stdout, `-k` to keep the input or `-t` to test compressed data. `-S .ext` sets the preferred suffix. When the literal input is absent, decompression tries that suffix, `.gz`, `.z`, `-z` and `.Z`. Explicit `.tgz` and `.taz` inputs produce `.tar` files. Named output requires a regular input and an unoccupied destination. The built-in decoder requires complete members and rejects trailing data, including zero padding.
+`gzip` and `gunzip` read stdin with no operands or an explicit `-`. Use `-c` for stdout, `-k` to keep the input or `-t` to test compressed data. `-l` validates the stream and lists compressed and uncompressed sizes. `-v` adds progress or a detailed listing. `-q` suppresses listing headers and warnings. The last of `-q` and `-v` wins. `-n` makes the default omission of original names and times explicit. `-S .ext` sets the preferred suffix. When the literal input is absent, decompression tries that suffix, `.gz`, `.z`, `-z` and `.Z`. Explicit `.tgz` and `.taz` inputs produce `.tar` files. Named output requires a regular input and an unoccupied destination. The built-in decoder requires complete members and rejects trailing data, including zero padding.
 
 `tar` detects gzip in named archives. Use `-z` for compressed stdin. Repeated `-C` options change the base directory for subsequent operands. The archive and list filenames remain relative to the caller’s working directory. File lists are literal, with `--null` selecting NUL as the delimiter for subsequent lists.
 
