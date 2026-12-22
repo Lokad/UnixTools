@@ -164,7 +164,7 @@ internal static class SedScriptParser
         }
 
         var commandText = script[index..].TrimStart(ScriptWhitespace);
-        if (commandText.Length > 0 && commandText[0] is not ('a' or 'c' or 'i' or 'w' or 'W' or 's'))
+        if (commandText.Length > 0 && commandText[0] is not ('a' or 'c' or 'i' or 'w' or 'W' or 'r' or 'R' or 's'))
         {
             commandText = commandText.TrimEnd(ScriptWhitespace);
         }
@@ -293,6 +293,20 @@ internal static class SedScriptParser
             return true;
         }
 
+        if (commandText[0] is 'r' or 'R')
+        {
+            if (!commands.TryFile(commandText[1..], out var source, out errorMessage))
+                return false;
+            var action = commandText[0] == 'R' ? SedReadAction.AppendRecord : SedReadAction.AppendFile;
+            if (address.Start is { Kind: SedAddressTermKind.LineNumber, Number: 0 } && !address.HasEnd)
+            {
+                action = SedReadAction.PrependFile;
+                selector = selector with { Address = SedAddress.Single(SedAddressTerm.LineNumber(1, 0)) };
+            }
+            commands.Add(new SedCommand.Read(selector, source, action));
+            return true;
+        }
+
         if (commandText[0] is 'w' or 'W')
         {
             if (!commands.TryFile(commandText[1..], out var destination, out errorMessage))
@@ -381,7 +395,7 @@ internal static class SedScriptParser
                     }
                 }
 
-                return commandIndex < candidate.Length && candidate[commandIndex] is 'a' or 'c' or 'i' or 'w' or 'W' or 's';
+                return commandIndex < candidate.Length && candidate[commandIndex] is 'a' or 'c' or 'i' or 'w' or 'W' or 'r' or 'R' or 's';
             }
         }
 
@@ -515,7 +529,7 @@ internal static class SedScriptParser
                 }
             }
 
-            if (c is 'w' or 'W' && IsTextCommandPosition(index))
+            if (c is 'w' or 'W' or 'r' or 'R' && IsTextCommandPosition(index))
             {
                 while (index + 1 < script.Length && script[index + 1] != '\n')
                     index++;
@@ -656,7 +670,7 @@ internal static class SedScriptParser
             return true;
         }
 
-        if (zero)
+        if (zero && (index == script.Length || script[index] != 'r'))
             return false;
         address = SedAddress.Single(startTerm);
         return true;

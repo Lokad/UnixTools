@@ -1,4 +1,5 @@
 using System;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -29,6 +30,7 @@ internal readonly record struct SedSelector(
 internal readonly record struct SubstitutionFlags(long First, bool Global, bool Print);
 
 internal enum SedBranch { Always, IfSubstituted, IfNotSubstituted }
+internal enum SedReadAction { AppendFile, PrependFile, AppendRecord }
 internal enum SedTextAction { Insert, Append, Change }
 
 /// <summary>Executable sed instructions. Branches refer to positions in the final program.</summary>
@@ -42,6 +44,7 @@ internal abstract record SedCommand(SedSelector Selector)
     internal sealed record Text(SedSelector Selector, SedTextAction Action, ReadOnlyMemory<byte> Content)
         : SedCommand(Selector);
     internal sealed record Translate(SedSelector Selector, SedTranslation Translation) : SedCommand(Selector);
+    internal sealed record Read(SedSelector Selector, ResolvedPath Source, SedReadAction Action) : SedCommand(Selector);
     internal sealed record Write(SedSelector Selector, NamedOutput Target, bool First) : SedCommand(Selector);
     internal sealed record Substitute(SedSelector Selector, IUnixCompiledRegex Regex,
         SedReplacement Replacement, SubstitutionFlags Flags, NamedOutput? Target) : SedCommand(Selector);

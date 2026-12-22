@@ -179,6 +179,8 @@ internal static class SedExecutor
 
         for (var index = 0; index < invocation.Paths.Count; index++)
         {
+            if (invocation.SeparateInputs && index > 0 && !await files.RewindAsync(cancellationToken).ConfigureAwait(false))
+                return 4;
             if (!invocation.InPlace && !diagnostics.CanWriteTo(invocation.StdOut))
                 break;
             var path = invocation.Paths[index];
@@ -410,6 +412,11 @@ internal static class SedExecutor
 
                 if (inPlaceFailed)
                     continue;
+                if (!await files.RewindAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    inPlaceFailed = true;
+                    return 4;
+                }
 
                 if (backup is { } backupPath)
                 {
@@ -732,6 +739,17 @@ internal static class SedExecutor
         {
             var commandOutput = buffers.CommandOutput;
             var appendOutput = buffers.AppendOutput;
+            async IAsyncEnumerable<SedOutputChunk> DrainAppendsAsync()
+            {
+                // Appended bytes are verbatim. An unterminated side file does not
+                // introduce a separator before the following queued or input data.
+                if (context.Files.HasPending)
+                    yield return SedOutputChunk.Flush;
+                await foreach (var data in context.Files.DrainAsync(appendOutput.ToMemory(), cancellationToken).ConfigureAwait(false))
+                    yield return SedOutputChunk.PartialLine(data);
+                appendOutput.Truncate(0);
+            }
+
             var steps = 0;
             var next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
             while (true)
@@ -805,6 +823,20 @@ internal static class SedExecutor
                         case SedCommand.Simple { Kind: SedCommandKind.PrintFirst }:
                             yield return SedOutputChunk.Line(FirstRecord());
                             break;
+                        case SedCommand.Read read:
+                            if (read.Action == SedReadAction.PrependFile)
+                            {
+                                yield return SedOutputChunk.Flush;
+                                await foreach (var bytes in context.Files.ReadFileAsync(read.Source, cancellationToken).ConfigureAwait(false))
+                                    yield return SedOutputChunk.PartialLine(bytes);
+                            }
+                            else if (read.Action == SedReadAction.AppendRecord)
+                                await context.Files.AppendRecordAsync(read.Source, appendOutput, cancellationToken).ConfigureAwait(false);
+                            else
+                                context.Files.Queue(read.Source, appendOutput.Length);
+                            if (context.Files.Failed)
+                                inputEnded = true; // publish partial record bytes before stopping
+                            break;
                         case SedCommand.Write write:
                             yield return SedOutputChunk.Flush;
                             var value = write.First ? FirstRecord() : current;
@@ -817,6 +849,8 @@ internal static class SedExecutor
                             // q finishes earlier prints even under -n while Q leaves them unterminated.
                             if (!quit.Silent)
                                 yield return SedOutputChunk.TerminateLine;
+                            else
+                                yield break;
                             break;
                         case SedCommand.Jump jump:
                             if (jump.Condition == SedBranch.Always)
@@ -845,10 +879,12 @@ internal static class SedExecutor
                                 if (context.ShouldPrint)
                                     yield return PrintCurrentPattern();
                             }
-                            if (appendOutput.Length > 0)
+                            if (appendOutput.Length > 0 || context.Files.HasPending)
                             {
-                                yield return appendOutput.ToMemory();
-                                appendOutput.Truncate(0);
+                                await foreach (var chunk in DrainAppendsAsync().ConfigureAwait(false))
+                                    yield return chunk;
+                                if (context.Files.Failed)
+                                    yield break;
                             }
                             if (!nextKnown || next == null && reader.CanAdvance)
                             {
@@ -913,9 +949,12 @@ internal static class SedExecutor
                 if (!context.IsDeleted && context.ShouldPrint)
                     yield return PrintCurrentPattern();
 
-                if (appendOutput.Length > 0)
+                if (appendOutput.Length > 0 || context.Files.HasPending)
                 {
-                    yield return appendOutput.ToMemory();
+                    await foreach (var chunk in DrainAppendsAsync().ConfigureAwait(false))
+                        yield return chunk;
+                    if (context.Files.Failed)
+                        yield break;
                 }
 
                 if (context.ShouldQuit || inputEnded)

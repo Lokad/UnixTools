@@ -45,6 +45,90 @@ public sealed class SedFileTests
     }
 
     [Theory]
+    [InlineData("r side", "a\nX\nYb\nX\nY")]
+    [InlineData("0r side", "X\nYa\nb")]
+    [InlineData("1r side", "a\nX\nYb")]
+    [InlineData("R side", "a\nX\nb\nY")]
+    [InlineData("R side\nR side", "a\nX\nYb")]
+    [InlineData("r missing", "a\nb\n")]
+    [InlineData("R missing", "a\nb")]
+    [InlineData("r side\nd", "X\nYX\nY")]
+    [InlineData("r side\nq", "a\nX\nY")]
+    [InlineData("r side\nQ", "")]
+    [InlineData("a START\nr side\na END", "a\nSTART\nX\nYEND\nb\nSTART\nX\nYEND\n")]
+    [InlineData("R side\nr side", "a\nX\nX\nYb\nYX\nY")]
+    [InlineData("r side\nn", "a\nX\nYb")]
+    [InlineData("r side\nN", "X\nYa\nb")]
+    public async Task ReadCommandsPreserveAppendOrderAndRawBytes(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "a\nb");
+        host.AddFile("/side", "X\nY");
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", script, "input")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-z", "a\0X\0b\0Y\0")]
+    [InlineData("-zs", "a\0X\0b\0X\0")]
+    public async Task SeparateInputsRewindRecordReaders(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\0");
+        host.AddFile("/b", "b\0");
+        host.AddFile("/side", "X\0Y\0");
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", options, "R side", "a", "b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("r side")]
+    [InlineData("R side")]
+    public async Task ReadCommandCloseErrorsAreReported(string script)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueReadResult(ReadResult.Success("a\n"u8.ToArray(), [], true));
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueReadResult(ReadResult.Success("X\n"u8.ToArray(), [], true));
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-n", script)));
+        Assert.Equal(4, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
+        Assert.Equal("X\n"u8.ToArray(), Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdOut).Content);
+        Assert.Equal("sed: side: close failed\n"u8.ToArray(),
+            Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdErr).Content);
+    }
+
+    [Theory]
+    [InlineData("r side")]
+    [InlineData("R side")]
+    public async Task ReadCommandsKeepPartialBytesAndReportTheirOrigin(string script)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueByteReadResult("a\n"u8.ToArray(), ByteReadResult.Success(2, true));
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("X"u8.ToArray(), ByteReadResult.Failure(1, new OperationError("read failed\n"), false));
+        host.EnqueueCloseDescriptorResult(new OperationError("late close\n"));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-n", script)));
+        Assert.Equal(4, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
+        Assert.Equal("X"u8.ToArray(), Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdOut).Content);
+        Assert.Equal("sed: side: read failed\n"u8.ToArray(),
+            Assert.Single(host.Appends, a => a.Descriptor == FileDescriptor.StdErr).Content);
+    }
+
+    [Theory]
+    [InlineData("r out")]
+    [InlineData("R out")]
     [InlineData("w out")]
     [InlineData("W out")]
     [InlineData("s/a/b/w out")]

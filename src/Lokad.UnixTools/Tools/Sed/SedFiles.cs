@@ -5,7 +5,7 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>File command resources shared by all cycles and input files of one invocation.</summary>
-internal sealed class SedFiles(IShellHost host, SedInvocation invocation, ShellDiagnosticWriter diagnostics)
+internal sealed partial class SedFiles(IShellHost host, SedInvocation invocation, ShellDiagnosticWriter diagnostics)
 {
     private readonly NamedOutputs _outputs = new(host);
     private readonly HashSet<string> _unterminated = new(StringComparer.Ordinal);
@@ -77,7 +77,10 @@ internal sealed class SedFiles(IShellHost host, SedInvocation invocation, ShellD
 
     internal async Task<bool> CloseAsync(bool failed, CancellationToken token)
     {
-        var failure = await _outputs.CloseAsync().ConfigureAwait(false);
+        _queueMemory.Dispose();
+        var inputFailure = await CloseReadersAsync().ConfigureAwait(false);
+        var outputFailure = await _outputs.CloseAsync().ConfigureAwait(false);
+        var failure = inputFailure ?? outputFailure;
         if (failed || failure is not { } close)
             return true;
         close.Result.Exception?.Throw();

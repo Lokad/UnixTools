@@ -13,6 +13,11 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `sed` adds input-name reporting (`F`), transliteration (`y`), `-u` and
+  line-listing widths. `l` now wraps at 70 columns by default and escapes
+  non-ASCII bytes. Use `-l0` for unlimited width.
+- `sed` accepts `r`, `R`, `w`, `W` and `s///w`. Use `--sandbox` to disable
+  script file commands. Write destinations are truncated before processing.
 - `nl` validates every style, pattern, width and blank-line count, even
   when a later option replaces it. Invalid values return 1. With `-ba`,
   `-l0` numbers each blank line.

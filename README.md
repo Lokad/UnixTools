@@ -119,6 +119,8 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
 
+`sed` queues `r FILE` after the current pattern and streams the file when the queue drains. `0r FILE` inserts it before the first record. `R FILE` queues one record per execution, sharing a cursor across commands for the same path. `-s` restarts that cursor for each input. A file that cannot be opened is treated as empty. A failed read after opening retains partial data and reports an error.
+
 `sed` opens `w FILE`, `W FILE` and `s///w FILE` destinations once before reading data, even when no record matches. `W` writes only the first pattern-space record. The filename extends to the end of the script line. Use separate `-e` arguments for following commands. `--sandbox` disables script file commands. Write commands reject direct input and backup name collisions. Use distinct files because host aliases may be invisible to the command.
 
 For an in-place edit, `sed -i.bak` appends `.bak` to each input name. A suffix
