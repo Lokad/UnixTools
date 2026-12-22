@@ -35,6 +35,45 @@ public sealed class DiffScriptTests
     public Task ScriptsHandleTerminatorsFiltersAndConflicts(string options, string left, string right, int status, string output) =>
         CheckAsync(options, left, right, status, output);
 
+    [Theory]
+    [InlineData("--line-format=%L", 1, "A\nb\nB\nc")]
+    [InlineData("--line-format=%L --line-format=%L", 1, "A\nb\nB\nc")]
+    [InlineData("--line-format=%L --old-line-format=%L", 1, "A\nb\nB\nc")]
+    [InlineData("--old-line-format=-%L --old-line-format=-%L", 1, "A\n-b\nB\nc")]
+    [InlineData("--old-line-format=-%L --new-line-format=+%L --unchanged-line-format=", 1, "-b\n+B\n")]
+    [InlineData("--old-line-format -%L --new-line-format +%L --unchanged-line-format=", 1, "-b\n+B\n")]
+    [InlineData("--line-format=", 1, "")]
+    [InlineData("--line-format=[%l]%%", 1, "[A]%[b]%[B]%[c]%")]
+    [InlineData("--line-format=%03dn:%L", 1, "001:A\n002:b\n002:B\n003:c")]
+    [InlineData("--line-format=%L -i", 0, "A\nb\nc")]
+    [InlineData("--line-format=%L -q", 1, "Files a and b differ\n")]
+    [InlineData("--line-format=%L --line-format=+%L", 2, "")]
+    [InlineData("--line-format=%L --old-line-format=-%L", 2, "")]
+    [InlineData("--old-line-format=-%L --line-format=%L", 2, "")]
+    [InlineData("--old-line-format=%L --old-line-format=-%L", 2, "")]
+    [InlineData("--line-format=%L -u", 2, "")]
+    [InlineData("-y --new-line-format=%l", 2, "")]
+    [InlineData("--line-format=%q", 2, "")]
+    [InlineData("--line-format=%1025dn", 2, "")]
+    public Task FormatsPreserveLineTerminatorsAndRejectConflictingStyles(string options, int status, string output) =>
+        CheckAsync(options, "A\nb\nc", "A\nB\nc", status, output);
+
+    [Fact]
+    public Task LineNumbersUseTheSourceOfEachOperation() =>
+        CheckAsync("--line-format=%dn:%L", "a\nb\nc", "z\na\nB\nc", 1, "1:z\n1:a\n2:b\n3:B\n3:c");
+
+    [Fact]
+    public async Task LineFormatsPreserveRawDataAndCanMergeBorrowedInputWithItself()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([0xff, 13, 10, 0, 0xee]);
+        var tool = Assert.IsType<Diff>(Diff.TryParse(BuildInvocation("diff",
+            "-a", "--line-format=%L", "--strip-trailing-cr", "-", "-")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, 10, 0, 0xee }, host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task RefusedComparisonWorkspaceReportsTroubleBeforeOpeningInputs()
     {

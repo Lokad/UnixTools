@@ -7,7 +7,8 @@ public sealed partial class Diff
 {
     private async Task<bool> WriteScriptAsync(ShellOutputBuffer output,
         IReadOnlyList<SequenceDiffOperation<DelimitedRecord>> operations, int originalOffset,
-        DiffComparison rules, Func<DelimitedRecord, ValueTask> writeLine, CancellationToken token)
+        DiffComparison rules, Func<DelimitedRecord, ValueTask> writeLine, DiffTextWriter? textWriter,
+        CancellationToken token)
     {
         var hunks = SequenceDiff.BuildHunks(operations, 0, token);
         var macro = _args.Defines.FirstOrDefault();
@@ -24,22 +25,25 @@ public sealed partial class Diff
             changed = true;
             var first = originalOffset + hunk.OriginalStart;
             var last = first + Math.Max(0, hunk.OriginalCount - 1);
-            if (macro != null)
+            if (macro != null || _formats != null)
             {
                 await CommonAsync(hunk.Start).ConfigureAwait(false);
                 if (hunk.OriginalCount > 0)
                 {
-                    await TextAsync($"#ifndef {macro}\n").ConfigureAwait(false);
+                    if (macro != null)
+                        await TextAsync($"#ifndef {macro}\n").ConfigureAwait(false);
                     await LinesAsync(SequenceDiffKind.Delete).ConfigureAwait(false);
                 }
                 if (hunk.CurrentCount > 0)
                 {
-                    await TextAsync(hunk.OriginalCount == 0 ? $"#ifdef {macro}\n" : $"#else /* {macro} */\n")
-                        .ConfigureAwait(false);
+                    if (macro != null)
+                        await TextAsync(hunk.OriginalCount == 0 ? $"#ifdef {macro}\n" : $"#else /* {macro} */\n")
+                            .ConfigureAwait(false);
                     await LinesAsync(SequenceDiffKind.Insert).ConfigureAwait(false);
                 }
-                await TextAsync(hunk.CurrentCount == 0 ? $"#endif /* ! {macro} */\n" : $"#endif /* {macro} */\n")
-                    .ConfigureAwait(false);
+                if (macro != null)
+                    await TextAsync(hunk.CurrentCount == 0 ? $"#endif /* ! {macro} */\n" : $"#endif /* {macro} */\n")
+                        .ConfigureAwait(false);
                 cursor = end;
             }
             else if (_args.Rcs)
@@ -84,7 +88,7 @@ public sealed partial class Diff
                     // command, then remove the extra dot before resuming.
                     appending = !_args.Ed || !rules.Comparer.GetLineContent(operation.Value).Span.SequenceEqual("."u8);
                     if (appending)
-                        await writeLine(operation.Value).ConfigureAwait(false);
+                        await EmitAsync(operation, kind).ConfigureAwait(false);
                     else
                         await TextAsync("..\n.\ns/.//\n").ConfigureAwait(false);
                 }
@@ -92,9 +96,14 @@ public sealed partial class Diff
                     await TextAsync(".\n").ConfigureAwait(false);
             }
         }
-        if (macro != null)
+        if (macro != null || _formats != null)
             await CommonAsync(operations.Count).ConfigureAwait(false);
         return changed;
+
+        ValueTask EmitAsync(SequenceDiffOperation<DelimitedRecord> item, SequenceDiffKind kind) =>
+            _formats == null ? writeLine(item.Value)
+                : _formats.WriteAsync(output, textWriter, rules.Comparer.GetLineContent(item.Value), item.Value.HasTerminator,
+                    kind, (kind == SequenceDiffKind.Insert ? item.CurrentIndex : item.OriginalIndex) + 1, token);
 
         ValueTask TextAsync(string text) => output.WriteUtf8Async(text.AsMemory());
 
@@ -106,7 +115,7 @@ public sealed partial class Diff
                 token.ThrowIfCancellationRequested();
                 var item = operations[cursor++];
                 if (item.Kind != SequenceDiffKind.Insert)
-                    await writeLine(item.Value).ConfigureAwait(false);
+                    await EmitAsync(item, SequenceDiffKind.Equal).ConfigureAwait(false);
             }
         }
 

@@ -91,7 +91,7 @@ public sealed partial class Diff
             inputs[dir] = new TextInputOperand(child, await ResolveAsync(child, request).ConfigureAwait(false));
             return await CompareFilesAsync(host, rules, inputs, output, default, token).ConfigureAwait(false);
         }
-        if (_args.Defines.Length != 0)
+        if (_args.Defines.Length != 0 || _formats != null)
             return await RejectAsync("-D option not supported with directories").ConfigureAwait(false);
 
         using var command = new ByteMemoryBuilder(16, host.MemoryBudget);

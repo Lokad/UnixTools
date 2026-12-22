@@ -126,6 +126,18 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Read exclusion patterns from FILE.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] ExcludeFrom { get; init; } = [];
 
+    [Argument("Format every line.", Long = "line-format", ConsumeNextValueVerbatim = true)]
+    public string[] LineFormats { get; init; } = [];
+
+    [Argument("Format removed lines.", Long = "old-line-format", ConsumeNextValueVerbatim = true)]
+    public string[] OldLineFormats { get; init; } = [];
+
+    [Argument("Format added lines.", Long = "new-line-format", ConsumeNextValueVerbatim = true)]
+    public string[] NewLineFormats { get; init; } = [];
+
+    [Argument("Format common lines.", Long = "unchanged-line-format", ConsumeNextValueVerbatim = true)]
+    public string[] CommonLineFormats { get; init; } = [];
+
     [Argument("Input files.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -195,6 +207,11 @@ public sealed partial class Diff : IShellTool
               --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs           expand tabs to spaces
           -N, --new-file             treat one missing file as empty
+              --line-format=FMT       format each line (%L with LF if present, %l without,
+                                      %% percent, %dn line number, e.g. %03dn)
+              --old-line-format=FMT   format removed lines
+              --new-line-format=FMT   format added lines
+              --unchanged-line-format=FMT format common lines
           -r, --recursive            compare subdirectories recursively
           -x, --exclude=PATTERN      skip matching directory entry names
           -X, --exclude-from=FILE    read exclusion patterns, one per line
@@ -212,6 +229,7 @@ public sealed partial class Diff : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly DiffArgs _args;
     private readonly DiffLayout _layout;
+    private readonly LineFormats? _formats;
     private readonly IReadOnlyList<TextInputOperand> _excludeFiles;
     private readonly record struct CommandWords(IReadOnlyList<ShellValue> Arguments, int FirstFile, int SecondFile);
     private readonly CommandWords _command;
@@ -224,6 +242,7 @@ public sealed partial class Diff : IShellTool
         FileDescriptor stdOut,
         FileDescriptor stdErr,
         DiffArgs args,
+        LineFormats? formats,
         IReadOnlyList<TextInputOperand> excludeFiles,
         CommandWords command,
         DiffLayout layout,
@@ -235,6 +254,7 @@ public sealed partial class Diff : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _args = args;
+        _formats = formats;
         _layout = layout;
         _excludeFiles = excludeFiles;
         _command = command;
@@ -280,9 +300,11 @@ public sealed partial class Diff : IShellTool
         foreach (var color in args.Colors)
             if (color.TryGetValue(out var when) && when is not ("never" or "auto"))
                 return new Error("diff: unsupported color option\n"u8.ToArray(), invocation, 2);
+        if (!LineFormats.TryCreate(args, invocation, out var formats, out var formatError))
+            return new Error(formatError, invocation, 2);
         var styles = (requestedContext.HasValue ? 1 : 0) + (requestedTraditional.HasValue ? 1 : 0)
             + (args.SideBySide ? 1 : 0) + (args.Normal ? 1 : 0)
-            + (args.Ed ? 1 : 0) + (args.Rcs ? 1 : 0) + (args.Defines.Length != 0 ? 1 : 0);
+            + (args.Ed ? 1 : 0) + (args.Rcs ? 1 : 0) + (args.Defines.Length != 0 || formats != null ? 1 : 0);
         if (styles == 0 && args.ShowCFunction)
             requestedTraditional = 3;
         if (styles > 1)
@@ -311,7 +333,7 @@ public sealed partial class Diff : IShellTool
                 Unified = requestedContext.HasValue,
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
-            }, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
+            }, formats, TextToolIO.ResolveOperands(args.ExcludeFrom, invocation.CurrentDirectory),
             new CommandWords(invocation.Arguments, firstFile, secondFile),
             layout, regexEngine, textMode);
 
@@ -377,6 +399,7 @@ public sealed partial class Diff : IShellTool
                     || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude-from"u8)
+                    || item.LongName.Bytes.Span.EndsWith("line-format"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ifdef"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
@@ -499,7 +522,7 @@ public sealed partial class Diff : IShellTool
             var status = await sideBySide.ExecuteAsync(host, rules, output, command, cancellationToken).ConfigureAwait(false);
             return status == 0 ? await ReportComparisonAsync(equal: true).ConfigureAwait(false) : status;
         }
-        var merge = !_args.Brief && _args.Defines.Length != 0;
+        var merge = !_args.Brief && (_args.Defines.Length != 0 || _formats != null);
         var ed = !_args.Brief && _args.Ed;
         if (!merge && TextToolIO.ReferToSameStandardInput(operands))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
@@ -700,7 +723,7 @@ public sealed partial class Diff : IShellTool
         if (ed || _args.Rcs || merge)
         {
             var changed = await WriteScriptAsync(output, operations, originalOffset, rules,
-                line => WriteRecordAsync(output, line, default), cancellationToken).ConfigureAwait(false);
+                line => WriteRecordAsync(output, line, default), textWriter, cancellationToken).ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
             if (incompleteEd || output.Result.IsError)
                 return 2;
