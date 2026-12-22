@@ -10,6 +10,7 @@ public sealed partial class RgTests
     [Theory]
     [InlineData("red red\nred\n", "--no-stats")]
     [InlineData("red red\nred\n", "--stats", "--no-stats")]
+    [InlineData("red red\nred\n", "--no-ignore-global", "--no-ignore-global")]
     [InlineData("red red\nred\n", "--no-config", "--no-config", "--color=never", "--color", "auto")]
     [InlineData("red red\nred\n", "--color=auto", "--color=never", "--color=never")]
     [InlineData("red red\nred\n", "--color=always", "--color=never")]

@@ -48,6 +48,7 @@ public partial record TreeArgs
     [Argument("Omit the final count.", Long = "noreport", AllowRepeated = true)] public bool NoReport { get; init; }
     [Argument("Show sizes in bytes.", Short = 's', AllowRepeated = true)] public bool ShowSize { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
+    [Argument("Disable color (plain output is the default).", Short = 'n', AllowRepeated = true)] public bool NoColor { get; init; }
     [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
     [Argument("Match -I and -P patterns without ASCII case distinctions.", Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Skip directories with more than N visible entries (zero disables).", Long = "filelimit", ConsumeNextValueVerbatim = true)] public string? FileLimit { get; init; }

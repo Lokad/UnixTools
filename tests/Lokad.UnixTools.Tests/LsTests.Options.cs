@@ -96,6 +96,9 @@ public sealed partial class LsTests
     [InlineData(".\n..\na b\nd\n", "-a", "-I[.]x", "--ignore=.x")]
     [InlineData(".\n..\n.x\na b\nd\n", "-a", "-I[.]x")]
     [InlineData(".x\n", "-A", "-I", "d", "--ignore=a*")]
+    [InlineData("a b\nd\n", "--hyperlink=never", "--hyperlink=never")]
+    [InlineData("a b\nd\n", "--hyperlink=always", "--hyperlink=never")]
+    [InlineData("a b\nd\n", "--hyperlink=auto", "--hyperlink", "--hyperlink=auto")]
     [InlineData("a b\nd\n", "--color", "--color=never", "--color", "-11")]
     [InlineData("a\\ b\0d\0", "--zero", "-b")]
     [InlineData("a b\0d\0", "-bb", "--zero", "--zero")]
@@ -126,9 +129,11 @@ public sealed partial class LsTests
     [InlineData("--sort=bad", "--sort=time")]
     [InlineData("--indicator-style=bad", "--indicator-style=slash")]
     [InlineData("--classify=bad", "--classify")]
+    [InlineData("--hyperlink=bad", "--hyperlink=never")]
+    [InlineData("--hyperlink=never", "--hyperlink=always")]
     [InlineData("--color=bad", "--color=never")]
     [InlineData("--color=", "--color")]
-    public async Task RejectsInvalidEarlierChoice(string first, string last)
+    public async Task RejectsInvalidChoicesAndUnsupportedFinalModes(string first, string last)
     {
         var host = new MockFileSystem();
         var tool = Assert.IsAssignableFrom<IShellTool>(Ls.TryParse(BuildInvocation("ls", first, last)));

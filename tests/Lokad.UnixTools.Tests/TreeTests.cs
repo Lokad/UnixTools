@@ -259,6 +259,8 @@ public sealed class TreeTests
     [InlineData("/\n└── docs\n\n2 directories\n", "-d")]
     [InlineData("/\n└── /docs\n    └── /docs/readme.txt\n", "-f", "-P", "*.txt", "--noreport")]
     [InlineData("/\n\n0 directories, 0 files\n", "-I", "docs", "-I", "top")]
+    [InlineData("/\ndocs\nreadme.txt\ntop\n", "-in", "-n", "--noreport")]
+    [InlineData("/\ndocs\nreadme.txt\ntop\n", "-iCn", "--noreport")]
     [InlineData("/\ntop\n", "-ii", "-I", "*/", "--noreport", "--noreport")]
     public async Task CountsOnlyVisibleEntries(string expected, params string[] options)
     {

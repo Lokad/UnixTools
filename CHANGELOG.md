@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `ls --hyperlink=never` or `auto`, `tree -n` and `rg --no-ignore-global` explicitly select existing pipe and host defaults.
+
 - `column -m` and `--table-maxout` pad table output to the selected width. `--color` accepts auto, never and always for unstyled cells.
 
 - `diff -p` and `--show-c-function` add C function headings. They combine with `-F` patterns and respect explicit output styles.

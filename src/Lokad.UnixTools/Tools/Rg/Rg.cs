@@ -150,6 +150,8 @@ public partial record RgArgs
     public bool IgnoreFileCaseInsensitive { get; init; }
     [Argument("Match case in local ignore files.", Long = "no-ignore-file-case-insensitive", AllowRepeated = true)]
     public bool NoIgnoreFileCaseInsensitive { get; init; }
+    [Argument("Disable global Git ignores (the host never reads them).", Long = "no-ignore-global", AllowRepeated = true)]
+    public bool NoIgnoreGlobal { get; init; }
     [Argument("Limit ignore file discovery to each search root (the default).", Long = "no-ignore-parent", AllowRepeated = true)]
     public bool NoIgnoreParent { get; init; }
     [Argument("Skip local ignore files.", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }

@@ -77,6 +77,9 @@ public partial record LsArgs
     public bool Literal { get; init; }
     [Argument("Use NUL terminators and literal names.", Long = "zero", AllowRepeated = true)]
     public bool Zero { get; init; }
+    [Argument("Use plain pipe output (never or auto).", Long = "hyperlink")]
+    public IReadOnlyList<OptionalValue<string>> HyperlinkModes { get; init; } = [];
+
     [Argument("Color policy (accepted without terminal styling).", Long = "color")]
     public IReadOnlyList<OptionalValue<string>> ColorModes { get; init; } = [];
     public string? Color
@@ -151,6 +154,7 @@ public sealed partial class Ls : IShellTool
         ulong tabSize = 8;
         var style = ListingStyle.Literal;
         var hideControls = false;
+        var hyperlinks = false;
         LsArgs args;
         try
         {
@@ -211,6 +215,7 @@ public sealed partial class Ls : IShellTool
                             case "hide-control-chars": hideControls = true; break;
                             case "show-control-chars": hideControls = false; break;
                             case "file-type": indicators = Indicators.FileType; break;
+                            case "hyperlink": hyperlinks = true; break;
                             case "classify": indicators = Indicators.Classify; break;
                             case "full-time": layout = Layout.Long; expanded.Add(new LongArgWithValue("time-style", "full-iso")); break;
                         }
@@ -275,14 +280,17 @@ public sealed partial class Ls : IShellTool
                                     default: return Invalid(option);
                                 }
                                 break;
-                            case "color" or "classify":
-                                if (option.Value is "always" or "yes" or "force")
+                            case "color" or "classify" or "hyperlink":
+                                var force = option.Value is "always" or "yes" or "force";
+                                if (force)
                                 {
                                     if (option.Name == "classify")
                                         indicators = Indicators.Classify;
                                 }
                                 else if (option.Value is not ("never" or "no" or "none" or "auto" or "tty" or "if-tty"))
                                     return Invalid(option);
+                                if (option.Name == "hyperlink")
+                                    hyperlinks = force;
                                 break;
                             case "full-time":
                                 return new Error(Utf8Text.Encode("ls: option \u0060--full-time\u0060 does not accept a value\n"), invocation, 2);
@@ -297,6 +305,8 @@ public sealed partial class Ls : IShellTool
             return new Error(Utf8Text.Encode($"ls: {ex.Message}\n"), invocation, 2);
         }
 
+        if (hyperlinks)
+            return new Error("ls: forced hyperlinks are not supported\n"u8.ToArray(), invocation, 1);
         args = args with { LongFormat = layout == Layout.Long, IncludeDot = includeDot };
         if (style == ListingStyle.Literal && hideControls)
             style = ListingStyle.Question;

@@ -61,7 +61,7 @@ Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identi
 
 Use `ls -A` for hidden entries without `.` and `..`. Use `ls --zero` to pass literal names to `xargs -0` from a single directory. Multiple directories and recursive listings still have LF-delimited headers. Explicit indicators such as `-F` remain active. The compact long format uses effective access, file length and an optional timestamp. The host does not supply stored permission classes or symbolic link target text.
 
-`ls` defaults to one entry per line. `-m` separates names with commas, `-C` fills columns downwards and `-x` fills across. The default width is 80 display cells. Use `-w N` to change it, `-w0` to disable wrapping and `-T0` to use spaces for alignment. `--sort=width` measures the rendered name before any indicator. `--quoting-style` accepts `literal`, `escape`, `c`, `c-maybe`, `shell`, `shell-always`, `shell-escape`, `shell-escape-always`, `locale` and `clocale` under the UTF-8 profile. `--zero` returns multi-entry formats to one name per record. Put it last for literal names.
+`ls` defaults to one entry per line. `--hyperlink=auto` and `--hyperlink=never` keep names plain on a pipe. A final forced hyperlink mode is unsupported. `-m` separates names with commas, `-C` fills columns downwards and `-x` fills across. The default width is 80 display cells. Use `-w N` to change it, `-w0` to disable wrapping and `-T0` to use spaces for alignment. `--sort=width` measures the rendered name before any indicator. `--quoting-style` accepts `literal`, `escape`, `c`, `c-maybe`, `shell`, `shell-always`, `shell-escape`, `shell-escape-always`, `locale` and `clocale` under the UTF-8 profile. `--zero` returns multi-entry formats to one name per record. Put it last for literal names.
 
 By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-F` selects the link itself. Use `-H` to follow all operand links and `-L` to follow links within directories too. Use `-B` to skip backups and `-I PATTERN` to ignore matching entries. Repeated `--hide=PATTERN` filters apply unless `-a` or `-A` is present. `-Q` quotes names, `-b` escapes them, `-N` selects literal names and `-q` replaces control characters in literal names with question marks. `--zero` resets name formatting and changes the terminator to NUL.
 
@@ -71,7 +71,7 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `--ignore-case` for ASCII case-insensitive patterns. The last of `--dirsfirst` and `--filesfirst` selects grouping. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-t` or `--sort=mtime` orders by oldest modification time first. `-r` reverses the order within each group.
 
-`tree -Q` encloses names in double quotes. `-F` adds type indicators including `*` for files with effective execute access. `--charset=ASCII` selects plain branches. `-D` shows UTC modification times. `--timefmt=%s` shows Unix seconds, including in the JSON `time` field.
+`tree -n` explicitly requests plain output. `tree -Q` encloses names in double quotes. `-F` adds type indicators including `*` for files with effective execute access. `--charset=ASCII` selects plain branches. `-D` shows UTC modification times. `--timefmt=%s` shows Unix seconds, including in the JSON `time` field.
 
 `tree --fromfile` reads LF-delimited path lists from the named operands. With no operand or with `.`, it reads stdin. Only the list file is opened. Components such as `..` remain names in the displayed tree. Each distinct entry is retained against the host memory budget. Sizes are zero and synthetic entries have Unix epoch timestamps. As in tree 2.3.2, `--filelimit` applies to live listings.
 
@@ -267,7 +267,7 @@ Use `rg --files -g '*.{cs,txt}' -G 'generated*' src` to list C# and text files u
 
 Use `rg --type-list` to see the file types from ripgrep 16.0.0. `-t NAME` includes a type and `-T NAME` excludes it. The last matching selector wins. `--type-clear NAME` removes a definition. Repeat `--type-add 'src:*.cs'` or use `--type-add src:include:cs,py` to combine definitions. Includes copy the named types at that point. Selectors use the final definitions. Type filters apply to discovered files and leave explicit operands alone.
 
-`rg --sort=path` sorts directory entries and keeps explicit operands in command-line order. `rg --sortr=path` also sorts the explicit operands in descending byte order. Both retain duplicates.
+`rg --no-ignore-global` is accepted. The host never reads global Git configuration. `rg --sort=path` sorts directory entries and keeps explicit operands in command-line order. `rg --sortr=path` also sorts the explicit operands in descending byte order. Both retain duplicates.
 
 `rg --sort=modified` orders siblings from oldest to newest and `--sortr=modified` reverses that order. Both use the times supplied in directory listings. Entries without times follow the dated entries. Equal and unknown times retain discovery order.
 
