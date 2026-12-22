@@ -62,7 +62,6 @@ public sealed partial class RgTests
     [Theory]
     [InlineData("-F --no-fixed-strings", "a.b", "a.b\naXb\n")]
     [InlineData("--no-fixed-strings --fixed-strings", "a.b", "a.b\n")]
-    [InlineData("-U --no-multiline", "a.b\naXb", "")]
     [InlineData("--no-multiline --multiline", "a.b\naXb", "a.b\naXb\n")]
     public async Task LastFixedAndMultilineSwitchSelectsTheMatcher(string flags, string pattern, string output)
     {
@@ -71,7 +70,7 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. flags.Split(' '), pattern, "-"])));
         var status = await tool.ExecuteAsync(host, CancellationToken.None);
         Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
-        Assert.Equal(output.Length == 0 ? 1 : 0, status);
+        Assert.Equal(0, status);
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 

@@ -77,11 +77,16 @@ public sealed partial class Rg
             Action<int>? scanProgress,
             CancellationToken cancellationToken)
         {
+            var checkTerminator = args.FixedString && args.MaxMatches != 0 && !args.Multiline && !args.UsePcre2;
+            var terminator = args.NullData ? (byte)0 : (byte)'\n';
             var hasUpperCase = false;
             for (var index = 0; index < patterns.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var remaining = patterns[index].Span;
+                if (checkTerminator && (remaining.Contains(terminator) || args.Crlf && remaining.Contains((byte)'\r')))
+                    return PatternSetBuildResult.FromError(
+                        "rg: a literal record terminator is not allowed in a pattern without --multiline\n"u8.ToArray());
                 var runeIndex = 0;
                 var offset = 0;
                 while (!remaining.IsEmpty)
@@ -123,7 +128,7 @@ public sealed partial class Rg
                 return PatternSetBuildResult.FromError("rg: a regular expression engine is required\n"u8.ToArray());
 
             var options = new RgRegexOptions(args.UsePcre2, args.Multiline, args.Count && args.OnlyMatching,
-                ignoreCase, args.WordMatch) { Crlf = args.Crlf };
+                ignoreCase, args.WordMatch) { Crlf = args.Crlf, NullData = args.NullData };
             // Apply assertions before alternatives compete, so a shorter match cannot
             // hide a whole-line alternative. Keep the provider's original capture numbers.
             var expressions = args.WholeLine ? patterns.Select(AnchorLine).ToArray() : patterns;

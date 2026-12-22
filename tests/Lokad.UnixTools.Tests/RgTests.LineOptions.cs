@@ -28,6 +28,49 @@ public sealed partial class RgTests
         CheckRecordsAsync("  z\n   a\n\ta\nb\nc\n a\n", 0, expected, [.. flags.Split(' '), "a"]);
 
     [Theory]
+    [InlineData("-U", "1:a\n3:a\n")]
+    [InlineData("--stop-on-nonmatch --stop-on-nonmatch", "1:a\n")]
+    [InlineData("-U --stop-on-nonmatch", "1:a\n")]
+    [InlineData("--stop-on-nonmatch --multiline", "1:a\n3:a\n")]
+    [InlineData("-U --stop-on-nonmatch -U", "1:a\n3:a\n")]
+    [InlineData("--stop-on-nonmatch -U --stop-on-nonmatch", "1:a\n")]
+    [InlineData("--stop-on-nonmatch -U --no-multiline", "1:a\n3:a\n")]
+    [InlineData("--stop-on-nonmatch --no-multiline", "1:a\n")]
+    [InlineData("-U --stop-on-nonmatch -c", "1\n")]
+    public Task LastSearchModeWinsWithoutRestoringClearedStop(string flags, string expected) =>
+        CheckRecordsAsync("a\nx\na\nx\n", 0, expected, ["-n", .. flags.Split(' '), "a"]);
+
+    [Theory]
+    [InlineData("-n", @"a\nb")]
+    [InlineData("-Un --stop-on-nonmatch", @"a\nb")]
+    [InlineData("--stop-on-nonmatch -U --no-multiline", @"a\nb")]
+    [InlineData("-U --no-multiline", "a.b\naXb")]
+    [InlineData("-F", "a\nb")]
+    [InlineData("-c", @"a\x0ab")]
+    [InlineData("--crlf", @"a\rb")]
+    [InlineData("--null-data", @"a\x00b")]
+    [InlineData("-n", @"[\n]")]
+    public async Task RejectRecordTerminatorBeforeSearching(string flags, string pattern)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. flags.Split(' '), pattern, "missing"])));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("multiline", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.ResolutionBatches);
+    }
+
+    [Theory]
+    [InlineData("-n --stop-on-nonmatch -U", @"a\nb", "a\nb\nc\na\nb\n", "1:a\n2:b\n4:a\n5:b\n")]
+    [InlineData("-F", @"a\nb", "a\\nb\n", "a\\nb\n")]
+    [InlineData("-n", @"a\\nb", "a\\nb\n", "1:a\\nb\n")]
+    [InlineData("--null-data", @"a\nb", "a\nb\0c\0", "a\nb\0")]
+    [InlineData("-n", @"[^\n]", "a\n", "1:a\n")]
+    [InlineData("-n", @"[a\n]", "a\n", "1:a\n")]
+    public Task AllowPatternsThatCanMatchInTheSelectedMode(string flags, string pattern, string input, string output) =>
+        CheckRecordsAsync(input, 0, output, [.. flags.Split(' '), pattern]);
+
+    [Theory]
     [InlineData("-n")]
     [InlineData("-Un")]
     public Task PassthruPrintsNonmatchesWithoutReportingSuccess(string flags) =>

@@ -22,8 +22,8 @@ public sealed partial class PcreNetSearchRegexEngine
         try
         {
             compiled = RgRegex.Build(patterns, options);
-            error = string.Empty;
-            return true;
+            error = compiled == null ? "a literal record terminator is not allowed in a pattern without --multiline" : string.Empty;
+            return compiled != null;
         }
         catch (PcreException ex)
         {
@@ -58,7 +58,7 @@ public sealed partial class PcreNetSearchRegexEngine
         // Match buffers are local to each enumeration.
         public void Dispose() { }
 
-        public static RgRegex Build(IReadOnlyList<ReadOnlyMemory<byte>> patterns, RgRegexOptions args)
+        public static RgRegex? Build(IReadOnlyList<ReadOnlyMemory<byte>> patterns, RgRegexOptions args)
         {
             // Byte offsets preserve input slices, including NUL and malformed UTF-8.
             var options = PcreOptions.Ucp | PcreOptions.AutoCallout;
@@ -81,7 +81,9 @@ public sealed partial class PcreNetSearchRegexEngine
             var analysis = args.Multiline ? AnalyzeMultilinePattern(items, pattern, settings) : default;
             if (!args.UsePcre2)
             {
-                var normalized = NormalizeDefaultWords(pattern, items);
+                var normalized = NormalizeDefaultWords(pattern, items, args);
+                if (normalized == null)
+                    return null;
                 if (normalized != pattern)
                 {
                     pattern = normalized;
@@ -114,7 +116,40 @@ public sealed partial class PcreNetSearchRegexEngine
                 return items;
             }
 
-            static string NormalizeDefaultWords(string pattern, IReadOnlyList<PcreCalloutInfo> items)
+            // Inspect only parsed items. The same bytes can occur in ignored
+            // comments, literal backslashes and classes with other choices.
+            static bool IsTerminator(ReadOnlySpan<char> item, RgRegexOptions args)
+            {
+                if (item.IsEmpty)
+                    return false;
+                var singleton = item[0] == '[';
+                if (singleton)
+                    item = item[1..];
+                if (item.IsEmpty)
+                    return false;
+                var value = (int)item[0];
+                var length = 1;
+                if (item[0] == '\\' && item.Length >= 2)
+                {
+                    length = 2;
+                    if (item[1] == 'n') value = '\n';
+                    else if (item[1] == 'r') value = '\r';
+                    else if (item[1] == 'x' && item.Length >= 4)
+                    {
+                        var braces = item[2] == '{';
+                        var end = braces ? item.IndexOf('}') : 4;
+                        if (end < 3 || !int.TryParse(item[(braces ? 3 : 2)..end], System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture, out value))
+                            return false;
+                        length = end + (braces ? 1 : 0);
+                    }
+                    else return false;
+                }
+                return (!singleton || item.Length > length && item[length] == ']') &&
+                    (value == (args.NullData ? 0 : '\n') || args.Crlf && value == '\r');
+            }
+
+            static string? NormalizeDefaultWords(string pattern, IReadOnlyList<PcreCalloutInfo> items, RgRegexOptions args)
             {
                 // Match UnicodeFixedMatcher's word scalars, not PCRE's broader numbers
                 // and narrower marks. PCRE identifies items; class rewriting also
@@ -130,6 +165,8 @@ public sealed partial class PcreNetSearchRegexEngine
                     if (item.NextPatternItemLength == 0 || item.PatternPosition < copied)
                         continue;
                     var text = Encoding.UTF8.GetString(bytes.AsSpan(item.PatternPosition, item.NextPatternItemLength));
+                    if (!args.Multiline && IsTerminator(text, args))
+                        return null;
                     var replacement = text.StartsWith('[') ? NormalizeClass(text) : text;
                     if (text.StartsWith(@"\w", StringComparison.Ordinal))
                         replacement = word + text[2..];

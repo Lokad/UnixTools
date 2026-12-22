@@ -105,7 +105,7 @@ public partial record RgArgs
     public bool NoTrim { get; init; }
     [Argument("Print every other line as context.", LongNames = new[] { "passthru", "passthrough" }, AllowRepeated = true)]
     public bool Passthru { get; init; }
-    [Argument("Stop after the first nonmatch following a match.", Long = "stop-on-nonmatch", AllowRepeated = true)]
+    [Argument("Stop after the first nonmatch following a match. Overrides -U and vice versa.", Long = "stop-on-nonmatch", AllowRepeated = true)]
     public bool StopOnNonmatch { get; init; }
     [Argument("Context lines (both).", Short = 'C', Long = "context", ConsumeNextValueVerbatim = true)] public int? Context { get; init; }
     [Argument("After context lines.", Short = 'A', Long = "after-context", ConsumeNextValueVerbatim = true)] public int? AfterContext { get; init; }
@@ -267,7 +267,7 @@ public sealed partial class Rg : IShellTool
         var invertMatch = false;
         var fixedString = false;
         var usePcre2 = false;
-        var multiline = false;
+        var lineMode = LineMode.Records;
         var searchZip = false;
         byte? pathSeparator = null;
         var noContextSeparator = false;
@@ -324,7 +324,8 @@ public sealed partial class Rg : IShellTool
             InvertMatch = invertMatch,
             FixedString = fixedString,
             UsePcre2 = usePcre2,
-            Multiline = multiline,
+            Multiline = lineMode == LineMode.Multiline,
+            StopOnNonmatch = lineMode == LineMode.StopOnNonmatch,
             SearchZip = searchZip,
             Heading = heading,
             NoContextSeparator = noContextSeparator,
@@ -524,7 +525,7 @@ public sealed partial class Rg : IShellTool
                         if (option == 'v') invertMatch = true;
                         if (option == 'F') fixedString = true;
                         if (option == 'P') usePcre2 = true;
-                        if (option == 'U') multiline = true;
+                        if (option == 'U') lineMode = LineMode.Multiline;
                         if (option == 'z') searchZip = true;
                         if (option == 'x') boundary = LiteralBoundary.Line;
                         if (option == 'w') boundary = LiteralBoundary.Word;
@@ -569,8 +570,12 @@ public sealed partial class Rg : IShellTool
                         case "no-fixed-strings": fixedString = false; break;
                         case "pcre2": usePcre2 = true; break;
                         case "no-pcre2": usePcre2 = false; break;
-                        case "multiline": multiline = true; break;
-                        case "no-multiline": multiline = false; break;
+                        case "multiline": lineMode = LineMode.Multiline; break;
+                        case "no-multiline":
+                            if (lineMode == LineMode.Multiline)
+                                lineMode = LineMode.Records;
+                            break;
+                        case "stop-on-nonmatch": lineMode = LineMode.StopOnNonmatch; break;
                         case "search-zip": searchZip = true; break;
                         case "no-search-zip": searchZip = false; break;
                         case "heading": heading = true; break;
@@ -816,6 +821,7 @@ public sealed partial class Rg : IShellTool
     private readonly record struct FileSizeLimit(long Bytes);
 
 
+    private enum LineMode { Records, Multiline, StopOnNonmatch }
     private enum PathOrder { Discovery, Ascending, Descending, Oldest, Newest }
 
     private enum OutputMode { Lines, Count, CountMatches, Files, FilesWithMatches, FilesWithoutMatch, Json, FlatJson }

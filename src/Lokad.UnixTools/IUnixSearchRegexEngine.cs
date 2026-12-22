@@ -61,6 +61,9 @@ public readonly record struct RgRegexOptions(
 {
     /// <summary>Recognize CR, LF and CRLF boundaries for anchors and dots without changing byte offsets.</summary>
     public bool Crlf { get; init; }
+
+    /// <summary>Records end at NUL. A literal LF can occur within a single record.</summary>
+    public bool NullData { get; init; }
 }
 
 /// <summary>How rg advances through matches, including empty matches at line boundaries.</summary>

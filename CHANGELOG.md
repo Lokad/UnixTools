@@ -31,7 +31,8 @@
   Capture references beyond `$0` are rejected.
 - `rg` adds CRLF, trimming, headings, custom separators, passthrough and
   stop-on-nonmatch. Negations for fixed strings, inversion, PCRE2, multiline
-  and gzip search now participate in option order.
+  and gzip search now participate in option order. `-U` and `--stop-on-nonmatch`
+  override one another. Default line searches reject a literal newline in a pattern.
 - `cp` and `mv` add simple and numbered backups and `--strip-trailing-slashes`.
   `cp -H` follows operand links and `-L` follows links recursively with cycle checks.
 - `zip -d` removes matching members. `-u` and `-f` compare source timestamps
