@@ -36,7 +36,7 @@ public sealed class FindTestsEndToEnd
     {
         await using var result = await EndToEndHarness.RunScriptAsync("find --help=yes", EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal("find: --help does not accept a value\n", result.StdErr);
     }

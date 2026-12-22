@@ -283,7 +283,7 @@ public sealed partial class Tar : IShellTool
         }
         catch (ParseException ex)
         {
-            return Invalid(invocation, $"tar: {ex.Message}\n");
+            return new Error(Utf8Text.Encode($"tar: {ex.Message}\n"), invocation, 64);
         }
 
         var selectedModes = (args.Create ? 1 : 0) + (args.Extract ? 1 : 0) + (args.List ? 1 : 0);

@@ -274,17 +274,17 @@ public sealed class IconvTests
     }
 
     [Theory]
-    [InlineData("--unknown")]
-    [InlineData("-f")]
-    [InlineData("-fimaginary")]
-    [InlineData("-tASCII//TRANSLIT")]
-    [InlineData("-tUTF-8//UNKNOWN")]
-    [InlineData("/../in")]
-    public async Task RejectsUnsupportedArgumentsBeforeReading(string argument)
+    [InlineData("--unknown", 64)]
+    [InlineData("-f", 64)]
+    [InlineData("-fimaginary", 1)]
+    [InlineData("-tASCII//TRANSLIT", 1)]
+    [InlineData("-tUTF-8//UNKNOWN", 1)]
+    [InlineData("/../in", 1)]
+    public async Task RejectsUnsupportedArgumentsBeforeReading(string argument, int status)
     {
         var host = new MockFileSystem();
 
-        Assert.Equal(1, await Tool(argument).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status, await Tool(argument).ExecuteAsync(host, CancellationToken.None));
         Assert.Contains("iconv:", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.ReadCallCount);
     }

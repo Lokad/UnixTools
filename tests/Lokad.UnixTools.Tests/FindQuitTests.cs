@@ -106,7 +106,7 @@ public sealed class FindQuitTests
 
         await using var result = await EndToEndHarness.RunScriptAsync("find /tree " + expression, tree);
 
-        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(1, result.ExitCode);
         Assert.Contains("-delete cannot be combined with -prune", result.StdErr);
         Assert.True(await EndToEndHarness.FileExistsAsync(result.Host, "/tree/child"));
     }

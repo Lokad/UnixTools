@@ -86,7 +86,7 @@ public sealed class Mkdir : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"mkdir: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"mkdir: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.Mode is { } mode && !IsValidMode(mode))

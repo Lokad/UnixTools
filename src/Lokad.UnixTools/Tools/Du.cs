@@ -249,7 +249,7 @@ public sealed class Du : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"du: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"du: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.Summary && args.All)

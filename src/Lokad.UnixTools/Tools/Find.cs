@@ -1151,7 +1151,6 @@ public sealed partial class Find : IShellTool
         /// <summary> Accumulates batched exec actions to flush at the end. </summary>
         private readonly List<ExecAction> _execPlusActions = [];
         private static readonly ReadOnlyMemory<byte> ErrorInvalidExpression = "find: invalid expression\n"u8.ToArray();
-        private int _errorCode = 2;
         private ReadOnlyMemory<byte> _error;
         private readonly ShellPath _currentDirectory = invocation.CurrentDirectory;
         /// <summary> Stores the parsed maximum depth, when provided. </summary>
@@ -1214,7 +1213,6 @@ public sealed partial class Find : IShellTool
                         {
                             if (!PathResolution.TryResolveReadArgument(argument, _currentDirectory, out var operand))
                             {
-                                _errorCode = 1;
                                 _error = "find: invalid starting path\n"u8.ToArray();
                                 return BuildErrorTool();
                             }
@@ -1293,7 +1291,6 @@ public sealed partial class Find : IShellTool
             {
                 if (_paths.Count > 0)
                 {
-                    _errorCode = 1;
                     _error = "find: file operands cannot be combined with -files0-from\n"u8.ToArray();
                     return BuildErrorTool();
                 }
@@ -1327,7 +1324,7 @@ public sealed partial class Find : IShellTool
         /// Builds a configured tool instance that emits the stored parse error.
         /// </summary>
         private IShellTool BuildErrorTool() =>
-            new Error(_error.IsEmpty ? ErrorInvalidExpression : _error, _invocation, _errorCode);
+            new Error(_error.IsEmpty ? ErrorInvalidExpression : _error, _invocation, 1);
 
         /// <summary>
         /// Parses a long option and updates term parsing state.
@@ -1346,7 +1343,6 @@ public sealed partial class Find : IShellTool
                 case "files0-from":
                     if (!TryReadValue(parser, value, hasValue, out var file))
                     {
-                        _errorCode = 1;
                         return false;
                     }
                     if (file == "-")
@@ -1355,7 +1351,6 @@ public sealed partial class Find : IShellTool
                         _filesFrom = new TextInputOperand(source);
                     else
                     {
-                        _errorCode = 1;
                         _error = "find: invalid file list path\n"u8.ToArray();
                         return false;
                     }
@@ -1363,7 +1358,6 @@ public sealed partial class Find : IShellTool
                 case "newermt":
                     if (!TryReadValue(parser, value, hasValue, out var date))
                     {
-                        _errorCode = 1;
                         return false;
                     }
                     AddTerm(new TimestampTerm(date));
@@ -1374,7 +1368,6 @@ public sealed partial class Find : IShellTool
                     if (!TryReadValue(parser, value, hasValue, out var raw)
                         || !PathResolution.TryResolveReadArgument(raw, _currentDirectory, out var path))
                     {
-                        _errorCode = 1;
                         return false;
                     }
                     var policy = _linkMode == LinkMode.Physical ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow;
@@ -1387,7 +1380,6 @@ public sealed partial class Find : IShellTool
                 case "regextype":
                     if (!TryReadValue(parser, value, hasValue, out var dialect) || dialect != "posix-extended")
                     {
-                        _errorCode = 1;
                         _error = "find: only -regextype posix-extended is supported\n"u8.ToArray();
                         return false;
                     }
@@ -1397,13 +1389,11 @@ public sealed partial class Find : IShellTool
                 case "iregex":
                     if (!_extendedRegex || engine == null || name == "iregex" && engine is not IUnixCaseInsensitiveRegexEngine)
                     {
-                        _errorCode = 1;
                         _error = "find: regex tests require -regextype posix-extended and a compatible regex provider\n"u8.ToArray();
                         return false;
                     }
                     if (!TryReadValue(parser, value, hasValue, out var pattern))
                     {
-                        _errorCode = 1;
                         return false;
                     }
                     AddTerm(new RegexTerm(pattern, name == "iregex"));
@@ -1424,7 +1414,6 @@ public sealed partial class Find : IShellTool
                     if (!TryReadValue(parser, value, hasValue, out var output)
                         || !PathResolution.TryResolveArgument(output, _currentDirectory, out var destination))
                     {
-                        _errorCode = 1;
                         _error = "find: invalid report path\n"u8.ToArray();
                         return false;
                     }
@@ -1441,7 +1430,6 @@ public sealed partial class Find : IShellTool
             }
             if (hasValue)
             {
-                _errorCode = 1;
                 _error = Utf8Text.Encode($"find: -{name} does not accept a value\n");
                 return false;
             }
@@ -1566,7 +1554,6 @@ public sealed partial class Find : IShellTool
                     || index + 1 < text.Length && text[index + 1] != ',')
                 {
                     _error = ErrorInvalidExpression;
-                    _errorCode = 1;
                     return false;
                 }
             }
@@ -1610,7 +1597,6 @@ public sealed partial class Find : IShellTool
             var format = new PrintFormat(text);
             if (report != null && format.Error != null)
             {
-                _errorCode = 1;
                 _error = Utf8Text.EncodeLine(format.Error);
                 return false;
             }
@@ -1654,7 +1640,6 @@ public sealed partial class Find : IShellTool
 
             if (!SizePredicate.TryParse(text, out var size))
             {
-                _errorCode = 1;
                 _error = "find: invalid argument to -size\n"u8.ToArray();
                 return false;
             }
@@ -1680,7 +1665,6 @@ public sealed partial class Find : IShellTool
                         if (path[part].StartsWith("/"u8))
                             continue;
                         _error = "find: -execdir requires absolute PATH entries\n"u8.ToArray();
-                        _errorCode = 1;
                         return false;
                     }
                 }
@@ -1701,7 +1685,6 @@ public sealed partial class Find : IShellTool
                         if (occurrences != 1 || !words[^1].Bytes.Span.SequenceEqual("{}"u8))
                         {
                             _error = "find: -exec ... + requires one standalone {} immediately before +\n"u8.ToArray();
-                            _errorCode = 1;
                             return false;
                         }
                         words.RemoveAt(words.Count - 1);
@@ -1711,7 +1694,6 @@ public sealed partial class Find : IShellTool
                     if (words.Count != 0 && !words[0].TryGetUtf8Text(out command))
                     {
                         _error = "find: -exec command name must be valid UTF-8\n"u8.ToArray();
-                        _errorCode = 1;
                         return false;
                     }
                     var action = new ExecAction(_invocation, command, words.Skip(1).ToArray(), batch, inDirectory);
@@ -1728,7 +1710,6 @@ public sealed partial class Find : IShellTool
             }
 
             _error = "find: missing argument to -exec\n"u8.ToArray();
-            _errorCode = 1;
             return false;
         }
 

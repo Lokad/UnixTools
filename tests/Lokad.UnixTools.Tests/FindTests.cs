@@ -831,7 +831,7 @@ public sealed class FindTests
         var tool = Assert.IsType<Error>(Find.TryParse(BuildInvocation("find", "-unknown")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("find: unknown predicate: -unknown\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 

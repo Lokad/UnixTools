@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- Invalid options now return 1 in `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `du`,
+  `sed` and `find`. Option parsing errors in `tar` and `iconv` return 64.
 - `diff -u` and `diff -c` append available UTC timestamps to unlabelled
   file headers. Use two `-L` options for timestamp-free output.
 - Attached short options now keep their leading `=` in `cut`, `seq`, `column`,

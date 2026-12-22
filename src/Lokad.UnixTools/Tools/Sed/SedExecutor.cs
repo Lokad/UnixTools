@@ -87,7 +87,7 @@ internal static class SedExecutor
         if (!invocation.ErrorMessage.IsEmpty)
         {
             await diagnostics.WriteAsync(invocation.ErrorMessage, cancellationToken).ConfigureAwait(false);
-            return 2;
+            return 1;
         }
 
         var commands = new List<SedCommand>();

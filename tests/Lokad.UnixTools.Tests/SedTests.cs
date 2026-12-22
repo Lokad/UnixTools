@@ -724,7 +724,7 @@ public sealed partial class SedTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("sed: missing script\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -736,7 +736,7 @@ public sealed partial class SedTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-J", "s/a/b/")));
         var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(1, exitCode);
         Assert.Equal("sed: invalid option -- -J\n", fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 

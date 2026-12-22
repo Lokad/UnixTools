@@ -57,7 +57,7 @@ public sealed class Rmdir : IShellTool
         try
         {
             if (!TextToolIO.TryTokenizeFlags<RmdirArgs>(invocation, "rmdir", out var classified, out var decodeError))
-                return new Error(decodeError.Message, invocation, 2);
+                return new Error(decodeError.Message, invocation, decodeError.InvalidOption ? 1 : 2);
             var tokens = new TokenizedArguments(classified);
             if (Parser.IsHelpRequested<RmdirArgs>(tokens))
                 return TextToolHelp.FromArguments<RmdirArgs>("rmdir", invocation.StdOut, failureExitCode: 1);
@@ -68,7 +68,7 @@ public sealed class Rmdir : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"rmdir: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"rmdir: {ex.Message}\n"), invocation, 1);
         }
     }
 

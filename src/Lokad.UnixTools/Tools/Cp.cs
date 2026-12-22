@@ -108,7 +108,7 @@ public sealed class Cp : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"cp: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"cp: {ex.Message}\n"), invocation, 1);
         }
 
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, args.Parents,

@@ -179,7 +179,7 @@ public sealed class Iconv : IShellTool
         }
         catch (ParseException exception)
         {
-            return new Error(Utf8Text.Encode($"iconv: {exception.Message}\n"), invocation, 1);
+            return new Error(Utf8Text.Encode($"iconv: {exception.Message}\n"), invocation, 64);
         }
     }
 

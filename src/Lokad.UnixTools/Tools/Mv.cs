@@ -94,7 +94,7 @@ public sealed class Mv : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"mv: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"mv: {ex.Message}\n"), invocation, 1);
         }
 
         if (!TransferOperands.TryResolve(args.Paths, args.TargetDirectories, args.NoTargetDirectory, false,

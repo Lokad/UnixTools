@@ -70,7 +70,7 @@ public sealed class Rm : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"rm: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"rm: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.Paths.Length == 0 && !args.Force)
