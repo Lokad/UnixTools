@@ -23,6 +23,15 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Select normal output.", Long = "normal", AllowRepeated = true)]
     public bool Normal { get; init; }
 
+    [Argument("Emit an RCS edit script.", Short = 'n', Long = "rcs", AllowRepeated = true)]
+    public bool Rcs { get; init; }
+
+    [Argument("Emit a reverse-order ed script.", Short = 'e', Long = "ed", AllowRepeated = true)]
+    public bool Ed { get; init; }
+
+    [Argument("Merge using conditional directives for NAME.", Short = 'D', Long = "ifdef", ConsumeNextValueVerbatim = true)]
+    public string[] Defines { get; init; } = [];
+
     [Argument("Start line contents at a tab stop.", Short = 'T', Long = "initial-tab", AllowRepeated = true)]
     public bool InitialTab { get; init; }
 
@@ -103,7 +112,7 @@ public partial record DiffArgs : ISideBySideOptions
 }
 
 /// <summary>Compares two VFS-backed text inputs.</summary>
-public sealed class Diff : IShellTool
+public sealed partial class Diff : IShellTool
 {
     // Keep option names aligned with Lokad.Cli's argument metadata.
     private static readonly ReadOnlyMemory<byte>[] LongOptions = typeof(DiffArgs).GetProperties()
@@ -144,6 +153,9 @@ public sealed class Diff : IShellTool
           -U N, -UN     output a unified diff with N context lines (N >= 0)
           -c, --context[=N]   output both sides with N context lines (default 3)
           -C N, -CN          select context format with N lines of context
+          -n, --rcs                emit an RCS edit script
+          -e, --ed                 emit a reverse-order ed script
+          -D, --ifdef=NAME         merge with conditional directives
           -q, --brief    report only when files differ
           -a, --text                 treat binary inputs as text
           -s, --report-identical-files  report identical files
@@ -235,9 +247,12 @@ public sealed class Diff : IShellTool
             if (color.TryGetValue(out var when) && when is not ("never" or "auto"))
                 return new Error("diff: unsupported color option\n"u8.ToArray(), invocation, 2);
         var styles = (requestedContext.HasValue ? 1 : 0) + (requestedTraditional.HasValue ? 1 : 0)
-            + (args.SideBySide ? 1 : 0) + (args.Normal ? 1 : 0);
+            + (args.SideBySide ? 1 : 0) + (args.Normal ? 1 : 0)
+            + (args.Ed ? 1 : 0) + (args.Rcs ? 1 : 0) + (args.Defines.Length != 0 ? 1 : 0);
         if (styles > 1)
             return new Error("diff: conflicting output style options\n"u8.ToArray(), invocation, 2);
+        if (args.Defines.Any(define => define != args.Defines[0]))
+            return new Error("diff: conflicting -D option values\n"u8.ToArray(), invocation, 2);
         if (!DiffLayout.TryParse(args.Widths, args.TabSizes, out var layout, out var error))
             return new Error(Utf8Text.Encode($"diff: {error}\n"), invocation, 2);
 
@@ -270,9 +285,12 @@ public sealed class Diff : IShellTool
             error = ReadOnlyMemory<byte>.Empty;
             var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
             var shortOptions = new StringBuilder();
+            static bool NeedsValue(byte name) => name is (byte)'L' or (byte)'U' or (byte)'C'
+                or (byte)'I' or (byte)'W' or (byte)'D';
+
             while (parser.TryRead(LongOptions, out var item))
             {
-                if (item.Kind == CommandLineOptionKind.ShortOption && item.ShortName is not ((byte)'L' or (byte)'U' or (byte)'C' or (byte)'I' or (byte)'W'))
+                if (item.Kind == CommandLineOptionKind.ShortOption && !NeedsValue(item.ShortName))
                 {
                     if (!invocation.TryChargeArgumentCopies(1, out error))
                         return false;
@@ -292,7 +310,7 @@ public sealed class Diff : IShellTool
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
                 var rawValue = item.Value;
                 var hasValue = item.HasValue;
-                if (shortOption && item.ShortName is (byte)'L' or (byte)'U' or (byte)'C' or (byte)'I' or (byte)'W')
+                if (shortOption && NeedsValue(item.ShortName))
                 {
                     hasValue = parser.TryReadShortGroupRemainder(out rawValue);
                     // Let Lokad.Cli bind standalone -U and flag groups such as -Uq to the next value.
@@ -312,6 +330,7 @@ public sealed class Diff : IShellTool
                 else if (!shortOption && !hasValue && (item.LongName.Bytes.Span.SequenceEqual("label"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("ifdef"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("width"u8)))
                     hasValue = parser.TryReadRaw(out rawValue);
 
@@ -382,7 +401,9 @@ public sealed class Diff : IShellTool
             var status = await _sideBySide.ExecuteAsync(host, rules, cancellationToken).ConfigureAwait(false);
             return status == 0 ? await ReportComparisonAsync(equal: true).ConfigureAwait(false) : status;
         }
-        if (TextToolIO.ReferToSameStandardInput(_operands))
+        var merge = !_args.Brief && _args.Defines.Length != 0;
+        var ed = !_args.Brief && _args.Ed;
+        if (!merge && TextToolIO.ReferToSameStandardInput(_operands))
             return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
 
         var comparer = rules.Comparer;
@@ -467,8 +488,11 @@ public sealed class Diff : IShellTool
             var retainedContextBytes = 0L;
             var commonPrefixCount = 0;
             var left = await inputs[0].ReadRecordAsync().ConfigureAwait(false);
-            var right = await inputs[1].ReadRecordAsync().ConfigureAwait(false);
-            while (left is { } leftRecord
+            var sharedInput = inputs[0] == inputs[1];
+            var right = sharedInput ? null : await inputs[1].ReadRecordAsync().ConfigureAwait(false);
+            // Conditional output includes the entire common prefix. Keep an
+            // unterminated ed tail for its diagnostic even if both files agree.
+            while (!merge && left is { } leftRecord && (!ed || leftRecord.HasTerminator)
                    && right is { } rightRecord
                    && comparer.Equals(leftRecord, rightRecord))
             {
@@ -532,10 +556,29 @@ public sealed class Diff : IShellTool
                     current,
                     budget)
                 .ConfigureAwait(false);
+            if (sharedInput)
+                current = original;
             if (await TextToolIO.ReportRecordReadFailuresAsync(
                     host, inputs, _stdErr, "diff", cancellationToken).ConfigureAwait(false))
                 return 2;
             return null;
+        }
+
+        var incompleteEd = false;
+        if (ed)
+        {
+            await TerminateAsync(original, 0).ConfigureAwait(false);
+            await TerminateAsync(current, 1).ConfigureAwait(false);
+
+            async ValueTask TerminateAsync(List<DelimitedRecord> lines, int side)
+            {
+                if (lines.Count == 0 || lines[^1].HasTerminator)
+                    return;
+                incompleteEd = true;
+                lines[^1] = lines[^1] with { HasTerminator = true };
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("diff", DisplayName(side),
+                    new OperationError("No newline at end of file\n\n")), cancellationToken).ConfigureAwait(false);
+            }
         }
 
         var operations = SequenceDiff.BuildOperations(
@@ -544,14 +587,23 @@ public sealed class Diff : IShellTool
             comparer,
             cancellationToken);
 
-        if (rules.IgnoreChanges(operations, 0, operations.Count))
-            return await ReportComparisonAsync(equal: true).ConfigureAwait(false);
+        if (!merge && rules.IgnoreChanges(operations, 0, operations.Count))
+            return incompleteEd ? 2 : await ReportComparisonAsync(equal: true).ConfigureAwait(false);
         if (_args.Brief)
             return await ReportComparisonAsync(equal: false).ConfigureAwait(false);
 
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var prefixes = _args.InitialTab ? Tabbed : Spaced;
         var textWriter = _args.ExpandTabs ? new DiffTextWriter(output, int.MaxValue, true, _tabSize, cancellationToken) : null;
+        if (ed || _args.Rcs || merge)
+        {
+            var changed = await WriteScriptAsync(output, operations, originalOffset, rules,
+                line => WriteRecordAsync(output, line, default), cancellationToken).ConfigureAwait(false);
+            await output.FlushAsync().ConfigureAwait(false);
+            if (incompleteEd || output.Result.IsError)
+                return 2;
+            return changed ? 1 : await ReportComparisonAsync(equal: true).ConfigureAwait(false);
+        }
         if (_args.ContextFormat)
             await FormatContextAsync().ConfigureAwait(false);
         else if (_args.Unified)
@@ -923,8 +975,9 @@ public sealed class Diff : IShellTool
                 await textWriter.WriteColumnAsync(content, 0, prefix).ConfigureAwait(false);
             else
                 await output.WriteAsync(content).ConfigureAwait(false);
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-            if (!record.HasTerminator)
+            if (record.HasTerminator || !_args.Rcs)
+                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+            if (!record.HasTerminator && !merge && !_args.Rcs)
                 await output.WriteAsync(MissingNewlineMarker).ConfigureAwait(false);
         }
     }

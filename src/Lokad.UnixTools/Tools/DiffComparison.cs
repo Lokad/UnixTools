@@ -51,6 +51,11 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
             }
             return await run(this).ConfigureAwait(false);
         }
+        catch (MemoryBudgetExceededException exception)
+        {
+            await diagnostics.WriteAsync(exception.Message, token).ConfigureAwait(false);
+            return 2;
+        }
         catch (UnixRegexMatchLimitException)
         {
             return await FailAsync("regular expression match limit exceeded").ConfigureAwait(false);
