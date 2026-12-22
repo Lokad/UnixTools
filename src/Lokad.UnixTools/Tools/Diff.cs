@@ -35,6 +35,9 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Start line contents at a tab stop.", Short = 'T', Long = "initial-tab", AllowRepeated = true)]
     public bool InitialTab { get; init; }
 
+    [Argument("Omit prefix whitespace on empty output lines.", Long = "suppress-blank-empty", AllowRepeated = true)]
+    public bool SuppressBlankEmpty { get; init; }
+
     [Argument("Use uncolored pipe output.", Long = "color")]
     public IReadOnlyList<OptionalValue<string>> Colors { get; init; } = [];
 
@@ -133,6 +136,9 @@ public sealed partial class Diff : IShellTool
         .OfType<char>().Where(name => name != '\0').Select(name => (byte)name).ToArray();
     private sealed class LinePrefixes(string separator)
     {
+        public readonly ReadOnlyMemory<byte> UnifiedSpace = Utf8Text.Encode(separator);
+        public readonly ReadOnlyMemory<byte> UnifiedRemoved = Utf8Text.Encode(separator == " " ? "-" : "-\t");
+        public readonly ReadOnlyMemory<byte> UnifiedAdded = Utf8Text.Encode(separator == " " ? "+" : "+\t");
         public readonly ReadOnlyMemory<byte> Space = Utf8Text.Encode(" " + separator);
         public readonly ReadOnlyMemory<byte> Changed = Utf8Text.Encode("!" + separator);
         public readonly ReadOnlyMemory<byte> Removed = Utf8Text.Encode("-" + separator);
@@ -157,6 +163,7 @@ public sealed partial class Diff : IShellTool
 
               --normal               select normal output
               --color[=WHEN]         accept auto or never for pipe output
+              --suppress-blank-empty omit prefix whitespace on empty output lines
           -T, --initial-tab          align line contents with an initial tab
           -u, --unified[=N]  output a unified diff with N context lines (default 3)
           -U N, -UN     output a unified diff with N context lines (N >= 0)
@@ -884,7 +891,7 @@ public sealed partial class Diff : IShellTool
                         if (operation.Kind == SequenceDiffKind.Equal)
                         {
                             var value = before ? operation.Value : current[operation.CurrentIndex];
-                            await LineAsync(prefixes.Space, value).ConfigureAwait(false);
+                            await WriteRecordAsync(output, value, prefixes.Space).ConfigureAwait(false);
                             index++;
                             continue;
                         }
@@ -898,15 +905,9 @@ public sealed partial class Diff : IShellTool
                         var prefix = replacement ? prefixes.Changed : before ? prefixes.Removed : prefixes.Added;
                         for (var i = begin; output.IsOpen && i < index; i++)
                             if (operations[i].Kind == side)
-                                await LineAsync(prefix, operations[i].Value).ConfigureAwait(false);
+                                await WriteRecordAsync(output, operations[i].Value, prefix).ConfigureAwait(false);
                     }
                 }
-            }
-
-            async ValueTask LineAsync(ReadOnlyMemory<byte> prefix, DelimitedRecord value)
-            {
-                await output.WriteAsync(prefix).ConfigureAwait(false);
-                await WriteRecordAsync(output, value, prefix).ConfigureAwait(false);
             }
         }
 
@@ -955,16 +956,11 @@ public sealed partial class Diff : IShellTool
                     var operation = operations[operationIndex];
                     var prefix = operation.Kind switch
                     {
-                        SequenceDiffKind.Equal => (byte)' ',
-                        SequenceDiffKind.Insert => (byte)'+',
-                        SequenceDiffKind.Delete => (byte)'-',
-                        _ => (byte)' '
+                        SequenceDiffKind.Insert => prefixes.UnifiedAdded,
+                        SequenceDiffKind.Delete => prefixes.UnifiedRemoved,
+                        _ => prefixes.UnifiedSpace
                     };
-                    if (!_args.InitialTab || operation.Kind != SequenceDiffKind.Equal)
-                        await output.WriteByteAsync(prefix).ConfigureAwait(false);
-                    if (_args.InitialTab)
-                        await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
-                    await WriteRecordAsync(output, operation.Value, default).ConfigureAwait(false);
+                    await WriteRecordAsync(output, operation.Value, prefix).ConfigureAwait(false);
                 }
             }
 
@@ -995,7 +991,6 @@ public sealed partial class Diff : IShellTool
                 if (operation.Kind != kind)
                     continue;
 
-                await output.WriteAsync(prefix).ConfigureAwait(false);
                 await WriteRecordAsync(output, operation.Value, prefix).ConfigureAwait(false);
             }
         }
@@ -1003,8 +998,14 @@ public sealed partial class Diff : IShellTool
         async ValueTask WriteRecordAsync(ShellOutputBuffer output, DelimitedRecord record, ReadOnlyMemory<byte> prefix)
         {
             var content = comparer.GetLineContent(record);
+            if (!prefix.IsEmpty)
+            {
+                if (_args.SuppressBlankEmpty && content.IsEmpty)
+                    prefix = prefix.Span[0] is (byte)' ' or (byte)'\t' ? default : prefix[..1];
+                await output.WriteAsync(prefix).ConfigureAwait(false);
+            }
             if (textWriter != null)
-                await textWriter.WriteColumnAsync(content, 0, prefix).ConfigureAwait(false);
+                await textWriter.WriteColumnAsync(content, 0, _args.Unified ? default : prefix).ConfigureAwait(false);
             else
                 await output.WriteAsync(content).ConfigureAwait(false);
             if (record.HasTerminator || !_args.Rcs)

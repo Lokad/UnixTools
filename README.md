@@ -97,7 +97,7 @@ The `printf` command accepts Bash-style binary integers as well as decimal, octa
 
 ## Comparing files
 
-Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Unified and context headers append UTC modification times from the host to unlabelled file names. Stdin and files without timestamp metadata keep just the operand name. Use `diff -u -Lold -Lnew a b` for stable headers. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
+Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Unified and context headers append UTC modification times from the host to unlabelled file names. Stdin and files without timestamp metadata keep just the operand name. Use `diff -u -Lold -Lnew a b` for stable headers. `--suppress-blank-empty` removes prefix whitespace on empty lines in normal, unified and traditional context output. Change markers remain visible. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
 
 Compare directory entries with `diff d e` or descend into subdirectories with `diff -r d e`. Repeated `-x GLOB` and `-X FILE` exclude matching basenames at every level. Use `-X -` for patterns from standard input. `diff -rq` reports differing files and unpaired names. `-N` compares missing entries against empty files. Incomplete listings and directory link cycles return status 2.
 
