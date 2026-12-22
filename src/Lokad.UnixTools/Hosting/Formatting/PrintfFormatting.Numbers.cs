@@ -47,17 +47,20 @@ public static partial class PrintfFormatting
             var numberBase = 10;
             if (index + 2 <= span.Length && span[index] == '0')
             {
-                if (index + 2 < span.Length
-                    && span[index + 1] is 'x' or 'X'
-                    && TryHexValue(span[index + 2], out _))
+                var prefixBase = span[index + 1] switch
                 {
-                    numberBase = 16;
+                    'x' or 'X' => 16,
+                    'b' or 'B' => 2,
+                    _ => 0
+                };
+                if (prefixBase != 0 && index + 2 < span.Length &&
+                    ShellEscapeDecoder.TryDigitValue(span[index + 2], prefixBase, out _))
+                {
+                    numberBase = prefixBase;
                     index += 2;
                 }
                 else
-                {
                     numberBase = 8;
-                }
             }
 
             // Keep scanning after saturation so an invalid suffix still takes precedence.

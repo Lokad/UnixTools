@@ -12,7 +12,7 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-[Arguments("Prints an decimal sequence, one number per line.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
+[Arguments("Prints a decimal sequence, one number per line.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues,
     AllowSingleDashLongOptions = false)]
 public partial record SeqArgs
 {
@@ -28,7 +28,7 @@ public partial record SeqArgs
     [Argument("Display help.", Long = "help", AllowRepeated = true)]
     public bool Help { get; init; }
 
-    [Argument("LAST, FIRST LAST, or FIRST INCREMENT LAST; signed decimal numbers.", Name = "number")]
+    [Argument("LAST, FIRST LAST, or FIRST INCREMENT LAST as decimals or hexadecimal integers.", Name = "number")]
     public string[] Numbers { get; init; } = [];
 }
 
@@ -46,7 +46,8 @@ public sealed class Seq : IShellTool
           -w, --equal-width  pad numbers with zeroes to equal width
               --help         display this help and exit
         Options precede numbers. Values must be in the signed 64-bit range with
-        at most 18 fractional digits after scaling. Decimal exponents are supported.
+        at most 18 fractional digits after scaling. Decimal exponents and signed
+        hexadecimal integers with a 0x prefix are supported.
 
         """);
 
@@ -119,7 +120,7 @@ public sealed class Seq : IShellTool
             for (var index = 0; index < args.Numbers.Length; index++)
             {
                 if (!Operand.TryParse(args.Numbers[index], out numbers[index]))
-                    return new Error("seq: invalid or out-of-range decimal number\n"u8.ToArray(), invocation, 1);
+                    return new Error("seq: invalid or out-of-range number\n"u8.ToArray(), invocation, 1);
             }
 
             var first = args.Numbers.Length == 1 ? Operand.One : numbers[0];
@@ -166,6 +167,18 @@ public sealed class Seq : IShellTool
             var negative = text.StartsWith("-");
             if (negative || text.StartsWith("+"))
                 text = text[1..];
+
+            // Hexadecimal operands contribute no source padding to -w.
+            // Parse the unsigned magnitude so the negative limit remains exact.
+            if (text is ['0', 'x' or 'X', ..])
+            {
+                if (text.Contains('\0') || !ulong.TryParse(text[2..], NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture, out var magnitude) ||
+                    magnitude > (negative ? 1UL << 63 : (ulong)long.MaxValue))
+                    return false;
+                operand = new Operand(negative ? -(Int128)magnitude : magnitude, 0, 1);
+                return true;
+            }
 
             var exponent = 0;
             var e = text.IndexOfAny('e', 'E');

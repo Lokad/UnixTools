@@ -7,6 +7,18 @@ namespace Lokad.UnixTools.Tests;
 public sealed class PrintfTests
 {
     [Theory]
+    [InlineData("0b", "0")]
+    [InlineData("0b2", "0")]
+    [InlineData("0b102", "2")]
+    public async Task MalformedBinaryIntegerPreservesTheValidPrefixAndLaterOutput(string input, string result)
+    {
+        var host = new MockFileSystem();
+        Assert.Equal(1, await Parse("%d:%s", input, "next").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(result + ":next", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal($"printf: {input}: invalid number\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("102", "%d", "1", "", "2")]
     [InlineData("0", "%x", "")]
     [InlineData("0", "%u", "")]
@@ -35,6 +47,7 @@ public sealed class PrintfTests
     }
 
     [Theory]
+    [InlineData("%d", "0b1000000000000000000000000000000000000000000000000000000000000000", "9223372036854775807")]
     [InlineData("%d", "9223372036854775808", "9223372036854775807")]
     [InlineData("%i", "-9223372036854775809", "-9223372036854775808")]
     [InlineData("%d", "0x8000000000000000", "9223372036854775807")]
@@ -50,6 +63,10 @@ public sealed class PrintfTests
     }
 
     [Theory]
+    [InlineData("%d", "0b111", "7")]
+    [InlineData("%i", " -0B101", "-5")]
+    [InlineData("%u", "-0b1", "18446744073709551615")]
+    [InlineData("%x", "+0B1111", "f")]
     [InlineData("%d", "9223372036854775807", "9223372036854775807")]
     [InlineData("%d", "-9223372036854775808", "-9223372036854775808")]
     [InlineData("%u", "18446744073709551615", "18446744073709551615")]

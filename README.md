@@ -85,7 +85,9 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `expr` supports signed 64-bit arithmetic, comparisons, short-circuit `|` and `&`, and the one-based character operations `substr` and `index`. It compares two decimal integers numerically and otherwise compares bytes. With an optional basic regex provider, `expr abc : 'a\(.*\)'` prints `bc`. Both `:` and `match` require a match at the start and return the first capture or, for a pattern without captures, the length.
 
-`seq 0 0.1 0.5` prints six values. The first number and the step determine the default decimal precision. The last operand only sets the limit. Iteration uses exact decimal arithmetic over the signed 64-bit range with at most 18 fractional digits. Decimal exponents from −18 to 36 are accepted within those bounds. `-w` pads the whole part and `-f` selects a single floating-point conversion.
+The `printf` command accepts Bash-style binary integers as well as decimal, octal and hexadecimal integers. For example, `printf '%d\n' 0b111` prints 7.
+
+`seq 0 0.1 0.5` prints six values. The first number and the step determine the default decimal precision. The last operand only sets the limit. Iteration uses exact decimal arithmetic over the signed 64-bit range with at most 18 fractional digits. Decimal exponents from −18 to 36 are accepted within those bounds. Hexadecimal integer operands are exact too. `seq 0x1 0x2 0x8` prints 1, 3, 5 and 7. `-w` pads the whole part and `-f` selects a single floating-point conversion.
 
 ## Ordering records
 

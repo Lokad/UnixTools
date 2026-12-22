@@ -16,6 +16,7 @@ public sealed class Printf : IShellTool
     private static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode(
         "Usage: printf [--] format [arguments]\n" +
         "Format and print arguments, reusing the format until all arguments are consumed.\n" +
+        "Integer arguments accept 0b binary, leading-zero octal and 0x hexadecimal prefixes.\n" +
         "Shell variable assignment (-v and %n) is not available in this command.\n");
 
     private readonly CommandInvocation _invocation;

@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `seq` accepts hexadecimal integers and `printf` accepts binary integers.
 - `date` and `find -newermt` accept English month names and slash-separated dates.
 - `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
