@@ -12,6 +12,8 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Zip
 {
+    private sealed record Deletion(ZipMemberSelection Names, ZipMemberSelection? Filters);
+
     private readonly record struct SourceMember(string Name, ResolvedPath Root, FileTreeEntry Entry);
 
     private async Task<int> UpdateAsync(
@@ -20,6 +22,7 @@ public sealed partial class Zip
         ShellDiagnosticWriter diagnostics,
         MemoryCapacity memory,
         Dictionary<string, SourceMember> members,
+        Deletion? deletion,
         Func<ZipArchive, SourceMember, Task<bool>> writeEntry,
         CancellationToken ct)
     {
@@ -30,6 +33,11 @@ public sealed partial class Zip
         // read a different archive or wait on a FIFO for an update.
         var existing = archivePath.WithLinkFollowing(FileLinkFollowing.NoFollow);
         var resolved = await host.ResolveFileAsync(existing.Lookup, ct).ConfigureAwait(false);
+        if (deletion != null && resolved.Error == null && resolved.Info.Kind == FilePathKind.Missing)
+        {
+            await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
+            return 12;
+        }
         if (resolved.Error != null || resolved.Info.Kind != FilePathKind.File || resolved.File?.Snapshot == null)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display,
@@ -46,7 +54,9 @@ public sealed partial class Zip
                 "zip", resolved.File, BuildUpdateAsync, ct).ConfigureAwait(false);
             // The archive reader closes the original before returning. Both
             // descriptors must have closed successfully to authorize replacement.
-            if (result != 0 || !ready || temporary == null)
+            if (result != 0)
+                return result;
+            if (!ready || temporary == null)
                 return 1;
 
             ct.ThrowIfCancellationRequested();
@@ -83,6 +93,34 @@ public sealed partial class Zip
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
             ShellDiagnosticWriter writer, ReadOnlyMemory<byte> archiveName, CancellationToken token)
         {
+            // Match against archive names only. A no-op never opens a replacement.
+            bool[]? remove = null;
+            if (deletion != null)
+            {
+                memory.Grow(original.Entries.Count);
+                remove = new bool[original.Entries.Count];
+                var any = false;
+                for (var index = 0; index < remove.Length; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = original.Entries[index].FullName;
+                    if ((deletion.Names.Select(name, token)
+                            || name.EndsWith('/') && deletion.Names.Select(name.TrimEnd('/'), token))
+                        && (deletion.Filters == null || deletion.Filters.Select(name, token)))
+                    {
+                        remove[index] = true;
+                        any = true;
+                    }
+                }
+                if (_mustMatch && await deletion.Names.ReportMissingAsync("zip", diagnostics, token).ConfigureAwait(false))
+                    return 18;
+                if (!any)
+                {
+                    await diagnostics.WriteAsync("zip: Nothing to do\n", token).ConfigureAwait(false);
+                    return 12;
+                }
+            }
+
             const int MaxAttempts = 32;
             for (var index = 0; index < MaxAttempts; index++)
             {
@@ -152,6 +190,8 @@ public sealed partial class Zip
                 for (var index = 0; index < original.Entries.Count; index++)
                 {
                     token.ThrowIfCancellationRequested();
+                    if (remove?[index] == true)
+                        continue;
                     var entry = original.Entries[index];
                     if (members.Remove(entry.FullName, out var replacement))
                     {

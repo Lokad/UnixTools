@@ -1,11 +1,70 @@
 using System.IO.Compression;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Tools;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed class ZipUpdateTests
 {
+    [Theory]
+    [InlineData("-d t.zip a", "d/b.txt,d/c.txt")]
+    [InlineData("--delete t.zip ./a missing", "d/b.txt,d/c.txt")]
+    [InlineData("-d t.zip d/*", "a")]
+    [InlineData("-d t.zip * -x a", "a")]
+    [InlineData("-d t.zip * -i *.txt", "a")]
+    [InlineData("-d@ t.zip", "d/b.txt")]
+    [InlineData("-d t.zip *", "")]
+    public async Task DeleteMatchesArchiveNamesWithoutNeedingSourceFiles(string arguments, string remaining)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.SetStandardInput("a\nd/c.txt\n");
+        Assert.Equal(0, await RunAsync(host, arguments.Split(' ')));
+        using var updated = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
+        Assert.Equal(remaining, string.Join(",", updated.Entries.Select(e => e.FullName)));
+        foreach (var member in updated.Entries)
+        {
+            using var reader = new StreamReader(await member.OpenAsync(CancellationToken.None));
+            Assert.Equal("old " + member.FullName, await reader.ReadToEndAsync());
+        }
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.False(host.FileExists("/t.zip.zip-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-d t.zip missing", 12)]
+    [InlineData("-d t.zip", 12)]
+    [InlineData("-d missing.zip a", 12)]
+    [InlineData("-dMM t.zip a missing", 18)]
+    [InlineData("-d t.zip a -x a", 12)]
+    public async Task UnmatchedDeleteDoesNotOpenAnyOutput(string arguments, int status)
+    {
+        var host = new MockFileSystem();
+        var original = ExistingArchive();
+        host.AddFile("/t.zip", original);
+        host.BeforeWritableOpen = _ => Assert.Fail("Unexpected output open");
+        Assert.Equal(status, await RunAsync(host, arguments.Split(' ')));
+        Assert.Equal(original, host.ReadFileBytes("/t.zip"));
+        Assert.False(host.FileExists("/missing.zip"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-d -d t.zip a")]
+    [InlineData("--delete --delete t.zip a")]
+    [InlineData("-d - a")]
+    public async Task InvalidArchiveActionsAreRejectedBeforeOpeningAnything(string arguments)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Error>(Zip.TryParse(ZipTestHelpers.Invocation("zip", arguments.Split(' '))));
+        Assert.Equal(16, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
+        Assert.Empty(host.ResolutionBatches);
+    }
+
     [Theory]
     [InlineData(true, "missing")]
     [InlineData(false, "b")]

@@ -23,6 +23,9 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record ZipArgs
 {
+    [Argument("Delete matching members from an existing archive.", Short = 'd', Long = "delete", AllowRepeated = true)]
+    public bool Delete { get; init; }
+
     [Argument("Read newline-separated filenames from standard input.", Short = '@', AllowRepeated = true)]
     public bool NamesFromStdin { get; init; }
 
@@ -73,6 +76,7 @@ public sealed partial class Zip : IShellTool
         Usage: zip [OPTION]... ARCHIVE [FILE]...
         Creates or updates ZIP archives.
 
+          -d, --delete                  delete selected archive members without reading source files
           -r, --recurse                 recurse into directories
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
@@ -93,6 +97,7 @@ public sealed partial class Zip : IShellTool
         """);
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly IReadOnlyList<string>? _deletePatterns;
     private readonly ResolvedPath? _archive;
     private readonly ShellPath _currentDirectory;
     private readonly bool _recursive;
@@ -118,6 +123,7 @@ public sealed partial class Zip : IShellTool
     {
         _options = options;
         _paths = paths;
+        _deletePatterns = args.Delete ? args.Paths : null;
         _archive = archive;
         _currentDirectory = invocation.CurrentDirectory;
         _recursive = args.Recursive;
@@ -148,6 +154,7 @@ public sealed partial class Zip : IShellTool
 
         ZipArgs args;
         int? level = null;
+        var actions = 0;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -158,6 +165,14 @@ public sealed partial class Zip : IShellTool
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             while (tokens.Shift() is { } token)
             {
+                actions += token switch
+                {
+                    ShortArgSet set => set.Options.Count(flag => flag == 'd'),
+                    LongArg { Name: "delete" } => 1,
+                    _ => 0
+                };
+                if (actions > 1)
+                    return new Error("zip: specify just one action\n"u8.ToArray(), invocation, 16);
                 // -0 selects the store method independently of later deflate levels.
                 if (token is ShortArgSet flags)
                 {
@@ -188,12 +203,14 @@ public sealed partial class Zip : IShellTool
         if (args.ArchiveFile is null)
             return Invalid(invocation, "zip: missing archive operand\n");
 
-        var paths = args.Paths.Select(path => PathResolution.ResolveArgument(path, invocation.CurrentDirectory)).ToArray();
-        if (paths.Length == 0 && !args.NamesFromStdin)
+        var paths = args.Delete ? [] : args.Paths.Select(path => PathResolution.ResolveArgument(path, invocation.CurrentDirectory)).ToArray();
+        if (paths.Length == 0 && !args.NamesFromStdin && !args.Delete)
             return Invalid(invocation, "zip: Nothing to do\n");
 
         if (!ZipArchiveOperations.TryResolveOutput(args.ArchiveFile, invocation.CurrentDirectory, out var archive))
             return Invalid(invocation, "zip: invalid archive path\n");
+        if (args.Delete && archive == null)
+            return new Error("zip: deletion requires a named archive\n"u8.ToArray(), invocation, 16);
         var compressionLevel = level switch
         {
             0 => CompressionLevel.NoCompression,
@@ -277,7 +294,7 @@ public sealed partial class Zip : IShellTool
         try
         {
             IReadOnlyList<ResolvedPath> inputs = _paths;
-            if (_namesFromStdin)
+            if (_namesFromStdin && _deletePatterns == null)
             {
                 if (!memory.TryResize((long)ArchiveFileLists.FileListPathOverheadBytes * _paths.Count))
                     return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
@@ -289,7 +306,7 @@ public sealed partial class Zip : IShellTool
                     return 1;
                 inputs = listedPaths;
             }
-            if (inputs.Count == 0)
+            if (inputs.Count == 0 && _deletePatterns == null)
                 return await NothingSelectedAsync().ConfigureAwait(false);
 
             // A nonrecursive directory never covers an explicit child. Strict
@@ -338,6 +355,31 @@ public sealed partial class Zip : IShellTool
         // Snapshot names and references, never the input payloads. Complete
         // discovery before claiming an output or creating an update sibling.
         var prepared = new Dictionary<string, SourceMember>(StringComparer.Ordinal);
+        if (_deletePatterns != null && _archive is { } original)
+        {
+            var names = new List<string>(_deletePatterns.Count);
+            foreach (var pattern in _deletePatterns)
+                AddPattern(pattern);
+            if (_namesFromStdin && !await ArchiveFileLists.TryReadRecordsAsync(host, TextInputOperand.StandardInput,
+                    (byte)'\n', AddPattern, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct).ConfigureAwait(false))
+                return 1;
+            if (names.Count == 0)
+                return await NothingSelectedAsync().ConfigureAwait(false);
+            var deletion = new Deletion(new ZipMemberSelection(names, [], false, ct), filters);
+            return await UpdateAsync(host, original, diagnostics, memory, prepared, deletion, WriteEntryAsync, ct)
+                .ConfigureAwait(false);
+
+            string? AddPattern(string pattern)
+            {
+                var value = pattern.AsSpan().TrimStart('/');
+                while (value.StartsWith("./", StringComparison.Ordinal))
+                    value = value[2..].TrimStart('/');
+                if (!value.IsEmpty)
+                    names.Add(value.ToString());
+                return null;
+            }
+        }
+
         var failureStatus = 1;
         try
         {
@@ -397,7 +439,7 @@ public sealed partial class Zip : IShellTool
                 {
                     if (prepared.Count == 0)
                         return await NothingSelectedAsync().ConfigureAwait(false);
-                    return await UpdateAsync(host, archivePath, diagnostics, memory, prepared, WriteEntryAsync, ct)
+                    return await UpdateAsync(host, archivePath, diagnostics, memory, prepared, null, WriteEntryAsync, ct)
                         .ConfigureAwait(false);
                 }
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, opened.Error), ct).ConfigureAwait(false);
