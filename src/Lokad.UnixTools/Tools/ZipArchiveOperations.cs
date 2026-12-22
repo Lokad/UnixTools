@@ -159,9 +159,13 @@ internal static class ZipArchiveOperations
     }
 
     /// <summary>Copies one member, validating its uncompressed size and IEEE CRC-32 through EOF.</summary>
-    public static async Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream source, Stream destination, byte[] buffer,
-        CancellationToken ct)
+    public static Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream source, Stream destination, byte[] buffer,
+        CancellationToken ct) => CopyVerifiedAsync(entry, source, destination, buffer, false, ct);
+
+    internal static async Task CopyVerifiedAsync(ZipArchiveEntry entry, Stream source, Stream destination, byte[] buffer,
+        bool convertText, CancellationToken ct)
     {
+        var afterCr = false;
         var crc = uint.MaxValue;
         var remaining = entry.Length;
         while (true)
@@ -175,7 +179,20 @@ internal static class ZipArchiveOperations
             remaining -= count;
             foreach (var value in buffer.AsSpan(0, count))
                 crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
-            await destination.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+            // Validate archive bytes before compacting converted text in place.
+            if (convertText)
+            {
+                var written = 0;
+                foreach (var value in buffer.AsSpan(0, count))
+                {
+                    if (value != 0x1a && !(afterCr && value == '\n'))
+                        buffer[written++] = value == '\r' ? (byte)'\n' : value;
+                    afterCr = value == '\r';
+                }
+                count = written;
+            }
+            if (count != 0)
+                await destination.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
         }
 
         if (remaining != 0)

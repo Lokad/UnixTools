@@ -48,6 +48,12 @@ public partial record UnzipArgs
     [Argument("Extract by basename, omitting directory entries.", Short = 'j', AllowRepeated = true)]
     public bool JunkPaths { get; init; }
 
+    [Argument("Lowercase legacy names, repeat for all names.", Short = 'L', AllowRepeated = true)]
+    public bool Lowercase { get; init; }
+
+    [Argument("Convert text line endings, repeat for all entries.", Short = 'a', AllowRepeated = true)]
+    public bool Text { get; init; }
+
     [Argument("Match member names without case sensitivity.", Short = 'C', AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
 
@@ -81,6 +87,8 @@ public sealed class Unzip : IShellTool
           -o               overwrite existing files without prompting
           -x PATTERN...    exclude matching members after the archive name
           -j               extract by basename, ignoring directory entries
+          -L               lowercase names from legacy systems, repeat for all names
+          -a               convert text members to LF, repeat for all members
           -C               ignore case in member patterns
           -d, --directory  extract into DIRECTORY
               --help       display this help and exit
@@ -98,6 +106,8 @@ public sealed class Unzip : IShellTool
 
     private readonly Replacement _replacement;
     private readonly int _quiet;
+    private readonly UnzipConversion _lowercase;
+    private readonly UnzipConversion _text;
     private readonly bool _junkPaths;
     private readonly bool _ignoreCase;
     private readonly IReadOnlyList<string> _memberFilters;
@@ -112,6 +122,8 @@ public sealed class Unzip : IShellTool
         Mode mode,
         UnzipArgs args,
         int quiet,
+        UnzipConversion lowercase,
+        UnzipConversion text,
         ZipReadArguments operands,
         ResolvedPath? archive,
         ResolvedPath destination,
@@ -126,6 +138,8 @@ public sealed class Unzip : IShellTool
             (false, false) => Replacement.WarnOnCollision
         };
         _quiet = quiet;
+        _lowercase = lowercase;
+        _text = text;
         _junkPaths = args.JunkPaths;
         _ignoreCase = args.IgnoreCase;
         _memberFilters = operands.Members;
@@ -151,6 +165,8 @@ public sealed class Unzip : IShellTool
         UnzipArgs args;
         var quiet = 0;
         var lists = 0;
+        var lowercase = 0;
+        var text = 0;
         ZipReadArguments operands;
         try
         {
@@ -169,6 +185,8 @@ public sealed class Unzip : IShellTool
                 {
                     quiet += flags.Options.Count(flag => flag == 'q');
                     lists += flags.Options.Count(flag => flag == 'l');
+                    lowercase += flags.Options.Count(flag => flag == 'L');
+                    text += flags.Options.Count(flag => flag == 'a');
                 }
                 else if (token is LongArg { Name: "list" })
                     lists++;
@@ -211,7 +229,14 @@ public sealed class Unzip : IShellTool
             : args.ConsoleOutput ? Mode.Console
             : args.Verbose || lists > 1 ? Mode.DetailedList
             : args.List ? Mode.List : Mode.Extract;
-        return new Unzip(mode, args, quiet, operands, archive, destination, invocation);
+        return new Unzip(mode, args, quiet, Conversion(lowercase), Conversion(text), operands, archive, destination, invocation);
+
+        static UnzipConversion Conversion(int count) => count switch
+        {
+            0 => UnzipConversion.None,
+            1 => UnzipConversion.Automatic,
+            _ => UnzipConversion.All
+        };
     }
 
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -229,7 +254,7 @@ public sealed class Unzip : IShellTool
                         _mode == Mode.List ? ZipinfoFormat.Short : ZipinfoFormat.Long,
                         ShowHeader: _quiet == 0, ShowTotals: _quiet < 2, DecimalTime: false, Comment: _quiet == 0, IgnoreCase: _ignoreCase,
                         _memberFilters, _exclusions),
-                    _stdOut, ZipArchiveListingKind.Unzip, "unzip")
+                    _stdOut, ZipArchiveListingKind.Unzip, "unzip", _lowercase)
                     .ListAsync(host, archive, input, diagnostics, name, ct)
                 : ProcessMembersAsync(host, archive, input, diagnostics, name, ct),
             cancellationToken);
@@ -277,7 +302,9 @@ public sealed class Unzip : IShellTool
         {
             ct.ThrowIfCancellationRequested();
             var entry = archive.Entries[index];
-            if (!selection.Select(entry.FullName, ct))
+            var metadata = input.Entries[index];
+            var name = MemberName(entry.FullName, metadata, _lowercase, out _);
+            if (!selection.Select(name, ct))
                 continue;
             selected++;
             if (!PathResolution.FitsPathLimits(root.Path, entry.FullName))
@@ -286,7 +313,15 @@ public sealed class Unzip : IShellTool
             if (destination is null)
                 return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {entry.FullName}\n", ct).ConfigureAwait(false);
 
-            var directory = entry.FullName.EndsWith('/');
+            if (name != entry.FullName)
+            {
+                if (!PathResolution.FitsPathLimits(root.Path, name) ||
+                    ArchiveMemberPath.TryResolveMember(name, root) is not { } mapped)
+                    return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {name}\n", ct).ConfigureAwait(false);
+                destination = mapped;
+            }
+
+            var directory = name.EndsWith('/');
             if (extract && _junkPaths)
             {
                 // Check the original path before discarding components. Filtering
@@ -310,17 +345,20 @@ public sealed class Unzip : IShellTool
 
             try
             {
+                var convert = _mode != Mode.Test && (_text == UnzipConversion.All ||
+                    _text == UnzipConversion.Automatic && (metadata.InternalAttributes & 1) != 0);
                 using var source = await input.OpenPayloadAsync(index, entry, buffer, ct).ConfigureAwait(false);
                 if (!extract)
                 {
                     if (_mode == Mode.Console && progress)
                     {
                         var action = input.Entries[index].CompressionMethod == 0 ? " extracting" : "  inflating";
-                        await ReportAsync($"{action}: {entry.FullName,-24}\n").ConfigureAwait(false);
+                        var type = _text == UnzipConversion.Automatic ? convert ? "[text]  " : "[binary]" : "";
+                        await ReportAsync($"{action}: {name,-24}{type}\n").ConfigureAwait(false);
                     }
                     await CopyAsync(_mode == Mode.Test ? Stream.Null : output).ConfigureAwait(false);
                     if (progress)
-                        await ReportAsync(_mode == Mode.Test ? $"    testing: {entry.FullName,-25}OK\n" : "\n")
+                        await ReportAsync(_mode == Mode.Test ? $"    testing: {name,-25}OK\n" : "\n")
                             .ConfigureAwait(false);
                     continue;
                 }
@@ -342,7 +380,7 @@ public sealed class Unzip : IShellTool
                 if (writeError is { Error: var failure })
                     return await ReportMemberErrorAsync(entry, failure).ConfigureAwait(false);
 
-                Task CopyAsync(Stream target) => ZipArchiveOperations.CopyVerifiedAsync(entry, source, target, buffer, ct);
+                Task CopyAsync(Stream target) => ZipArchiveOperations.CopyVerifiedAsync(entry, source, target, buffer, convert, ct);
             }
             catch (InvalidDataException ex)
             {
@@ -374,10 +412,10 @@ public sealed class Unzip : IShellTool
         var filtered = _memberFilters.Count != 0 || _exclusions.Count != 0;
         if (testSummary && status == 0)
         {
-            var name = Utf8Text.Decode(archiveName);
-            var message = !filtered ? $"No errors detected in compressed data of {name}.\n"
-                : selected == 0 ? $"Caution:  zero files tested in {name}.\n"
-                : FormattableString.Invariant($"No errors detected in {name} for the {selected} file{(selected == 1 ? "" : "s")} tested.\n");
+            var archiveDisplay = Utf8Text.Decode(archiveName);
+            var message = !filtered ? $"No errors detected in compressed data of {archiveDisplay}.\n"
+                : selected == 0 ? $"Caution:  zero files tested in {archiveDisplay}.\n"
+                : FormattableString.Invariant($"No errors detected in {archiveDisplay} for the {selected} file{(selected == 1 ? "" : "s")} tested.\n");
             await ReportAsync(message).ConfigureAwait(false);
         }
         if (status != 0)
@@ -412,6 +450,22 @@ public sealed class Unzip : IShellTool
         }
     }
 
+    internal static string MemberName(string original, ZipEntryMetadata metadata, UnzipConversion policy, out bool converted)
+    {
+        // Info-ZIP consults the "made by" system and lowers ASCII only.
+        converted = policy == UnzipConversion.All || policy == UnzipConversion.Automatic &&
+            metadata.HostSystem is 0 or 2 or 4 or 9 or 10 or 15 or 17;
+        if (!converted || original.AsSpan().IndexOfAnyInRange('A', 'Z') < 0)
+            return original;
+        return string.Create(original.Length, original, static (target, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+                target[i] = source[i] is >= 'A' and <= 'Z' ? (char)(source[i] + 32) : source[i];
+        });
+    }
+
     private static IShellTool Invalid(CommandInvocation invocation, string message) => new Error(Utf8Text.Encode(message), invocation, 2);
     private static bool IsUnzipName(string name) => name is "unzip" || name.EndsWith("/unzip", StringComparison.Ordinal);
 }
+
+internal enum UnzipConversion { None, Automatic, All }

@@ -198,6 +198,8 @@ Put operation and overwrite options before the archive name. In `unzip -o data.z
 
 ZIP patterns match entire member names, including directory separators. Quote wildcards in shell commands, for example `unzip -p data.zip 'reports/*.txt'`. By default, `unzip` skips occupied destinations, warns and returns 1 while continuing with other members. Use `-o` to replace files or `-n` to skip them silently. This also applies when `-j` maps several members to the same name. The command never reads answers to prompts. For tar, use `--skip-old-files` to skip occupied destinations.
 
+`unzip -L` lowercases ASCII letters for legacy archive origins such as DOS. `-LL` applies this to all names before matching. `-a` converts marked text entries to LF and removes DOS end markers. `-aa` converts every selected payload. The default preserves bytes. Both options accept separate repeats.
+
 Use `unzip -Z1` or `zipinfo -1` for one member name per line. `unzip -l` prints a table and `-ll` or `-v` adds methods, compressed sizes and checksums. `unzip -c` prints member names and contents, while `-p` emits only the bytes.
 
 A failed integrity check can occur after some bytes have reached the destination. Use `unzip -t` to verify an archive before extraction. Use `-tq` for a summary or `-tqq` to suppress successful output.

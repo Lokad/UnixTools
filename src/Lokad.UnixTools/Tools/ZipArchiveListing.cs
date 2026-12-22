@@ -14,7 +14,7 @@ internal enum ZipArchiveListingKind { Unzip, Zipinfo }
 /// <summary>Shared names-only and detailed listings over the bounded ZIP reader.</summary>
 internal sealed class ZipArchiveListing(
     ZipinfoListingOptions args, FileDescriptor standardOutput,
-    ZipArchiveListingKind kind, string command)
+    ZipArchiveListingKind kind, string command, UnzipConversion lowercase)
 {
     public async Task<int> ListAsync(
         IShellHost host, ZipArchive archive, ZipArchiveInput input,
@@ -35,9 +35,14 @@ internal sealed class ZipArchiveListing(
             await WriteAsync(archive.Comment + (archive.Comment.EndsWith('\n') ? "" : "\n")).ConfigureAwait(false);
 
         if (unzip && args.ShowTotals)
-            await WriteAsync(detailed
-                ? " Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----\n"
-                : "  Length      Date    Time    Name\n---------  ---------- -----   ----\n").ConfigureAwait(false);
+        {
+            var title = detailed ? " Length   Method    Size  Cmpr    Date    Time   CRC-32   Name"
+                : "  Length      Date    Time    Name";
+            var rule = detailed ? "--------  ------  ------- ---- ---------- ----- --------  ----"
+                : "---------  ---------- -----   ----";
+            await WriteAsync(lowercase == UnzipConversion.None ? $"{title}\n{rule}\n"
+                : $"{title} (\"^\" ==> case\n{rule}   conversion)\n").ConfigureAwait(false);
+        }
 
         var count = 0;
         var selection = new ZipMemberSelection(args.Paths, args.ExcludedPaths, args.IgnoreCase, ct);
@@ -47,11 +52,12 @@ internal sealed class ZipArchiveListing(
         {
             ct.ThrowIfCancellationRequested();
             var entry = archive.Entries[index];
-            if (!selection.Select(entry.FullName, ct))
+            var metadata = input.Entries[index];
+            var name = Unzip.MemberName(entry.FullName, metadata, lowercase, out var converted);
+            if (!selection.Select(name, ct))
                 continue;
 
             count++;
-            var metadata = input.Entries[index];
             // Traditional ZIP encryption includes a 12-byte header in each compressed size.
             var size = entry.CompressedLength - (entry.IsEncrypted && metadata.CompressionMethod != 99 ? 12 : 0);
             if (args.ShowTotals)
@@ -61,10 +67,11 @@ internal sealed class ZipArchiveListing(
             }
             if (unzip)
             {
+                var marker = converted ? '^' : ' ';
                 var date = entry.LastWriteTime.ToString("MM-dd-yyyy HH:mm", CultureInfo.InvariantCulture);
                 var row = detailed
-                    ? FormattableString.Invariant($"{entry.Length,8}  {UnzipMethod(metadata),-6}  {size,7} {FormatPercent(entry.Length, size, "0"),3}% {date} {entry.Crc32:x8}  {entry.FullName}\n")
-                    : FormattableString.Invariant($"{entry.Length,9}  {date}   {entry.FullName}\n");
+                    ? FormattableString.Invariant($"{entry.Length,8}  {UnzipMethod(metadata),-6}  {size,7} {FormatPercent(entry.Length, size, "0"),3}% {date} {entry.Crc32:x8} {marker}{name}\n")
+                    : FormattableString.Invariant($"{entry.Length,9}  {date}  {marker}{name}\n");
                 await WriteAsync(row).ConfigureAwait(false);
                 continue;
             }
