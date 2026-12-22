@@ -72,33 +72,10 @@ internal sealed class SedReplacement
                 continue;
 
             // Escape results never become new instructions, even for & and \.
-            values[count] = (byte)(c switch
-            {
-                'a' => '\a', 'f' => '\f', 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => '\v',
-                'c' => index + 1 < source.Length ? Control(source[++index]) : '\\',
-                'x' => Number(ref index, 16, 2),
-                'd' => Number(ref index, 10, 3),
-                'o' => Number(ref index, 8, 3),
-                _ => c
-            });
+            values[count] = SedByteEscape.Decode(source, ref index);
         }
         replacement = new SedReplacement(ops, values, count, mode);
         return true;
-
-        static int Control(char c) => (c is >= 'a' and <= 'z' ? c - 32 : c) ^ 64;
-
-        int Number(ref int index, int radix, int maxDigits)
-        {
-            var start = index;
-            var value = 0;
-            while (index - start < maxDigits && index + 1 < source.Length
-                   && ShellEscapeDecoder.TryDigitValue(source[index + 1], radix, out var digit))
-            {
-                value = value * radix + digit;
-                index++;
-            }
-            return index == start ? source[start] : value & 255;
-        }
     }
 
     internal void Append(ByteMemoryBuilder output, ReadOnlySpan<byte> subject,

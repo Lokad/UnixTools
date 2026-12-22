@@ -8,6 +8,47 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SedRecordTests
 {
     [Theory]
+    [InlineData("y/a/b/;p", "abc", "bbc")]
+    [InlineData("y/ab/ba/;p", "ab\n", "ba\n")]
+    [InlineData("y;ab;xy;;p", "baa\n", "yxx\n")]
+    [InlineData(@"y/a\/;/zXy/;p", "a/;\n", "zXy\n")]
+    [InlineData(@"y/\x61\t/\o101\d66/;p", "a\t\n", "AB\n")]
+    [InlineData("y/αa/β😄/;p", "aaα\n", "😄😄β\n")]
+    [InlineData("y/aa/bc/;p", "a", "b")]
+    [InlineData(@"N;y/\n/:/;p", "a\nb\n", "a:b\n")]
+    [InlineData("2y/a/b/;p", "a\na\n", "a\nb\n")]
+    public Task TransliterationUsesCharacterPairsAndDoesNotCascade(string script, string input, string expected) =>
+        CheckAsync(input, expected, "-n", script);
+
+    [Theory]
+    [InlineData(UnixRegexTextMode.Bytes, 99)]
+    [InlineData(UnixRegexTextMode.Utf8, 98)]
+    public async Task TranslationPreservesUnmappedMalformedBytesWithoutAProvider(UnixRegexTextMode mode, byte expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", new byte[] { 0xff, 97, 0x80, 10 });
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", @"y/aa\x80/bcX/", "input"), null, mode));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xff, expected, 88, 10 }, host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("y/ab/c/")]
+    [InlineData("y/a/b")]
+    [InlineData("y/é/ab/")]
+    public async Task BadTranslationIsRejectedBeforeEditing(string script)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "unchanged");
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-i", script, "input")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("transliteration", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("unchanged", host.ReadFile("/input"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("F", "./a\nb\n")]
     [InlineData("F;N;F", "./a\nb\n")]
     [InlineData("F;n;F", "./a\nb\n")]

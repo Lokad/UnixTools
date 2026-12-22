@@ -101,10 +101,12 @@ internal static class SedExecutor
 
         var commands = new List<SedCommand>();
         using var regexCache = new SedRegexCache(host.MemoryBudget, regexEngine, regexTextMode, cancellationToken);
+        using var scriptMemory = host.MemoryBudget.CreateScope();
         var scriptError = await AppendScriptCommandsAsync(
                 host,
                 invocation,
                 regexCache,
+                scriptMemory,
                 commands,
                 cancellationToken)
             .ConfigureAwait(false);
@@ -517,10 +519,11 @@ internal static class SedExecutor
         IShellHost host,
         SedInvocation invocation,
         SedRegexCache regexCache,
+        IMemoryBudget scriptMemory,
         List<SedCommand> commands,
         CancellationToken cancellationToken)
     {
-        var builder = new SedProgramBuilder();
+        var builder = new SedProgramBuilder(scriptMemory);
         var budget = new SedScriptBudget();
         for (var index = 0; index < invocation.Scripts.Count; index++)
         {
@@ -960,6 +963,8 @@ internal static class SedExecutor
             case SedCommand.ListLine list:
                 AppendListedLine(list.Width ?? listWidth);
                 return line;
+            case SedCommand.Translate translate:
+                return new SedPatternSpace(translate.Translation.Apply(line.Content, memoryBudget, cancellationToken), line.HasTerminator);
             case SedCommand.Substitute action:
                 var substitution = ApplySubstitution(action);
                 context.Substituted |= substitution.Succeeded;

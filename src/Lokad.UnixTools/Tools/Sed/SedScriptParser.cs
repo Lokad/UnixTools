@@ -277,6 +277,22 @@ internal static class SedScriptParser
             return true;
         }
 
+        if (commandText[0] == 'y')
+        {
+            var offset = 2;
+            if (commandText.Length < 4 || commandText[1] is '\\' or '\n' or > '\x7f'
+                || !TryReadDelimitedSection(commandText, commandText[1], ref offset, false, out var from)
+                || !TryReadDelimitedSection(commandText, commandText[1], ref offset, false, out var to)
+                || offset != commandText.Length
+                || !SedTranslation.TryCreate(from, to, regexCache.TextMode, commands.Memory, cancellationToken, out var translation))
+            {
+                errorMessage = SedScriptError.Syntax("sed: invalid transliteration or unequal string lengths\n"u8.ToArray());
+                return false;
+            }
+            commands.Add(new SedCommand.Translate(selector, translation));
+            return true;
+        }
+
         if (TryParseSubstitute(
                 commandText,
                 selector,
@@ -380,7 +396,7 @@ internal static class SedScriptParser
             return scan < start || script[scan] == ',';
         }
 
-        bool TrySkipSubstitute(ref int index)
+        bool TrySkipDelimitedCommand(ref int index)
         {
             if (index + 1 >= script.Length)
             {
@@ -388,13 +404,13 @@ internal static class SedScriptParser
             }
 
             var delimiter = script[index + 1];
-            if (delimiter == '\\' || delimiter == ';' || delimiter == '\n' || IsScriptWhitespace(delimiter))
+            if (delimiter is '\\' or '\n')
             {
                 return false;
             }
 
             var scan = index + 2;
-            if (!TryScanDelimitedSection(script, delimiter, ref scan, isRegex: true, content: null))
+            if (!TryScanDelimitedSection(script, delimiter, ref scan, isRegex: script[index] == 's', content: null))
             {
                 return false;
             }
@@ -473,10 +489,10 @@ internal static class SedScriptParser
                 continue;
             }
 
-            if (c == 's' && IsTextCommandPosition(index))
+            if (c is 's' or 'y' && IsTextCommandPosition(index))
             {
                 var scan = index;
-                if (TrySkipSubstitute(ref scan))
+                if (TrySkipDelimitedCommand(ref scan))
                 {
                     index = scan;
                     continue;

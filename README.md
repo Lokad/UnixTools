@@ -115,6 +115,8 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `sed -u` flushes each output action and reads ahead only when the script requires it, for example to test `$`. `sed -n F` prints the current input spelling, including `-` for stdin. `sed -n -l 40 l` wraps escaped records at 40 columns. The default width is 70. Use `-l 0` to disable wrapping or supply a width on an individual `l` command.
 
+`sed 'y/abc/ABC/'` transliterates corresponding characters without a regex provider. The default UTF-8 mode preserves malformed bytes and allows a replacement to change the encoded length. Byte mode pairs individual bytes.
+
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
 
 For an in-place edit, `sed -i.bak` appends `.bak` to each input name. A suffix

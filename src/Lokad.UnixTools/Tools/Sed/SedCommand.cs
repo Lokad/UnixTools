@@ -41,6 +41,7 @@ internal abstract record SedCommand(SedSelector Selector)
     internal sealed record Quit(SedSelector Selector, bool Silent, int ExitCode) : SedCommand(Selector);
     internal sealed record Text(SedSelector Selector, SedTextAction Action, ReadOnlyMemory<byte> Content)
         : SedCommand(Selector);
+    internal sealed record Translate(SedSelector Selector, SedTranslation Translation) : SedCommand(Selector);
     internal sealed record Substitute(SedSelector Selector, IUnixCompiledRegex Regex,
         SedReplacement Replacement, SubstitutionFlags Flags) : SedCommand(Selector);
 }

@@ -1,10 +1,12 @@
 using System.Text;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>Resolves labels across all script sources before the first input is opened.</summary>
-internal sealed class SedProgramBuilder
+internal sealed class SedProgramBuilder(IMemoryBudget memory)
 {
+    internal IMemoryBudget Memory { get; } = memory;
     private readonly List<SedCommand?> _slots = [];
     private readonly Dictionary<string, int> _labels = new(StringComparer.Ordinal);
     private readonly List<PendingBranch> _branches = [];
