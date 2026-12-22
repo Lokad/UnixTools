@@ -16,7 +16,7 @@ internal enum BackupMode { Simple, Existing, Numbered }
 
 internal readonly record struct BackupOptions(BackupMode Mode, string Suffix);
 
-internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links, BackupOptions? Backup);
+internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links, BackupOptions? Backup, bool Interactive);
 
 internal static class TransferOptions
 {
@@ -39,11 +39,13 @@ internal static class TransferOptions
         return problem == "ambiguous" ? null : match;
     }
 
-    // -n overrides update modes. Only mv treats a later -f as cancelling -n.
+    private enum Overwrite { Replace, Skip, Prompt }
+
+    // -n overrides update modes. Only mv treats a later -f as cancelling -n or -i.
     internal static bool TryRead(CommandInvocation invocation, TokenizedArguments tokens, TransferKind kind, out TransferPolicy policy,
         out TokenizedArguments arguments, out string error)
     {
-        var noClobber = false;
+        var overwrite = Overwrite.Replace;
         var parsed = new List<ITokenizedArguments>();
         var update = TransferUpdate.All;
         var links = CopyLinks.Default;
@@ -69,10 +71,12 @@ internal static class TransferOptions
                             };
                         if (flag == 'b')
                             backup = true;
+                        else if (flag == 'i')
+                            overwrite = Overwrite.Prompt;
                         else if (flag == 'n')
-                            noClobber = true;
+                            overwrite = Overwrite.Skip;
                         else if (flag == 'f' && kind == TransferKind.Move)
-                            noClobber = false;
+                            overwrite = Overwrite.Replace;
                         else if (flag == 'u')
                             update = TransferUpdate.Older;
                     }
@@ -83,8 +87,9 @@ internal static class TransferOptions
                 case LongArgWithValue { Name: "suffix" } value: backup = true; suffix = value.Value; break;
                 case LongArg { Name: "dereference" }: links = CopyLinks.Logical; break;
                 case LongArg { Name: "no-dereference" }: links = CopyLinks.Physical; break;
-                case LongArg { Name: "no-clobber" }: noClobber = true; break;
-                case LongArg { Name: "force" } when kind == TransferKind.Move: noClobber = false; break;
+                case LongArg { Name: "interactive" }: overwrite = Overwrite.Prompt; break;
+                case LongArg { Name: "no-clobber" }: overwrite = Overwrite.Skip; break;
+                case LongArg { Name: "force" } when kind == TransferKind.Move: overwrite = Overwrite.Replace; break;
                 case LongArg { Name: "update" }: update = TransferUpdate.Older; break;
                 case LongArgWithValue { Name: "update" } option:
                     switch (ResolveValue(option.Value, ["all", "older", "none", "none-fail"], out var issue))
@@ -104,7 +109,7 @@ internal static class TransferOptions
                 break;
         }
         arguments = new TokenizedArguments(parsed);
-        if (noClobber)
+        if (overwrite == Overwrite.Skip)
             update = TransferUpdate.None;
         BackupOptions? options = null;
         if (backup && error.Length == 0)
@@ -139,7 +144,7 @@ internal static class TransferOptions
                 default: error = $"{problem} argument '{control}' for '--backup'"; break;
             }
         }
-        policy = new TransferPolicy(update, links, options);
+        policy = new TransferPolicy(update, links, options, overwrite == Overwrite.Prompt && update is TransferUpdate.All or TransferUpdate.Older);
         return error.Length == 0;
     }
 }

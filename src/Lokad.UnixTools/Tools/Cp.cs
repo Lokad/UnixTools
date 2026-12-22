@@ -24,7 +24,9 @@ public partial record CpArgs
     [Argument("Recursive copy.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Do not overwrite existing files.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
     [Argument("Preserve source paths inside an existing destination directory.", Long = "parents", AllowRepeated = true)] public bool Parents { get; init; }
-    [Argument("Allow host overwrite without prompting.", Short = 'f', Long = "force", AllowRepeated = true)]
+    [Argument("Prompt on stderr before replacement, reading one reply from stdin.", Short = 'i', Long = "interactive", AllowRepeated = true)]
+    public bool Interactive { get; init; }
+    [Argument("Allow overwrite without cancelling -i or -n.", Short = 'f', Long = "force", AllowRepeated = true)]
     public bool Force { get; init; }
     [Argument("Replace only older files.", Short = 'u', AllowRepeated = true)]
     public bool Update { get; init; }
@@ -58,6 +60,7 @@ public sealed class Cp : IShellTool
     /// <summary>Working directory used to resolve source traversal requirements.</summary>
     private readonly ShellPath _currentDirectory;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
+    private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
     /// <summary> Gets the parsed arguments. </summary>
@@ -72,6 +75,7 @@ public sealed class Cp : IShellTool
         _operands = operands;
         _policy = policy;
         _currentDirectory = invocation.CurrentDirectory;
+        _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
         _args = args;
@@ -125,13 +129,13 @@ public sealed class Cp : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _policy, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _policy, _operands, _stdIn);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
         var destinationIsDirectory = mode == TargetMode.Directory;
 
-        for (var index = 0; index < _operands.Sources.Count && verbose.CanContinue; index++)
+        for (var index = 0; index < _operands.Sources.Count && transfers.CanContinue; index++)
         {
             var source = _policy.Links == CopyLinks.Physical || _args.Recursive && _policy.Links == CopyLinks.Default
                 ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)

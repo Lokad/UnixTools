@@ -15,10 +15,13 @@ namespace Lokad.UnixTools.Tools;
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
 internal sealed partial class CopyOperations(
     IShellHost host, ShellDiagnosticWriter diagnostics, VerboseOutput verbose, TransferKind operation,
-    TransferPolicy policy, TransferOperands operands)
+    TransferPolicy policy, TransferOperands operands, FileDescriptor input)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
+    private readonly Confirmation? _prompt = policy.Interactive
+        ? new Confirmation(host, input, diagnostics, operation == TransferKind.Copy ? "cp" : "mv") : null;
+    internal bool CanContinue => verbose.CanContinue && _prompt?.Failed != true;
     private readonly HashSet<ShellPath>? _written =
         operands.Sources.Count > 1 && policy.Backup?.Mode != BackupMode.Numbered ? new() : null;
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
@@ -30,7 +33,7 @@ internal sealed partial class CopyOperations(
     private FileIdentity? _targetDirectoryIdentity;
     internal bool InferredMissingTarget { get; private set; }
     private bool FollowChildren => policy.Links == CopyLinks.Logical;
-    private FilePathInfoRequest InfoRequest => policy.Backup != null ||
+    private FilePathInfoRequest InfoRequest => policy.Interactive || policy.Backup != null ||
         policy.Links is CopyLinks.Logical or CopyLinks.Roots || policy.Update == TransferUpdate.Older
         ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
 
@@ -135,14 +138,14 @@ internal sealed partial class CopyOperations(
         // source only if the destination needs an age or identity comparison.
         var compareAge = policy.Update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
             (!conflict || operation == TransferKind.Copy);
-        if (compareAge && cached == null)
+        if ((compareAge || policy.Interactive) && cached == null)
         {
             cached = await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
             if (cached == null)
                 return false;
         }
         if (!sourceInfo.HasMetadata && cached is { Kind: not FilePathKind.Missing } &&
-            (compareAge || policy.Backup != null))
+            (compareAge || policy.Interactive || policy.Backup != null))
         {
             if (await TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } current)
                 return false;
@@ -171,7 +174,7 @@ internal sealed partial class CopyOperations(
             }
             mode = FileOverwriteMode.RequireNewDestination;
         }
-        else if (compareAge && cached is { } targetInfo)
+        else if ((compareAge || policy.Interactive) && cached is { } targetInfo)
         {
             if (targetInfo.Kind == FilePathKind.Missing)
             {
@@ -189,7 +192,7 @@ internal sealed partial class CopyOperations(
                         $"{UnixPathFormatting.Quote(destination.Display)} are the same file\n", cancellationToken).ConfigureAwait(false);
                     return false;
                 }
-                if (incoming.ModifiedAt <= existing.ModifiedAt)
+                if (compareAge && incoming.ModifiedAt <= existing.ModifiedAt)
                     return await SkipAsync().ConfigureAwait(false);
             }
         }
@@ -200,6 +203,15 @@ internal sealed partial class CopyOperations(
                 $"{_commandName}: will not overwrite just-created {UnixPathFormatting.Quote(destination.Display)} " +
                 $"with {UnixPathFormatting.Quote(source.Display)}\n", cancellationToken).ConfigureAwait(false);
             return false;
+        }
+
+        if (_prompt != null && cached is { Kind: not FilePathKind.Missing } previous)
+        {
+            if (!await _prompt.AskAsync($"overwrite {UnixPathFormatting.Quote(destination.Display)}", cancellationToken)
+                    .ConfigureAwait(false) ||
+                !await _prompt.StillCurrentAsync(destination, previous, cancellationToken).ConfigureAwait(false) ||
+                !await _prompt.StillCurrentAsync(source, sourceInfo, cancellationToken).ConfigureAwait(false))
+                return false;
         }
 
         // Account for the retained target, hash sets and resize overlap.
@@ -374,7 +386,7 @@ internal sealed partial class CopyOperations(
         if (verbose.Enabled && creation is DirectoryCreationResult.Created)
             await ReportTransferAsync(source, destination, null, cancellationToken).ConfigureAwait(false);
         var success = true;
-        for (var index = 0; index < listing.Entries.Count && verbose.CanContinue; index++)
+        for (var index = 0; index < listing.Entries.Count && CanContinue; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entry = listing.Entries[index];

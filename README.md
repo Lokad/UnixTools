@@ -190,6 +190,8 @@ Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print e
 
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
+`cp -i` and `mv --interactive` prompt on stderr before overwriting. Each prompt consumes one reply from stdin through LF or EOF. Only a leading `y` or `Y` consents. Declining returns failure and leaves backups untouched. The last of `-n` and `-i` wins. A later `-f` cancels either for `mv` and leaves both choices alone for `cp`. Skips under `--update` need no reply.
+
 `cp` and `mv` support `-b`, `--backup[=CONTROL]` and `-S SUFFIX`. The last suffix wins and enables backups. The default control (`existing`) advances an existing numbered series or uses a simple suffix (`~` by default). Use `simple` to replace a prior simple backup, `numbered` for exclusive names such as `file.~1~`, or `none` to disable backups. The command environment can supply `VERSION_CONTROL` and `SIMPLE_BACKUP_SUFFIX`. Backup options conflict with no-clobber.
 
 Both commands accept unique prefixes for backup and update values. `cp --backup=nu a b` creates a numbered backup when replacing `b`. `mv --no-copy --update=old a b` uses host rename when `b` is missing or older, with no copy fallback. `--backup=n` and `--update=no` are ambiguous. Spell `--backup=none` carefully, as `--backup=no` also disables backups.

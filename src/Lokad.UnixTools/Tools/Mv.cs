@@ -17,6 +17,8 @@ public partial record MvArgs
     [Argument("Use host rename only (the default).", Long = "no-copy", AllowRepeated = true)]
     public bool NoCopy { get; init; }
     [Argument("No-clobber: do not overwrite.", Short = 'n', Long = "no-clobber", AllowRepeated = true)] public bool NoClobber { get; init; }
+    [Argument("Prompt on stderr before replacement, reading one reply from stdin.", Short = 'i', Long = "interactive", AllowRepeated = true)]
+    public bool Interactive { get; init; }
     [Argument("Allow host overwrite without prompting.", Short = 'f', Long = "force", AllowRepeated = true)]
     public bool Force { get; init; }
     [Argument("Replace only older files.", Short = 'u', AllowRepeated = true)]
@@ -47,6 +49,7 @@ public sealed class Mv : IShellTool
     private readonly TransferOperands _operands;
     private readonly TransferPolicy _policy;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
+    private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
     /// <summary> Gets the parsed arguments. </summary>
@@ -60,6 +63,7 @@ public sealed class Mv : IShellTool
     {
         _operands = operands;
         _policy = policy;
+        _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
         _args = args;
@@ -113,7 +117,7 @@ public sealed class Mv : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
-        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _policy, _operands);
+        using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _policy, _operands, _stdIn);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
@@ -121,7 +125,7 @@ public sealed class Mv : IShellTool
 
         foreach (var operand in _operands.Sources)
         {
-            if (!verbose.CanContinue)
+            if (!transfers.CanContinue)
                 break;
             var source = operand.WithLinkFollowing(FileLinkFollowing.NoFollow);
             if (_args.StripTrailingSlashes && !transfers.InferredMissingTarget)
