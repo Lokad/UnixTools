@@ -50,6 +50,7 @@ public partial record TreeArgs
     [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
     [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
     [Argument("Match -I and -P patterns without ASCII case distinctions.", Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
+    [Argument("Skip directories with more than N visible entries (zero disables).", Long = "filelimit", ConsumeNextValueVerbatim = true)] public string? FileLimit { get; init; }
     [Argument("Files first.", Long = "filesfirst", AllowRepeated = true)] public bool FilesFirst { get; init; }
     [Argument("Enclose names in double quotes.", Short = 'Q', AllowRepeated = true)] public bool Quote { get; init; }
     [Argument("Append file type indicators.", Short = 'F', AllowRepeated = true)] public bool Classify { get; init; }
@@ -69,7 +70,21 @@ public sealed partial class Tree : IShellTool
     {
         public Details(FileMetadata metadata) : this(metadata.Size, metadata.ModifiedAt, metadata.EffectiveAccess) { }
     }
-    private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, Details Details, List<Node>? Children);
+    private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, Details Details, List<Node>? Children)
+    {
+        public int? SkippedEntries { get; init; }
+    }
+
+    private string? Annotation(Node node, bool root)
+    {
+        if (root && (node.Kind != FilePathKind.Directory || Prune && node.SkippedEntries.HasValue))
+            return "error opening dir";
+        return node.SkippedEntries is { } count
+            ? FormattableString.Invariant($"{count} entries exceeds filelimit, not opening dir") : null;
+    }
+
+    private bool Prune => _args.Prune && !_args.DirsOnly;
+    private readonly int _fileLimit;
     private bool ShowSize => _args.ShowSize || _args.HumanSize;
     private readonly ResolvedPath? _destination;
     private readonly Order _order;
@@ -84,6 +99,7 @@ public sealed partial class Tree : IShellTool
     private Tree(TreeArgs args, Order order, ResolvedPath? destination, CommandInvocation invocation)
     {
         _args = args;
+        _fileLimit = ParseLimit(args.FileLimit);
         _order = order;
         _destination = destination;
         _stdOut = invocation.StdOut;
@@ -92,6 +108,20 @@ public sealed partial class Tree : IShellTool
         _exclude = Compile(args.IgnorePatterns);
         _include = Compile(args.Patterns);
         _matchPaths = _exclude.Any(p => p.FullPath) || _include.Any(p => p.FullPath);
+
+        static int ParseLimit(string? value)
+        {
+            // tree reads the leading decimal digits and treats a nonpositive
+            // or nonnumeric value as unlimited.
+            var digits = value.AsSpan().TrimStart();
+            if (!digits.IsEmpty && digits[0] == '+')
+                digits = digits[1..];
+            var end = digits.IndexOfAnyExceptInRange('0', '9');
+            if (end >= 0)
+                digits = digits[..end];
+            return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) && limit > 0
+                ? limit : int.MaxValue;
+        }
 
         ResolvedPath Resolve(string raw)
         {
@@ -195,7 +225,7 @@ public sealed partial class Tree : IShellTool
                 if (word.Length < 2 || word[0] != '-' || word[1] == '-')
                 {
                     expanded.Add(word);
-                    if (word is "--sort" or "--charset" or "--timefmt" && index + 1 < words.Count)
+                    if (word is "--sort" or "--charset" or "--timefmt" or "--filelimit" && index + 1 < words.Count)
                         expanded.Add(words[++index]);
                     continue;
                 }
@@ -265,7 +295,7 @@ public sealed partial class Tree : IShellTool
         using var standard = new ShellOutputBuffer(host, _stdOut, storage, cancellationToken);
         var output = standard;
         using var retained = new MemoryCapacity(host.MemoryBudget, 0);
-        var prune = _args.Prune && !_args.DirsOnly;
+        var prune = Prune;
         List<Node>? roots = prune || _args.Json || _destination.HasValue ? [] : null;
         var errors = 0;
         var now = _args.ShowTime && _args.TimeFormat == null ? TimeProvider.System.GetUtcNow() : default;
@@ -298,18 +328,23 @@ public sealed partial class Tree : IShellTool
                 status = 2;
             List<Node>? children = roots != null && kind == FilePathKind.Directory ? [] : null;
             var node = new Node(path.Display, kind, result.Info.HasMetadata ? new Details(result.Info.Metadata) : default, children);
-            if (roots == null)
-                await WriteEntryAsync(node, kind != FilePathKind.Directory).ConfigureAwait(false);
-            else
+            if (roots != null)
                 retained.Grow(NodeBytes(path.Display));
-            if (kind == FilePathKind.Directory && output.IsOpen)
+            if (kind == FilePathKind.Directory)
             {
-                await VisitAsync(path, MatchesDirectory(path), children).ConfigureAwait(false);
-                if (children is { Count: > 0 })
+                node = await VisitAsync(path, MatchesDirectory(path), node).ConfigureAwait(false);
+                if (prune && node.SkippedEntries.HasValue)
+                    files++;
+                else if (children is { Count: > 0 } || node.SkippedEntries.HasValue)
                     directories++;
             }
-            else if (!missing)
-                files++;
+            else
+            {
+                if (roots == null)
+                    await WriteEntryAsync(node, true).ConfigureAwait(false);
+                if (!missing)
+                    files++;
+            }
             roots?.Add(node);
         }
 
@@ -393,7 +428,7 @@ public sealed partial class Tree : IShellTool
                 var node = nodes[index];
                 if (!root)
                     ancestors.Add(index + 1 < nodes.Count);
-                await WriteEntryAsync(node, root && node.Kind != FilePathKind.Directory).ConfigureAwait(false);
+                await WriteEntryAsync(node, root).ConfigureAwait(false);
                 if (node.Children is { Count: > 0 } descendants && output.IsOpen)
                     await WriteNodesAsync(descendants, false).ConfigureAwait(false);
                 if (!root)
@@ -413,10 +448,15 @@ public sealed partial class Tree : IShellTool
             (_args.MatchDirectories || prune) && _include.Length > 0 && Matches(_include, true,
                 Utf8Text.Encode(path.Absolute.FileName).Span, path.Display.Span, cancellationToken);
 
-        async Task VisitAsync(ResolvedPath path, bool includeAll, List<Node>? nodes)
+        async Task<Node> VisitAsync(ResolvedPath path, bool includeAll, Node directory)
         {
-            if (ancestors.Count >= _args.MaxDepth)
-                return;
+            var nodes = directory.Children;
+            var atDepthLimit = ancestors.Count >= _args.MaxDepth;
+            var deferred = nodes == null && !atDepthLimit && _fileLimit != int.MaxValue;
+            if (nodes == null && !deferred)
+                await WriteEntryAsync(directory, ancestors.Count == 0).ConfigureAwait(false);
+            if (atDepthLimit || !output.IsOpen)
+                return directory;
             var listing = await host.ListDirectoryAsync(path.Lookup,
                 childRequest != FilePathInfoRequest.KindOnly ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
                 DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken)
@@ -425,9 +465,14 @@ public sealed partial class Tree : IShellTool
             {
                 await DiagnoseAsync(path, error).ConfigureAwait(false);
                 if (!listing.HasListing || !output.IsOpen)
-                    return;
+                {
+                    if (deferred && output.IsOpen)
+                        await WriteEntryAsync(directory, ancestors.Count == 0).ConfigureAwait(false);
+                    return directory;
+                }
             }
 
+            var visible = 0;
             var entries = listing.Entries;
             using var listingMemory = new MemoryCapacity(host.MemoryBudget, 0);
             var listed = new List<TreeEntry>();
@@ -441,7 +486,7 @@ public sealed partial class Tree : IShellTool
                 {
                     await DiagnoseAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
                     if (!output.IsOpen)
-                        return;
+                        return directory;
                     continue;
                 }
                 if (!_args.IncludeDot && entry.Name[0] == '.' || _args.DirsOnly && !entry.IsDirectory)
@@ -454,10 +499,25 @@ public sealed partial class Tree : IShellTool
                     !Matches(_include, false, name.Span, full.Span, cancellationToken))
                     continue;
 
+                if (++visible > _fileLimit)
+                    continue;
                 listingMemory.Grow(192L + name.Length);
                 var details = listing.Metadata?[index] is { } metadata ? new Details(metadata) : (Details?)null;
                 listed.Add(new TreeEntry(name, entry.Kind, index, details));
             }
+
+            // Count after filtering, before sorting, metadata fallback or descent.
+            // A limited streaming listing holds back only its own directory line.
+            if (visible > _fileLimit)
+            {
+                directory = directory with { SkippedEntries = visible };
+                if (ancestors.Count > 0 && !prune)
+                    status = 2;
+            }
+            if (deferred)
+                await WriteEntryAsync(directory, ancestors.Count == 0).ConfigureAwait(false);
+            if (visible > _fileLimit || !output.IsOpen)
+                return directory;
 
             // Only metadata sort keys need all visible siblings before the first
             // child. Other orders keep the bounded traversal-order fallback.
@@ -501,17 +561,17 @@ public sealed partial class Tree : IShellTool
                 ancestors.Add(index + 1 < listed.Count);
                 List<Node>? children = nodes != null && entry.IsDirectory ? [] : null;
                 var node = new Node(display, entry.Kind, details, children);
-                if (nodes == null)
-                    await WriteEntryAsync(node, false).ConfigureAwait(false);
-                else
+                if (nodes != null)
                     retained.Grow(NodeBytes(display));
+                else if (!entry.IsDirectory)
+                    await WriteEntryAsync(node, false).ConfigureAwait(false);
                 var keep = true;
                 if (entry.IsDirectory)
                 {
                     var matched = MatchesDirectory(child);
                     var priorErrors = errors;
                     if (output.IsOpen)
-                        await VisitAsync(child, includeAll || matched, children).ConfigureAwait(false);
+                        node = await VisitAsync(child, includeAll || matched, node).ConfigureAwait(false);
                     // An incomplete listing does not establish that the directory is empty.
                     keep = !prune || children is { Count: > 0 } || priorErrors != errors || matched && _args.MatchDirectories;
                     if (keep)
@@ -525,6 +585,8 @@ public sealed partial class Tree : IShellTool
                     retained.Resize(checkpoint);
                 ancestors.RemoveAt(ancestors.Count - 1);
             }
+
+            return directory;
 
             async ValueTask<Details?> ReadDetailsAsync(TreeEntry entry, int index)
             {
@@ -548,7 +610,7 @@ public sealed partial class Tree : IShellTool
             }
         }
 
-        async ValueTask WriteEntryAsync(Node node, bool failed)
+        async ValueTask WriteEntryAsync(Node node, bool root)
         {
             if (!_args.NoIndent && ancestors.Count > 0)
             {
@@ -590,8 +652,8 @@ public sealed partial class Tree : IShellTool
                 if (indicator != 0)
                     await output.WriteByteAsync((byte)indicator).ConfigureAwait(false);
             }
-            if (failed)
-                await output.WriteUtf8Async("  [error opening dir]".AsMemory()).ConfigureAwait(false);
+            if (Annotation(node, root) is { } message)
+                await output.WriteUtf8Async($"  [{message}]".AsMemory()).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
         }

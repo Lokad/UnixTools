@@ -5,7 +5,8 @@
 ### Upgrading from 0.2.0
 
 - `tree` supports case-insensitive patterns, files-first ordering, ASCII
-  branches, quoted names, type indicators and modification times.
+  branches, quoted names, type indicators, modification times and a
+  per-directory `--filelimit`.
 - `ls` supports comma and column layouts, explicit widths and tab stops,
   sorting by displayed width and GNU name quoting styles.
 - `rg --vimgrep` prints a location and line for each occurrence.

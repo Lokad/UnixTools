@@ -77,12 +77,16 @@ public sealed partial class Tree
                     await output.WriteJsonStringAsync(FormatTime(node.Details.ModifiedAt, now).AsMemory()).ConfigureAwait(false);
                 }
 
-                var failedRoot = depth == 1 && node.Kind != FilePathKind.Directory;
-                if (failedRoot || node.Children is { Count: > 0 })
+                var annotation = Annotation(node, depth == 1);
+                if (annotation != null || node.Children is { Count: > 0 })
                 {
                     await WriteAsync(",\"contents\":[").ConfigureAwait(false);
-                    if (failedRoot)
-                        await WriteAsync("{\"error\": \"error opening dir\"}").ConfigureAwait(false);
+                    if (annotation != null)
+                    {
+                        await WriteAsync("{\"error\": ").ConfigureAwait(false);
+                        await output.WriteJsonStringAsync(annotation.AsMemory()).ConfigureAwait(false);
+                        await WriteAsync("}").ConfigureAwait(false);
+                    }
                     else if (node.Children != null)
                         await WriteEntriesAsync(node.Children, depth + 1).ConfigureAwait(false);
                     await WriteAsync(newline).ConfigureAwait(false);

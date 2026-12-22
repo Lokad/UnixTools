@@ -17,7 +17,7 @@ public sealed class TreeOptionsTests
     {
         var host = new MockFileSystem();
         foreach (var name in new[] { "A.cs", "B.txt", "c.log", "m/in.txt" })
-            host.AddFile("/d/" + name, "");
+            host.AddFile("/d/" + name, "", DateTimeOffset.UnixEpoch);
         var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
             BuildInvocation("tree", ["-i", "--noreport", .. options.Split(' '), "d"])));
 
@@ -70,6 +70,47 @@ public sealed class TreeOptionsTests
             Assert.Equal(2, batch.Paths.Count);
             Assert.Equal(FilePathInfoRequest.Metadata, batch.Request);
         }
+    }
+
+    [Theory]
+    [InlineData("--filelimit 10 --filelimit 2", "d  [4 entries exceeds filelimit, not opening dir]\n", 1)]
+    [InlineData("--filelimit=2 --filelimit=10", "d\na\nb\nc\nz\nf\n", 2)]
+    [InlineData("--filelimit=2 --filelimit=0", "d\na\nb\nc\nz\nf\n", 2)]
+    [InlineData("--filelimit=2 -P a", "d\na\nz\n", 2)]
+    [InlineData("--filelimit=2 -I z", "d  [3 entries exceeds filelimit, not opening dir]\n", 1)]
+    [InlineData("--filelimit=4 -a", "d  [5 entries exceeds filelimit, not opening dir]\n", 1)]
+    public async Task LimitCountsVisibleEntriesBeforeMetadataOrDescent(string flags, string expected, int listings)
+    {
+        var host = new MockFileSystem { IncludeListingMetadata = false };
+        host.AddDirectory("/d/z", DateTimeOffset.UnixEpoch);
+        foreach (var name in new[] { "a", "b", "c", "z/f", ".hidden" })
+            host.AddFile("/d/" + name, "", DateTimeOffset.UnixEpoch);
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["-i", "--sort=mtime", "--noreport", .. flags.Split(' '), "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(listings, host.DirectoryMetadataRequests.Count);
+        if (listings == 1)
+            Assert.Single(host.PathInfoBatches);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-i", 2, "d\na\nb  [3 entries exceeds filelimit, not opening dir]\n\n2 directories, 1 file\n")]
+    [InlineData("-i --prune", 0, "d\na\n\n1 directory, 1 file\n")]
+    [InlineData("-iJ --noreport", 2, "[{\"type\":\"directory\",\"name\":\"d\",\"contents\":[{\"type\":\"file\",\"name\":\"a\"},{\"type\":\"directory\",\"name\":\"b\",\"contents\":[{\"error\": \"3 entries exceeds filelimit, not opening dir\"}]}]}]\n")]
+    public async Task LimitInDescendantReportsAtTheChild(string flags, int status, string output)
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "a", "b/f", "b/g", "b/h" })
+            host.AddFile("/d/" + name, "", DateTimeOffset.UnixEpoch);
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["--filelimit", "2", .. flags.Split(' '), "d"])));
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Fact]
