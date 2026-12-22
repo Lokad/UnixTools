@@ -79,6 +79,20 @@ public sealed partial class DateTests
     [InlineData("2026-01-05 +0100 days", "2026-04-15T00:00:00.000000000")]
     [InlineData("2026-01-05 +1000 days", "2028-10-01T00:00:00.000000000")]
     [InlineData("2026-01-05 -1200 hours", "2025-11-16T00:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 -2 days", "2024-01-03T05:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 -2 days ago", "2024-01-01T05:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 +1 hour", "2024-01-02T03:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 -1 hour", "2024-01-02T05:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 +1 month", "2024-02-02T02:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 UTC +1 month", "2024-02-02T03:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 1 month", "2024-02-02T03:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 +02", "2024-01-02T01:00:00.000000000")]
+    [InlineData("2024-01-02T03:00:00.123456789-230", "2024-01-02T05:30:00.123456789")]
+    [InlineData("2024-01-02 03:00 GMT", "2024-01-02T03:00:00.000000000")]
+    [InlineData("2026-01-05 13:12:34 EST", "2026-01-05T18:12:34.000000000")]
+    [InlineData("2024-01-02 03:00 pst", "2024-01-02T11:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 B", "2024-01-02T01:00:00.000000000")]
+    [InlineData("2024-01-02 03:00 Y", "2024-01-02T15:00:00.000000000")]
     [InlineData("2026-01-05T13:12:34 +0200 days", "2026-01-06T11:12:34.000000000")]
     [InlineData("2026-01-05 minute 2 secs", "2026-01-05T00:01:02.000000000")]
     public async Task DateExpressions_ConvertToUtc(string expression, string expected)
@@ -93,6 +107,8 @@ public sealed partial class DateTests
     }
 
     [Theory]
+    [InlineData("2024-01-02 03:00 +35 days")]
+    [InlineData("2024-01-02 03:00 XXX")]
     [InlineData("2026-02-29")]
     [InlineData("Feb 29 2021")]
     [InlineData("Feb282021")]
@@ -121,7 +137,6 @@ public sealed partial class DateTests
     [InlineData("9223372036854775807 weeks")]
     [InlineData("0001-01-01 -1 day")]
     [InlineData("9999-12-31 1 day")]
-    [InlineData("2026-01-05 13:12:34 EST")]
     [InlineData("garbage")]
     public async Task InvalidExpressions_FailWithoutOutput(string expression)
     {

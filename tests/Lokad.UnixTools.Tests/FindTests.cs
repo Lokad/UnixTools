@@ -700,6 +700,21 @@ public sealed class FindTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("2023-11-14 23:00 -2 days", true)]
+    [InlineData("2023-11-15 00:13:20 B", true)]
+    [InlineData("2023-11-15 00:13:19 +02", false)]
+    public async Task NewerThanTimeUsesClockZoneBeforeDeleting(string date, bool retained)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "keep", DateTimeOffset.FromUnixTimeSeconds(1700000000));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "a", "-newermt", date, "-delete")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(retained, host.FileExists("/a"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task InvalidDateFailsBeforeTraversalEvenWhenUnreachable()
     {

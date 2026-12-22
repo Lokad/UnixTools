@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `date` and `find -newermt` now read a signed number immediately after a clock as an offset, including before relative units. Use explicit `UTC` before a signed relative count to preserve the previous interpretation. Fixed US abbreviations, GMT and military letters are accepted on ISO timestamps.
+
 - `sort +POS1 [-POS2]` now selects a key. Prefix key-like file operands with
   `./` or place them after `--`. This affects the inputs to `sort -o`.
 

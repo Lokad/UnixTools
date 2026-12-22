@@ -83,7 +83,7 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.
 
-`date` prints UTC and preserves up to nine fractional digits in explicit timestamps. The shared parser recognizes English month names and slash-separated calendar dates, including `Feb 28 2021`, `1 January 1970 UTC` and `12/31/2023`. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
+`date` prints UTC and preserves up to nine fractional digits in explicit timestamps. The shared parser recognizes English month names and slash-separated calendar dates, including `Feb 28 2021`, `1 January 1970 UTC` and `12/31/2023`. After an ISO clock, a signed number sets the offset (up to ±14:00). For example, `03:00 -2 days` means 03:00 at UTC−02 followed by one day. Write `03:00 UTC -2 days` to subtract two days. ISO timestamps also support GMT, military letters (J uses host UTC), and fixed EST/EDT, CST/CDT, MST/MDT and PST/PDT without timezone lookup. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
 
 ## Expressions and numeric sequences
 

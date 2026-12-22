@@ -64,6 +64,10 @@ internal static class DateExpression
             if (count == 2 && words[0].Length == 10 && TryUnit(words[count], out _) &&
                 long.TryParse(words[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
                 continue;
+            // A signed number immediately after a clock is a zone. If the longer
+            // prefix failed, never reinterpret an invalid zone as a relative count.
+            if (words[count][0] is '+' or '-' && EndsInClock(words[count - 1]))
+                return false;
             origin = absolute;
             firstRelative = count;
             break;
@@ -156,6 +160,42 @@ internal static class DateExpression
             return true;
         }
 
+        static bool EndsInClock(ReadOnlySpan<char> text)
+        {
+            var clock = text[(text.LastIndexOfAny(' ', 'T', 't') + 1)..];
+            return clock.Contains(':') && clock.IndexOfAny('+', '-') < 0 && char.IsAsciiDigit(clock[^1]);
+        }
+
+        static int? NamedZoneHours(ReadOnlySpan<char> name)
+        {
+            if (name.Length == 1)
+            {
+                var letter = char.ToUpperInvariant(name[0]);
+                return letter switch
+                {
+                    >= 'A' and <= 'I' => letter - 'A' + 1,
+                    >= 'K' and <= 'M' => letter - 'A',
+                    >= 'N' and <= 'Y' => 'N' - letter - 1,
+                    'J' or 'Z' => 0,
+                    _ => null
+                };
+            }
+            if (name.Length != 3)
+                return null;
+            Span<char> upper = stackalloc char[3];
+            name.ToUpperInvariant(upper);
+            return upper switch
+            {
+                "UTC" or "GMT" => 0,
+                "EDT" => -4,
+                "EST" or "CDT" => -5,
+                "CST" or "MDT" => -6,
+                "MST" or "PDT" => -7,
+                "PST" => -8,
+                _ => null
+            };
+        }
+
         static bool TryAbsolute(ReadOnlySpan<char> source, out NanosecondTimestamp timestamp)
         {
             timestamp = default;
@@ -196,20 +236,35 @@ internal static class DateExpression
                         return false;
                 }
             }
-            if (source.EndsWith("UTC", StringComparison.OrdinalIgnoreCase) || source.EndsWith("Z", StringComparison.OrdinalIgnoreCase))
+            var sign = source.LastIndexOfAny('+', '-');
+            var zoneStart = source.LastIndexOfAny(' ', '\t') + 1;
+            if (source.EndsWith("UTC", StringComparison.OrdinalIgnoreCase))
+                zoneStart = source.Length - 3;
+            else if (source.EndsWith("Z", StringComparison.OrdinalIgnoreCase))
+                zoneStart = source.Length - 1;
+            if (zoneStart > 0 && NamedZoneHours(source[zoneStart..]) is { } hours)
             {
-                length -= source.EndsWith("UTC", StringComparison.OrdinalIgnoreCase) ? 3 : 1;
-                length = buffer[..length].TrimEnd(" \t").Length;
-                "+00:00".CopyTo(buffer[length..]);
-                length += 6;
+                length = zoneStart;
+                buffer[length++] = hours < 0 ? '-' : '+';
+                buffer[length++] = (char)('0' + Math.Abs(hours) / 10);
+                buffer[length++] = (char)('0' + Math.Abs(hours) % 10);
+                ":00".CopyTo(buffer[length..]);
+                length += 3;
             }
-            else if (length >= 5 && buffer[length - 5] is '+' or '-' &&
-                buffer.Slice(length - 4, 4).IndexOfAnyExceptInRange('0', '9') < 0)
+            else if (sign >= 10)
             {
-                buffer[length] = buffer[length - 1];
-                buffer[length - 1] = buffer[length - 2];
-                buffer[length - 2] = ':';
-                length++;
+                var offset = source[(sign + 1)..];
+                if (offset.Length is >= 1 and <= 4 && offset.IndexOfAnyExceptInRange('0', '9') < 0 &&
+                    (offset.Length == 4 || EndsInClock(source[..sign].TrimEnd())))
+                {
+                    var hourDigits = offset.Length <= 2 ? offset.Length : offset.Length - 2;
+                    length = sign + 1;
+                    buffer[length++] = hourDigits == 2 ? offset[0] : '0';
+                    buffer[length++] = offset[hourDigits - 1];
+                    buffer[length++] = ':';
+                    buffer[length++] = offset.Length > 2 ? offset[^2] : '0';
+                    buffer[length++] = offset.Length > 2 ? offset[^1] : '0';
+                }
             }
             if (length >= 6 && buffer[length - 6] is '+' or '-')
             {
