@@ -34,7 +34,7 @@ public sealed class UnzipMemoryTests
         var measured = new MemoryGovernor(GenerousAllowanceBytes);
         var listingHost = new MockFileSystem { MemoryBudget = measured };
         listingHost.AddFile("/archive.zip", bytes);
-        var listing = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip", "absent")));
+        var listing = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip", "absent")));
         Assert.Equal(11, await listing.ExecuteAsync(listingHost, CancellationToken.None));
 
         var governor = new MemoryGovernor(measured.PeakBytes);
@@ -74,7 +74,7 @@ public sealed class UnzipMemoryTests
             requestedBytes += buffer;
         };
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation(
-            "unzip", "-l", standardInput ? "-" : "/archive.zip")));
+            "unzip", "-qql", standardInput ? "-" : "/archive.zip")));
 
         Assert.Equal(extraBytes == 0 ? 0 : 1, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
@@ -107,7 +107,7 @@ public sealed class UnzipMemoryTests
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes);
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation(
-            "unzip", "-l", "/archive.zip", "absent")));
+            "unzip", "-qql", "/archive.zip", "absent")));
 
         Assert.Equal(understateCount ? 1 : 11, await command.ExecuteAsync(host, CancellationToken.None));
         if (understateCount)
@@ -130,7 +130,7 @@ public sealed class UnzipMemoryTests
         var host = new MockFileSystem { MemoryBudget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(MemoryBudgetBytes) };
         host.AddFile("/archive.zip", bytes);
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation(
-            "unzip", "-l", "/archive.zip", "absent")));
+            "unzip", "-qql", "/archive.zip", "absent")));
 
         Assert.Equal(extraBytes == 0 ? 11 : 1, await command.ExecuteAsync(host, CancellationToken.None));
         if (extraBytes != 0)
@@ -194,12 +194,12 @@ public sealed class UnzipMemoryTests
         BinaryPrimitives.WriteUInt32LittleEndian(end[16..], uint.MaxValue);
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes);
-        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip")));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip")));
 
         Assert.Equal(entries == 1 && offsetAdjustment == 0 ? 0 : 1,
             await command.ExecuteAsync(host, CancellationToken.None));
         if (entries == 1 && offsetAdjustment == 0)
-            Assert.Equal("x\n", host.GetOutput(FileDescriptor.StdOut));
+            Assert.EndsWith("   x\n", host.GetOutput(FileDescriptor.StdOut));
         else
             Assert.StartsWith("unzip: ", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
@@ -220,7 +220,7 @@ public sealed class UnzipMemoryTests
             else
                 throw new IOException("read failed");
         };
-        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip")));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip")));
 
         if (cancel)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.ExecuteAsync(host, cancellation.Token));
@@ -240,10 +240,10 @@ public sealed class UnzipMemoryTests
         }
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes.ToArray());
-        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip")));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("x\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.EndsWith("   x\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
     }
 
@@ -259,7 +259,7 @@ public sealed class UnzipMemoryTests
         BinaryPrimitives.WriteUInt16LittleEndian(end[10..], ushort.MaxValue);
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes);
-        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip")));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip")));
 
         Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.StartsWith("unzip: invalid ZIP directory", host.GetOutput(FileDescriptor.StdErr));

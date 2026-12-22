@@ -21,15 +21,23 @@ internal sealed class ZipArchiveListing(
         ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> archiveName, CancellationToken ct)
     {
         await using var output = diagnostics.CreateOutputStream(standardOutput, ct);
+        var unzip = kind == ZipArchiveListingKind.Unzip;
+        var detailed = args.Format == ZipinfoFormat.Long;
         if (args.ShowHeader)
         {
             await WriteAsync($"Archive:  {Utf8Text.Decode(archiveName)}\n").ConfigureAwait(false);
-            await WriteAsync(FormattableString.Invariant(
-                $"Zip file size: {input.Stream.Length} bytes, number of entries: {archive.Entries.Count}\n")).ConfigureAwait(false);
+            if (!unzip)
+                await WriteAsync(FormattableString.Invariant(
+                    $"Zip file size: {input.Stream.Length} bytes, number of entries: {archive.Entries.Count}\n")).ConfigureAwait(false);
         }
         if (args.Format != ZipinfoFormat.NamesOnly
             && (args.Comment || args.Format == ZipinfoFormat.Verbose) && archive.Comment.Length > 0)
             await WriteAsync(archive.Comment + (archive.Comment.EndsWith('\n') ? "" : "\n")).ConfigureAwait(false);
+
+        if (unzip && args.ShowTotals)
+            await WriteAsync(detailed
+                ? " Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----\n"
+                : "  Length      Date    Time    Name\n---------  ---------- -----   ----\n").ConfigureAwait(false);
 
         var count = 0;
         var selection = new ZipMemberSelection(args.Paths, args.ExcludedPaths, args.IgnoreCase, ct);
@@ -43,11 +51,22 @@ internal sealed class ZipArchiveListing(
                 continue;
 
             count++;
+            var metadata = input.Entries[index];
+            // Traditional ZIP encryption includes a 12-byte header in each compressed size.
+            var size = entry.CompressedLength - (entry.IsEncrypted && metadata.CompressionMethod != 99 ? 12 : 0);
             if (args.ShowTotals)
             {
                 uncompressed += entry.Length;
-                // Traditional ZIP encryption includes a 12-byte header in each compressed size.
-                compressed += entry.CompressedLength - (entry.IsEncrypted && input.Entries[index].CompressionMethod != 99 ? 12 : 0);
+                compressed += size;
+            }
+            if (unzip)
+            {
+                var date = entry.LastWriteTime.ToString("MM-dd-yyyy HH:mm", CultureInfo.InvariantCulture);
+                var row = detailed
+                    ? FormattableString.Invariant($"{entry.Length,8}  {UnzipMethod(metadata),-6}  {size,7} {FormatPercent(entry.Length, size, "0"),3}% {date} {entry.Crc32:x8}  {entry.FullName}\n")
+                    : FormattableString.Invariant($"{entry.Length,9}  {date}   {entry.FullName}\n");
+                await WriteAsync(row).ConfigureAwait(false);
+                continue;
             }
             if (args.Format == ZipinfoFormat.Summary)
                 continue;
@@ -57,7 +76,6 @@ internal sealed class ZipArchiveListing(
                 continue;
             }
 
-            var metadata = input.Entries[index];
             var permissions = FormatPermissions(entry);
             var timestamp = entry.LastWriteTime.ToString(args.DecimalTime ? "yyMMdd.HHmmss" : "dd-MMM-yy HH:mm", CultureInfo.InvariantCulture);
             var method = FormatMethod(metadata);
@@ -107,7 +125,15 @@ internal sealed class ZipArchiveListing(
                     .ConfigureAwait(false);
             }
         }
-        if (args.ShowTotals)
+        if (unzip && args.ShowTotals)
+        {
+            var files = count == 1 ? "1 file" : FormattableString.Invariant($"{count} files");
+            var totals = detailed
+                ? FormattableString.Invariant($"--------          -------  ---                            -------\n{uncompressed,8}          {compressed,7} {FormatPercent(uncompressed, compressed, "0"),3}%                            {files}\n")
+                : FormattableString.Invariant($"---------                     -------\n{uncompressed,9}                     {files}\n");
+            await WriteAsync(totals).ConfigureAwait(false);
+        }
+        else if (args.ShowTotals)
             await WriteAsync(FormattableString.Invariant(
                 $"{count} {(count == 1 ? "file" : "files")}, {uncompressed} bytes uncompressed, {compressed} bytes compressed:  {FormatPercent(uncompressed, compressed, "0.0")}%\n"))
                 .ConfigureAwait(false);
@@ -137,6 +163,13 @@ internal sealed class ZipArchiveListing(
             };
             return ArchivePermissions.Format(type, mode);
         }
+
+        static string UnzipMethod(ZipEntryMetadata metadata) => metadata.CompressionMethod switch
+        {
+            0 => "Stored", 1 => "Shrunk", >= 2 and <= 5 => $"Reduc{metadata.CompressionMethod - 1}",
+            6 => "Implod", 8 => "Defl:" + "NXFS"[(metadata.Flags >> 1) & 3],
+            9 => "Def64N", 12 => "BZip2", 14 => "LZMA", 98 => "PPMd", _ => $"Unk:{metadata.CompressionMethod:D3}"
+        };
 
         static string FormatMethod(ZipEntryMetadata metadata) => metadata.CompressionMethod switch
         {

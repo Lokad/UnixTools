@@ -42,6 +42,9 @@
 - Add `-o` to scripts that rely on `unzip` replacing existing files. With no
   overwrite option, `unzip` skips collisions, warns and returns 1. Use `-n`
   for silent skips. The `-q` option only controls progress reporting.
+- For names alone, replace `unzip -l` with `unzip -Z1` or `zipinfo -1`.
+  `-l` prints a table, and `-ll` adds compression details and CRCs.
+  `unzip -t` reports tested files. Use `-tqq` for silent success.
 - `tar` rejects repeated archive names (`-f`) and `unzip` rejects repeated
   destinations (`-d`) before writing, including identical names and ambiguous
   `-d` arguments after the ZIP archive name. A bare `sed -i` clears an earlier

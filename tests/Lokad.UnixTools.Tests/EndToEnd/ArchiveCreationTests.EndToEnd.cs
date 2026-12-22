@@ -24,7 +24,7 @@ public sealed class ArchiveCreationTestsEndToEnd
              ("/input/ignore.txt", "ignore"), ("/list", "first deck.pdf\n./second.PDF")]);
 
         await using var result = await EndToEndHarness.RunScriptAsync(
-            $"cd /input && {command} && unzip -l /tmp/presentations.zip", tree);
+            $"cd /input && {command} && unzip -Z1 /tmp/presentations.zip", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
@@ -36,14 +36,14 @@ public sealed class ArchiveCreationTestsEndToEnd
     [Theory]
     [InlineData("tar -cf", "tar -tf", "/dir /dir/../dir", "dir/input")]
     [InlineData("tar -cf", "tar -tf", "/dir/../dir /dir", "dir/input")]
-    [InlineData("zip -r", "unzip -l", "/dir /dir/../dir", "dir/input")]
-    [InlineData("zip -r", "unzip -l", "/dir/../dir /dir", "dir/input")]
+    [InlineData("zip -r", "unzip -Z1", "/dir /dir/../dir", "dir/input")]
+    [InlineData("zip -r", "unzip -Z1", "/dir/../dir /dir", "dir/input")]
     [InlineData("tar -cf", "tar -tf", "/dir/input /dir/../dir/input", "dir/input")]
-    [InlineData("zip", "unzip -l", "/dir/input /dir/../dir/input", "dir/input")]
+    [InlineData("zip", "unzip -Z1", "/dir/input /dir/../dir/input", "dir/input")]
     [InlineData("tar -cf", "tar -tf", "/dir/input /dir/../dir", "dir/input")]
-    [InlineData("zip -r", "unzip -l", "/dir/input /dir/../dir", "dir/input")]
-    [InlineData("zip -j", "unzip -l", "/dir/input /dir/../dir/input", "input")]
-    [InlineData("zip -rj", "unzip -l", "/dir /dir/../dir", "input")]
+    [InlineData("zip -r", "unzip -Z1", "/dir/input /dir/../dir", "dir/input")]
+    [InlineData("zip -j", "unzip -Z1", "/dir/input /dir/../dir/input", "input")]
+    [InlineData("zip -rj", "unzip -Z1", "/dir /dir/../dir", "input")]
     public async Task Creation_StoresEquivalentInputsWithFormatSpecificMultiplicity(string create, string list, string operands, string expectedName)
     {
         var tree = EndToEndHarness.BuildTree([("/dir/input", "payload")]);

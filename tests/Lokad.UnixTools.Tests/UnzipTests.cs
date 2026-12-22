@@ -20,7 +20,7 @@ public sealed class UnzipTests
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes.ToArray());
         var filters = Enumerable.Repeat("absent", 2_000);
-        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", ["-l", "/archive.zip", ..filters])));
+        var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", ["-qql", "/archive.zip", ..filters])));
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         var execution = command.ExecuteAsync(host, CancellationToken.None);
@@ -60,11 +60,10 @@ public sealed class UnzipTests
     [InlineData("-p", "d/*.txt", 0, "BC")]
     [InlineData("-p", "*.txt", 0, "BC")]
     [InlineData("-p", "d", 11, "")]
-    [InlineData("-t", "d/b.txt missing", 11, "")]
+    [InlineData("-qqt", "d/b.txt missing", 11, "")]
     [InlineData("-p", "d/b.txt missing", 11, "B")]
     [InlineData("-p", "d/* d/b.txt", 11, "BC")]
     [InlineData("-q", "d/* missing", 11, "")]
-    [InlineData("-l", "d/* missing", 0, "d/b.txt\nd/c.txt\n")]
     public async Task MemberSelectionPreservesSuccessfulWork(string option, string filters, int status, string stdout)
     {
         using var buffer = new MemoryStream();
@@ -96,16 +95,16 @@ public sealed class UnzipTests
 
     [Theory]
     [InlineData("absent", 11, "")]
-    [InlineData("*.txt", 0, "a.txt\n")]
+    [InlineData("*.txt", 0, "        0  01-02-2024 03:04   a.txt\n")]
     public async Task Unzip_ListChecksWholeNameAndReportsEmptySelection(string filter, int status, string output)
     {
         using var bytes = new MemoryStream();
         using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
-            archive.CreateEntry("a.txt");
+            archive.CreateEntry("a.txt").LastWriteTime = new DateTimeOffset(2024, 1, 2, 3, 4, 0, TimeSpan.Zero);
         var host = new MockFileSystem();
         host.AddFile("/archive.zip", bytes.ToArray());
 
-        var list = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip", filter)));
+        var list = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-qql", "/archive.zip", filter)));
         Assert.Equal(status, await list.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));

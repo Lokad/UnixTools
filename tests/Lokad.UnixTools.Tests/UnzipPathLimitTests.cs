@@ -132,7 +132,7 @@ public sealed class UnzipPathLimitTests
 
     [Theory]
     [InlineData("-p")]
-    [InlineData("-t")]
+    [InlineData("-qqt")]
     [InlineData("-l")]
     public async Task Inspection_DoesNotIncludeWorkingDirectoryInMemberLimits(string mode)
     {
@@ -144,7 +144,10 @@ public sealed class UnzipPathLimitTests
         var command = Assert.IsType<Unzip>(Unzip.TryParse(invocation));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(mode == "-p" ? "payload" : mode == "-l" ? name + "\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        if (mode == "-l")
+            Assert.Contains("   " + name + "\n", host.GetOutput(FileDescriptor.StdOut));
+        else
+            Assert.Equal(mode == "-p" ? "payload" : "", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(FilePathKind.Missing, (await host.GetPathInfoAsync(new FilePathLookup(new ShellPath("/work"), FileLinkFollowing.Follow), FilePathInfoRequest.Metadata, CancellationToken.None)).Kind);
     }
@@ -169,7 +172,7 @@ public sealed class UnzipPathLimitTests
 
     [Theory]
     [InlineData("-p")]
-    [InlineData("-t")]
+    [InlineData("-qqt")]
     public async Task SelectedMembers_AreBoundedInPipeAndTestModes(string mode)
     {
         var name = string.Concat(Enumerable.Repeat("a/", 65)) + "file";
@@ -209,7 +212,7 @@ public sealed class UnzipPathLimitTests
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", "-l", "/archive.zip")));
 
         Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(deepName + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("   " + deepName + "\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
     private static byte[] CreateArchive(params string[] names)

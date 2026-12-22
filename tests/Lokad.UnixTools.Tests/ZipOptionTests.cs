@@ -163,7 +163,10 @@ public sealed class ZipOptionTests
         var host = NestedMembers();
         var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", flags, "t.zip", "D/Z/*.TXT")));
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        if (flags.Contains('l'))
+            Assert.Contains("   " + expected, host.GetOutput(FileDescriptor.StdOut));
+        else
+            Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.False(host.FileExists("/a.txt"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -189,13 +192,13 @@ public sealed class ZipOptionTests
     [InlineData("-p t.zip *.txt -x *.txt", "", 11)]
     [InlineData("-p t.zip -x *", "", 11)]
     [InlineData("-p t.zip -x", "ABZ", 0)]
-    [InlineData("-l t.zip -x d/z/* */", "d/a.txt\nd/b.txt\n", 0)]
+    [InlineData("-Z1 t.zip -x d/z/* */", "d/a.txt\nd/b.txt\n", 0)]
     [InlineData("-tq t.zip -x d/z/* */", "No errors detected in t.zip for the 2 files tested.\n", 0)]
     [InlineData("-tq t.zip -x *", "Caution:  zero files tested in t.zip.\n", 11)]
     public async Task Exclusions_AreAppliedAfterIncludesAcrossReadModes(string args, string output, int status)
     {
         var host = NestedMembers();
-        var tool = Assert.IsType<Unzip>(Unzip.TryParse(BuildInvocation("unzip", args.Split(' '))));
+        var tool = Assert.IsAssignableFrom<IShellTool>(Unzip.TryParse(BuildInvocation("unzip", args.Split(' '))));
         Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));

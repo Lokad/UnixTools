@@ -21,8 +21,14 @@ namespace Lokad.UnixTools.Tools;
     ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record UnzipArgs
 {
-    [Argument("List an archive.", Short = 'l', Long = "list")]
+    [Argument("List an archive.", Short = 'l', Long = "list", AllowRepeated = true)]
     public bool List { get; init; }
+
+    [Argument("List compression methods, sizes and checksums.", Short = 'v', AllowRepeated = true)]
+    public bool Verbose { get; init; }
+
+    [Argument("Write member names and contents to standard output.", Short = 'c', AllowRepeated = true)]
+    public bool ConsoleOutput { get; init; }
 
     [Argument("Test archive integrity.", Short = 't', Long = "test", AllowRepeated = true)]
     public bool Test { get; init; }
@@ -63,7 +69,9 @@ public sealed class Unzip : IShellTool
                unzip -Z[OPTION]... ARCHIVE [FILE]... [-x FILE]...
         Extracts or lists ZIP archives.
 
-          -l, --list       list archive contents
+          -l, --list       list lengths, dates and member names
+          -ll, -v          include compressed sizes, methods and checksums
+          -c               write member names and contents to standard output
           -Z              list archive information (see zipinfo --help)
           -Z1             list member names only, one per line
           -t, --test       test archive integrity
@@ -82,13 +90,13 @@ public sealed class Unzip : IShellTool
         Use - as ARCHIVE to read the archive from standard input.
         """);
 
-    private enum Mode { Extract, List, Test, Pipe }
+    private enum Mode { Extract, List, DetailedList, Test, Pipe, Console }
 
     private readonly Mode _mode;
     private enum Replacement { WarnOnCollision, Overwrite, Skip, IgnoreOverwriteFlag }
 
     private readonly Replacement _replacement;
-    private readonly bool _testSummary;
+    private readonly int _quiet;
     private readonly bool _junkPaths;
     private readonly bool _ignoreCase;
     private readonly IReadOnlyList<string> _memberFilters;
@@ -116,7 +124,7 @@ public sealed class Unzip : IShellTool
             (false, true) => Replacement.Overwrite,
             (false, false) => Replacement.WarnOnCollision
         };
-        _testSummary = mode == Mode.Test && quiet == 1;
+        _quiet = quiet;
         _junkPaths = args.JunkPaths;
         _ignoreCase = args.IgnoreCase;
         _memberFilters = args.Paths;
@@ -141,6 +149,7 @@ public sealed class Unzip : IShellTool
 
         UnzipArgs args;
         var quiet = 0;
+        var lists = 0;
         var exclusions = new List<string>();
         try
         {
@@ -153,7 +162,12 @@ public sealed class Unzip : IShellTool
             while (tokens.Shift() is { } token)
             {
                 if (token is ShortArgSet flags)
+                {
                     quiet += flags.Options.Count(flag => flag == 'q');
+                    lists += flags.Options.Count(flag => flag == 'l');
+                }
+                else if (token is LongArg { Name: "list" })
+                    lists++;
                 if (token is ValueArg)
                     hasArchive = true;
                 if (token is ShortArgWithValue { Name: 'd' } or LongArgWithValue { Name: "directory" })
@@ -191,13 +205,13 @@ public sealed class Unzip : IShellTool
         var destination = args.Directory is null
             ? ResolvedPath.FromDirectory(invocation.CurrentDirectory)
             : PathResolution.ResolveArgument(args.Directory, invocation.CurrentDirectory);
-        var selectedModes =
-            (args.List ? 1 : 0)
-            + (args.Test ? 1 : 0)
-            + (args.Pipe ? 1 : 0);
-        if (selectedModes > 1)
-            return Invalid(invocation, "unzip: conflicting operation options\n");
-        var mode = args.List ? Mode.List : args.Test ? Mode.Test : args.Pipe ? Mode.Pipe : Mode.Extract;
+        if (args.Test && (args.Pipe || args.ConsoleOutput))
+            return new Error("unzip: conflicting operation options\n"u8.ToArray(), invocation, 10);
+        var mode = args.Test ? Mode.Test
+            : args.Pipe ? Mode.Pipe
+            : args.ConsoleOutput ? Mode.Console
+            : args.Verbose || lists > 1 ? Mode.DetailedList
+            : args.List ? Mode.List : Mode.Extract;
         return new Unzip(mode, args, quiet, exclusions, archive, destination, invocation);
 
         // Info-ZIP treats the suffix after -x as literal member patterns (even
@@ -254,9 +268,10 @@ public sealed class Unzip : IShellTool
             _stdErr,
             "unzip",
             captured: null,
-            (host, archive, input, diagnostics, name, ct) => _mode == Mode.List
-                ? new ZipArchiveListing(new ZipinfoListingOptions(ZipinfoFormat.NamesOnly,
-                        ShowHeader: false, ShowTotals: false, DecimalTime: false, Comment: false, IgnoreCase: _ignoreCase,
+            (host, archive, input, diagnostics, name, ct) => _mode is Mode.List or Mode.DetailedList
+                ? new ZipArchiveListing(new ZipinfoListingOptions(
+                        _mode == Mode.List ? ZipinfoFormat.Short : ZipinfoFormat.Long,
+                        ShowHeader: _quiet == 0, ShowTotals: _quiet < 2, DecimalTime: false, Comment: _quiet == 0, IgnoreCase: _ignoreCase,
                         _memberFilters, _exclusions),
                     _stdOut, ZipArchiveListingKind.Unzip, "unzip")
                     .ListAsync(host, archive, input, diagnostics, name, ct)
@@ -287,7 +302,15 @@ public sealed class Unzip : IShellTool
             return 1;
         }
 
-        await using var output = _mode == Mode.Pipe ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
+        var testSummary = _mode == Mode.Test && _quiet < 2;
+        var progress = _quiet == 0 && _mode is Mode.Console or Mode.Test;
+        await using var output = _mode is Mode.Pipe or Mode.Console || testSummary
+            ? diagnostics.CreateOutputStream(_stdOut, ct) : Stream.Null;
+        if (progress)
+            await ReportAsync($"Archive:  {Utf8Text.Decode(archiveName)}\n").ConfigureAwait(false);
+
+        ValueTask ReportAsync(string message) => output.WriteAsync(Utf8Text.Encode(message), ct);
+
         var buffer = new byte[64 * 1024];
         var selection = new ZipMemberSelection(_memberFilters, _exclusions, _ignoreCase, ct);
         var root = extract ? _destination.Absolute : ShellPath.Root;
@@ -326,7 +349,7 @@ public sealed class Unzip : IShellTool
                 if (await EnsureDirectoryCachedAsync(parent).ConfigureAwait(false) is { } error)
                     return await ReportMemberErrorAsync(entry, error).ConfigureAwait(false);
             }
-            if (directory && _mode != Mode.Test)
+            if (directory && _mode is not (Mode.Test or Mode.Console))
                 continue;
 
             try
@@ -334,7 +357,15 @@ public sealed class Unzip : IShellTool
                 using var source = await input.OpenPayloadAsync(index, entry, buffer, ct).ConfigureAwait(false);
                 if (!extract)
                 {
-                    await CopyAsync(output).ConfigureAwait(false);
+                    if (_mode == Mode.Console && progress)
+                    {
+                        var action = input.Entries[index].CompressionMethod == 0 ? " extracting" : "  inflating";
+                        await ReportAsync($"{action}: {entry.FullName,-24}\n").ConfigureAwait(false);
+                    }
+                    await CopyAsync(_mode == Mode.Test ? Stream.Null : output).ConfigureAwait(false);
+                    if (progress)
+                        await ReportAsync(_mode == Mode.Test ? $"    testing: {entry.FullName,-25}OK\n" : "\n")
+                            .ConfigureAwait(false);
                     continue;
                 }
 
@@ -379,23 +410,19 @@ public sealed class Unzip : IShellTool
         foreach (var pattern in selection.UnmatchedExclusions())
         {
             var warning = $"caution: excluded filename not matched:  {pattern}\n";
-            if (_testSummary)
-            {
-                using var warnings = diagnostics.CreateOutputStream(_stdOut, ct);
-                await warnings.WriteAsync(Utf8Text.Encode(warning), ct).ConfigureAwait(false);
-            }
+            if (testSummary)
+                await ReportAsync(warning).ConfigureAwait(false);
             else
                 await diagnostics.WriteAsync(warning, ct).ConfigureAwait(false);
         }
         var filtered = _memberFilters.Count != 0 || _exclusions.Count != 0;
-        if (_testSummary && status == 0)
+        if (testSummary && status == 0)
         {
             var name = Utf8Text.Decode(archiveName);
             var message = !filtered ? $"No errors detected in compressed data of {name}.\n"
                 : selected == 0 ? $"Caution:  zero files tested in {name}.\n"
                 : FormattableString.Invariant($"No errors detected in {name} for the {selected} file{(selected == 1 ? "" : "s")} tested.\n");
-            await using var summary = diagnostics.CreateOutputStream(_stdOut, ct);
-            await summary.WriteAsync(Utf8Text.Encode(message), ct).ConfigureAwait(false);
+            await ReportAsync(message).ConfigureAwait(false);
         }
         if (status != 0)
             return status;
