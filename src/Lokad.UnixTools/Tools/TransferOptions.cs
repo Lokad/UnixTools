@@ -20,6 +20,25 @@ internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks 
 
 internal static class TransferOptions
 {
+    // GNU accepts a unique value prefix, with exact matches taking priority
+    // (notably "none" alongside "none-fail"). Option names stay exact.
+    private static string? ResolveValue(string value, ReadOnlySpan<string> choices, out string problem)
+    {
+        problem = "invalid";
+        string? match = null;
+        foreach (var choice in choices)
+        {
+            if (choice == value)
+                return choice;
+            if (!choice.StartsWith(value, StringComparison.Ordinal))
+                continue;
+            if (match != null)
+                problem = "ambiguous";
+            match = choice;
+        }
+        return problem == "ambiguous" ? null : match;
+    }
+
     // -n overrides update modes. Only mv treats a later -f as cancelling -n.
     internal static bool TryRead(CommandInvocation invocation, TokenizedArguments tokens, TransferKind kind, out TransferPolicy policy,
         out TokenizedArguments arguments, out string error)
@@ -68,13 +87,13 @@ internal static class TransferOptions
                 case LongArg { Name: "force" } when kind == TransferKind.Move: noClobber = false; break;
                 case LongArg { Name: "update" }: update = TransferUpdate.Older; break;
                 case LongArgWithValue { Name: "update" } option:
-                    switch (option.Value)
+                    switch (ResolveValue(option.Value, ["all", "older", "none", "none-fail"], out var issue))
                     {
                         case "all": update = TransferUpdate.All; break;
                         case "older": update = TransferUpdate.Older; break;
                         case "none": update = TransferUpdate.None; break;
                         case "none-fail": update = TransferUpdate.NoneFail; break;
-                        default: error = $"invalid argument '{option.Value}' for '--update'"; break;
+                        default: error = $"{issue} argument '{option.Value}' for '--update'"; break;
                     }
                     break;
                 case LongArgWithValue { Name: not "target-directory" } option:
@@ -109,13 +128,15 @@ internal static class TransferOptions
             }
             if (string.IsNullOrEmpty(suffix) || suffix.Contains('/'))
                 suffix = "~";
-            switch (control)
+            var choice = ResolveValue(string.IsNullOrEmpty(control) ? "existing" : control,
+                ["none", "off", "simple", "never", "numbered", "t", "existing", "nil"], out var problem);
+            switch (choice)
             {
                 case "none" or "off": break;
                 case "simple" or "never": options = new(BackupMode.Simple, suffix); break;
                 case "numbered" or "t": options = new(BackupMode.Numbered, suffix); break;
-                case null or "" or "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
-                default: error = $"invalid argument '{control}' for '--backup'"; break;
+                case "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
+                default: error = $"{problem} argument '{control}' for '--backup'"; break;
             }
         }
         policy = new TransferPolicy(update, links, options);

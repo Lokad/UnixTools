@@ -57,6 +57,12 @@ public sealed partial class TransferOperandTests
     }
 
     [Theory]
+    [InlineData("cp", "--backup=ex", "~")]
+    [InlineData("mv", "--backup=ex --backup=ex", "~")]
+    [InlineData("cp", "--backup=ex --backup=nu", ".~1~")]
+    [InlineData("mv", "--backup=nu --backup=ex", "~")]
+    [InlineData("cp", "--backup=nu --backup=ex --backup=nu", ".~1~")]
+    [InlineData("mv", "--backup=nu", ".~1~")]
     [InlineData("cp", "-S.x -S.y", ".y")]
     [InlineData("mv", "--suffix=old -S .new", ".new")]
     [InlineData("cp", "-bS=literal", "=literal")]
@@ -84,6 +90,8 @@ public sealed partial class TransferOperandTests
     }
 
     [Theory]
+    [InlineData("cp", "--backup=no -b")]
+    [InlineData("mv", "--backup=o -S.bak")]
     [InlineData("cp", "--backup=none -b")]
     [InlineData("mv", "--backup=off -S.bak")]
     public async Task ExplicitDisableSuppressesImplicitBackups(string command, string flags)
@@ -105,6 +113,10 @@ public sealed partial class TransferOperandTests
     [InlineData("cp", "-S.x --update=none-fail")]
     [InlineData("mv", "--backup=off --update=none")]
     [InlineData("cp", "--backup=bad")]
+    [InlineData("cp", "--backup=n")]
+    [InlineData("mv", "--backup=n")]
+    [InlineData("cp", "-n --backup=nu")]
+    [InlineData("mv", "--backup=ex -n")]
     public async Task InvalidBackupOptionsFailBeforeMutation(string command, string flags)
     {
         var host = new MockFileSystem { BeforeFileTransfer = _ => Assert.Fail("Unexpected file transfer") };
@@ -112,6 +124,10 @@ public sealed partial class TransferOperandTests
         host.AddFile("/out", "old");
         Assert.Equal(1, await RunAsync(host, command, [.. flags.Split(' '), "a", "out"]));
         Assert.Contains("backup", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/out"));
+        Assert.False(host.FileExists("/out~"));
+        Assert.False(host.FileExists("/out.~1~"));
     }
 
     [Theory]

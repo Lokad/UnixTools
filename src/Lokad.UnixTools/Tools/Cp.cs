@@ -28,11 +28,11 @@ public partial record CpArgs
     public bool Force { get; init; }
     [Argument("Replace only older files.", Short = 'u', AllowRepeated = true)]
     public bool Update { get; init; }
-    [Argument("Control replacement (all, older, none or none-fail).", Long = "update")]
+    [Argument("Control replacement (all, older, none, none-fail or a unique prefix).", Long = "update")]
     public IReadOnlyList<OptionalValue<string>> Updates { get; init; } = [];
     [Argument("Back up existing destinations.", Short = 'b', AllowRepeated = true)]
     public bool Backup { get; init; }
-    [Argument("Back up existing destinations (none, simple, existing or numbered).", Long = "backup")]
+    [Argument("Back up existing destinations (none, simple, existing, numbered or a unique prefix).", Long = "backup")]
     public IReadOnlyList<OptionalValue<string>> Backups { get; init; } = [];
     [Argument("Use this simple backup suffix.", Short = 'S', Long = "suffix", ConsumeNextValueVerbatim = true)]
     public string[] Suffixes { get; init; } = [];

@@ -5,7 +5,25 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TransferOperandTests
 {
+    [Fact]
+    public async Task RejectedNoCopyRenameKeepsBothOperands()
+    {
+        var host = new MockFileSystem
+        {
+            RenameEntryError = (_, _, _) => new FileTransferError(new OperationError("rename refused\n"), FileTransferOperand.Source)
+        };
+        host.AddFile("/a", "new");
+        host.AddFile("/b", "old");
+        Assert.Equal(1, await RunAsync(host, "mv", "--no-copy", "a", "b"));
+        Assert.Contains("rename refused", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/b"));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
     [Theory]
+    [InlineData("mv", "--no-copy", true)]
+    [InlineData("mv", "--no-copy --no-copy", true)]
     [InlineData("cp", "-nf", false)]
     [InlineData("mv", "-nf", true)]
     [InlineData("cp", "-fn", false)]
@@ -34,6 +52,11 @@ public sealed partial class TransferOperandTests
     }
 
     [Theory]
+    [InlineData("cp", "--update=old", 0, false)]
+    [InlineData("mv", "--update=old --update=old", 1, true)]
+    [InlineData("mv", "--update=old --update=a", 0, true)]
+    [InlineData("cp", "--update=a --update=o", 0, false)]
+    [InlineData("cp", "--update=a --update=old --update=a", -1, true)]
     [InlineData("cp", "-u", -1, false)]
     [InlineData("cp", "-uu", 0, false)]
     [InlineData("cp", "--update", 1, true)]
@@ -67,6 +90,8 @@ public sealed partial class TransferOperandTests
     [Theory]
     [InlineData("cp", "--update=bad", "--update=older")]
     [InlineData("mv", "--update=", "-f")]
+    [InlineData("cp", "--update=no", "--update=a")]
+    [InlineData("mv", "--update=n", "--update=old")]
     [InlineData("cp", "--no-clobber=false", "--update")]
     [InlineData("mv", "--force=false", "-n")]
     public async Task InvalidEarlierPolicyCannotMutate(string command, string invalid, string valid)

@@ -144,6 +144,8 @@ In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma eva
 
 `cp` and `mv` support `-b`, `--backup[=CONTROL]` and `-S SUFFIX`. The last suffix wins and enables backups. The default control (`existing`) advances an existing numbered series or uses a simple suffix (`~` by default). Use `simple` to replace a prior simple backup, `numbered` for exclusive names such as `file.~1~`, or `none` to disable backups. The command environment can supply `VERSION_CONTROL` and `SIMPLE_BACKUP_SUFFIX`. Backup options conflict with no-clobber.
 
+Both commands accept unique prefixes for backup and update values. `cp --backup=nu a b` creates a numbered backup when replacing `b`. `mv --no-copy --update=old a b` uses host rename when `b` is missing or older, with no copy fallback. `--backup=n` and `--update=no` are ambiguous. Spell `--backup=none` carefully, as `--backup=no` also disables backups.
+
 Backup and replacement are separate host operations. The tool renames the old entry, requires a free destination and attempts to restore the saved entry on failure or cancellation. A competing arrival or partial write can leave both entries in place. There is no atomic multi-entry transaction. Use distinct sources and backup names, as the host may lack identity information for aliases.
 
 `--strip-trailing-slashes` removes trailing slashes on explicit sources copied or moved into a directory. For a direct transfer, GNU `cp` keeps the directory requirement. `mv` strips when replacing an existing entry or using `-T`.

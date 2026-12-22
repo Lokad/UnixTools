@@ -4,6 +4,10 @@
 
 ### Upgrading from 0.2.0
 
+- `mv --no-copy` accepts the existing rename-only behavior. `cp` and `mv`
+  can now replace destinations when given abbreviated `--update` or `--backup`
+  values. In particular, `--update=a` allows replacement and `--backup=no`
+  disables backups. Ambiguous values such as `--backup=n` fail before changes.
 - `rg --stats` appends search counters and timings. `--no-stats` turns
   off the text report. `-q --stats` keeps searching after the first match.
 - `rg` accepts `--unrestricted`, local ignore-file case switches, `--messages`,
