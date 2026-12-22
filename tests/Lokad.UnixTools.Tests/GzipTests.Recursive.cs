@@ -45,6 +45,68 @@ public sealed partial class GzipTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ForcedWalkDoesNotDeleteOutputWhenItAlsoAppearedInTheListing(bool compress, bool reverse)
+    {
+        var host = new MockFileSystem();
+        var paths = compress ? new[] { "/d/a", "/d/a.gz" } : ["/d/a.gz", "/d/a.gz.gz"];
+        foreach (var i in reverse ? new[] { 1, 0 } : [0, 1])
+        {
+            var bytes = (i == 0 ? "first"u8 : "second"u8).ToArray();
+            host.AddFile(paths[i], compress ? bytes : CompressBytes(bytes));
+        }
+
+        Assert.Equal(0, await RunAsync(host, compress ? "gzip" : "gunzip", "-fr", "d"));
+        if (compress)
+        {
+            Assert.False(host.FileExists("/d/a"));
+            AssertMember(host.ReadFileBytes("/d/a.gz"), "first"u8);
+            AssertMember(host.ReadFileBytes("/d/a.gz.gz"), "second"u8);
+        }
+        else
+        {
+            Assert.Equal("first", host.ReadFile("/d/a"));
+            Assert.Equal("second", host.ReadFile("/d/a.gz"));
+            Assert.False(host.FileExists("/d/a.gz.gz"));
+        }
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task FailedInputCannotBeReplacedByALaterSibling()
+    {
+        var host = new MockFileSystem();
+        var valid = CompressBytes("next"u8.ToArray());
+        host.AddFile("/d/a.gz.gz", valid);
+        host.AddFile("/d/a.gz", "corrupt");
+        Assert.Equal(1, await RunAsync(host, "gunzip", "-fr", "d"));
+        Assert.Equal("corrupt", host.ReadFile("/d/a.gz"));
+        Assert.Equal(valid, host.ReadFileBytes("/d/a.gz.gz"));
+        Assert.False(host.FileExists("/d/a"));
+        Assert.Contains("Conflicting recursive output", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task TwoRecognizedSuffixesCannotPublishTheSameOutput()
+    {
+        var host = new MockFileSystem();
+        var other = CompressBytes("other"u8.ToArray());
+        host.AddFile("/d/a.z", other);
+        host.AddFile("/d/a.gz", CompressBytes("first"u8.ToArray()));
+        Assert.Equal(1, await RunAsync(host, "gunzip", "-rf", "d"));
+        Assert.Equal("first", host.ReadFile("/d/a"));
+        Assert.Equal(other, host.ReadFileBytes("/d/a.z"));
+        Assert.False(host.FileExists("/d/a.gz"));
+        Assert.Contains("Conflicting recursive output", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task PartialListingCannotAuthorizeChangesInThatDirectory()
     {

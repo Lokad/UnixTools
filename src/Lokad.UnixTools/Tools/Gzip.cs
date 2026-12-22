@@ -14,6 +14,7 @@ using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 using Lokad.UnixTools.Hosting.Tree;
 
@@ -306,64 +307,87 @@ public sealed partial class Gzip : IShellTool
             }
             if (_recursive && resolved is { Error: null, Info.Kind: FilePathKind.Directory })
             {
-                await FileTreeWalker.WalkPhysicalAsync(host, path, resolved, VisitAsync, WalkErrorAsync, cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await WalkAsync(path, resolved).ConfigureAwait(false);
+                }
+                catch (MemoryBudgetExceededException)
+                {
+                    await ReportAsync(path.Display, new OperationError("shared memory budget exhausted\n")).ConfigureAwait(false);
+                    break;
+                }
             }
             else
-                await ProcessFileAsync(path, resolved).ConfigureAwait(false);
+                await ProcessFileAsync(path, resolved, null).ConfigureAwait(false);
         }
         if (listing != null && outputOpen && diagnostics.CanWriteTo(_stdOut) && _paths.Count > 1
             && listing.Totals() is { } totals)
             await WriteListingAsync(totals).ConfigureAwait(false);
         return hadError || diagnostics.Result.IsError ? 1 : hadWarning ? 2 : 0;
 
-        async Task<FileTreeVisit> VisitAsync(ResolvedPath path, FileTreeEntry entry)
+        async Task WalkAsync(ResolvedPath root, FilePathResolutionResult resolved)
         {
-            if (!entry.IsDirectory)
+            // Visit a potential destination before its source. Otherwise the
+            // old snapshot of a.gz could cause us to unlink a newly written
+            // a.gz when both a and a.gz occur in a single directory listing.
+            // Folding ASCII puts .tar before .TGZ and .TAZ on decompression.
+            using var writes = _force && _outputMode == OutputMode.Files ? new WalkWrites(host.MemoryBudget) : null;
+            var order = writes == null ? FileTreeOrder.Host :
+                _decompress ? FileTreeOrder.NameIgnoreCase : FileTreeOrder.ReverseNameIgnoreCase;
+            await FileTreeWalker.WalkPhysicalAsync(host, root, resolved, VisitAsync, WalkErrorAsync, order, cancellationToken)
+                .ConfigureAwait(false);
+
+            async Task<FileTreeVisit> VisitAsync(ResolvedPath path, FileTreeEntry entry)
             {
-                var result = FilePathResolutionResult.Success(entry.Info) with { File = entry.Captured };
-                await ProcessFileAsync(path, result).ConfigureAwait(false);
+                if (!entry.IsDirectory)
+                {
+                    var result = FilePathResolutionResult.Success(entry.Info) with { File = entry.Captured };
+                    if (!await ProcessFileAsync(path, result, writes).ConfigureAwait(false))
+                        writes?.Protect(path.Absolute);
+                }
+                return outputOpen && diagnostics.CanWriteTo(_stdOut) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
             }
-            return outputOpen && diagnostics.CanWriteTo(_stdOut) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
+
+            async Task<bool> WalkErrorAsync(ResolvedPath path, OperationError error)
+            {
+                await ReportAsync(path.Display, error).ConfigureAwait(false);
+                writes?.Protect(path.Absolute);
+                return outputOpen && diagnostics.CanWriteTo(_stdOut);
+            }
         }
 
-        async Task<bool> WalkErrorAsync(ResolvedPath path, OperationError error)
-        {
-            await ReportAsync(path.Display, error).ConfigureAwait(false);
-            return outputOpen && diagnostics.CanWriteTo(_stdOut);
-        }
-
-        async Task ProcessFileAsync(ResolvedPath path, FilePathResolutionResult resolved)
+        // A failed input must not become a later sibling's replacement target.
+        async Task<bool> ProcessFileAsync(ResolvedPath path, FilePathResolutionResult resolved, WalkWrites? writes)
         {
             var namedOutput = _outputMode == OutputMode.Files;
             var captureError = resolved.File?.Outcome == FileSnapshotOutcome.Failed ? resolved.File.Error : null;
             if ((resolved.Error ?? captureError) is { } failure)
             {
                 await ReportAsync(path.Display, failure).ConfigureAwait(false);
-                return;
+                return false;
             }
             var kind = resolved.Info.Kind;
             if (kind == FilePathKind.Missing)
             {
                 await ReportAsync(path.Display, resolved.File?.Error ?? new OperationError("No such file or directory\n"))
                     .ConfigureAwait(false);
-                return;
+                return false;
             }
             if ((namedOutput || _recursive) && kind == FilePathKind.SymbolicLink)
             {
                 await ReportAsync(path.Display, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
-                return;
+                return false;
             }
             if (kind == FilePathKind.Directory || (namedOutput || _recursive) && kind != FilePathKind.File)
             {
                 if (_reporting == Reporting.Quiet)
-                    return;
+                    return false;
                 hadWarning = true;
                 var reason = kind == FilePathKind.Directory
                     ? "is a directory -- ignored" : "is not a directory or a regular file - ignored";
                 await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} {reason}\n", cancellationToken)
                     .ConfigureAwait(false);
-                return;
+                return false;
             }
 
             ResolvedPath? destination = null;
@@ -377,7 +401,7 @@ public sealed partial class Gzip : IShellTool
                     if (showWarning)
                         await diagnostics.WriteAsync($"gzip: {Utf8Text.Decode(path.Display)} already has {suffix} suffix -- unchanged\n",
                             cancellationToken).ConfigureAwait(false);
-                    return;
+                    return true;
                 }
                 if (_decompress && (suffix == null || name[..^suffix.Length] is "." or ".."))
                 {
@@ -386,7 +410,7 @@ public sealed partial class Gzip : IShellTool
                         hadWarning = true;
                         await diagnostics.WriteAsync(FormatUnknownSuffixError(path.Display), cancellationToken).ConfigureAwait(false);
                     }
-                    return;
+                    return true;
                 }
                 if (namedOutput)
                 {
@@ -394,7 +418,13 @@ public sealed partial class Gzip : IShellTool
                     if (path.Absolute.Parent?.TryChild(outputName) is not { } output)
                     {
                         await ReportAsync(path.Display, new OperationError("Invalid output name\n")).ConfigureAwait(false);
-                        return;
+                        return false;
+                    }
+                    if (writes != null && !writes.TryClaim(output, _decompress))
+                    {
+                        await ReportAsync(path.Display, new OperationError("Conflicting recursive output name\n"))
+                            .ConfigureAwait(false);
+                        return false;
                     }
                     var display = Utf8Text.Decode(path.Display);
                     destination = new ResolvedPath(Utf8Text.Encode(_decompress && suffix != null
@@ -410,7 +440,7 @@ public sealed partial class Gzip : IShellTool
                 hadError = true;
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("gzip", path.Display, opened.Error),
                     cancellationToken).ConfigureAwait(false);
-                return;
+                return false;
             }
 
             var completed = false;
@@ -442,7 +472,7 @@ public sealed partial class Gzip : IShellTool
                     if (renameError is { } rename)
                     {
                         await ReportAsync(target.Display, rename.Error).ConfigureAwait(false);
-                        return;
+                        return false;
                     }
                     replacement.Temporary = null;
                 }
@@ -458,8 +488,12 @@ public sealed partial class Gzip : IShellTool
             {
                 var deleted = await host.DeleteFileAsync(path.Lookup.EntryPath, cancellationToken).ConfigureAwait(false);
                 if (deleted is { } error)
+                {
                     await ReportAsync(path.Display, error).ConfigureAwait(false);
+                    return false;
+                }
             }
+            return completed;
         }
 
         async ValueTask ReportAsync(ReadOnlyMemory<byte> display, OperationError error)
@@ -633,6 +667,31 @@ public sealed partial class Gzip : IShellTool
                 // Cleanup of our exclusive creation cannot replace the original exception or cancellation.
             }
         }
+    }
+
+    private sealed class WalkWrites(IMemoryBudget budget) : IDisposable
+    {
+        private readonly HashSet<string> _protected = new(StringComparer.Ordinal);
+        private readonly MemoryCapacity _memory = new(budget, 0);
+
+        public bool TryClaim(ShellPath path, bool decompress)
+        {
+            if (_protected.Contains(path.Path))
+                return false;
+            // Appending one fixed suffix is injective. Stripping different
+            // recognized suffixes can map e.g. a.z and a.gz to the same a.
+            if (decompress)
+                Protect(path);
+            return true;
+        }
+
+        public void Protect(ShellPath path)
+        {
+            _memory.Grow(160L + path.Path.Length * 2L);
+            _protected.Add(path.Path);
+        }
+
+        public void Dispose() => _memory.Dispose();
     }
 
     // A force flag never permits truncating through a link. Stage a regular

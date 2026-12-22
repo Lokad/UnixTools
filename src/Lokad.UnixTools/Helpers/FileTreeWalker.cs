@@ -27,7 +27,7 @@ internal readonly record struct FileTreeEntry(
             result.File ?? throw new InvalidOperationException("The host did not return the requested snapshot result."));
 }
 
-internal enum FileTreeOrder { Host, Name }
+internal enum FileTreeOrder { Host, Name, NameIgnoreCase, ReverseNameIgnoreCase }
 internal sealed class FileTreeVisit
 {
     internal static readonly FileTreeVisit Continue = new();
@@ -80,9 +80,9 @@ internal static class FileTreeWalker
     /// descendant links or open special files during a physical traversal.</summary>
     internal static Task<bool> WalkPhysicalAsync(IShellHost host, ResolvedPath root,
         FilePathResolutionResult resolved, Func<ResolvedPath, FileTreeEntry, Task<FileTreeVisit>> visit,
-        Func<ResolvedPath, OperationError, Task<bool>> onError, CancellationToken token) =>
+        Func<ResolvedPath, OperationError, Task<bool>> onError, FileTreeOrder order, CancellationToken token) =>
         WalkRootAsync(host, root, FileTreeEntry.FromResolution(root, resolved), FileLinkFollowing.NoFollow,
-            (_, path, entry) => visit(path, entry), onError, onError, FileSizeRequest.KnownOnly, FileTreeOrder.Host, token);
+            (_, path, entry) => visit(path, entry), onError, onError, FileSizeRequest.KnownOnly, order, token);
 
     private static Task<bool> WalkRootAsync(
         IShellHost host, ResolvedPath root, FileTreeEntry? initial, FileLinkFollowing links,
@@ -129,7 +129,7 @@ internal static class FileTreeWalker
             if (listing.Error is { } error)
                 return await continueAfterError(path, error).ConfigureAwait(false);
             // Order indices so snapshots and parallel metadata always follow their names.
-            using var memory = order == FileTreeOrder.Name && listing.Entries.Count > 1
+            using var memory = order != FileTreeOrder.Host && listing.Entries.Count > 1
                 ? host.MemoryBudget.CreateScope() : null;
             List<(int Index, ReadOnlyMemory<byte> Name)>? sorted = null;
             if (memory != null)
@@ -139,12 +139,19 @@ internal static class FileTreeWalker
                 for (var i = 0; i < listing.Entries.Count; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var name = listing.Entries[i].Name;
+                    var name = listing.Entries[i].Name ?? string.Empty;
                     memory.Reserve(3L * name.Length);
                     sorted.Add((i, Encoding.UTF8.GetBytes(name)));
                 }
-                sorted.SortWithCancellation(static (left, right) => left.Name.Span.SequenceCompareTo(right.Name.Span),
-                    cancellationToken);
+                sorted.SortWithCancellation((left, right) =>
+                {
+                    if (order == FileTreeOrder.Name)
+                        return left.Name.Span.SequenceCompareTo(right.Name.Span);
+                    var compared = ByteMemoryComparer.CompareAsciiIgnoreCase(left.Name.Span, right.Name.Span);
+                    if (compared == 0)
+                        return left.Index.CompareTo(right.Index);
+                    return order == FileTreeOrder.ReverseNameIgnoreCase ? -compared : compared;
+                }, cancellationToken);
             }
 
             for (var position = 0; position < listing.Entries.Count; position++)
