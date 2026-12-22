@@ -13,6 +13,7 @@ using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
+using static Lokad.UnixTools.Tools.IgnoreFiles;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -50,6 +51,8 @@ public partial record TreeArgs
     [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
     [Argument("Disable color (plain output is the default).", Short = 'n', AllowRepeated = true)] public bool NoColor { get; init; }
     [Argument("Color (ignored).", Short = 'C', AllowRepeated = true)] public bool Color { get; init; }
+    [Argument("Apply .gitignore and .git/info/exclude under each root.", Long = "gitignore", AllowRepeated = true)]
+    public bool GitIgnore { get; init; }
     [Argument("Match -I and -P patterns without ASCII case distinctions.", Long = "ignore-case", AllowRepeated = true)] public bool IgnoreCase { get; init; }
     [Argument("Skip directories with more than N visible entries (zero disables).", Long = "filelimit", ConsumeNextValueVerbatim = true)] public string? FileLimit { get; init; }
     [Argument("Build a tree from LF-delimited paths in files, or stdin for the default operand.", Long = "fromfile", AllowRepeated = true)] public bool FromFile { get; init; }
@@ -350,7 +353,7 @@ public sealed partial class Tree : IShellTool
                 retained.Grow(NodeBytes(path.Display));
             if (kind == FilePathKind.Directory)
             {
-                node = await VisitAsync(path, MatchesDirectory(path), node).ConfigureAwait(false);
+                node = await VisitAsync(path, MatchesDirectory(path), node, null).ConfigureAwait(false);
                 if (prune && node.SkippedEntries.HasValue)
                     files++;
                 else if (children is { Count: > 0 } || node.SkippedEntries.HasValue)
@@ -468,7 +471,7 @@ public sealed partial class Tree : IShellTool
             (_args.MatchDirectories || prune) && _include.Length > 0 && Matches(_include, true,
                 Utf8Text.Encode(path.Absolute.FileName).Span, path.Display.Span, cancellationToken);
 
-        async Task<Node> VisitAsync(ResolvedPath path, bool includeAll, Node directory)
+        async Task<Node> VisitAsync(ResolvedPath path, bool includeAll, Node directory, IgnoreList? ignore)
         {
             var nodes = directory.Children;
             var atDepthLimit = ancestors.Count >= _args.MaxDepth;
@@ -494,6 +497,20 @@ public sealed partial class Tree : IShellTool
 
             var visible = 0;
             var entries = listing.Entries;
+            using var ignoreMemory = _args.GitIgnore ? host.MemoryBudget.CreateScope() : null;
+            if (ignoreMemory != null)
+            {
+                var loaded = await ReadTreeRulesAsync(host, path, entries, ignore, ignoreMemory, cancellationToken)
+                    .ConfigureAwait(false);
+                if (loaded.Error is { } failure)
+                {
+                    await DiagnoseAsync(loaded.Path, failure).ConfigureAwait(false);
+                    if (deferred && output.IsOpen)
+                        await WriteEntryAsync(directory, ancestors.Count == 0).ConfigureAwait(false);
+                    return directory;
+                }
+                ignore = loaded.Rules;
+            }
             using var listingMemory = new MemoryCapacity(host.MemoryBudget, 0);
             var listed = new List<TreeEntry>();
             for (var index = 0; index < entries.Count; index++)
@@ -513,8 +530,9 @@ public sealed partial class Tree : IShellTool
                     continue;
 
                 var name = Utf8Text.Encode(entry.Name);
-                var full = _matchPaths ? Utf8Text.AppendPath(path.Display.Span, entry.Name) : default;
-                if (Matches(_exclude, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
+                var full = _matchPaths || ignore != null ? Utf8Text.AppendPath(path.Display.Span, entry.Name) : default;
+                if (Ignored(ignore, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
+                    Matches(_exclude, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
                     !entry.IsDirectory && !includeAll && _include.Length > 0 &&
                     !Matches(_include, false, name.Span, full.Span, cancellationToken))
                     continue;
@@ -591,7 +609,7 @@ public sealed partial class Tree : IShellTool
                     var matched = MatchesDirectory(child);
                     var priorErrors = errors;
                     if (output.IsOpen)
-                        node = await VisitAsync(child, includeAll || matched, node).ConfigureAwait(false);
+                        node = await VisitAsync(child, includeAll || matched, node, ignore).ConfigureAwait(false);
                     // An incomplete listing does not establish that the directory is empty.
                     keep = !prune || children is { Count: > 0 } || priorErrors != errors || matched && _args.MatchDirectories;
                     if (keep)

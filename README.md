@@ -69,6 +69,8 @@ Recursive listings check directory identities along the current branch and stop 
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives. Give `-I`, `-P` and `-o` their values as separate words. In `tree -oi report d`, `i` suppresses indentation and `report` names the output file.
 
+`tree --gitignore` reads `.gitignore` files in the visited hierarchy even without a repository marker. Local `.git/info/exclude` files also apply. Matching negations take priority. Filtering precedes `--filelimit`, pruning and visible counts. Each file has the same 1 MiB and 4,096-line limits as `rg`. The host skips ancestor and global configuration. `--fromfile` reads path lists without probing for control files.
+
 `tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `--ignore-case` for ASCII case-insensitive patterns. The last of `--dirsfirst` and `--filesfirst` selects grouping. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-t` or `--sort=mtime` orders by oldest modification time first. `-r` reverses the order within each group.
 
 `tree -n` explicitly requests plain output. `tree -Q` encloses names in double quotes. `-F` adds type indicators including `*` for files with effective execute access. `--charset=ASCII` selects plain branches. `-D` shows UTC modification times. `--timefmt=%s` shows Unix seconds, including in the JSON `time` field.

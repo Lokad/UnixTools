@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tree --gitignore` applies bounded ignore files within visited directories to text and JSON listings.
+
 - Recursive `rg` now applies `.git/info/exclude` under visited repositories, below `.gitignore` in precedence. Use `--no-ignore-exclude` for the previous behavior. `--no-ignore-messages` silences missing explicit ignore file warnings independently of ordinary input errors.
 
 - `ls --hyperlink=never` or `auto`, `tree -n` and `rg --no-ignore-global` explicitly select existing pipe and host defaults.

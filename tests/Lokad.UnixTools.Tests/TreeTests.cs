@@ -15,6 +15,70 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TreeTests
 {
+    [Theory]
+    [InlineData("--gitignore", "d\na\nsub\nb\nc\n")]
+    [InlineData("--gitignore --gitignore", "d\na\nsub\nb\nc\n")]
+    [InlineData("--gitignore --ignore-case", "d\na\nsub\nb\n")]
+    [InlineData("--gitignore --prune -P a", "d\na\n")]
+    public async Task GitIgnoreRulesAreLocalAndNegationsTakePriority(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/.gitignore", "a\n");
+        host.AddFile("/d/.gitignore", "b\n*.log\ncache/\nC\n");
+        host.AddFile("/d/sub/.gitignore", "!b\nb\n");
+        host.AddFile("/d/cache/entry", "");
+        foreach (var name in new[] { "a", "b", "x.log", "sub/b", "sub/c", "sub/x.log" })
+            host.AddFile("/d/" + name, "");
+        var visited = new List<string>();
+        host.BeforeListDirectory = path => visited.Add(path.Path);
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree",
+            ["-i", "--noreport", .. flags.Split(' '), "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.DoesNotContain("/d/cache", visited);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-i", "d\na\n\n1 directory, 1 file\n")]
+    [InlineData("-iJ", "[{\"type\":\"directory\",\"name\":\"d\",\"contents\":[{\"type\":\"file\",\"name\":\"a\"}]},{\"type\":\"report\",\"directories\":1,\"files\":1}]\n")]
+    public async Task GitIgnorePrecedesLimitsAndPruningInBothFormats(string mode, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/.git/info/exclude", "secret\n");
+        host.AddFile("/d/.gitignore", "/sub/nested\n");
+        host.AddFile("/d/a", "");
+        host.AddFile("/d/secret", "");
+        host.AddFile("/d/sub/nested", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree",
+            mode, "--gitignore", "--filelimit=2", "--prune", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task GitIgnoreReadFailureSkipsSubtreeAndReleasesMemory()
+    {
+        var memory = new MemoryGovernor(1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/d/.gitignore", "secret\n");
+        host.AddReadOpenError("/d/.gitignore", "denied\n");
+        host.AddFile("/d/secret", "private");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree",
+            "--noreport", "--gitignore", "d")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("d/.gitignore", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
     [Fact]
     public async Task CompactJsonUsesPrunedChildrenEscapedNamesAndVisibleTotals()
     {
