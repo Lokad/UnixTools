@@ -11,6 +11,46 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class CutTests
 {
+    [Theory]
+    [InlineData("-nb1", "0A")]
+    [InlineData("--no-partial -b2", "C3A90A")]
+    [InlineData("-nn -b1,3 -O_", "780A")]
+    [InlineData("-nb1,2 -O_", "C3A90A")]
+    [InlineData("-nb2,3 -O_ -O+", "C3A92B780A")]
+    [InlineData("-nb1 --complement", "C3A9780A")]
+    [InlineData("-nb2 --complement", "780A")]
+    [InlineData("-b1", "C30A")]
+    [InlineData("-nc1", "C3A90A")]
+    public async Task Cut_ByteSelectionsCanRequireCompleteCharacters(string options, string hex)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("éx\n");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", options.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Convert.FromHexString(hex), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task Cut_NoPartialPreservesInvalidBytesAndResetsAtNul()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([0xf0, 0x9f, 65, 0, 0xc3, 0xa9, 0, 0xff, 0x80]);
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", "-znb2")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0x9f, 0, 0xc3, 0xa9, 0, 0x80, 0 }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task Cut_NoPartialHandlesACharacterSpanningReadBuffers()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(new string('x', 65535) + "🙂a\n");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", "-nb65536,65539-65540", "-O_")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("🙂a\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task Cut_PreservesOpenErrorDetails()
     {

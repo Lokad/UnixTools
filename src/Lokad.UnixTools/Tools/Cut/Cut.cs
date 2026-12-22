@@ -23,10 +23,10 @@ public partial record CutArgs
     [Argument("Select character positions.", Short = 'c', Long = "characters", ConsumeNextValueVerbatim = true)] public string? Characters { get; init; }
     [Argument("Use DELIM instead of tab for field mode.", Short = 'd', Long = "delimiter", ConsumeNextValueVerbatim = true)] public string? Delimiter { get; init; }
     [Argument("Select fields.", Short = 'f', Long = "fields", ConsumeNextValueVerbatim = true)] public string? Fields { get; init; }
-    [Argument("Ignore byte splitting hints.", Short = 'n', AllowRepeated = true)] public bool NoSplit { get; init; }
+    [Argument("Emit only whole characters with byte selections.", Short = 'n', Long = "no-partial", AllowRepeated = true)] public bool NoSplit { get; init; }
     [Argument("Suppress lines without field delimiters.", Short = 's', Long = "only-delimited", AllowRepeated = true)] public bool OnlyDelimited { get; init; }
     [Argument("Select the complement of the range list.", Long = "complement", AllowRepeated = true)] public bool Complement { get; init; }
-    [Argument("Use STRING as output delimiter.", Long = "output-delimiter", ConsumeNextValueVerbatim = true)] public string? OutputDelimiter { get; init; }
+    [Argument("Use STRING as output delimiter.", Short = 'O', Long = "output-delimiter", ConsumeNextValueVerbatim = true)] public string? OutputDelimiter { get; init; }
     [Argument("Use NUL as the record delimiter.", Short = 'z', Long = "zero-terminated", AllowRepeated = true)] public bool ZeroTerminated { get; init; }
     [Argument("Display help.", Long = "help", AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Display version.", Long = "version", AllowRepeated = true)] public bool Version { get; init; }
@@ -48,10 +48,10 @@ public sealed partial class Cut : IShellTool
           -c, --characters=LIST        select character positions
           -d, --delimiter=DELIM        use DELIM instead of TAB for fields
           -f, --fields=LIST            select fields
-          -n                           accepted with byte mode
+          -n, --no-partial             select a character by its last byte with -b
           -s, --only-delimited         suppress lines without delimiters
               --complement             select the complement of LIST
-              --output-delimiter=TEXT   use TEXT between selected spans or fields
+          -O, --output-delimiter=TEXT   use TEXT between selected spans or fields
           -z, --zero-terminated        use NUL instead of newline as record delimiter
               --help                   display this help and exit
               --version                output version information and exit
@@ -175,7 +175,7 @@ public sealed partial class Cut : IShellTool
             invocation.StdIn,
             invocation.StdOut,
             invocation.StdErr,
-            mode,
+            mode == CutMode.Bytes && args.NoSplit ? CutMode.CompleteBytes : mode,
             ranges,
             fieldDelimiter,
             outputDelimiter,
@@ -307,7 +307,7 @@ public sealed partial class Cut : IShellTool
                 else
                 {
                     var wroteSpan = false;
-                    foreach (var span in _mode == CutMode.Characters
+                    foreach (var span in _mode is CutMode.Characters or CutMode.CompleteBytes
                                  ? GetCharacterSpans(record.Value.Content)
                                  : _ranges.GetSpans(record.Value.Content.Length, _complement))
                     {
@@ -333,7 +333,8 @@ public sealed partial class Cut : IShellTool
             IEnumerable<CutSpan> GetCharacterSpans(ReadOnlyMemory<byte> content)
             {
                 var offset = 0;
-                var characterIndex = 0;
+                var characters = 0;
+                var countBytes = _mode == CutMode.CompleteBytes;
                 // The byte length bounds the character count, avoiding a counting pass.
                 foreach (var span in _ranges.GetSpans(content.Length, _complement))
                 {
@@ -345,18 +346,24 @@ public sealed partial class Cut : IShellTool
 
                     var start = offset;
                     AdvanceTo(span.EndExclusive);
-                    yield return new CutSpan(start, offset - start);
+                    if (offset > start)
+                        yield return new CutSpan(start, offset - start);
                 }
 
                 void AdvanceTo(int position)
                 {
-                    while (characterIndex < position && offset < content.Length)
+                    while ((countBytes ? offset : characters) < position && offset < content.Length)
                     {
-                        if (characterIndex % CancellationCheckInterval == 0)
+                        if (characters % CancellationCheckInterval == 0)
                             cancellationToken.ThrowIfCancellationRequested();
                         var status = Rune.DecodeFromUtf8(content.Span[offset..], out _, out var consumed);
-                        offset += status == OperationStatus.Done ? consumed : 1;
-                        characterIndex++;
+                        var size = status == OperationStatus.Done ? consumed : 1;
+                        // Round each range boundary down to the character
+                        // boundary. A range selects a scalar by its final byte.
+                        if (countBytes && size > position - offset)
+                            break;
+                        offset += size;
+                        characters++;
                     }
                 }
             }
@@ -415,7 +422,7 @@ public sealed partial class Cut : IShellTool
 
     public static bool IsName(string name) => name is "cut" || name.EndsWith("/cut");
 
-    private enum CutMode { Bytes, Characters, Fields }
+    private enum CutMode { Bytes, CompleteBytes, Characters, Fields }
 
 
 }
