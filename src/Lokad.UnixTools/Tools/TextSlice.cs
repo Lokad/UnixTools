@@ -44,6 +44,12 @@ internal sealed partial class TextSlice : IShellTool
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        // A final zero suffix count suppresses even opens and verbose
+        // headers. A +0 origin and head's zero prefix still process inputs.
+        if (_selection == Selection.Suffix && _count == 0)
+            return 0;
+
         var head = _selection is Selection.Prefix or Selection.ExceptLast;
         var command = head ? "head" : "tail";
         var hadError = false;
@@ -104,8 +110,6 @@ internal sealed partial class TextSlice : IShellTool
                         read = await CopyPrefixAsync(descriptor, _count).ConfigureAwait(false);
                     else if (_selection == Selection.ExceptLast && _unit == Unit.Bytes && size is { } length)
                         read = await CopyPrefixAsync(descriptor, Math.Max(0, length - _count)).ConfigureAwait(false);
-                    else if (_selection == Selection.Suffix && _count == 0)
-                        read = ByteReadResult.EndOfFile;
                     else
                     {
                         // A previous known-size prefix may have used a staging buffer.

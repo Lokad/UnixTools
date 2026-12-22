@@ -282,6 +282,36 @@ public sealed partial class TailTests
     }
 
     [Theory]
+    [InlineData("-n1 -n0 missing")]
+    [InlineData("-n0 a b")]
+    [InlineData("-v -c0 a")]
+    [InlineData("-v --lines=0 - a")]
+    [InlineData("-n3 --bytes=0 missing")]
+    public async Task Tail_ZeroSuffixSkipsOpensAndHeaders(string arguments)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", arguments.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.Appends);
+        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.ResolutionBatches);
+    }
+
+    [Theory]
+    [InlineData("-n0 -n1", "b\n")]
+    [InlineData("-n+0", "a\nb\n")]
+    [InlineData("-c+0", "a\nb\n")]
+    public async Task Tail_ZeroOriginAndReplacedZeroCountsStillReadFiles(string options, string output)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", "a\nb\n");
+        var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", [..options.Split(' '), "input"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Tail_PreservesOutputFailureWhenCleanupAlsoFails(bool readFails)
