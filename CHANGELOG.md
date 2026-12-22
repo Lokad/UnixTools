@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `cmp --print-chars` is accepted as an alias of `--print-bytes`.
+
 - `sed` file writes share a stream only for identical filename spellings. Writing to both `out` and `./out` can now overwrite bytes, as in GNU sed. Use identical spellings to concatenate writes.
 
 - `date` and `find -newermt` now read a signed number immediately after a clock as an offset, including before relative units. Use explicit `UTC` before a signed relative count to preserve the previous interpretation. Fixed US abbreviations, GMT and military letters are accepted on ISO timestamps.

@@ -23,6 +23,10 @@ public sealed class CmpTests
     [InlineData("-l -n4", 1, "1 141 142\n")]
     [InlineData("-l -n10", 1, " 1 141 142\n")]
     [InlineData("-l -i3", 1, "9  71 130\n")]
+    [InlineData("--print-chars", 1, "/a /b differ: byte 1, line 1 is 141 a 142 b\n")]
+    [InlineData("--print-chars -b --print-chars", 1, "/a /b differ: byte 1, line 1 is 141 a 142 b\n")]
+    [InlineData("--print-chars --print-bytes -l", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
+    [InlineData("-s --print-chars", 1, "")]
     [InlineData("-lb", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
     public async Task RepeatedLimitsIntersectAndPositionsStartAfterSkips(string options, int code, string expected)
     {
