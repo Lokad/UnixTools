@@ -50,11 +50,14 @@ public sealed partial class Rg
                 var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput) && !owner._args.InvertMatch;
                 using var occurrences = needSpans && !Binary
                     ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
-                var matched = (owner._maxMatches <= 0 || _matches < owner._maxMatches)
-                    && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
+                // After reaching -m, classify the remaining context normally
+                // but never extend that window when another line matches.
+                var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
+                var matched = occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken);
                 if (matched)
                 {
-                    _matches++;
+                    if (!trailing)
+                        _matches++;
                     if (Binary)
                     {
                         Completed = true;
@@ -80,7 +83,7 @@ public sealed partial class Rg
                     else if (Output.CanAcceptMore)
                         await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Matching,
                             offset, occurrences?.Current.Start + 1), occurrences).ConfigureAwait(false);
-                    _after = owner._afterContext;
+                    _after = trailing ? _after - 1 : owner._afterContext;
                 }
                 else if (Binary)
                     return;

@@ -51,7 +51,23 @@ public sealed partial class RgTests
         var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-I", "-n", "-m1", "-C2", "hit", "/input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(fileSystem.Host, CancellationToken.None));
-        Assert.Equal("255-miss\n256-before\n257:hit\n258-hit\n259-after\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("255-miss\n256-before\n257:hit\n258:hit\n259-after\n", fileSystem.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-Fn", "a", "1:a\n2:aa\n")]
+    [InlineData("-Fnv", "x", "1:a\n2:aa\n")]
+    [InlineData("-Fno", "a", "1:a\n2:a\n2:a\n")]
+    [InlineData("-Fn --column", "a", "1:1:a\n2:1:aa\n")]
+    public async Task Rg_TrailingMatchDoesNotExtendTheMaxCountWindow(string flags, string pattern, string output)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\naa\na\nx\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            [..flags.Split(' '), "-m1", "-A1", pattern, "-"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Theory]
