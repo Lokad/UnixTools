@@ -8,6 +8,7 @@ using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Commands;
 
 namespace Lokad.UnixTools.Tests;
 
@@ -337,18 +338,102 @@ public sealed partial class SedTests
     [InlineData("-i.bak", "--in-place", false)]
     [InlineData("-i", "-i.bak", true)]
     [InlineData("-i.old", "--in-place=.bak", true)]
+    [InlineData("-i.bak", "-i*", false)]
+    [InlineData("-i.bak", "--in-place=*", false)]
+    [InlineData("-i", "-i*.bak", true)]
+    [InlineData("-i*", "--in-place=*.bak", true)]
     public async Task Sed_LastInPlaceOptionSetsTheEntireSuffix(string first, string last, bool backup)
     {
         var transfers = new List<string>();
         var host = new MockFileSystem { BeforeFileTransfer = path => transfers.Add(path.Path) };
         host.AddFile("/a", "A\n");
         host.AddFile("/a.bak", "KEEP\n");
+        host.AddFile("/a*", "unrelated");
+        host.AddFile("/a*.bak", "unrelated");
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", first, last, "s/A/X/", "a")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("X\n", host.ReadFile("/a"));
         Assert.Equal(backup ? "A\n" : "KEEP\n", host.ReadFile("/a.bak"));
+        Assert.Equal("unrelated", host.ReadFile("/a*"));
+        Assert.Equal("unrelated", host.ReadFile("/a*.bak"));
         Assert.Equal(backup ? new[] { "/a.bak", "/a" } : ["/a"], transfers);
+        Assert.False(host.FileExists("/a.sed-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("**", "a", "aa")]
+    [InlineData("before-*", "a", "before-a")]
+    [InlineData("backups/*", "dir/a", "backups/dir/a")]
+    [InlineData("bak*", "./a", "bak./a")]
+    [InlineData("*.sed-tmp", "a", "a.sed-tmp")]
+    public async Task Sed_BackupTemplateUsesOriginalOperandRelativeToWorkingDirectory(
+        string template, string input, string backup)
+    {
+        var host = new MockFileSystem();
+        var source = "/wd/" + (input.StartsWith("./", StringComparison.Ordinal) ? input[2..] : input);
+        host.AddFile("/wd/" + backup, "prior");
+        host.AddFile(source, "A");
+        var args = new[] { "-i" + template, "s/A/B/", input }.Select(ShellValue.FromText).ToArray();
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(new CommandInvocation(
+            "sed", args, new ShellPath("/wd"), [], null, null, null)));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+
+        Assert.Equal("B", host.ReadFile(source));
+        Assert.Equal("A", host.ReadFile("/wd/" + backup));
+        Assert.False(host.FileExists("/wd/a.sed-tmp.1"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("./*")]
+    [InlineData("../*")]
+    [InlineData("bad\n*")]
+    [InlineData("**")]
+    public async Task Sed_RejectsAliasingOrInvalidBackupBeforeStaging(string template)
+    {
+        var host = new MockFileSystem { BeforeWritableOpen = _ => Assert.Fail("Unexpected staged edit") };
+        var name = template == "**" ? new string('a', 2100) : "a";
+        host.AddFile("/" + name, "original");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-i" + template, "s/o/X/", name)));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("original", host.ReadFile("/" + name));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Sed_CancellationDuringBackupDoesNotPublishTheEdit()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/bak/a", "old");
+        host.BeforeFileTransfer = path =>
+        {
+            Assert.Equal("/bak/a", path.Path);
+            cancellation.Cancel();
+        };
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-ibak/*", "s/A/B/", "a")));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancellation.Token));
+        Assert.Equal("old", host.ReadFile("/bak/a"));
+        Assert.Equal("A", host.ReadFile("/a"));
+        Assert.False(host.FileExists("/a.sed-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Sed_MissingBackupDirectoryReportsExpandedPathAndDiscardsStage()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-ibackups/*", "s/A/B/", "a")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("backups/a", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("A", host.ReadFile("/a"));
         Assert.False(host.FileExists("/a.sed-tmp"));
         Assert.Equal(0, host.OpenFileCount);
     }

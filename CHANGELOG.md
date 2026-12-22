@@ -8,6 +8,8 @@
   batch. Completed batches still run. Use `-0` for NUL-delimited paths.
 - `sed -i` publishes each completed edit by renaming a closed sibling. Editing
   a symbolic link replaces the link entry and leaves its target intact.
+  Backup suffixes now expand every `*` to the input name. A lone `*` disables
+  backups. Quote templates such as `-i'*.bak'` to prevent shell expansion.
 - Review `find` expressions that can change files. `-size` now rounds up to whole
   512-byte blocks by default. Use `-size 2c` for exactly two bytes. Other units
   are `b`, `w`, `k`, `M` and `G`. By default and with `-P`, the command inspects

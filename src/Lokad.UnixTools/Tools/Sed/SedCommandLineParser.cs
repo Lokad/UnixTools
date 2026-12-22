@@ -114,8 +114,9 @@ internal static class SedCommandLineParser
 
         if (error.IsEmpty && !showHelp && scripts.Count == 0)
             error = SedMessages.ErrorMissingScript;
+        var edit = backupSuffix == null ? null : new SedInPlaceEdit(backupSuffix, currentDirectory);
         return new SedInvocation(paths, scripts, error, invocation.StdIn, invocation.StdOut, invocation.StdErr,
-            backupSuffix, separate, terminator, suppressAutoPrint, regexMode, showHelp);
+            edit, separate, terminator, suppressAutoPrint, regexMode, showHelp);
     }
 
     private static ReadOnlyMemory<byte> FormatLongOptionName(ShellValue name) =>

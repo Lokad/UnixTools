@@ -170,6 +170,26 @@ internal static class SedExecutor
                 errorStatus = 2;
                 continue;
             }
+            ResolvedPath? backup = null;
+            using var editMemory = invocation.InPlace ? host.MemoryBudget.CreateScope() : null;
+            if (editMemory != null && invocation.Edit is { } edit)
+            {
+                if (edit.ResolveBackup(path, editMemory, out backup) is { } templateError)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", path.Display, templateError),
+                        cancellationToken).ConfigureAwait(false);
+                    RecordProcessingFailure();
+                    continue;
+                }
+                if (backup is { } target && await PathResolution.CheckMutationParentAsync(
+                        host, target.Lookup, target.Absolute, cancellationToken).ConfigureAwait(false) is { } backupParentError)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", target.Display, backupParentError),
+                        cancellationToken).ConfigureAwait(false);
+                    RecordProcessingFailure();
+                    continue;
+                }
+            }
             var open = await OpenInputAsync(path).ConfigureAwait(false);
             var descriptor = open.FileDescriptor;
 
@@ -266,9 +286,7 @@ internal static class SedExecutor
                 }
             }
 
-            var backupPath = string.IsNullOrEmpty(invocation.BackupSuffix)
-                ? null
-                : new ShellPath(absolutePath.Path + invocation.BackupSuffix);
+            var backupName = backup?.Absolute.FileName;
             var temporaryIndex = 0;
             var temporaryPath = new ShellPath(absolutePath.Path + ".sed-tmp");
 
@@ -297,7 +315,8 @@ internal static class SedExecutor
                             var temporarySuffix = temporaryIndex == 0 ? ".sed-tmp" : $".sed-tmp.{temporaryIndex}";
                             temporaryPath = new ShellPath(absolutePath.Path + temporarySuffix);
                             temporaryIndex++;
-                            if (temporaryPath.Equals(backupPath))
+                            // Different parent spellings may refer to the same directory.
+                            if (backupName != null && temporaryPath.FileName == backupName)
                                 continue;
 
                             // Claim the name before processing input. Collisions leave the stream
@@ -365,20 +384,18 @@ internal static class SedExecutor
                 if (inPlaceFailed)
                     continue;
 
-                if (backupPath != null)
+                if (backup is { } backupPath)
                 {
                     var backupError = await host.CopyFileAsync(
                             path.Lookup,
-                            new FilePathLookup(backupPath, FileLinkFollowing.Follow),
+                            backupPath.Lookup,
                             FileOverwriteMode.ReplaceExisting,
                             cancellationToken)
                         .ConfigureAwait(false);
                     if (backupError is { } backupCopyError)
                     {
                         await diagnostics.WriteAsync(
-                                ShellToolErrors.FormatTransferError("sed", path.Display,
-                                    ByteMemoryBuilder.CreateUnaccounted(0).Append(path.Display)
-                                        .Append(Utf8Text.Encode(invocation.BackupSuffix ?? string.Empty)).ToMemory(), backupCopyError),
+                                ShellToolErrors.FormatTransferError("sed", path.Display, backupPath.Display, backupCopyError),
                                 cancellationToken)
                             .ConfigureAwait(false);
                         RecordProcessingFailure();

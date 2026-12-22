@@ -55,6 +55,11 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## File operations
 
+For an in-place edit, `sed -i.bak` appends `.bak` to each input name. A suffix
+containing `*` expands each star to the original operand. For example,
+`sed -i'backups/*' 's/old/new/' a` saves the original as `backups/a` in an
+existing directory. A lone `*` or a bare `-i` disables backups. The last `-i` wins.
+
 `find` inspects links by default. Use `-H` to follow starting links or `-L` to follow links throughout the traversal. `find -size` counts 512-byte blocks rounded up by default. Use `-size +1024c` for files larger than 1,024 bytes. Include `{}` explicitly in `-exec` arguments and add `\n` to `-printf` formats when you want a line terminator.
 
 `readlink -f`, `-e` and `-m` normalize names lexically. Their results describe physical locations only on paths without symbolic links. The host cannot return link target text, so plain `readlink` fails. `du` reports apparent file lengths because allocation data is unavailable. The host controls permissions. `chmod +x` validates the request without changing permissions.
