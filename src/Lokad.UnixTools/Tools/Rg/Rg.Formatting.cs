@@ -7,12 +7,75 @@ using System.Threading.Tasks;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools.Rg;
 
 public sealed partial class Rg
 {
-    private static readonly ReadOnlyMemory<byte> ContextGroupSeparator = "--"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> Nul = new byte[] { 0 };
+    private static readonly ReadOnlyMemory<byte> LineFeed = "\n"u8.ToArray();
+    private ReadOnlyMemory<byte> RecordEnd => _args.NullData ? Nul : LineFeed;
+
+    private readonly record struct OutputSeparators(byte? Path, ReadOnlyMemory<byte> Match,
+        ReadOnlyMemory<byte> Context, ReadOnlyMemory<byte>? Group)
+    {
+        public static OutputSeparators Create(RgArgs args, byte? path) =>
+            new(path, Decode(args.MatchSeparator ?? ":"), Decode(args.ContextFieldSeparator ?? "-"),
+                args.NoContextSeparator ? (ReadOnlyMemory<byte>?)null : Decode(args.ContextSeparator ?? "--"));
+
+        // ripgrep accepts a small byte escape language. Unknown and incomplete
+        // escapes stay literal. Decode in place to preserve even non-UTF-8 separators.
+        public static ReadOnlyMemory<byte> Decode(string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            var length = 0;
+            for (var index = 0; index < bytes.Length; index++)
+            {
+                var current = bytes[index];
+                if (current == '\\' && index + 1 < bytes.Length)
+                {
+                    var next = bytes[index + 1];
+                    if (next == 'x' && index + 3 < bytes.Length &&
+                        ShellEscapeDecoder.TryDigitValue((char)bytes[index + 2], 16, out var high) &&
+                        ShellEscapeDecoder.TryDigitValue((char)bytes[index + 3], 16, out var low))
+                    {
+                        current = (byte)(high * 16 + low);
+                        index += 3;
+                    }
+                    else if (next is (byte)'\\' or (byte)'n' or (byte)'t' or (byte)'r' or (byte)'0')
+                    {
+                        index++;
+                        current = next switch
+                        {
+                            (byte)'n' => (byte)'\n', (byte)'t' => (byte)'\t', (byte)'r' => (byte)'\r',
+                            (byte)'0' => (byte)0, _ => next
+                        };
+                    }
+                }
+                bytes[length++] = current;
+            }
+            return bytes.AsMemory(0, length);
+        }
+    }
+
+    private async ValueTask WritePathAsync(ShellOutputBuffer output, ReadOnlyMemory<byte> path)
+    {
+        if (_separators.Path is { } separator && separator != '/')
+        {
+            while (output.Result.CanAcceptMore)
+            {
+                var index = path.Span.IndexOf((byte)'/');
+                if (index < 0)
+                    break;
+                await output.WriteAsync(path[..index]).ConfigureAwait(false);
+                await output.WriteByteAsync(separator).ConfigureAwait(false);
+                path = path[(index + 1)..];
+            }
+        }
+        await output.WriteAsync(path).ConfigureAwait(false);
+    }
+
     private static readonly ReadOnlyMemory<byte> OmittedMatchingLine = "[Omitted long matching line]"u8.ToArray();
     private static readonly ReadOnlyMemory<byte> OmittedContextLine = "[Omitted long context line]"u8.ToArray();
     private static readonly ReadOnlyMemory<byte> PreviewSuffix = " [... omitted end of long line]"u8.ToArray();
@@ -32,6 +95,8 @@ public sealed partial class Rg
         private int _previousLine;
 
         public void BeginInput() => _previousLine = 0;
+
+        public bool FirstLine => _previousLine == 0;
 
         public bool BeginLine(int lineNumber)
         {
@@ -102,36 +167,48 @@ public sealed partial class Rg
                 content = line.Kind == LineKind.Context
                     ? OmittedContextLine : OmittedMatchingLine;
         }
-        if (HasContext && groups.BeginLine(line.LineNumber))
+        var first = groups.FirstLine;
+        var separate = groups.BeginLine(line.LineNumber);
+        if (_args.Heading && first)
         {
-            await output.WriteAsync(ContextGroupSeparator).ConfigureAwait(false);
-            await output.WriteByteAsync(Terminator).ConfigureAwait(false);
+            if (separate)
+                await output.WriteAsync(_args.NullData ? LineFeed : RecordEnd).ConfigureAwait(false);
+            if (path.ShowPrefix)
+            {
+                await WritePathAsync(output, path.Display).ConfigureAwait(false);
+                await output.WriteAsync(_args.Null ? Nul : RecordEnd).ConfigureAwait(false);
+            }
         }
-        var separator = line.Kind == LineKind.Context ? (byte)'-' : (byte)':';
-        if (path.ShowPrefix)
+        else if (HasContext && separate && _separators.Group is { } group)
         {
-            await output.WriteAsync(path.Display).ConfigureAwait(false);
-            await output.WriteByteAsync(_args.Null ? (byte)0 : separator).ConfigureAwait(false);
+            await output.WriteAsync(group).ConfigureAwait(false);
+            await output.WriteAsync(RecordEnd).ConfigureAwait(false);
+        }
+        var separator = line.Kind == LineKind.Context ? _separators.Context : _separators.Match;
+        if (path.ShowPrefix && !_args.Heading)
+        {
+            await WritePathAsync(output, path.Display).ConfigureAwait(false);
+            await output.WriteAsync(_args.Null ? Nul : separator).ConfigureAwait(false);
         }
         if (_args.ShowLineNumbers)
         {
             await output.WriteIntegerAsync(line.LineNumber).ConfigureAwait(false);
-            await output.WriteByteAsync(separator).ConfigureAwait(false);
+            await output.WriteAsync(separator).ConfigureAwait(false);
         }
         if (_args.Column && line.Column is { } column)
         {
             await output.WriteIntegerAsync(column).ConfigureAwait(false);
-            await output.WriteByteAsync(separator).ConfigureAwait(false);
+            await output.WriteAsync(separator).ConfigureAwait(false);
         }
         if (_args.ByteOffset)
         {
             await output.WriteIntegerAsync(line.ByteOffset).ConfigureAwait(false);
-            await output.WriteByteAsync(separator).ConfigureAwait(false);
+            await output.WriteAsync(separator).ConfigureAwait(false);
         }
         await output.WriteAsync(content).ConfigureAwait(false);
         await output.WriteAsync(suffix).ConfigureAwait(false);
         if (!suffix.IsEmpty || content.IsEmpty || content.Span[^1] != Terminator)
-            await output.WriteByteAsync(Terminator).ConfigureAwait(false);
+            await output.WriteAsync(RecordEnd).ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         return output.Result;
 
@@ -196,8 +273,8 @@ public sealed partial class Rg
         using var outputMemory = budget.BeginTemporaryAllocation();
 
         var output = budget.GetOutput(host, _stdOut, cancellationToken);
-        await output.WriteAsync(path).ConfigureAwait(false);
-        await output.WriteByteAsync(_args.Null ? (byte)0 : _args.ListFiles ? (byte)'\n' : Terminator).ConfigureAwait(false);
+        await WritePathAsync(output, path).ConfigureAwait(false);
+        await output.WriteAsync(_args.Null ? Nul : _args.ListFiles ? LineFeed : RecordEnd).ConfigureAwait(false);
         await output.FlushAsync().ConfigureAwait(false);
         return output.Result;
     }

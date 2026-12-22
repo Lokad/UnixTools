@@ -54,7 +54,7 @@ public sealed partial class Rg
             // Binary summaries are diagnostics, not NUL-delimited filename records.
             if (path.ShowPrefix)
             {
-                await output.WriteAsync(path.Display).ConfigureAwait(false);
+                await WritePathAsync(output, path.Display).ConfigureAwait(false);
                 await output.WriteAsync(BinaryPathSeparator).ConfigureAwait(false);
             }
             await output.WriteAsync(BinaryMatch).ConfigureAwait(false);

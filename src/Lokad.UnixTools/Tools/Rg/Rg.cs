@@ -120,7 +120,19 @@ public partial record RgArgs
     [Argument("Read .gitignore.", Long = "ignore-vcs", AllowRepeated = true)] public bool IgnoreVcs { get; init; }
     [Argument("Apply .gitignore outside Git trees.", Long = "no-require-git", AllowRepeated = true)] public bool NoRequireGit { get; init; }
     [Argument("Require a .git marker for .gitignore.", Long = "require-git", AllowRepeated = true)] public bool RequireGit { get; init; }
-    [Argument("No heading (accepted, ignored).", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
+    [Argument("Group matching lines under their filename.", Long = "heading", AllowRepeated = true)]
+    public bool Heading { get; init; }
+    [Argument("Override the directory separator in printed paths.", Long = "path-separator", ConsumeNextValueVerbatim = true)]
+    public string? PathSeparator { get; init; }
+    [Argument("Separate match fields with these bytes.", Long = "field-match-separator", ConsumeNextValueVerbatim = true)]
+    public string? MatchSeparator { get; init; }
+    [Argument("Separate context fields with these bytes.", Long = "field-context-separator", ConsumeNextValueVerbatim = true)]
+    public string? ContextFieldSeparator { get; init; }
+    [Argument("Separate disjoint context groups with this record.", Long = "context-separator", ConsumeNextValueVerbatim = true)]
+    public string? ContextSeparator { get; init; }
+    [Argument("Omit the separator between context groups.", Long = "no-context-separator", AllowRepeated = true)]
+    public bool NoContextSeparator { get; init; }
+    [Argument("Print filenames as prefixes.", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
     [Argument("Suppress file access error messages.", Long = "no-messages", AllowRepeated = true)] public bool NoMessages { get; init; }
     [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', AllowRepeated = true)] public bool Unrestricted { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
@@ -140,6 +152,7 @@ public sealed partial class Rg : IShellTool
     private readonly ResolvedPath _defaultPath;
     private readonly long _globMemory;
     private readonly PathOrder _order;
+    private readonly OutputSeparators _separators;
     private readonly RgBinaryMode _binaryMode;
     /// <summary> Borrows the invocation's input; the command caller owns its lifetime. </summary>
     private readonly FileDescriptor _stdIn;
@@ -168,6 +181,7 @@ public sealed partial class Rg : IShellTool
         IReadOnlyList<ResolvedPath> paths,
         ResolvedPath defaultPath,
         int globBytes,
+        OutputSeparators separators,
         PathOrder order,
         RgBinaryMode binaryMode,
         FileDescriptor stdIn,
@@ -185,6 +199,7 @@ public sealed partial class Rg : IShellTool
         _defaultPath = defaultPath;
         // Include per-pattern tables, owned token/segment copies and compiler scratch space.
         _globMemory = 320L * (args.Globs.Length + args.IgnoreCaseGlobs.Length) + 96L * globBytes;
+        _separators = separators;
         _order = order;
         _binaryMode = binaryMode;
         _stdIn = stdIn;
@@ -225,6 +240,9 @@ public sealed partial class Rg : IShellTool
         var usePcre2 = false;
         var multiline = false;
         var searchZip = false;
+        byte? pathSeparator = null;
+        var noContextSeparator = false;
+        var heading = false;
         var trim = false;
         var passthru = false;
         int? before = null, after = null, both = null;
@@ -275,6 +293,8 @@ public sealed partial class Rg : IShellTool
             UsePcre2 = usePcre2,
             Multiline = multiline,
             SearchZip = searchZip,
+            Heading = heading,
+            NoContextSeparator = noContextSeparator,
             Trim = trim,
             Passthru = passthru,
             BeforeContext = before,
@@ -379,6 +399,11 @@ public sealed partial class Rg : IShellTool
             .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
             .ToList();
 
+        var separatorSize = (args.MatchSeparator?.Length ?? 0L) + (args.ContextFieldSeparator?.Length ?? 0L)
+                            + (args.NoContextSeparator ? 0 : args.ContextSeparator?.Length ?? 0L);
+        if (separatorSize > 0 && !invocation.TryChargeArgumentCopies(2 * separatorSize, out var separatorError))
+            return new Error(separatorError, invocation, 2);
+
         return new Rg(
             options,
             inlinePatterns,
@@ -386,6 +411,7 @@ public sealed partial class Rg : IShellTool
             paths,
             defaultPath,
             globBytes,
+            OutputSeparators.Create(args, pathSeparator),
             order,
             binaryMode,
             invocation.StdIn,
@@ -479,6 +505,9 @@ public sealed partial class Rg : IShellTool
                         case "no-multiline": multiline = false; break;
                         case "search-zip": searchZip = true; break;
                         case "no-search-zip": searchZip = false; break;
+                        case "heading": heading = true; break;
+                        case "no-heading": heading = false; break;
+                        case "no-context-separator": noContextSeparator = true; break;
                         case "trim": trim = true; break;
                         case "no-trim": trim = false; break;
                         case "passthru" or "passthrough":
@@ -532,6 +561,17 @@ public sealed partial class Rg : IShellTool
                         case "max-columns-preview": columnsPreview = true; break;
                         case "no-max-columns-preview": columnsPreview = false; break;
                     }
+                }
+                if (token is LongArgWithValue { Name: "context-separator" })
+                    noContextSeparator = false;
+                if (token is LongArgWithValue { Name: "path-separator" } separator)
+                {
+                    if (separator.Value.Length > 4 || OutputSeparators.Decode(separator.Value) is not { Length: <= 1 } bytes)
+                    {
+                        error = "rg: --path-separator requires at most one byte\n";
+                        return false;
+                    }
+                    pathSeparator = bytes.IsEmpty ? null : bytes.Span[0];
                 }
                 if (token is LongArgWithValue { Name: "max-filesize" } size)
                 {

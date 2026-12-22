@@ -104,11 +104,11 @@ public sealed partial class Rg
                 var writer = budget.GetOutput(host, _stdOut, cancellationToken);
                 if (path.ShowPrefix)
                 {
-                    await writer.WriteAsync(path.Display).ConfigureAwait(false);
+                    await WritePathAsync(writer, path.Display).ConfigureAwait(false);
                     await writer.WriteByteAsync(_args.Null ? (byte)0 : (byte)':').ConfigureAwait(false);
                 }
                 await writer.WriteIntegerAsync(matchCount).ConfigureAwait(false);
-                await writer.WriteByteAsync(Terminator).ConfigureAwait(false);
+                await writer.WriteAsync(RecordEnd).ConfigureAwait(false);
                 await writer.FlushAsync().ConfigureAwait(false);
                 output = writer.Result;
             }

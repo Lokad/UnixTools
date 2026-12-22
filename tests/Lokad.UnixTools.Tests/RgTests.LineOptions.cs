@@ -37,6 +37,64 @@ public sealed partial class RgTests
     public Task TrimKeepsNonAsciiSpaceAndOriginalColumn() =>
         CheckRecordsAsync("\v\f a\n\u00a0a\n", 0, "1:4:a\n2:3:\u00a0a\n", "--trim", "--column", "a");
 
+    [Theory]
+    [InlineData("--field-match-separator=: --field-match-separator=/", "1/a\n2-b\n--\n4/a\n")]
+    [InlineData("--context-separator=old --context-separator=", "1:a\n2-b\n\n4:a\n")]
+    [InlineData("--context-separator=old --no-context-separator", "1:a\n2-b\n4:a\n")]
+    [InlineData("--no-context-separator --context-separator=!", "1:a\n2-b\n!\n4:a\n")]
+    [InlineData("--field-match-separator= --field-context-separator=::", "1a\n2::b\n--\n4a\n")]
+    [InlineData("--field-match-separator=\\x00\\t\\q", "1\0\t\\qa\n2-b\n--\n4\0\t\\qa\n")]
+    public Task FieldAndGroupSeparatorsAreIndependent(string flags, string expected) =>
+        CheckRecordsAsync("a\nb\nc\na", 0, expected, ["-nA1", .. flags.Split(' '), "a"]);
+
+    [Fact]
+    public async Task HexEscapedSeparatorCanEmitInvalidUtf8()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "-n", "--field-match-separator=\\xff", "a", "-")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 49, 255, 97, 10 }, host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("--heading -n", "d/a\n1:hit\n\nd/c\n1:hit\n")]
+    [InlineData("--no-heading --heading -n0", "d/a\01:hit\n\nd/c\01:hit\n")]
+    [InlineData("--heading -I", "hit\n\nhit\n")]
+    [InlineData("--heading --no-heading -n", "d/a:1:hit\nd/c:1:hit\n")]
+    [InlineData("--heading -n -C1 --context-separator=X", "d/a\n1:hit\n\nd/c\n1:hit\n")]
+    [InlineData("--path-separator=X --path-separator=\\t -n", "d\ta:1:hit\nd\tc:1:hit\n")]
+    [InlineData("--path-separator=X --path-separator= -n", "d/a:1:hit\nd/c:1:hit\n")]
+    [InlineData("--path-separator=| --field-match-separator=:: --column -b", "d|a::1::1::0::hit\nd|c::1::1::0::hit\n")]
+    [InlineData("--path-separator=X --field-match-separator=:: -c", "dXa:1\ndXc:1\n")]
+    [InlineData("--path-separator=X -l", "dXa\ndXc\n")]
+    public async Task HeadingAndPrintedPathsLeaveLookupsUnchanged(string flags, string output)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/a", "hit\n");
+        host.AddFile("/d/b", "miss\n");
+        host.AddFile("/d/c", "hit\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            [.. flags.Split(' '), "--sort=path", "hit", "d/a", "d/b", "d/c"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--path-separator=é")]
+    [InlineData("--path-separator=ab")]
+    public async Task InvalidPathSeparatorsFailEvenWhenOverridden(string flag)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Tools.Error>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            flag, "--path-separator=.", "a", "-")));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("path-separator", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
     private static async Task CheckRecordsAsync(string input, int status, string output, params string[] arguments)
     {
         var host = new MockFileSystem();
