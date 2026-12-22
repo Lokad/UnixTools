@@ -29,6 +29,10 @@ public partial record TarArgs
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
     [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
+    [Argument("Select compression by archive suffix.", Short = 'a', Long = "auto-compress", AllowRepeated = true)]
+    public bool AutoCompress { get; init; }
+    [Argument("Disable suffix-based compression.", Long = "no-auto-compress", AllowRepeated = true)]
+    public bool NoAutoCompress { get; init; }
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
     [Argument("Send extracted files to standard output.", Short = 'O', Long = "to-stdout", AllowRepeated = true)]
     public bool ToStdout { get; init; }
@@ -42,6 +46,14 @@ public partial record TarArgs
     public bool SkipOld { get; init; }
     [Argument("Resolve following operands relative to DIR.", Short = 'C', Long = "directory", ConsumeNextValueVerbatim = true)]
     public RawShellPath[] Directories { get; init; } = [];
+    [Argument("Insert a literal file operand.", Long = "add-file", ConsumeNextValueVerbatim = true)]
+    public string[] AddedFiles { get; init; } = [];
+    [Argument("Use literal input list names (the default).", Long = "verbatim-files-from", AllowRepeated = true)]
+    public bool VerbatimFilesFrom { get; init; }
+    [Argument("Omit typical editor backups.", Long = "exclude-backups", AllowRepeated = true)]
+    public bool ExcludeBackups { get; init; }
+    [Argument("Omit version control files.", Long = "exclude-vcs", AllowRepeated = true)]
+    public bool ExcludeVcs { get; init; }
     [Argument("Exclude matching member paths.", Long = "exclude", ConsumeNextValueVerbatim = true)]
     public string[] Excludes { get; init; } = [];
     [Argument("Read exclusions from FILE.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
@@ -85,6 +97,12 @@ public sealed partial class Tar : IShellTool
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
           -z, --gzip         use gzip compression
+          -a, --auto-compress select gzip by .gz, .tgz or .taz suffix on creation
+              --no-auto-compress disable suffix-based compression
+              --add-file=PATH insert an operand, even one starting with a dash
+              --verbatim-files-from use literal file lists (default)
+              --exclude-backups skip editor backups
+              --exclude-vcs  skip version control files and directories
           -O, --to-stdout    write extracted file contents to stdout in archive order
           -k, --keep-old-files
                             preserve existing files and report an error
@@ -180,6 +198,7 @@ public sealed partial class Tar : IShellTool
 
         TarArgs args;
         var verbosity = 0;
+        var autoCompress = false;
         var sources = new List<Source>();
         var separator = (byte)'\n';
         var stdinList = false;
@@ -198,7 +217,7 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'C'))
+                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'C'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
                     if (option is 'f' or 'T' or 'X' or 'C')
@@ -214,7 +233,7 @@ public sealed partial class Tar : IShellTool
             }
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
                 [('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
-                 (null, "exclude"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
+                 (null, "exclude"), (null, "add-file"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<TarArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
@@ -228,11 +247,31 @@ public sealed partial class Tar : IShellTool
                     hasArchive = true;
                 }
                 if (token is ShortArgSet flags)
-                    verbosity += flags.Options.Count(option => option is 'v' or 't');
+                {
+                    foreach (var option in flags.Options)
+                    {
+                        if (option is 'v' or 't')
+                            verbosity++;
+                        if (option == 'a')
+                            autoCompress = true;
+                    }
+                }
                 else if (token is LongArg { Name: "verbose" or "list" })
                     verbosity++;
                 switch (token)
                 {
+                    case LongArg { Name: "auto-compress" or "no-auto-compress" } compression:
+                        autoCompress = compression.Name == "auto-compress";
+                        break;
+                    case LongArg { Name: "exclude-vcs" }:
+                        sources.Add(Preset.Vcs);
+                        break;
+                    case LongArg { Name: "exclude-backups" }:
+                        sources.Add(Preset.Backups);
+                        break;
+                    case LongArg { Name: "verbatim-files-from" }:
+                        sources.Add(Preset.Verbatim);
+                        break;
                     case ShortArgWithValue { Name: 'C' } dir:
                         sources.Add(new ChangeDirectory(dir.Value));
                         break;
@@ -253,10 +292,11 @@ public sealed partial class Tar : IShellTool
                     case LongArg { Name: "recursion" or "no-recursion" } recursion:
                         sources.Add(new Recursion(recursion.Name == "recursion"));
                         break;
-                    case ValueArg value:
-                        if (matching.Wildcards == true && !invocation.TryChargeArgumentCopies(6L * value.Value.Length, out var wildcardError))
+                    case ValueArg or LongArgWithValue { Name: "add-file" }:
+                        var name = token is ValueArg value ? value.Value : ((LongArgWithValue)token).Value;
+                        if (matching.Wildcards == true && !invocation.TryChargeArgumentCopies(6L * name.Length, out var wildcardError))
                             return new Error(wildcardError, invocation, 2);
-                        sources.Add(new Literal(value.Value, matching));
+                        sources.Add(new Literal(name, matching));
                         break;
                     case LongArg { Name: "null" }: separator = 0; break;
                     case LongArg { Name: "no-null" }: separator = (byte)'\n'; break;
@@ -339,7 +379,22 @@ public sealed partial class Tar : IShellTool
         }
         var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
-        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, occurrence, order, invocation, options);
+        var gzip = args.Gzip;
+        if (mode == Mode.Create && autoCompress && args.ArchiveFile is { } fileName)
+        {
+            var dot = fileName.LastIndexOf('.');
+            var suffix = dot < 0 ? default : fileName.AsSpan(dot);
+            switch (suffix)
+            {
+                case ".gz" or ".tgz" or ".taz":
+                    gzip = true;
+                    break;
+                case ".Z" or ".taZ" or ".bz2" or ".tbz" or ".tbz2" or ".tz2" or ".lz" or ".lzma" or ".tlz"
+                    or ".lzo" or ".xz" or ".txz" or ".zst" or ".tzst":
+                    return Invalid(invocation, $"tar: unsupported compression suffix '{suffix}'\n");
+            }
+        }
+        return new Tar(mode, detail, extraction, sources, archive, gzip, occurrence, order, invocation, options);
     }
 
     private async Task<int> CreateAsync(

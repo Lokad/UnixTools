@@ -4,6 +4,10 @@
 
 ### Upgrading from 0.2.0
 
+- `tar` accepts `-a`, `--no-auto-compress`, `--add-file`,
+  `--verbatim-files-from`, `--exclude-backups` and `--exclude-vcs`.
+  Creation with these switches can now replace a named archive. Automatic
+  compression supports gzip and rejects recognized unsupported codecs.
 - `file` supports `-i`, `--mime`, `--mime-type` and `--mime-encoding`
   from its bounded sample. It also recognizes the ustar signature.
 - `find -printf` and `-fprintf` support field widths, alignment, precision

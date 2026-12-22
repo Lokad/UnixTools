@@ -8,6 +8,87 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-acf", "t.tar.gz", true)]
+    [InlineData("acf", "t.tgz", true)]
+    [InlineData("--auto-compress -acf", "t.taz", true)]
+    [InlineData("-a --no-auto-compress -cf", "t.tar.gz", false)]
+    [InlineData("--no-auto-compress --auto-compress -cf", "t.tar.gz", true)]
+    [InlineData("-a --no-auto-compress -acf", "t.tar.gz", true)]
+    [InlineData("-acf", "t.GZ", false)]
+    [InlineData("-acf", "t.tar", false)]
+    [InlineData("-azcf", "t.tar", true)]
+    [InlineData("-az --no-auto-compress -cf", "t.gz", true)]
+    public async Task AutoCompressionUsesTheFinalModeAndNamedSuffix(string flags, string archive, bool gzip)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", [.. flags.Split(' '), archive, "a"])));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(gzip, host.ReadFileBytes("/" + archive).AsSpan().StartsWith(new byte[] { 0x1f, 0x8b }));
+        var read = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xOf", archive)));
+        Assert.Equal(0, await read.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("data", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("t.tar.xz")]
+    [InlineData("t.tar.bz2")]
+    [InlineData("t.zst")]
+    [InlineData("t.tlz")]
+    public async Task UnsupportedCompressionPreservesTheArchive(string archive)
+    {
+        var host = new MockFileSystem { BeforeWritableOpen = _ => Assert.Fail("Unexpected archive open") };
+        host.AddFile("/a", "data");
+        host.AddFile("/" + archive, "sentinel");
+        var create = Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", "-acf", archive, "a")));
+        Assert.Equal(2, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("sentinel", host.ReadFile("/" + archive));
+        Assert.Contains("unsupported compression", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Fact]
+    public async Task AddedFilesKeepDirectoryAndListOrderIncludingLeadingDashes()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A");
+        host.AddFile("/d/b", "B");
+        host.AddFile("/d/-a", "C");
+        host.AddFile("/d/-x", "D");
+        host.AddFile("/list", "-a\n");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "--add-file=a", "-C", "d",
+            "b", "--verbatim-files-from", "--verbatim-files-from", "-Tlist", "--add-file", "-x")));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        var read = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xOf", "t")));
+        Assert.Equal(0, await read.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ABCD", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task PresetExclusionsApplyToFollowingRootsAndPruneBeforeOpeningChildren()
+    {
+        var host = new MockFileSystem();
+        foreach (var name in new[] { "early~", "a~", ".git/HEAD", "d/.git/config", "d/.hgignore", "d/.#x", "d/#x#", "d/keep" })
+            host.AddFile("/" + name, "data");
+        var opened = new List<string>();
+        host.AfterReadOpen = path => { opened.Add(path.Path); return Task.CompletedTask; };
+        host.BeforeListDirectory = path => Assert.Equal("/d", path.Path);
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "early~", "--exclude-backups",
+            "--exclude-backups", "a~", "--exclude-vcs", "--exclude-vcs", ".git/HEAD", "d")));
+        Assert.Equal(0, await create.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(["/early~", "/d/keep"], opened);
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("early~\nd/\nd/keep\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("--sort=name")]
     [InlineData("--sort=none --sort=name")]
     public async Task SortByNameOrdersEachDirectoryAndKeepsContentsPaired(string options)

@@ -22,6 +22,19 @@ public sealed partial class Tar
     }
 
     private sealed record Literal(string Name, Matching Matching) : Source;
+    // GNU's built-in patterns keep their own wildcard and case rules.
+    private sealed record Preset(string Option, IReadOnlyList<FileNamePattern> Patterns) : Source
+    {
+        public static readonly Preset Verbatim = new("--verbatim-files-from", []);
+        public static readonly Preset Backups = new("--exclude-backups",
+            [new("*~", false), new(".#*", false), new("#*#", false)]);
+        public static readonly Preset Vcs = new("--exclude-vcs", new[]
+        {
+            "CVS", "RCS", "SCCS", ".cvsignore", ".svn", ".git", ".gitattributes", ".gitignore", ".gitmodules",
+            ".hg", ".hgignore", ".hgtags", ".bzr", ".bzrignore", ".bzrtags", "_darcs", "{arch}", ".arch-ids",
+            "=RELEASE-ID", "=meta-update", "=update"
+        }.Select(name => FileNamePattern.Literal(name, false)).ToArray());
+    }
     private sealed record ExclusionFile(TextInputOperand Input, Matching Matching) : Source;
     private sealed record Exclusion(FileNamePattern Pattern) : Source;
     private sealed record Recursion(bool Enabled) : Source;
@@ -102,9 +115,19 @@ public sealed partial class Tar
         var duplicate = false;
         var recursive = true;
         var patterns = new List<FileNamePattern>();
+        var applied = new HashSet<Preset>();
         foreach (var source in _sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (source is Preset preset)
+            {
+                if (applied.Add(preset) && preset.Patterns.Count != 0)
+                {
+                    patterns.AddRange(preset.Patterns);
+                    group = null;
+                }
+                continue;
+            }
             if (source is Exclusion exclusion)
             {
                 patterns.Add(exclusion.Pattern);
@@ -189,11 +212,12 @@ public sealed partial class Tar
             ? await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false)
             : await ReadArchiveAsync(host, new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count)),
                 diagnostics, cancellationToken).ConfigureAwait(false);
-        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile)
+        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile or Preset)
         {
             var option = _sources[^1] switch
             {
                 ChangeDirectory => "-C",
+                Preset preset => preset.Option,
                 ExclusionFile => "-X",
                 Recursion recursion => recursion.Enabled ? "--recursion" : "--no-recursion",
                 _ => "--exclude"
