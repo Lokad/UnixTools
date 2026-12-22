@@ -438,6 +438,29 @@ public sealed class ZipUpdateTests
     }
 
     [Fact]
+    public async Task LaterArchiveReplacementSurvivesAStaleUpdate()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.AddFile("/b", "new");
+        FileDescriptor? staging = null;
+        host.BeforeAppend = (descriptor, _, _) => staging ??= descriptor;
+        host.AfterDescriptorClose = descriptor =>
+        {
+            if (descriptor == staging)
+                host.AddFile("/t.zip", "later archive");
+            return null;
+        };
+        host.BeforeFileTransfer = _ => Assert.Fail("Unexpected rename");
+
+        Assert.Equal(1, await RunAsync(host, "t.zip", "b"));
+        Assert.Equal("later archive", host.ReadFile("/t.zip"));
+        Assert.False(host.FileExists("/t.zip.zip-tmp"));
+        Assert.Contains("changed", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task CancellationDiscardsStagingFile()
     {
         using var cancellation = new CancellationTokenSource();

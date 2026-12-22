@@ -36,14 +36,15 @@ public sealed partial class Zip
         // A replacement renames a directory entry. Never follow a final link to
         // read a different archive or wait on a FIFO for an update.
         var existing = archivePath.WithLinkFollowing(FileLinkFollowing.NoFollow);
-        var resolved = await host.ResolveFileAsync(existing.Lookup, ct).ConfigureAwait(false);
+        var resolved = await host.ResolveFileAsync(existing.Lookup, FilePathInfoRequest.Metadata, ct).ConfigureAwait(false);
         if ((deletion != null || prepareUpdates != null) && resolved.Error == null && resolved.Info.Kind == FilePathKind.Missing)
         {
             if (deletion != null)
                 await diagnostics.WriteAsync("zip: Nothing to do\n", ct).ConfigureAwait(false);
             return 12;
         }
-        if (resolved.Error != null || resolved.Info.Kind != FilePathKind.File || resolved.File?.Snapshot == null)
+        if (resolved.Error != null || resolved.Info.Kind != FilePathKind.File || !resolved.Info.HasMetadata ||
+            resolved.File?.Snapshot == null)
         {
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display,
                 resolved.Error ?? resolved.File?.Error ?? new OperationError("Not a regular archive\n")), ct)
@@ -64,6 +65,13 @@ public sealed partial class Zip
             if (!ready || temporary is not { } staged)
                 return 1;
 
+            if (await TemporaryOutput.ValidateReplacementAsync(host, existing.Lookup, resolved.Info.Metadata, ct)
+                    .ConfigureAwait(false) is { } changed)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, changed), ct)
+                    .ConfigureAwait(false);
+                return 1;
+            }
             ct.ThrowIfCancellationRequested();
             var rename = await host.RenameEntryAsync(staged.Path.Lookup.EntryPath, existing.Lookup.EntryPath,
                 FileOverwriteMode.ReplaceExisting, ct).ConfigureAwait(false);
