@@ -27,6 +27,9 @@ public partial record UniqArgs
     public bool OnlyUnique { get; init; }
     [Argument("Ignore ASCII case.", Short = 'i', Long = "ignore-case", AllowRepeated = true)]
     public bool IgnoreCase { get; init; }
+    [Argument("Historical -N spelling for the number of fields to skip.",
+        ShortNames = new[] { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' }, AllowRepeated = true)]
+    public bool NumericSkipFields { get; init; }
     [Argument("Skip this many fields before comparing.", Short = 'f', Long = "skip-fields", ConsumeNextValueVerbatim = true)]
     public string[] SkipFields { get; init; } = [];
     [Argument("Skip this many characters after the fields.", Short = 's', Long = "skip-chars", ConsumeNextValueVerbatim = true)]
@@ -92,8 +95,18 @@ public sealed class Uniq : IShellTool
             var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);
             var separation = Separation.None;
+            int? historicalFields = null;
             while (tokens.Shift() is { } token)
             {
+                // GNU uniq accumulates the historical digits across groups
+                // until an explicit field count resets that accumulator.
+                if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "skip-fields" })
+                    historicalFields = null;
+                if (token is ShortArgSet group)
+                    foreach (var flag in group.Options)
+                        if (char.IsAsciiDigit(flag))
+                            historicalFields = AppendDigit(historicalFields ?? 0, flag);
+
                 if (token is ShortArgSet flags && flags.Options.Contains('D')
                     || token is LongArg { Name: "all-repeated" })
                     separation = Separation.None;
@@ -131,9 +144,13 @@ public sealed class Uniq : IShellTool
             var paths = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
             return new Uniq(paths.Count == 0 ? TextInputOperand.StandardInput : paths[0],
                 paths.Count < 2 ? null : paths[1].Path, invocation, args with { PrintDuplicates = allRepeated },
-                new Comparison(fields, skip, width), separation);
+                new Comparison(historicalFields ?? fields, skip, width), separation);
 
             Error Invalid(string message) => new(Utf8Text.Encode($"uniq: {message}\n"), invocation, 1);
+
+            // Larger counts are equivalent for any representable record.
+            static int AppendDigit(int count, char digit) =>
+                (int)Math.Min(int.MaxValue, count * 10L + digit - '0');
 
             static bool TryCount(string[] options, int initial, out int count)
             {
@@ -150,8 +167,7 @@ public sealed class Uniq : IShellTool
                     {
                         if (!char.IsAsciiDigit(digit))
                             return false;
-                        // Larger values are equivalent for any representable record.
-                        count = (int)Math.Min(int.MaxValue, count * 10L + digit - '0');
+                        count = AppendDigit(count, digit);
                     }
                 }
                 return true;

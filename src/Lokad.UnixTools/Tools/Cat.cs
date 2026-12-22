@@ -16,6 +16,8 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Concatenates files to stdout.", AllowSingleDashLongOptions = false)]
 public partial record CatArgs
 {
+    [Argument("Accepted for compatibility. Output is written in host batches.", Short = 'u', AllowRepeated = true)]
+    public bool Unbuffered { get; init; }
     [Argument("Number all lines.", Short = 'n', Long = "number", AllowRepeated = true)] public bool NumberLines { get; private init; }
     [Argument("Number non-blank lines.", Short = 'b', Long = "number-nonblank", AllowRepeated = true)] public bool NumberNonBlank { get; private init; }
     [Argument("Show non-printing characters.", Short = 'v', Long = "show-nonprinting", AllowRepeated = true)] public bool V { get; init; }

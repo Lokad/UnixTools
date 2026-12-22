@@ -12,6 +12,20 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class CatTests
 {
+    [Theory]
+    [InlineData("-u", "-u", "a\0b\n")]
+    [InlineData("-un", "-u", "     1\ta\0b\n")]
+    [InlineData("-n", "-uu", "     1\ta\0b\n")]
+    public async Task Cat_CompatibilityFlagPreservesBytesAndNumbering(string first, string last, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\0b\n");
+        var tool = Assert.IsType<Cat>(Cat.TryParse(BuildInvocation("cat", first, last)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task Cat_PrintsFileContents()
     {

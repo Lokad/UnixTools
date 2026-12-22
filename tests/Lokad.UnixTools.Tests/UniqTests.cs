@@ -12,6 +12,39 @@ namespace Lokad.UnixTools.Tests;
 public sealed class UniqTests
 {
     [Theory]
+    [InlineData("-1", "a x\nc y\n")]
+    [InlineData("-1 -f0", "a x\nb x\nc y\n")]
+    [InlineData("-f0 -1", "a x\nc y\n")]
+    [InlineData("-1c", "      2 a x\n      1 c y\n")]
+    [InlineData("-c1", "      2 a x\n      1 c y\n")]
+    [InlineData("-1 --skip-fields=2 -1", "a x\nc y\n")]
+    public async Task Uniq_HistoricalCountsAndExplicitFieldsFollowArgumentOrder(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a x\nb x\nc y\n");
+        var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", options.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("-1 -2")]
+    [InlineData("-1 -i2")]
+    [InlineData("-12")]
+    public async Task Uniq_AccumulatesDigitsAcrossGroupsAndRespectsTerminator(string options)
+    {
+        const string first = "a 2 3 4 5 6 7 8 9 10 11 12 z\n";
+        const string second = "b 2 3 4 5 6 7 8 9 10 11 x z\n";
+        const string third = "c 2 3 4 5 6 7 8 9 10 11 y q\n";
+        var host = new MockFileSystem();
+        host.AddFile("/-3", first + second + third);
+        var tool = Assert.IsType<Uniq>(Uniq.TryParse(BuildInvocation("uniq", [.. options.Split(' '), "--", "-3"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(first + third, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Uniq_LongRepeatedFlagGroupHasBoundedAllocations(bool invalidSuffix)

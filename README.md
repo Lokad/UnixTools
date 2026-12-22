@@ -61,6 +61,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode.
 
+`uniq -1` skips one field. Historical digits accumulate across options, so `uniq -1 -2` means `uniq -f12`. An explicit `-f` resets the historical count. `cat -u` is accepted for compatibility and leaves host writes unchanged.
+
 ## Columns
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.
