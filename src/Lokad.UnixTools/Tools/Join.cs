@@ -127,7 +127,10 @@ public sealed class Join : IShellTool
         var order = OrderCheck.Automatic;
         try
         {
-            if (!invocation.TryGetTextArguments(out var text, out var error))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('t', null), ('1', null), ('2', null), ('o', null), ('a', null), ('j', null), ('v', null),
+                 ('e', null)],
+                out var text, out var error))
                 return new Error(error, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<JoinArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);

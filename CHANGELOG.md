@@ -4,6 +4,10 @@
 
 ### Upgrading from 0.2.0
 
+- Attached short options now keep their leading `=` in `cut`, `seq`, `column`,
+  `paste`, `join`, `nl`, `stat`, `ls`, `du`, `date`, `fold`, `uniq` and `sdiff`.
+  Use `cut -d= -f2` to select the second equals-separated field. For numeric
+  values use `diff -U1` or `--unified=1`. `diff -U=1` now fails with status 2.
 - Review `zip -j` exclusions before creating or updating archives. The last
   component of each pattern now matches the complete source path, as in
   Info-ZIP. `-x dir/x.txt` can include a previously excluded `dir/x.txt`.

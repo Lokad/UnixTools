@@ -89,7 +89,9 @@ public sealed class Fold : IShellTool
 
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('w', "width")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<FoldArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);

@@ -27,10 +27,10 @@ public partial record ColumnArgs
     [Argument("Keep empty input lines.", Short = 'L', Long = "keep-empty-lines", AllowRepeated = true)]
     public bool KeepEmptyLines { get; init; }
 
-    [Argument("Characters separating table fields.", Short = 's', Long = "separator")]
+    [Argument("Characters separating table fields.", Short = 's', Long = "separator", ConsumeNextValueVerbatim = true)]
     public string? Separator { get; init; }
 
-    [Argument("String separating output table columns.", Short = 'o', Long = "output-separator")]
+    [Argument("String separating output table columns.", Short = 'o', Long = "output-separator", ConsumeNextValueVerbatim = true)]
     public string? OutputSeparator { get; init; }
 
     [Argument("Fill rows before columns.", Short = 'x', Long = "fillrows", AllowRepeated = true)]
@@ -129,7 +129,11 @@ public sealed partial class Column : IShellTool
         ColumnArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
+                 ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
+                 ('l', "table-columns-limit"), ('n', "table-name")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             args = Parser.Parse<ColumnArgs>(textArguments);
         }

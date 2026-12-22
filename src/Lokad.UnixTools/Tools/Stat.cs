@@ -73,7 +73,9 @@ public sealed partial class Stat : IShellTool
         var outputMode = OutputMode.Default;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('c', "format"), (null, "printf"), (null, "cached")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<StatArgs>(textArguments);
             if (Parser.IsHelpRequested<StatArgs>(tokens))

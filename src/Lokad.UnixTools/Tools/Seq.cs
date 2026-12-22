@@ -75,7 +75,9 @@ public sealed class Seq : IShellTool
 
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('s', "separator"), ('f', "format")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var arguments = new List<string>(textArguments);
             // seq stops parsing options at its first number. Mark that boundary for

@@ -240,9 +240,14 @@ internal static class TextToolIO
 
     private static bool TakesValue(IReadOnlyList<(char? Short, string? Long)> valueOptions, char? shortName, ReadOnlySpan<char> longName)
     {
-        foreach (var option in valueOptions)
+        // Called for every letter in a short option group. Enumerating
+        // through the interface would allocate one enumerator per letter.
+        for (var index = 0; index < valueOptions.Count; index++)
+        {
+            var option = valueOptions[index];
             if (shortName.HasValue ? option.Short == shortName : option.Long != null && longName.SequenceEqual(option.Long))
                 return true;
+        }
         return false;
     }
 

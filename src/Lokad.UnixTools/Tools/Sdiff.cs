@@ -112,7 +112,9 @@ public sealed class Sdiff : IShellTool
         SdiffArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('w', "width"), ('I', "ignore-matching-lines")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             args = Parser.Parse<SdiffArgs>(textArguments);
         }

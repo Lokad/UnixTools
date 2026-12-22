@@ -278,9 +278,6 @@ public sealed class Diff : IShellTool
                         FlushShortOptions();
                         continue;
                     }
-                    // Preserve Lokad.Cli's -U=N assignment without changing literal -L=LABEL values.
-                    if (hasValue && item.ShortName == (byte)'U' && rawValue.Bytes.Span[0] == (byte)'=')
-                        rawValue = ShellValue.FromBytes(rawValue.Bytes[1..]);
                     if (!hasValue)
                         hasValue = parser.TryReadRaw(out rawValue);
                 }

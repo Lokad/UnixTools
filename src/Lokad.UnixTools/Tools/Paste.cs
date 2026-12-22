@@ -89,7 +89,9 @@ public sealed class Paste : IShellTool
         PasteArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('d', "delimiters")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
             args = Parser.Parse<PasteArgs>(textArguments);
         }

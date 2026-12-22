@@ -89,7 +89,12 @@ public sealed class Nl : IShellTool
         var format = NlNumberFormat.RightJustified;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('b', "body-numbering"), ('d', "section-delimiter"), ('f', "footer-numbering"),
+                 ('h', "header-numbering"), ('i', "line-increment"), ('l', "join-blank-lines"),
+                 ('n', "number-format"), ('s', "number-separator"), ('v', "starting-line-number"),
+                 ('w', "number-width")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<NlArgs>(textArguments);
             var remaining = new List<ITokenizedArguments>(textArguments.Count);

@@ -174,7 +174,10 @@ public sealed class Du : IShellTool
         var links = LinkMode.Physical;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('B', "block-size"), ('t', "threshold"), (null, "time-style"), ('d', "max-depth"),
+                 (null, "exclude"), ('X', "exclude-from"), (null, "files0-from")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<DuArgs>(textArguments);
             if (Parser.IsHelpRequested<DuArgs>(tokens))

@@ -121,7 +121,10 @@ public sealed partial class Cut : IShellTool
         ReadOnlyMemory<byte> fieldDelimiter = TabDelimiter;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('b', "bytes"), ('c', "characters"), ('d', "delimiter"), ('f', "fields"), ('F', null),
+                 ('O', "output-delimiter")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<CutArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);

@@ -78,8 +78,6 @@ public sealed class DiffLabelTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("-U=0", "-U0")]
-    [InlineData("-U=1", "-U1")]
     [InlineData("-Uu 0", "-u -U0")]
     [InlineData("-Uq 0", "-q -U0")]
     [InlineData("-Ub 0", "-b -U0")]

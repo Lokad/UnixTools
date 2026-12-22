@@ -105,7 +105,9 @@ public sealed partial class Date : IShellTool
 
         try
         {
-            if (!invocation.TryGetTextArguments(out var arguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation,
+                [('d', "date"), ('f', "file"), ('r', "reference"), (null, "rfc-3339")],
+                out var arguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var (preset, hasShortIsoAssignment) = ReadFormatOptions();
             var args = Parser.Parse<DateArgs>(arguments);

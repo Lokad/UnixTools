@@ -126,7 +126,9 @@ public sealed partial class Ls : IShellTool
     {
         if (!IsLsName(invocation.CommandName))
             return null;
-        if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+        if (!TextToolIO.TryGetUnixArguments(invocation,
+            [(null, "hide"), (null, "sort"), ('I', "ignore"), (null, "indicator-style")],
+            out var textArguments, out var decodeError))
             return new Error(decodeError, invocation, 2);
 
         var order = Order.Name;
