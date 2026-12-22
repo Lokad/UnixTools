@@ -14,9 +14,20 @@ internal sealed class FileNamePattern
 
     internal FileNamePattern(ReadOnlySpan<byte> pattern, bool ignoreCase) : this(pattern.ToArray(), ignoreCase) { }
 
-    private FileNamePattern(byte[] bytes, bool ignoreCase)
+    internal static FileNamePattern Literal(string text, bool ignoreCase) =>
+        new(Encoding.UTF8.GetBytes(text), ignoreCase, literal: true);
+
+    private FileNamePattern(byte[] bytes, bool ignoreCase) : this(bytes, ignoreCase, literal: false) { }
+
+    private FileNamePattern(byte[] bytes, bool ignoreCase, bool literal)
     {
         _ignoreCase = ignoreCase;
+        if (literal)
+        {
+            _pattern = bytes;
+            _mask = new byte[bytes.Length];
+            return;
+        }
         if (!bytes.AsSpan().Contains((byte)'\\'))
         {
             _pattern = bytes;

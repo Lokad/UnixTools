@@ -14,15 +14,48 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Tar
 {
     private abstract record Source;
-    private sealed record Literal(string Name) : Source;
+    // By default exclusion patterns are globs and requested member names are literal.
+    private readonly record struct Matching(bool? Wildcards, bool IgnoreCase)
+    {
+        public FileNamePattern Exclusion(string name) => Wildcards == false
+            ? FileNamePattern.Literal(name, IgnoreCase) : new FileNamePattern(name, IgnoreCase);
+    }
+
+    private sealed record Literal(string Name, Matching Matching) : Source;
+    private sealed record ExclusionFile(TextInputOperand Input, Matching Matching) : Source;
     private sealed record Exclusion(FileNamePattern Pattern) : Source;
     private sealed record Recursion(bool Enabled) : Source;
     private sealed record ChangeDirectory(string Path) : Source;
-    private sealed record FileList(TextInputOperand Input, byte Terminator) : Source;
+    private sealed record FileList(TextInputOperand Input, byte Terminator, Matching Matching) : Source;
 
     private sealed record InputGroup(
         ResolvedPath Directory, List<ResolvedPath> Paths, bool Recursive, Exclusions Excludes);
-    private sealed record MemberRequest(string Name, ResolvedPath Directory, bool Recursive);
+    private sealed record MemberRequest(string Name, ResolvedPath Directory, bool Recursive, Matching Matching)
+    {
+        private readonly FileNamePattern? _pattern = Matching.Wildcards == true
+            ? new FileNamePattern(Name.TrimEnd('/'), Matching.IgnoreCase) : null;
+
+        public bool Matches(ReadOnlySpan<char> member, ReadOnlySpan<byte> bytes, CancellationToken token)
+        {
+            if (_pattern == null)
+            {
+                var filter = Name.AsSpan().TrimEnd('/');
+                var comparison = Matching.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                return member.Equals(filter, comparison) || Recursive && member.Length > filter.Length
+                    && member[filter.Length] == '/' && member.StartsWith(filter, comparison);
+            }
+            while (true)
+            {
+                if (_pattern.IsMatch(bytes, token))
+                    return true;
+                var slash = bytes.LastIndexOf((byte)'/');
+                if (!Recursive || slash < 0)
+                    return false;
+                bytes = bytes[..slash];
+            }
+        }
+    }
+
     private sealed record ReadSelection(
         ResolvedPath DefaultDirectory, IReadOnlyList<MemberRequest> Requests, Exclusions Excludes);
 
@@ -78,6 +111,21 @@ public sealed partial class Tar
                 group = null;
                 continue;
             }
+            if (source is ExclusionFile filePatterns)
+            {
+                if (!await ArchiveFileLists.TryReadRecordsAsync(host, filePatterns.Input, (byte)'\n', AddExclusion,
+                        0, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
+                    return 2;
+                group = null;
+                continue;
+
+                string? AddExclusion(string pattern)
+                {
+                    var nul = pattern.IndexOf('\0');
+                    patterns.Add(filePatterns.Matching.Exclusion(nul < 0 ? pattern : pattern[..nul]));
+                    return null;
+                }
+            }
             if (source is Recursion recurse)
             {
                 recursive = recurse.Enabled;
@@ -109,9 +157,9 @@ public sealed partial class Tar
             if (source is Literal literal)
             {
                 if (_mode != Mode.Create)
-                    filters.Add(new MemberRequest(literal.Name, directory, recursive));
+                    filters.Add(new MemberRequest(literal.Name, directory, recursive, literal.Matching));
                 else if (PathResolution.TryResolveArgument(literal.Name, directory, out var resolved))
-                    Append(literal.Name, resolved);
+                    Append(resolved);
                 else
                     return await ErrorAsync(diagnostics, $"tar: invalid path '{literal.Name}'\n", cancellationToken)
                         .ConfigureAwait(false);
@@ -126,7 +174,13 @@ public sealed partial class Tar
                 duplicate = true;
                 continue;
             }
-            if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, list.Terminator, Append,
+            if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, list.Terminator, (name, path) =>
+                {
+                    if (_mode == Mode.Create)
+                        Append(path);
+                    else
+                        filters.Add(new MemberRequest(name, directory, recursive, list.Matching));
+                },
                     directory, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
                 return 1;
         }
@@ -135,11 +189,12 @@ public sealed partial class Tar
             ? await CreateAsync(host, groups, diagnostics, cancellationToken).ConfigureAwait(false)
             : await ReadArchiveAsync(host, new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count)),
                 diagnostics, cancellationToken).ConfigureAwait(false);
-        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion)
+        if (status == 0 && _mode == Mode.Create && _sources[^1] is ChangeDirectory or Recursion or Exclusion or ExclusionFile)
         {
             var option = _sources[^1] switch
             {
                 ChangeDirectory => "-C",
+                ExclusionFile => "-X",
                 Recursion recursion => recursion.Enabled ? "--recursion" : "--no-recursion",
                 _ => "--exclude"
             };
@@ -149,13 +204,8 @@ public sealed partial class Tar
         }
         return duplicate && status == 0 ? 2 : status;
 
-        void Append(string name, ResolvedPath path)
+        void Append(ResolvedPath path)
         {
-            if (_mode != Mode.Create)
-            {
-                filters.Add(new MemberRequest(name, directory, recursive));
-                return;
-            }
             var excludes = new Exclusions(patterns, patterns.Count);
             if (excludes.Count > 0 && excludes.Matches(path.Display.Span, includeAncestors: true, cancellationToken))
                 return;

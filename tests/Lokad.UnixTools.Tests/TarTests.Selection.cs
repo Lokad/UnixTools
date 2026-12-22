@@ -8,6 +8,48 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-tf t -X p -X q", "d/\n", 0)]
+    [InlineData("tfX t p --exclude-from=q", "d/\n", 0)]
+    [InlineData("-tf t -Xp -Xp", "d/\nd/b\n", 0)]
+    [InlineData("-tf t --ignore-case -X upper --no-ignore-case --exclude=A", "a\nd/\n", 0)]
+    [InlineData("-tf t --no-wildcards --exclude=d/*", "a\nd/\nd/b\n", 0)]
+    [InlineData("-tf t --wildcards *b", "d/b\n", 0)]
+    [InlineData("-tf t --wildcards --ignore-case -T glob", "d/b\n", 0)]
+    [InlineData("-tf t --wildcards --no-wildcards *b", "", 2)]
+    [InlineData("-tf t --ignore-case D --no-ignore-case a", "a\nd/\nd/b\n", 0)]
+    [InlineData("-tf t D --ignore-case", "", 2)]
+    [InlineData("-tf t -X missing", "", 2)]
+    [InlineData("-xOf t --wildcards [ad]/*", "B", 0)]
+    public async Task MatchFlagsApplyToSubsequentRequestsAndPatternFiles(string args, string expected, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await SelectionArchiveAsync());
+        host.AddFile("/p", "a\n");
+        host.AddFile("/q", "d/b");
+        host.AddFile("/upper", "B\n");
+        host.AddFile("/glob", "*B\n");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", args.Split(' '))));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 0, host.GetOutputBytes(FileDescriptor.StdErr).Length == 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task CreationValidatesEveryExclusionFileBeforeOpeningTheArchive()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", "sentinel");
+        host.AddFile("/p", "exclude\n");
+        host.AddFile("/a", "source");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "-X", "p", "-X", "missing", "a")));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("sentinel", host.ReadFile("/t"));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("--exclude=d", "a\n")]
     [InlineData("--exclude=d/", "a\nd/\nd/b\n")]
     [InlineData("--exclude=d/*", "a\nd/\n")]

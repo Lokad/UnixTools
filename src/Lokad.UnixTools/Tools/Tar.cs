@@ -4,6 +4,7 @@ using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -40,6 +41,16 @@ public partial record TarArgs
     public RawShellPath[] Directories { get; init; } = [];
     [Argument("Exclude matching member paths.", Long = "exclude", ConsumeNextValueVerbatim = true)]
     public string[] Excludes { get; init; } = [];
+    [Argument("Read exclusions from FILE.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
+    public string[] ExcludeFrom { get; init; } = [];
+    [Argument("Use wildcards in subsequent names.", Long = "wildcards", AllowRepeated = true)]
+    public bool Wildcards { get; init; }
+    [Argument("Match subsequent names literally.", Long = "no-wildcards", AllowRepeated = true)]
+    public bool NoWildcards { get; init; }
+    [Argument("Ignore case in subsequent names.", Long = "ignore-case", AllowRepeated = true)]
+    public bool IgnoreCase { get; init; }
+    [Argument("Match subsequent names case-sensitively.", Long = "no-ignore-case", AllowRepeated = true)]
+    public bool NoIgnoreCase { get; init; }
     [Argument("Do not descend into following directories.", Long = "no-recursion", AllowRepeated = true)]
     public bool NoRecursion { get; init; }
     [Argument("Restore recursive selection.", Long = "recursion", AllowRepeated = true)]
@@ -77,6 +88,12 @@ public sealed partial class Tar : IShellTool
           -C, --directory=DIR
                             resolve following operands relative to DIR
               --exclude=GLOB omit matching names and their descendants
+          -X, --exclude-from=FILE
+                            add LF-delimited exclusion patterns from FILE or stdin (-)
+              --[no-]wildcards
+                            enable or disable globbing for subsequent requests and exclusions
+              --[no-]ignore-case
+                            enable or disable case folding for subsequent patterns
               --no-recursion select following directories without their children
               --recursion    restore recursive directory selection
           -f, --file=FILE    use FILE as the archive
@@ -147,6 +164,7 @@ public sealed partial class Tar : IShellTool
         var sources = new List<Source>();
         var separator = (byte)'\n';
         var stdinList = false;
+        var matching = new Matching();
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -161,10 +179,10 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'O' or 'k' or 'C'))
+                    if (option is not ('c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'C'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
-                    if (option is 'f' or 'T' or 'C')
+                    if (option is 'f' or 'T' or 'X' or 'C')
                     {
                         if (index == textArguments.Count)
                             return Invalid(invocation, $"tar: option requires an argument -- '{option}'\n");
@@ -198,20 +216,29 @@ public sealed partial class Tar : IShellTool
                     case LongArgWithValue { Name: "directory" } directory:
                         sources.Add(new ChangeDirectory(directory.Value));
                         break;
+                    case LongArg { Name: "wildcards" or "no-wildcards" } wildcard:
+                        matching = matching with { Wildcards = wildcard.Name == "wildcards" };
+                        break;
+                    case LongArg { Name: "ignore-case" or "no-ignore-case" } folding:
+                        matching = matching with { IgnoreCase = folding.Name == "ignore-case" };
+                        break;
                     case LongArgWithValue { Name: "exclude" } exclude:
                         if (!invocation.TryChargeArgumentCopies(6L * exclude.Value.Length, out var error))
                             return new Error(error, invocation, 2);
-                        sources.Add(new Exclusion(new FileNamePattern(exclude.Value, ignoreCase: false)));
+                        sources.Add(new Exclusion(matching.Exclusion(exclude.Value)));
                         break;
                     case LongArg { Name: "recursion" or "no-recursion" } recursion:
                         sources.Add(new Recursion(recursion.Name == "recursion"));
                         break;
                     case ValueArg value:
-                        sources.Add(new Literal(value.Value));
+                        if (matching.Wildcards == true && !invocation.TryChargeArgumentCopies(6L * value.Value.Length, out var wildcardError))
+                            return new Error(wildcardError, invocation, 2);
+                        sources.Add(new Literal(value.Value, matching));
                         break;
                     case LongArg { Name: "null" }: separator = 0; break;
                     case LongArg { Name: "no-null" }: separator = (byte)'\n'; break;
-                    case ShortArgWithValue { Name: 'T' } or LongArgWithValue { Name: "files-from" }:
+                    case ShortArgWithValue { Name: 'X' or 'T' } or LongArgWithValue { Name: "files-from" or "exclude-from" }:
+                        var exclusions = token is ShortArgWithValue { Name: 'X' } or LongArgWithValue { Name: "exclude-from" };
                         var raw = token is ShortArgWithValue option ? option.Value : ((LongArgWithValue)token).Value;
                         var list = TextInputOperand.StandardInput;
                         if (raw != "-")
@@ -224,7 +251,7 @@ public sealed partial class Tar : IShellTool
                             return Invalid(invocation, "tar: Options '-T' and '-T' both want standard input\n");
                         else
                             stdinList = true;
-                        sources.Add(new FileList(list, separator));
+                        sources.Add(exclusions ? new ExclusionFile(list, matching) : new FileList(list, separator, matching));
                         break;
                 }
                 arguments.Add(token);
@@ -532,6 +559,7 @@ public sealed partial class Tar : IShellTool
         var filters = selection.Requests;
         using var reservation = host.MemoryBudget.Reserve(filters.Count);
         var matched = new bool[filters.Count];
+        var hasWildcards = filters.Any(filter => filter.Matching.Wildcards == true);
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
@@ -584,14 +612,16 @@ public sealed partial class Tar : IShellTool
             if (matched.Length == 0)
                 return true;
             var member = name.AsSpan().TrimEnd('/');
+            var length = hasWildcards ? Encoding.UTF8.GetByteCount(member) : 0;
+            Span<byte> bytes = length <= 512 ? stackalloc byte[length] : new byte[length];
+            if (hasWildcards)
+                Encoding.UTF8.GetBytes(member, bytes);
             // GNU tar credits the first matching request, including for overlapping directories.
             for (var i = 0; i < matched.Length; i++)
             {
                 if ((i & 255) == 0)
                     ct.ThrowIfCancellationRequested();
-                var filter = filters[i].Name.AsSpan().TrimEnd('/');
-                if (member.SequenceEqual(filter) || filters[i].Recursive && member.Length > filter.Length && member[filter.Length] == '/'
-                    && member.StartsWith(filter, StringComparison.Ordinal))
+                if (filters[i].Matches(member, bytes, ct))
                 {
                     directory = filters[i].Directory;
                     matched[i] = true;
