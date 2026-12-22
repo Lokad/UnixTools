@@ -166,7 +166,7 @@ public sealed partial class Rg
                 // The threshold counts bytes, but native previews count grapheme clusters.
                 var body = !content.IsEmpty && content.Span[^1] == Terminator ? content[..^1] : content;
                 content = body[..PreviewLength(body.Span, (int)limit.Bytes)];
-                if (line.Replacements is { } preview)
+                if (line.Counts is { } preview)
                 {
                     var hidden = preview.Hidden(trimmed + content.Length);
                     suffix = Utf8Text.Encode(FormattableString.Invariant(
@@ -175,7 +175,7 @@ public sealed partial class Rg
                 else
                     suffix = line.Kind == LineKind.OnlyMatching ? OnlyMatchPreviewSuffix : PreviewSuffix;
             }
-            else if (line.Replacements is { Count: > 0 } replacements)
+            else if (line.Counts is { Count: > 0 } replacements)
                 content = Utf8Text.Encode(FormattableString.Invariant($"[Omitted long line with {replacements.Count} matches]"));
             else
                 content = line.Kind == LineKind.Context

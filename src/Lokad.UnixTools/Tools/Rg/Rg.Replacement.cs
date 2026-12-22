@@ -71,13 +71,14 @@ public sealed partial class Rg
 
     // A replacement may change the line length. Only previews and records
     // spanning several lines need the start offsets in the resulting text.
-    private sealed class ReplacementCounts(bool keepOffsets, SearchBudget budget)
+    private sealed class MatchCounts(bool keepOffsets, SearchBudget budget)
     {
         private readonly List<int>? _starts = keepOffsets ? [] : null;
         private int _total;
         private int _first;
         private int _offset;
         public int Count { get; private set; }
+        public IEnumerable<int> Starts => _starts ?? throw new InvalidOperationException("Match offsets were not retained.");
 
         public void Add(int start)
         {
@@ -116,14 +117,81 @@ public sealed partial class Rg
         }
     }
 
+    private async ValueTask<DescriptorWriteResult> WriteVimMatchesAsync(
+        IShellHost host, InputName path, LineInfo line, SearchOutput groups, SearchBudget budget,
+        IEnumerator<MatchSpan> positioned, bool multilineOffsets, CancellationToken token)
+    {
+        using var temporary = budget.BeginTemporaryAllocation();
+        if (_args.MaxColumns is not { Bytes: > 0 })
+            return await WriteVimLinesAsync(host, path, line, groups, budget, Starts(), multilineOffsets, token)
+                .ConfigureAwait(false);
+
+        // A preview or omission needs the full match count before the first copy.
+        var counts = new MatchCounts(true, budget);
+        foreach (var start in Starts())
+            counts.Add(start);
+        return await WriteVimLinesAsync(host, path, line with { Counts = counts }, groups, budget, counts.Starts,
+            multilineOffsets, token).ConfigureAwait(false);
+
+        IEnumerable<int> Starts()
+        {
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                if (positioned.Current.Start < line.Content.Length)
+                    yield return positioned.Current.Start;
+            } while (positioned.MoveNext());
+        }
+    }
+
+    private async ValueTask<DescriptorWriteResult> WriteVimLinesAsync(
+        IShellHost host, InputName path, LineInfo line, SearchOutput groups, SearchBudget budget,
+        IEnumerable<int> starts, bool multilineOffsets, CancellationToken token)
+    {
+        // Multiline matches print just the line in which each match starts.
+        // Its byte offset denotes the line start for multiline regex searches.
+        var number = line.LineNumber;
+        var first = 0;
+        var end = 0;
+        var printed = false;
+        var result = DescriptorWriteResult.Open;
+        foreach (var start in starts)
+        {
+            token.ThrowIfCancellationRequested();
+            while (end <= start && end < line.Content.Length)
+            {
+                if (end != 0)
+                    number++;
+                first = end;
+                var next = _args.Multiline ? line.Content.Span[first..].IndexOf(Terminator) : -1;
+                end = next < 0 ? line.Content.Length : first + next + 1;
+                line.Counts?.BeginPart(first, end - first);
+            }
+            var part = line with
+            {
+                LineNumber = number,
+                Content = line.Content[first..end],
+                Column = start - first + 1,
+                ByteOffset = line.ByteOffset + (multilineOffsets ? first : start)
+            };
+            result = await WriteOutputLineAsync(host, path, part, groups, budget, token).ConfigureAwait(false);
+            if (!result.CanAcceptMore)
+                return result;
+            printed = true;
+        }
+        // A sole zero-width match at EOF has no byte column.
+        return printed ? result : await WriteOutputLineAsync(host, path, line with { Column = null },
+            groups, budget, token).ConfigureAwait(false);
+    }
+
     private async ValueTask<DescriptorWriteResult> WriteReplacementsAsync(
         IShellHost host, InputName path, LineInfo line, SearchOutput groups, SearchBudget budget,
-        Replacement replacement, IEnumerator<MatchSpan> positioned, bool onlyMatching, CancellationToken token)
+        Replacement replacement, IEnumerator<MatchSpan> positioned, bool onlyMatching, bool multilineOffsets, CancellationToken token)
     {
         using var buffer = new ByteMemoryBuilder(0, budget.MemoryBudget);
         using var temporary = budget.BeginTemporaryAllocation();
-        var counts = !onlyMatching && _args.MaxColumns is { Bytes: > 0 }
-            ? new ReplacementCounts(_args.MaxColumnsPreview || _args.Multiline, budget) : null;
+        var counts = PrintEachMatch || !onlyMatching && _args.MaxColumns is { Bytes: > 0 }
+            ? new MatchCounts(PrintEachMatch || _args.MaxColumnsPreview || _args.Multiline, budget) : null;
         var previousEnd = 0;
         var delta = 0L;
         var lineNumber = line.LineNumber;
@@ -163,7 +231,11 @@ public sealed partial class Rg
         if (onlyMatching)
             return result;
         buffer.Append(line.Content[previousEnd..]);
-        return await WritePartsAsync(line with { Content = buffer.ToMemory(), Replacements = counts }).ConfigureAwait(false);
+        var replaced = line with { Content = buffer.ToMemory(), Counts = counts };
+        if (PrintEachMatch && counts != null)
+            return await WriteVimLinesAsync(host, path, replaced, groups, budget, counts.Starts, multilineOffsets, token)
+                .ConfigureAwait(false);
+        return await WritePartsAsync(replaced).ConfigureAwait(false);
 
         async ValueTask<DescriptorWriteResult> WritePartsAsync(LineInfo record)
         {

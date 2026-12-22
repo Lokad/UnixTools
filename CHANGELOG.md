@@ -4,6 +4,7 @@
 
 ### Upgrading from 0.2.0
 
+- `rg --vimgrep` prints a location and line for each occurrence.
 - `rg --max-bytes N` limits each input before decoding. Explicit `-E utf-8`
   replaces malformed sequences, while auto mode preserves the original bytes.
 - `zip out.zip -` now creates or updates a member from stdin. Spell the

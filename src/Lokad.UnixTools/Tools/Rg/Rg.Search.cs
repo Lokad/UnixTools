@@ -40,7 +40,7 @@ public sealed partial class Rg
     private readonly record struct LineInfo(
         int LineNumber, ReadOnlyMemory<byte> Content, LineKind Kind, long ByteOffset, int? Column)
     {
-        public ReplacementCounts? Replacements { get; init; }
+        public MatchCounts? Counts { get; init; }
     }
 
     private readonly record struct SearchOutcome(bool Matched, bool HadError, DescriptorWriteResult Output);

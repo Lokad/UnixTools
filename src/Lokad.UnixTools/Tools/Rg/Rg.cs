@@ -40,6 +40,7 @@ public partial record RgArgs
 {
     [Argument("Show line numbers.", Short = 'n', Long = "line-number", AllowRepeated = true)] public bool ShowLineNumbers { get; init; }
     [Argument("Disable line numbers.", Short = 'N', Long = "no-line-number", AllowRepeated = true)] public bool NoLineNumber { get; init; }
+    [Argument("Print the full line once per match with filename, line and byte column.", Long = "vimgrep", AllowRepeated = true)] public bool VimGrep { get; init; }
     [Argument("Show the one-based byte column of the match.", Long = "column", AllowRepeated = true)] public bool Column { get; init; }
     [Argument("Hide match columns.", Long = "no-column", AllowRepeated = true)] public bool NoColumn { get; init; }
     [Argument("Show zero-based byte offsets.", Short = 'b', Long = "byte-offset", AllowRepeated = true)] public bool ByteOffset { get; init; }
@@ -204,6 +205,8 @@ public sealed partial class Rg : IShellTool
     private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
     private readonly int _beforeContext;
     private readonly int _afterContext;
+    private bool PrintEachMatch => _args.VimGrep && !_args.OnlyMatching && !_args.InvertMatch
+        && !_args.JsonOutput && !_args.FlatJson;
     private bool HasContext => _beforeContext > 0 || _afterContext > 0;
     /// <summary> Stores the maximum number of matches to emit per file. </summary>
     private readonly int _maxMatches;
@@ -305,7 +308,7 @@ public sealed partial class Rg : IShellTool
         var skipVcs = false;
         var requireGit = true;
         bool? showLineNumbers = null;
-        var showColumn = false;
+        bool? showColumn = null;
         var byteOffset = false;
         var filenameMode = FilenameMode.Default;
         var outputMode = OutputMode.Lines;
@@ -330,6 +333,9 @@ public sealed partial class Rg : IShellTool
             return new Error(Utf8Text.Encode($"rg: {ex.Message}\n"), invocation, 2);
         }
 
+        showColumn ??= args.VimGrep;
+        if (args.VimGrep && filenameMode == FilenameMode.Default)
+            filenameMode = FilenameMode.Show;
         args = args with
         {
             WholeLine = boundary == LiteralBoundary.Line,
@@ -343,7 +349,7 @@ public sealed partial class Rg : IShellTool
             Multiline = lineMode == LineMode.Multiline,
             StopOnNonmatch = lineMode == LineMode.StopOnNonmatch,
             SearchZip = searchZip,
-            Heading = heading,
+            Heading = heading && !args.VimGrep,
             NoContextSeparator = noContextSeparator,
             Crlf = crlf,
             NullData = nullData,
@@ -353,8 +359,8 @@ public sealed partial class Rg : IShellTool
             AfterContext = after,
             Context = both,
             MaxColumnsPreview = columnsPreview,
-            ShowLineNumbers = showLineNumbers ?? showColumn,
-            Column = showColumn,
+            ShowLineNumbers = showLineNumbers ?? (args.VimGrep || showColumn.Value),
+            Column = showColumn.Value,
             ByteOffset = byteOffset,
             WithFilename = filenameMode == FilenameMode.Show,
             NoFilename = filenameMode == FilenameMode.Hide,

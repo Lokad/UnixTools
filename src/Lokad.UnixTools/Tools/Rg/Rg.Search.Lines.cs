@@ -51,7 +51,7 @@ public sealed partial class Rg
             {
                 var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
                 var contextOnly = trailing && owner._args.Passthru;
-                var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput || groups.Stats != null || owner._replacement != null) && !owner._args.InvertMatch;
+                var needSpans = _onlyMatching || owner.PrintEachMatch || (owner._args.Column || owner._args.JsonOutput || groups.Stats != null || owner._replacement != null) && !owner._args.InvertMatch;
                 var spans = needSpans && !Binary && !contextOnly
                     ? patterns.EnumerateLineMatches(line, cancellationToken) : null;
                 if (spans != null && groups.Stats is { } stats)
@@ -101,7 +101,7 @@ public sealed partial class Rg
                             offset, occurrences?.Current.Start + 1), occurrences).ConfigureAwait(false);
                     // Plain line output only needs the first match. Complete the same
                     // cursor for --stats unless the printer already consumed it.
-                    if (groups.Stats != null && occurrences != null && !_onlyMatching && owner._replacement == null)
+                    if (groups.Stats != null && occurrences != null && !_onlyMatching && !owner.PrintEachMatch && owner._replacement == null)
                         while (Output.CanAcceptMore && occurrences.MoveNext())
                             cancellationToken.ThrowIfCancellationRequested();
                     _after = trailing ? _after - 1 : owner._afterContext;
@@ -158,7 +158,13 @@ public sealed partial class Rg
                 if (owner._replacement is { } replacement && positioned != null)
                 {
                     Output = await owner.WriteReplacementsAsync(host, path, value, groups, budget,
-                        replacement, positioned, _onlyMatching, cancellationToken).ConfigureAwait(false);
+                        replacement, positioned, _onlyMatching, multilineOffsets: false, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                if (owner.PrintEachMatch && positioned != null)
+                {
+                    Output = await owner.WriteVimMatchesAsync(host, path, value, groups, budget,
+                        positioned, multilineOffsets: false, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 Output = await owner.WriteOutputLineAsync(host, path, value, groups, budget, cancellationToken)

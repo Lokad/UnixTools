@@ -133,7 +133,7 @@ public sealed partial class Rg
             var summary = QuietSearch || ListsFilesByMatch || _args.Count || searchAsBinary;
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch && !_args.JsonOutput;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
-            var useSpans = _args.JsonOutput || _replacement != null;
+            var useSpans = _args.JsonOutput || _replacement != null || PrintEachMatch;
             var recountMatches = selectMultilineMatches && (summary || onlyMatching || useSpans || groups.Stats != null);
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
@@ -389,7 +389,10 @@ public sealed partial class Rg
                             output = await events.WriteRecordAsync(record, positioned, line - firstLine + 1).ConfigureAwait(false);
                         else if (_replacement is { } replacement && positioned != null)
                             output = await WriteReplacementsAsync(host, path, record, groups, budget,
-                                replacement, positioned, onlyMatching, cancellationToken).ConfigureAwait(false);
+                                replacement, positioned, onlyMatching, patterns.MultilineCountsOccurrences, cancellationToken).ConfigureAwait(false);
+                        else if (PrintEachMatch && positioned != null)
+                            output = await WriteVimMatchesAsync(host, path, record, groups, budget,
+                                positioned, patterns.MultilineCountsOccurrences, cancellationToken).ConfigureAwait(false);
                         else
                             output = await WriteOutputLineAsync(host, path, record, groups, budget, cancellationToken)
                                 .ConfigureAwait(false);
