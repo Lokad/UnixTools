@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `rm` accepts `-i`, `-I` and `--interactive[=WHEN]`. `-I` removes up to three nonrecursive operands without asking. `--interactive=never` disables prompts.
+
 - `cp` and `mv` now accept `-i` and `--interactive`. These invocations can wait for input and replace files on confirmation. `mv -if` replaces without prompting.
 
 - `rg --color=always` and `--color=ansi` highlight matches, replacements and prefixes. JSON stays unstyled.

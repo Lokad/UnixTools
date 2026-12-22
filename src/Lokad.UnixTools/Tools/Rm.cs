@@ -19,6 +19,12 @@ public partial record RmArgs
 {
     [Argument("Recursive deletion.", ShortNames = new[] { 'r', 'R' }, Long = "recursive", AllowRepeated = true)] public bool Recursive { get; init; }
     [Argument("Force (ignore missing).", Short = 'f', Long = "force", AllowRepeated = true)] public bool Force { get; init; }
+    [Argument("Confirm every removal.", Short = 'i', AllowRepeated = true)]
+    public bool Interactive { get; init; }
+    [Argument("Prompt once for recursive removal or more than three paths.", Short = 'I', AllowRepeated = true)]
+    public bool Once { get; init; }
+    [Argument("Prompt always (default for this flag), once or never.", Long = "interactive")]
+    public IReadOnlyList<OptionalValue<string>> Prompts { get; init; } = [];
     [Argument("Remove empty directories.", Short = 'd', Long = "dir", AllowRepeated = true)]
     public bool Directory { get; init; }
     [Argument("Report each successful removal.", Short = 'v', Long = "verbose", AllowRepeated = true)]
@@ -34,6 +40,9 @@ public partial record RmArgs
 public sealed class Rm : IShellTool
 {
     private readonly IReadOnlyList<ResolvedPath> _paths;
+    private enum PromptMode { Never, Once, Always }
+    private readonly PromptMode _mode;
+    private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
     private readonly RmArgs _args;
@@ -41,9 +50,11 @@ public sealed class Rm : IShellTool
     private Rm(
         IReadOnlyList<ResolvedPath> paths,
         CommandInvocation invocation,
-        RmArgs args)
+        RmArgs args, PromptMode mode)
     {
         _paths = paths;
+        _mode = mode;
+        _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
         _args = args;
@@ -59,6 +70,8 @@ public sealed class Rm : IShellTool
         }
 
         RmArgs args;
+        var mode = PromptMode.Never;
+        var force = false;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -66,7 +79,45 @@ public sealed class Rm : IShellTool
             var tokens = TextToolIO.TokenizeArguments<RmArgs>(textArguments);
             if (Parser.IsHelpRequested<RmArgs>(tokens))
                 return TextToolHelp.FromArguments<RmArgs>("rm", invocation.StdOut, failureExitCode: 1);
-            args = Parser.ParseTokenized<RmArgs>(tokens);
+            var parsed = new List<ITokenizedArguments>();
+            while (tokens.Shift() is { } token)
+            {
+                parsed.Add(token);
+                switch (token)
+                {
+                    case ShortArgSet flags:
+                        foreach (var flag in flags.Options)
+                        {
+                            if (flag == 'f')
+                                (mode, force) = (PromptMode.Never, true);
+                            else if (flag == 'i')
+                                (mode, force) = (PromptMode.Always, false);
+                            else if (flag == 'I')
+                                (mode, force) = (PromptMode.Once, false);
+                        }
+                        break;
+                    case LongArg { Name: "force" }: (mode, force) = (PromptMode.Never, true); break;
+                    case LongArg { Name: "interactive" }: (mode, force) = (PromptMode.Always, false); break;
+                    case LongArgWithValue { Name: "interactive", Value: var valueText }:
+                        if (valueText.Length == 0)
+                            return Invalid(valueText);
+                        if ("always".StartsWith(valueText, StringComparison.Ordinal) || "yes".StartsWith(valueText, StringComparison.Ordinal))
+                            (mode, force) = (PromptMode.Always, false);
+                        else if ("once".StartsWith(valueText, StringComparison.Ordinal))
+                            (mode, force) = (PromptMode.Once, false);
+                        else if ("never".StartsWith(valueText, StringComparison.Ordinal) || "none".StartsWith(valueText, StringComparison.Ordinal))
+                            mode = PromptMode.Never; // Unlike -f, never does not change missing-file handling.
+                        else
+                            return Invalid(valueText);
+                        break;
+                    case LongArgWithValue option:
+                        return new Error(Utf8Text.Encode($"rm: option '--{option.Name}' does not accept a value\n"), invocation, 1);
+                }
+            }
+            args = Parser.ParseTokenized<RmArgs>(new TokenizedArguments(parsed)) with { Force = force };
+
+            Error Invalid(string value) =>
+                new(Utf8Text.Encode($"rm: invalid argument '{value}' for '--interactive'\n"), invocation, 1);
         }
         catch (ParseException ex)
         {
@@ -83,7 +134,7 @@ public sealed class Rm : IShellTool
             .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
 
-        return new Rm(paths, invocation, args);
+        return new Rm(paths, invocation, args, mode);
     }
 
     /// <summary>
@@ -93,26 +144,36 @@ public sealed class Rm : IShellTool
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var verbose = new VerboseOutput(host, "rm", _stdOut, diagnostics, _args.Verbose);
+        var prompt = _mode == PromptMode.Never ? null : new Confirmation(host, _stdIn, diagnostics, "rm");
+        if (prompt != null && _mode == PromptMode.Once && (_args.Recursive || _paths.Count > 3))
+        {
+            var plural = _paths.Count == 1 ? "" : "s";
+            var recursive = _args.Recursive ? " recursively" : "";
+            if (!await prompt.AskAsync($"remove {_paths.Count} argument{plural}{recursive}", cancellationToken).ConfigureAwait(false))
+                return prompt.Failed ? 1 : 0;
+        }
+        var each = _mode == PromptMode.Always;
         var hadError = false;
-        for (var index = 0; index < _paths.Count && verbose.CanContinue; index++)
+        for (var index = 0; index < _paths.Count && verbose.CanContinue && prompt?.Failed != true; index++)
         {
             var path = _paths[index];
             var result = await RemovePathAsync(path).ConfigureAwait(false);
             hadError |= !result;
         }
 
-        return hadError || verbose.Failed ? 1 : 0;
+        return hadError || verbose.Failed || prompt?.Failed == true ? 1 : 0;
 
         async Task<bool> RemovePathAsync(ResolvedPath path)
         {
             var lookup = new FilePathLookup(path.Lookup.EntryPath, FileLinkFollowing.NoFollow);
-            if (_args.Recursive || _args.Directory)
+            if (each || _args.Recursive || _args.Directory)
             {
-                var infos = await host.ResolvePathsAsync([lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken)
+                var detail = each ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
+                var infos = await host.ResolvePathsAsync([lookup], detail, FileSnapshotRequest.None, cancellationToken)
                     .ConfigureAwait(false);
                 if (infos[0].Error is { } lookupError)
                     return await ReportFailureAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
-                if (infos[0].Info.Kind == FilePathKind.Directory)
+                if (infos[0].Info.Kind == FilePathKind.Directory && (_args.Recursive || _args.Directory))
                 {
                     // Normalization discards terminal dots; inspect the operand as written.
                     var refusal = path.Absolute.IsRoot ? "refusing to remove root directory\n"
@@ -126,6 +187,8 @@ public sealed class Rm : IShellTool
                     }
                     if (!_args.Recursive)
                     {
+                        if (each && !await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
+                            return true;
                         var failure = await host.DeleteDirectoryAsync(lookup.EntryPath, cancellationToken).ConfigureAwait(false);
                         return await ReportDeletionAsync(path, failure, directory: true, directOperand: false).ConfigureAwait(false);
                     }
@@ -135,11 +198,52 @@ public sealed class Rm : IShellTool
                         return await ReportFailureAsync(path, parentError, directOperand: true).ConfigureAwait(false);
                     return await RemoveDirectoryRecursiveAsync(path).ConfigureAwait(false);
                 }
+                if (each && infos[0].Info.Kind == FilePathKind.Missing)
+                    return await ReportFailureAsync(path, new OperationError("No such file or directory\n")
+                        { Kind = OperationErrorKind.NotFound }, directOperand: true).ConfigureAwait(false);
+                if (each && infos[0].Info.Kind != FilePathKind.Directory
+                    && !await ConfirmAsync(path, infos[0].Info, false).ConfigureAwait(false))
+                    return true;
             }
 
             var deleteError = await host.DeleteFileAsync(lookup.EntryPath, cancellationToken)
                 .ConfigureAwait(false);
             return await ReportDeletionAsync(path, deleteError, directory: false, directOperand: true).ConfigureAwait(false);
+        }
+
+        async ValueTask<bool> ConfirmAsync(ResolvedPath path, FilePathInfo info, bool descend)
+        {
+            if (prompt == null)
+                return false;
+            var kind = info.Kind switch
+            {
+                FilePathKind.Directory => "directory",
+                FilePathKind.SymbolicLink => "symbolic link",
+                FilePathKind.File when info.HasMetadata && info.Metadata.Size == 0 => "regular empty file",
+                FilePathKind.File => "regular file",
+                _ => "file"
+            };
+            var action = descend ? "descend into" : "remove";
+            return await prompt.AskAsync($"{action} {kind} {UnixPathFormatting.Quote(path.Display)}", cancellationToken)
+                    .ConfigureAwait(false)
+                && await prompt.StillCurrentAsync(path.WithLinkFollowing(FileLinkFollowing.NoFollow), info, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+
+        async ValueTask<bool> ConfirmChildAsync(ResolvedPath path, bool directory, bool descend)
+        {
+            var lookup = path.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            var current = (await host.ResolvePathsAsync([lookup.Lookup], FilePathInfoRequest.Metadata,
+                FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+            if (current.Error != null || current.Info.Kind == FilePathKind.Missing ||
+                directory != (current.Info.Kind == FilePathKind.Directory))
+            {
+                hadError = true;
+                await ReportFailureAsync(path, current.Error ?? new OperationError("Entry changed during removal\n"),
+                    directOperand: false).ConfigureAwait(false);
+                return false;
+            }
+            return await ConfirmAsync(path, current.Info, descend).ConfigureAwait(false);
         }
 
         async Task<bool> RemoveDirectoryRecursiveAsync(ResolvedPath path)
@@ -161,8 +265,11 @@ public sealed class Rm : IShellTool
             // Removal may delete directories traversed by the original operand.
             path = new ResolvedPath(path.Display, path.Absolute);
             var entries = listing.Entries;
+            if (each && entries.Any(entry => !entry.IsDot)
+                && !await ConfirmChildAsync(path, directory: true, descend: true).ConfigureAwait(false))
+                return true;
             var childrenRemoved = true;
-            for (var index = 0; index < entries.Count && verbose.CanContinue; index++)
+            for (var index = 0; index < entries.Count && verbose.CanContinue && prompt?.Failed != true; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = entries[index];
@@ -181,14 +288,18 @@ public sealed class Rm : IShellTool
                 }
                 else
                 {
+                    if (each && !await ConfirmChildAsync(childPath, directory: false, descend: false).ConfigureAwait(false))
+                        continue;
                     var deleteError = await host.DeleteFileAsync(new FileEntryPath(childPath.Absolute), cancellationToken).ConfigureAwait(false);
                     childrenRemoved &= await ReportDeletionAsync(childPath, deleteError, directory: false, directOperand: false).ConfigureAwait(false);
                 }
             }
 
             // Failed children explain why the parent must remain; do not report it again.
-            if (!childrenRemoved || !verbose.CanContinue)
+            if (!childrenRemoved || !verbose.CanContinue || prompt?.Failed == true)
                 return childrenRemoved;
+            if (each && !await ConfirmChildAsync(path, directory: true, descend: false).ConfigureAwait(false))
+                return true;
 
             var removeError = await host.DeleteDirectoryAsync(new FileEntryPath(path.Absolute),
                 cancellationToken).ConfigureAwait(false);

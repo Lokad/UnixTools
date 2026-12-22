@@ -190,6 +190,8 @@ Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print e
 
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
+`rm -i` or `--interactive=always` asks for each file, directory descent and directory removal. `-I` or `--interactive=once` asks once for recursive removal or more than three operands. Replies use the same stdin and stderr rules as `cp -i`. A declined removal succeeds. `-f` cancels prompting and suppresses missing files. A later `-i` or `-I` cancels force. `--interactive=never` cancels prompting alone.
+
 `cp -i` and `mv --interactive` prompt on stderr before overwriting. Each prompt consumes one reply from stdin through LF or EOF. Only a leading `y` or `Y` consents. Declining returns failure and leaves backups untouched. The last of `-n` and `-i` wins. A later `-f` cancels either for `mv` and leaves both choices alone for `cp`. Skips under `--update` need no reply.
 
 `cp` and `mv` support `-b`, `--backup[=CONTROL]` and `-S SUFFIX`. The last suffix wins and enables backups. The default control (`existing`) advances an existing numbered series or uses a simple suffix (`~` by default). Use `simple` to replace a prior simple backup, `numbered` for exclusive names such as `file.~1~`, or `none` to disable backups. The command environment can supply `VERSION_CONTROL` and `SIMPLE_BACKUP_SUFFIX`. Backup options conflict with no-clobber.
