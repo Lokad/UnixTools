@@ -7,7 +7,14 @@ using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Memory;
 using B = Lokad.Bash;
 
-foreach (var command in new[] { "head -n 1", "grep -E '^a'", "rg '^a' -" })
+foreach (var command in new[]
+{
+    "head -n 1",
+    "grep -E '^a'",
+    "rg '^a' -",
+    // The packaged provider must let dot see the LF without consuming the second line.
+    "rg -UP --multiline-dotall -o 'alpha(?=.beta)' -"
+})
 {
     var host = DispatchProxy.Create<IShellHost, PipelineHost>();
     using var pipeline = (PipelineHost)host;
@@ -17,7 +24,7 @@ foreach (var command in new[] { "head -n 1", "grep -E '^a'", "rg '^a' -" })
         B.Evaluation.EvaluationOptions.Default, parentInvocation: null, timeout.Token);
 
     if (result.ExitCode != 0 || !pipeline.Output.AsSpan().SequenceEqual("alpha\n"u8) || pipeline.Error.Length != 0)
-        throw new InvalidOperationException($"Unexpected pipeline output (status {result.ExitCode}): "
+        throw new InvalidOperationException($"Unexpected pipeline output from {command} (status {result.ExitCode}): "
             + System.Text.Encoding.UTF8.GetString(pipeline.Error));
 }
 
