@@ -12,6 +12,7 @@
 - `unzip` supports automatic and forced name and text conversion with `-L`, `-LL`, `-a` and `-aa`.
 - `diff` compares directories and supports `-r`, `-x` and `-X`.
 - `diff` emits RCS and ed scripts and conditional merges with `-D NAME`.
+- `column -S N` and `--use-spaces=N` select space padding for non-table output.
 - `column -K` reads the first row as headings. Repeated `-C` defines
   successive columns, including alignment and visibility. `-T` truncates
   and `-W` wraps selected columns. Alignment now uses Unicode display cells,

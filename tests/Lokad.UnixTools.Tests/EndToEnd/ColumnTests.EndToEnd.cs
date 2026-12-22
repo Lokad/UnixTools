@@ -27,6 +27,10 @@ public sealed class ColumnTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("column -Sbad -S1", "column")]
+    [InlineData("column -S-1", "column")]
+    [InlineData("column --use-spaces=4294967296", "column")]
+    [InlineData("column -S=1", "column")]
     [InlineData("column -cfoo -c80", "column")]
     [InlineData("column -c-1", "column")]
     [InlineData("column -tx", "column")]
@@ -39,6 +43,17 @@ public sealed class ColumnTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("column -c11 -S1", "aaa:b\nx:y\na:ccc\ndd:ee\nabc:f\n", "aaa:b dd:ee\nx:y   abc:f\na:ccc\n")]
+    [InlineData("column -c11 -S2", "aaaaa\nb\n", "aaaaa\nb\n")]
+    [InlineData("column -c12 -S2 -S2", "aaaaa\nb\n", "aaaaa  b\n")]
+    [InlineData("column -c11 -S1 -S2", "aaaaa\nb\n", "aaaaa\nb\n")]
+    [InlineData("column -c11 -S2 --use-spaces=1", "aaaaa\nb\n", "aaaaa b\n")]
+    [InlineData("column -c11 -S1 -S2 -S 1", "aaaaa\nb\n", "aaaaa b\n")]
+    [InlineData("column -c8 -xS1", "界\na\nb\nc\nd\n", "界 a  b\nc  d\n")]
+    [InlineData("column -c4 -S0", "a\nbb\n", "a bb\n")]
+    [InlineData("column -c0 -S2", "a\nb\n", "a\nb\n")]
+    [InlineData("column -S4294967295", "a\nb\n", "a\nb\n")]
+    [InlineData("column -t -S4", "a b\n", "a  b\n")]
     [InlineData("column -s ''", "a\nb\n", "a\tb\n")]
     [InlineData("column -s:", "a\nb\n", "a\tb\n")]
     [InlineData("column -o,", "a\nb\n", "a\tb\n")]

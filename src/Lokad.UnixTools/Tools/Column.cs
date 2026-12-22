@@ -40,6 +40,10 @@ public partial record ColumnArgs
         Short = 'c', Long = "output-width", ConsumeNextValueVerbatim = true)]
     public string[] OutputWidths { get; init; } = [];
 
+    [Argument("Pad non-table columns with at least this many spaces instead of tabs.",
+        Short = 'S', Long = "use-spaces", ConsumeNextValueVerbatim = true)]
+    public string[] Spacings { get; init; } = [];
+
     [Argument("Use the first input row as column names.", Short = 'K', Long = "table-header-as-columns", AllowRepeated = true)]
     public bool HeaderAsColumns { get; init; }
 
@@ -111,6 +115,7 @@ public sealed partial class Column : IShellTool
     private readonly ColumnArgs _args;
     private readonly int _limit;
     private readonly int _outputWidth;
+    private readonly uint? _spacing;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
@@ -120,6 +125,7 @@ public sealed partial class Column : IShellTool
         ColumnArgs args,
         int limit,
         int outputWidth,
+        uint? spacing,
         CommandInvocation invocation)
     {
         _inputs = inputs;
@@ -128,6 +134,7 @@ public sealed partial class Column : IShellTool
         _args = args;
         _limit = limit;
         _outputWidth = outputWidth;
+        _spacing = spacing;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
@@ -145,7 +152,7 @@ public sealed partial class Column : IShellTool
         {
             if (!TextToolIO.TryGetUnixArguments(invocation,
                 [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
-                 ('C', "table-column"), (null, "input-separator"),
+                 ('S', "use-spaces"), ('C', "table-column"), (null, "input-separator"),
                  ('W', "table-wrap"), ('T', "table-truncate"), (null, "wrap-separator"),
                  ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
                  ('l', "table-columns-limit"), ('n', "table-name")],
@@ -186,6 +193,15 @@ public sealed partial class Column : IShellTool
                 return new Error(Utf8Text.Encode($"column: invalid columns argument: '{requested}'\n"), invocation, 1);
         }
 
+        uint? spacing = null;
+        foreach (var requested in args.Spacings)
+        {
+            if (!uint.TryParse(requested, NumberStyles.AllowLeadingSign | NumberStyles.AllowLeadingWhite,
+                    CultureInfo.InvariantCulture, out var spaces))
+                return new Error(Utf8Text.Encode($"column: invalid spaces argument: '{requested}'\n"), invocation, 1);
+            spacing = spaces;
+        }
+
         IReadOnlyList<TextInputOperand> inputs;
         try
         {
@@ -198,7 +214,7 @@ public sealed partial class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
-        return new Column(inputs, args, limit, width, invocation);
+        return new Column(inputs, args, limit, width, spacing, invocation);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -408,9 +424,12 @@ public sealed partial class Column : IShellTool
             foreach (var value in columnValues)
                 maximumWidth = Math.Max(maximumWidth, value.TextWidth);
 
-            // Each column ends at the next tab stop beyond the longest entry.
+            // Tab mode reserves whole tab stops. With spaces the final column needs no gap.
             var tabs = maximumWidth / TabWidth + 1;
-            var columnCount = Math.Min(columnValues.Count, Math.Max(1, _outputWidth / TabWidth / tabs));
+            var capacity = _spacing is { } gap
+                ? ((long)_outputWidth + gap) / Math.Max(1L, (long)maximumWidth + gap)
+                : _outputWidth / TabWidth / tabs;
+            var columnCount = (int)Math.Clamp(capacity, 1, columnValues.Count);
             var rowCount = 1 + (columnValues.Count - 1) / columnCount;
             var step = _args.FillRows ? 1 : rowCount;
             for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
@@ -427,8 +446,13 @@ public sealed partial class Column : IShellTool
                     await output.WriteUtf8Async(value.Text.AsMemory()).ConfigureAwait(false);
                     if (columnIndex + 1 < columnCount && valueIndex + step < columnValues.Count)
                     {
-                        await output.WriteRepeatedByteAsync((byte)'\t', tabs - value.TextWidth / TabWidth)
-                            .ConfigureAwait(false);
+                        // Two columns fit, so the gap plus maximum width fits an int.
+                        if (_spacing is { } spaces)
+                            await output.WriteRepeatedByteAsync((byte)' ', maximumWidth - value.TextWidth + (int)spaces)
+                                .ConfigureAwait(false);
+                        else
+                            await output.WriteRepeatedByteAsync((byte)'\t', tabs - value.TextWidth / TabWidth)
+                                .ConfigureAwait(false);
                     }
                 }
 
