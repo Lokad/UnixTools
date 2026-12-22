@@ -12,6 +12,20 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FoldTests
 {
     [Theory]
+    [InlineData("-w2", "a\0b\na\u00ad\nb\na\u200bb\na\u0001\nb\n")]
+    [InlineData("-cw2", "a\0\nb\na\u00ad\nb\na\u200b\nb\na\u0001\nb\n")]
+    [InlineData("-bw2", "a\0\nb\na\n\u00ad\nb\na\n\u200b\nb\na\u0001\nb\n")]
+    public async Task Fold_SeparatesDisplayWidthsFromCharacterAndByteCounts(string option, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput("a\0b\na\u00adb\na\u200bb\na\u0001b\n");
+        var tool = Assert.IsType<Fold>(Fold.TryParse(new CommandInvocation("fold",
+            [ShellValue.FromText(option)], ShellPath.Root, [], null, null, null)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Utf8Text.Encode(expected).ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(4)]

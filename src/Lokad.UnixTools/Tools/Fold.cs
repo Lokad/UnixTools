@@ -230,7 +230,7 @@ public sealed class Fold : IShellTool
                 {
                     var value = buffer[index];
                     var consumed = 1;
-                    var width = 1;
+                    var width = value == 0 && _units == Units.Columns ? 0 : 1;
                     var blank = value is (byte)' ' or (byte)'\t';
                     if (value >= 0x80)
                     {

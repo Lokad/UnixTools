@@ -12,6 +12,10 @@ internal static class TextDisplayWidth
 
     public static int GetWidth(Rune rune)
     {
+        // In the GNU UTF-8 profile the soft hyphen occupies one column
+        // despite being classified as a Unicode format character.
+        if (rune.Value == 0xad)
+            return 1;
         var category = Rune.GetUnicodeCategory(rune);
         if (category is UnicodeCategory.NonSpacingMark
             or UnicodeCategory.EnclosingMark
