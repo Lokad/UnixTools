@@ -59,6 +59,15 @@ public partial record ColumnArgs
     [Argument("Comma-separated table headings.", Short = 'N', Long = "table-columns", ConsumeNextValueVerbatim = true)]
     public string? Names { get; init; }
 
+    [Argument("Show tree branches in this column.", Short = 'r', Long = "tree", ConsumeNextValueVerbatim = true)]
+    public string? Tree { get; init; }
+
+    [Argument("Use this column as the row identifier.", Short = 'i', Long = "tree-id", ConsumeNextValueVerbatim = true)]
+    public string? TreeId { get; init; }
+
+    [Argument("Use this column as the parent identifier.", Short = 'p', Long = "tree-parent", ConsumeNextValueVerbatim = true)]
+    public string? TreeParent { get; init; }
+
     [Argument("Hide selected columns.", Short = 'H', Long = "table-hide", ConsumeNextValueVerbatim = true)]
     public string? Hide { get; init; }
 
@@ -112,7 +121,7 @@ public sealed partial class Column : IShellTool
     // Includes the 64 KiB output buffer and fixed bookkeeping.
     private const int FixedWorkspaceBytes = 128 * 1024;
     private const int ArrayHeaderBytes = 32;
-    // Both row structs fit in 16 bytes. Allow for string headers, all old/new list arrays
+    // The row structs fit in 24 bytes. Allow for string headers, all old/new list arrays
     // during geometric growth, their headers, and the initial four-element capacity.
     private const int RetainedRowOverheadBytes = 128;
     private const int FieldMemoryBytes = 3 * sizeof(int);
@@ -157,6 +166,26 @@ public sealed partial class Column : IShellTool
             return null;
         }
 
+        if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
+            return new TextToolHelp(Utf8Text.Encode("""
+                Usage: column [OPTION]... [FILE]...
+                  -t, --table             align fields in a table
+                  -s, --separator CHARS   separate input fields on these characters
+                  -o, --output-separator TEXT separate output fields with TEXT
+                  -N, --table-columns LIST set comma-separated headings
+                  -K, --table-header-as-columns use the first row as headings
+                  -H, --table-hide LIST   hide columns
+                  -O, --table-order LIST  display columns first
+                  -R, --table-right LIST  align columns on the right
+                  -r, --tree COLUMN       draw branches in this column (implies -t)
+                  -i, --tree-id COLUMN    identify rows by this column
+                  -p, --tree-parent COLUMN look up parents by this column
+                  -J, --json              output a JSON table
+                  -c, --output-width N    set layout width
+                  -x, --fillrows          fill across instead of down
+                Tree selectors use original column names or 1-based positions.
+                """), invocation.StdOut, failureExitCode: 1);
+
         ColumnArgs args;
         try
         {
@@ -164,6 +193,7 @@ public sealed partial class Column : IShellTool
                 [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
                  ('S', "use-spaces"), ('C', "table-column"), (null, "input-separator"),
                  ('W', "table-wrap"), ('T', "table-truncate"), ('E', "table-noextreme"), (null, "wrap-separator"),
+                 ('r', "tree"), ('i', "tree-id"), ('p', "tree-parent"),
                  ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
                  ('l', "table-columns-limit"), ('n', "table-name")],
                 out var textArguments, out var decodeError))
@@ -183,7 +213,9 @@ public sealed partial class Column : IShellTool
             return new Error("column: -K, -C and -N cannot be combined\n"u8.ToArray(), invocation, 1);
         if (args.Json && !args.HeaderAsColumns && !definitions && string.IsNullOrEmpty(args.Names))
             return new Error("column: option --table-columns or --table-column required for --json\n"u8.ToArray(), invocation, 1);
-        if (args.Json || args.HeaderAsColumns)
+        if (args.Tree != null && (args.TreeParent == null || args.TreeId == null))
+            return new Error("column: options --tree-id and --tree-parent are required for tree formatting\n"u8.ToArray(), invocation, 1);
+        if (args.Json || args.HeaderAsColumns || args.Tree != null)
             args = args with { Table = true };
         if (!args.Table && (definitions || args.Names != null || args.Hide != null || args.Right != null
             || args.Order != null || args.Wrap != null || args.Truncate != null || args.NoExtreme != null))
@@ -539,7 +571,13 @@ public sealed partial class Column : IShellTool
 
     private readonly record struct ColumnField(int Start, int Length, int TextWidth);
 
-    private readonly record struct ColumnRow(string Text, IReadOnlyList<ColumnField> Fields);
+    private readonly record struct ColumnRow(string Text, IReadOnlyList<ColumnField> Fields)
+    {
+        public TreeCell? Branch { get; init; }
+
+        public int Width(int index) => Branch is { } branch && branch.Index == index ? branch.Width
+            : index < Fields.Count ? Fields[index].TextWidth : 0;
+    }
 
     private readonly record struct InputProcessingResult(ByteReadResult Read, bool MemoryLimitExceeded);
 }

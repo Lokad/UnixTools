@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `column --tree`, `--tree-id` and `--tree-parent` now order table rows and render branches or nested JSON children.
+
 - `diff --from-file` and `--to-file` accept multiple comparisons per command. A repeated regular file is captured once.
 
 - `diff` supports bounded per-line formats, including unmodified line endings with `%L`. Conflicting formats and unsupported directives return status 2.

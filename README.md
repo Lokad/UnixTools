@@ -137,6 +137,8 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 `cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
 
+Use `column -s : -r3 -i1 -p2 -H1,2` to draw a tree from `id:parent:text` rows. `--tree` implies table mode. `--tree-id` and `--tree-parent` select the relationship columns by original position or heading, even when hidden or moved. Each selector takes its last value. Unmatched parents become roots. The last matching parent other than the row itself wins and cycle-closing links are dropped. Siblings retain input order. JSON uses nested `children` arrays. Visible branches consume display cells, and the tree column truncates when selected for wrapping.
+
 Use `column -s : -K` to read the first row as headings. Repeating `-K` still consumes just one row across all inputs. Alternatively, `column -t -C name=Key -C name=Value,right` defines successive columns. `hidden` suppresses a column. Choose one source of headings from `-K`, `-N` and `-C`.
 
 `column -t -m -c80` distributes spare cells across visible columns and pads through the last column. `--table-maxout` is equivalent to `-m`. Plain cells remain unstyled with `--color=auto`, `never` or `always`.

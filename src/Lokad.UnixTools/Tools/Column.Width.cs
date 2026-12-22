@@ -6,6 +6,8 @@ public sealed partial class Column
 {
     private static ReadOnlyMemory<char> Field(ColumnRow row, int index)
     {
+        if (row.Branch is { } branch && branch.Index == index)
+            return branch.Value;
         if (index >= row.Fields.Count)
             return default;
         var field = row.Fields[index];
@@ -73,7 +75,7 @@ public sealed partial class Column
             foreach (var row in rows)
             {
                 token.ThrowIfCancellationRequested();
-                var width = index < row.Fields.Count ? row.Fields[index].TextWidth : 0;
+                var width = row.Width(index);
                 var delta = width - mean;
                 mean += delta / ++count;
                 squares += delta * (width - mean);
@@ -165,8 +167,7 @@ public sealed partial class Column
                     var offset = continuation ? pendingCells[column].Offset : 0;
                     var text = offset >= 0 ? cell[offset..] : default;
                     var used = continuation ? pendingCells[column].Width :
-                        rowIndex >= 0 && index < rows[rowIndex].Fields.Count
-                            ? rows[rowIndex].Fields[index].TextWidth : TextDisplayWidth.Measure(text.Span);
+                        rowIndex >= 0 ? rows[rowIndex].Width(index) : TextDisplayWidth.Measure(text.Span);
                     var remainingWidth = 0;
                     var next = -1;
                     if (rowIndex >= 0 && offset >= 0 && (style & Style.Wrap) != 0 && _args.WrapSeparator is { } separator)

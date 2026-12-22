@@ -106,6 +106,27 @@ public sealed partial class Column
         for (var i = 0; i < widths.Count; i++)
             Mark(i, Style.Ordered);
 
+        if (_args.Tree != null && _args.TreeId != null && _args.TreeParent != null)
+        {
+            if (!TrySelector(_args.Tree, out var tree))
+                return await FailAsync($"undefined column name '{_args.Tree}'").ConfigureAwait(false);
+            if (!TrySelector(_args.TreeId, out var id))
+                return await FailAsync($"undefined column name '{_args.TreeId}'").ConfigureAwait(false);
+            if (!TrySelector(_args.TreeParent, out var parent))
+                return await FailAsync($"undefined column name '{_args.TreeParent}'").ConfigureAwait(false);
+            try
+            {
+                rows = ArrangeTree(rows, id, parent, tree, !_args.Json && (styles[tree] & Style.Hidden) == 0,
+                    widths, memory, token);
+            }
+            catch (MemoryBudgetExceededException)
+            {
+                return await FailAsync("shared memory budget exhausted").ConfigureAwait(false);
+            }
+            if ((styles[tree] & Style.Wrap) != 0)
+                styles[tree] = styles[tree] & ~Style.Wrap | Style.Truncate;
+        }
+
         if (!_args.Json)
         {
             if (_args.MaxOut || styles.Any(style => (style & Style.Flexible) != 0))
@@ -133,12 +154,16 @@ public sealed partial class Column
             for (var rowIndex = 0; rowIndex < rows.Count && output.IsOpen; rowIndex++)
             {
                 token.ThrowIfCancellationRequested();
-                await output.WriteUtf8Async((rowIndex == 0 ? "{\n" : ",{\n").AsMemory()).ConfigureAwait(false);
+                var depth = rows[rowIndex].Branch?.Depth ?? 0;
+                var first = rowIndex == 0 || depth > (rows[rowIndex - 1].Branch?.Depth ?? 0);
+                await output.WriteUtf8Async((first ? "{\n" : ",{\n").AsMemory()).ConfigureAwait(false);
                 for (var column = 0; column < visible && output.IsOpen; column++)
                 {
                     var index = order[column];
                     var text = Field(rows[rowIndex], index);
-                    await output.WriteUtf8Async((column == 0 ? "         " : ",\n         ").AsMemory()).ConfigureAwait(false);
+                    if (column != 0)
+                        await output.WriteUtf8Async(",\n".AsMemory()).ConfigureAwait(false);
+                    await IndentAsync(9 + 6 * depth).ConfigureAwait(false);
                     await output.WriteJsonStringAsync(names[index].AsMemory()).ConfigureAwait(false);
                     await output.WriteUtf8Async(": ".AsMemory()).ConfigureAwait(false);
                     if (text.IsEmpty)
@@ -146,13 +171,40 @@ public sealed partial class Column
                     else
                         await output.WriteJsonStringAsync(text).ConfigureAwait(false);
                 }
-                await output.WriteUtf8Async("\n      }".AsMemory()).ConfigureAwait(false);
+                var next = rowIndex + 1 == rows.Count ? 0 : rows[rowIndex + 1].Branch?.Depth ?? 0;
+                if (next > depth)
+                {
+                    if (visible != 0)
+                        await output.WriteByteAsync((byte)',').ConfigureAwait(false);
+                    await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                    await IndentAsync(9 + 6 * depth).ConfigureAwait(false);
+                    await output.WriteUtf8Async("\"children\": [\n".AsMemory()).ConfigureAwait(false);
+                    await IndentAsync(6 + 6 * next).ConfigureAwait(false);
+                }
+                else
+                {
+                    while (output.IsOpen)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                        await IndentAsync(6 + 6 * depth).ConfigureAwait(false);
+                        await output.WriteByteAsync((byte)'}').ConfigureAwait(false);
+                        if (depth == next)
+                            break;
+                        depth--;
+                        await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                        await IndentAsync(9 + 6 * depth).ConfigureAwait(false);
+                        await output.WriteByteAsync((byte)']').ConfigureAwait(false);
+                    }
+                }
                 await output.FlushIfFullAsync().ConfigureAwait(false);
             }
             await output.WriteUtf8Async("\n   ]\n}\n".AsMemory()).ConfigureAwait(false);
         }
         await output.FlushAsync().ConfigureAwait(false);
         return !output.Result.IsError;
+
+        ValueTask IndentAsync(int count) => output.WriteRepeatedByteAsync((byte)' ', count);
 
         async Task<bool> FailAsync(string reason)
         {
@@ -182,17 +234,11 @@ public sealed partial class Column
                         Mark(i, style);
                     continue;
                 }
-                var found = false;
-                for (var i = 0; i < names.Length; i++)
+                if (TrySelector(item, out var selected))
                 {
-                    if (!item.SequenceEqual(names[i]))
-                        continue;
-                    Mark(i, style);
-                    found = true;
-                    break;
-                }
-                if (found)
+                    Mark(selected, style);
                     continue;
+                }
                 var dash = item.IndexOf('-');
                 if (dash > 0 && TryIndex(item[..dash], out var first) && TryIndex(item[(dash + 1)..], out var last)
                     && last >= first)
@@ -200,8 +246,6 @@ public sealed partial class Column
                     for (var i = first; i <= last; i++)
                         Mark(i, style);
                 }
-                else if (TryIndex(item, out var selected))
-                    Mark(selected, style);
                 else
                 {
                     error = $"undefined column name '{item}'";
@@ -209,6 +253,14 @@ public sealed partial class Column
                 }
             }
             return true;
+        }
+
+        bool TrySelector(ReadOnlySpan<char> item, out int index)
+        {
+            for (index = 0; index < names.Length; index++)
+                if (item.SequenceEqual(names[index]))
+                    return true;
+            return TryIndex(item, out index);
         }
 
         bool TryIndex(ReadOnlySpan<char> item, out int index)
