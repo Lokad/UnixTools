@@ -88,6 +88,47 @@ public sealed class ZipCreationFilterTests
         Assert.True(host.GetOutputBytes(FileDescriptor.StdOut).AsSpan().StartsWith("PK"u8));
     }
 
+    [Theory]
+    [InlineData("-qjr t.zip dir -x dir/x.txt", "x.txt z")]
+    [InlineData("-qjr t.zip dir -x x.txt", "x.txt z")]
+    [InlineData("-qjr t.zip dir -i dir/x.txt", "")]
+    [InlineData("-qjr t.zip dir -x *.txt", "z")]
+    [InlineData("-qjr t.zip dir -x *.txt -x dir/z", "z")]
+    [InlineData("-qjr t.zip dir -x@p", "x.txt z")]
+    [InlineData("-qjr t.zip dir -i *.txt -x */z/*", "")]
+    [InlineData("-qjr t.zip dir -i unrelated/*.txt", "x.txt")]
+    [InlineData("-qj t.zip x.txt -i dir/x.txt", "x.txt")]
+    [InlineData("-qr t.zip dir -x dir/x.txt", "dir/ dir/z")]
+    public async Task JunkPathsStripsDirectoriesFromPatternsBeforeMatchingSourceNames(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/dir/x.txt", "nested");
+        host.AddFile("/x.txt", "root");
+        host.AddFile("/dir/z", "z");
+        host.AddFile("/p", "dir/x.txt\n");
+        Assert.Equal(0, await RunAsync(host, flags));
+        using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
+        Assert.Equal(expected.Split(' ', StringSplitOptions.RemoveEmptyEntries),
+            archive.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
+        if (archive.GetEntry("x.txt") is { } member)
+        {
+            using var reader = new StreamReader(await member.OpenAsync(CancellationToken.None));
+            Assert.Equal(flags.Contains(" t.zip x.txt ") ? "root" : "nested", await reader.ReadToEndAsync());
+        }
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task JunkedExclusionCanExposeACollisionBeforeAnyPayloadOrOutputIsOpened()
+    {
+        var host = Inputs();
+        host.BeforeWritableOpen = _ => throw new InvalidOperationException("unexpected output");
+        Assert.Equal(16, await RunAsync(host, "-rjq t.zip d -x d/z/a.txt"));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.False(host.FileExists("/t.zip"));
+        Assert.Contains("conflicting archive member", host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task RejectedFilesAreNeverOpenedAndDoNotCollideAfterFlattening()
     {
@@ -99,7 +140,7 @@ public sealed class ZipCreationFilterTests
             opened.Add(file.Path);
             return Task.CompletedTask;
         };
-        Assert.Equal(0, await RunAsync(host, "-rjq t.zip d -i *.txt -x */z/*"));
+        Assert.Equal(0, await RunAsync(host, "-rjq t.zip d -i *.txt -x *z*"));
         using var archive = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
         Assert.Equal(["a.txt", "b.txt"], archive.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
         Assert.Equal(["/d/a.txt", "/d/b.txt"], opened.Order(StringComparer.Ordinal));

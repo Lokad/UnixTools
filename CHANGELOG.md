@@ -4,6 +4,10 @@
 
 ### Upgrading from 0.2.0
 
+- Review `zip -j` exclusions before creating or updating archives. The last
+  component of each pattern now matches the complete source path, as in
+  Info-ZIP. `-x dir/x.txt` can include a previously excluded `dir/x.txt`.
+  `-x dir/*` now excludes every file.
 - `file -f` continues to later lists after an open failure and skips positional files.
 - Separate `tree` output and pattern arguments from their options. Use
   `tree -o report d`. Letters following `-o`, `-I` or `-P` in a group are

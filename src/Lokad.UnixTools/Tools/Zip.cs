@@ -100,7 +100,8 @@ public sealed partial class Zip : IShellTool
         Missing inputs are skipped by default. Conflicting names fail before creation.
         Pattern lists end at the next option or a separate @. Attached patterns
         take one value. @FILE loads LF-delimited patterns. Wildcards may match
-        across directory separators.
+        across directory separators. With -j, only the last component of each
+        pattern is matched against the full input name before storing its basename.
         Use - as ARCHIVE to write the archive to standard output.
         """);
 
@@ -430,13 +431,21 @@ public sealed partial class Zip : IShellTool
 
         async Task<IReadOnlyList<string>?> ExpandPatternsAsync(IReadOnlyList<string> source)
         {
-            if (!source.Any(pattern => pattern.StartsWith('@')))
+            var flattenPatterns = _junkPaths && _action != Action.Delete;
+            if (!source.Any(pattern => pattern.StartsWith('@') || flattenPatterns && pattern.Contains('/')))
                 return source;
             var expanded = new List<string>(source.Count);
             foreach (var pattern in source)
             {
+                ct.ThrowIfCancellationRequested();
                 if (!pattern.StartsWith('@'))
-                    expanded.Add(pattern);
+                {
+                    if (AddPattern(pattern) is { } problem)
+                    {
+                        await ReportAsync($"zip: {problem}\n", ct).ConfigureAwait(false);
+                        return null;
+                    }
+                }
                 else
                 {
                     if (!PathResolution.TryResolveReadArgument(pattern[1..], _currentDirectory, out var path))
@@ -445,12 +454,26 @@ public sealed partial class Zip : IShellTool
                         return null;
                     }
                     if (!await ArchiveFileLists.TryReadRecordsAsync(host, new TextInputOperand(path), (byte)'\n',
-                            name => { expanded.Add(name); return null; }, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct)
+                            AddPattern, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct)
                         .ConfigureAwait(false))
                         return null;
                 }
             }
             return expanded;
+
+            string? AddPattern(string pattern)
+            {
+                // Info-ZIP applies -j to the pattern itself, but tests it
+                // against the complete source name before flattening entries.
+                if (flattenPatterns && pattern.LastIndexOf('/') is var slash && slash >= 0)
+                {
+                    if (!memory.TryResize(memory.Bytes + 48L + 2L * (pattern.Length - slash - 1)))
+                        return "shared memory budget exhausted";
+                    pattern = pattern[(slash + 1)..];
+                }
+                expanded.Add(pattern);
+                return null;
+            }
         }
 
         var descriptor = _stdOut;
