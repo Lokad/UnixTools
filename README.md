@@ -61,6 +61,8 @@ Recursive listings check directory identities along the current branch and stop 
 
 For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives.
 
+`tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-r` reverses the order within each group.
+
 ## Dates
 
 `stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.

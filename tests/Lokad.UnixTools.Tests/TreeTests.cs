@@ -14,6 +14,46 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TreeTests
 {
+    [Theory]
+    [InlineData("-v --sort=name", "a002\na02\na10\na2\n")]
+    [InlineData("--sort=name -vv", "a002\na02\na2\na10\n")]
+    [InlineData("--sort=version -rr", "a10\na2\na02\na002\n")]
+    [InlineData("--sort=size", "a2\na002\na10\na02\n")]
+    [InlineData("--sort=size -r", "a02\na10\na002\na2\n")]
+    public async Task OrderAndReverseKeepSortKeysPairedWithEntries(string flags, string expected)
+    {
+        foreach (var available in new[] { false, true })
+        {
+            var host = new MockFileSystem { IncludeListingMetadata = available };
+            host.AddFile("/d/a2", "123");
+            host.AddFile("/d/a10", "12");
+            host.AddFile("/d/a02", "");
+            host.AddFile("/d/a002", "12");
+            var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+                BuildInvocation("tree", ["-i", "--noreport", .. flags.Split(' '), "d"])));
+
+            Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Equal("d\n" + expected, host.GetOutput(FileDescriptor.StdOut));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        }
+    }
+
+    [Theory]
+    [InlineData("s", "d\nd/s\nd/s/nested\nd/s/nested/b\nd/t\n")]
+    [InlineData("d", "d\nd/s\nd/s/nested\nd/s/nested/b\nd/t\nd/t/a\n")]
+    public async Task MatchingDirectorySelectsDescendantsButPreservesExclusions(string pattern, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/s/nested/b", "");
+        host.AddFile("/d/s/skip", "");
+        host.AddFile("/d/t/a", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree",
+            "-if", "--noreport", "--matchdirs", "--matchdirs", "-P", pattern, "-I", "skip", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task Tree_DisappearingListedEntryKeepsZeroSize()
     {

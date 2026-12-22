@@ -11,6 +11,7 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
@@ -28,6 +29,14 @@ public partial record TreeArgs
     [Argument("Ignore patterns (pipe-separated).", Short = 'I', ConsumeNextValueVerbatim = true)] public string[] IgnorePatterns { get; init; } = [];
     [Argument("Include matching files (pipe-separated).", Short = 'P', ConsumeNextValueVerbatim = true)]
     public string[] Patterns { get; init; } = [];
+    [Argument("Include descendants of matching directories.", Long = "matchdirs", AllowRepeated = true)]
+    public bool MatchDirectories { get; init; }
+    [Argument("Reverse the sort order.", Short = 'r', AllowRepeated = true)]
+    public bool Reverse { get; init; }
+    [Argument("Use version order.", Short = 'v', AllowRepeated = true)]
+    public bool Version { get; init; }
+    [Argument("Sort by name, version, size or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
+    public string? Sort { get; init; }
     [Argument("Print control characters literally.", Short = 'N', AllowRepeated = true)] public bool Literal { get; init; }
     [Argument("Omit indentation and branches.", Short = 'i', AllowRepeated = true)] public bool NoIndent { get; init; }
     [Argument("Omit the final count.", Long = "noreport", AllowRepeated = true)] public bool NoReport { get; init; }
@@ -41,6 +50,8 @@ public partial record TreeArgs
 /// <summary>Lists a directory hierarchy, counting the visible entries across all operands.</summary>
 public sealed class Tree : IShellTool
 {
+    private enum Order { Name, Version, Size, None }
+    private readonly Order _order;
     private readonly TreeArgs _args;
     private readonly ResolvedPath[] _paths;
     private readonly FileDescriptor _stdOut;
@@ -49,9 +60,10 @@ public sealed class Tree : IShellTool
     private readonly Pattern[] _include;
     private readonly bool _matchPaths;
 
-    private Tree(TreeArgs args, CommandInvocation invocation)
+    private Tree(TreeArgs args, Order order, CommandInvocation invocation)
     {
         _args = args;
+        _order = order;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
@@ -88,6 +100,7 @@ public sealed class Tree : IShellTool
             if (Parser.IsHelpRequested<TreeArgs>(tokens))
                 return TextToolHelp.FromArguments<TreeArgs>("tree", invocation.StdOut, failureExitCode: 1);
 
+            var order = Order.Name;
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             while (tokens.Shift() is { } token)
             {
@@ -95,9 +108,22 @@ public sealed class Tree : IShellTool
                     (!int.TryParse(level.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
                         out var depth) || depth <= 0))
                     return new Error(Utf8Text.Encode("tree: Invalid level, must be greater than 0.\n"), invocation, 1);
+                if (token is ShortArgSet flags && flags.Options.Contains('v'))
+                    order = Order.Version;
+                if (token is LongArgWithValue { Name: "sort" } sort)
+                {
+                    switch (sort.Value)
+                    {
+                        case "name": order = Order.Name; break;
+                        case "size": order = Order.Size; break;
+                        case "version": order = Order.Version; break;
+                        case "none": order = Order.None; break;
+                        default: return new Error(Utf8Text.Encode($"tree: invalid sort type '{sort.Value}'\n"), invocation, 1);
+                    }
+                }
                 arguments.Add(token);
             }
-            return new Tree(Parser.ParseTokenized<TreeArgs>(new TokenizedArguments(arguments)), invocation);
+            return new Tree(Parser.ParseTokenized<TreeArgs>(new TokenizedArguments(arguments)), order, invocation);
         }
         catch (ParseException ex)
         {
@@ -111,6 +137,7 @@ public sealed class Tree : IShellTool
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var sizesRequested = _args.HumanSize || _args.ShowSize;
+        var needChildSizes = sizesRequested || _order == Order.Size;
         var ancestors = new List<bool>();
         long files = 0, directories = 0;
         var status = 0;
@@ -136,7 +163,7 @@ public sealed class Tree : IShellTool
             await WriteEntryAsync(path.Display, sizesRequested && !missing ? result.Info.Metadata.GetRequiredSize() : null,
                 kind != FilePathKind.Directory).ConfigureAwait(false);
             if (kind == FilePathKind.Directory && output.IsOpen)
-                await VisitAsync(path).ConfigureAwait(false);
+                await VisitAsync(path, MatchesDirectory(path)).ConfigureAwait(false);
         }
 
         if (output.IsOpen && !_args.NoReport)
@@ -162,12 +189,16 @@ public sealed class Tree : IShellTool
                 cancellationToken).ConfigureAwait(false);
         }
 
-        async Task VisitAsync(ResolvedPath path)
+        bool MatchesDirectory(ResolvedPath path) =>
+            _args.MatchDirectories && _include.Length > 0 && Matches(_include, true,
+                Utf8Text.Encode(path.Absolute.FileName).Span, path.Display.Span, cancellationToken);
+
+        async Task VisitAsync(ResolvedPath path, bool includeAll)
         {
             if (ancestors.Count >= _args.MaxDepth)
                 return;
             var listing = await host.ListDirectoryAsync(path.Lookup,
-                sizesRequested ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
+                needChildSizes ? DirectoryMetadataRequest.Available : DirectoryMetadataRequest.None,
                 DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken)
                 .ConfigureAwait(false);
             if (listing.Error is { } error)
@@ -178,6 +209,7 @@ public sealed class Tree : IShellTool
             }
 
             var entries = listing.Entries;
+            using var storage = new MemoryCapacity(host.MemoryBudget, 0);
             var listed = new List<TreeEntry>();
             for (var index = 0; index < entries.Count; index++)
             {
@@ -198,19 +230,36 @@ public sealed class Tree : IShellTool
                 var name = Utf8Text.Encode(entry.Name);
                 var full = _matchPaths ? Utf8Text.AppendPath(path.Display.Span, entry.Name) : default;
                 if (Matches(_exclude, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
-                    !entry.IsDirectory && _include.Length > 0 &&
+                    !entry.IsDirectory && !includeAll && _include.Length > 0 &&
                     !Matches(_include, false, name.Span, full.Span, cancellationToken))
                     continue;
 
-                listed.Add(new TreeEntry(name, entry.IsDirectory, index));
+                storage.Grow(192L + name.Length);
+                listed.Add(new TreeEntry(name, entry.Kind, index, listing.Metadata?[index]?.Size));
+            }
+
+            // Size order requires all visible sibling sizes before the first child is emitted.
+            // Other orders keep the bounded, traversal-order fallback for -s and -h.
+            if (_order != Order.Size)
+                listed.SortWithCancellation(Compare, cancellationToken);
+            var order = needChildSizes ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
+            IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;
+            if (_order == Order.Size)
+            {
+                for (var index = 0; index < listed.Count && output.IsOpen; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var entry = listed[index];
+                    if (entry.Size == null)
+                        listed[index] = entry with { Size = await ReadSizeAsync(entry, index).ConfigureAwait(false) };
+                }
+                listed.RemoveAll(static entry => entry.Size == null);
+                listed.SortWithCancellation(Compare, cancellationToken);
             }
 
             // Like tree, only count a starting directory if it has visible children.
             if (ancestors.Count == 0 && listed.Count > 0)
                 directories++;
-            listed.SortWithCancellation(Compare, cancellationToken);
-            var order = sizesRequested ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
-            IReadOnlyDictionary<int, FilePathResolutionResult>? sizes = null;
             for (var index = 0; index < listed.Count && output.IsOpen; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -219,22 +268,9 @@ public sealed class Tree : IShellTool
                 long? size = null;
                 if (sizesRequested)
                 {
-                    size = listing.Metadata?[entry.ListingIndex]?.Size;
+                    size = entry.Size ?? await ReadSizeAsync(entry, index).ConfigureAwait(false);
                     if (size == null)
-                    {
-                        if (sizes == null || !sizes.TryGetValue(entry.ListingIndex, out var result))
-                        {
-                            sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, index,
-                                followLinks: false, cancellationToken).ConfigureAwait(false);
-                            result = sizes[entry.ListingIndex];
-                        }
-                        if (result.Error is { } metadataError)
-                        {
-                            await DiagnoseAsync(path.Child(name, FileLinkFollowing.NoFollow), metadataError).ConfigureAwait(false);
-                            continue;
-                        }
-                        size = result.Info.Kind == FilePathKind.Missing ? 0 : result.Info.Metadata.GetRequiredSize();
-                    }
+                        continue;
                 }
 
                 var child = entry.IsDirectory || _args.FullPath
@@ -245,11 +281,28 @@ public sealed class Tree : IShellTool
                 {
                     directories++;
                     if (output.IsOpen)
-                        await VisitAsync(child).ConfigureAwait(false);
+                        await VisitAsync(child, includeAll || MatchesDirectory(child)).ConfigureAwait(false);
                 }
                 else
                     files++;
                 ancestors.RemoveAt(ancestors.Count - 1);
+            }
+
+            async ValueTask<long?> ReadSizeAsync(TreeEntry entry, int index)
+            {
+                if (sizes == null || !sizes.TryGetValue(entry.ListingIndex, out var result))
+                {
+                    sizes = await DirectorySizeBatch.ResolveAsync(host, path, listing, order, index,
+                        followLinks: false, cancellationToken).ConfigureAwait(false);
+                    result = sizes[entry.ListingIndex];
+                }
+                if (result.Error is { } failure)
+                {
+                    var child = path.Child(entries[entry.ListingIndex].Name, FileLinkFollowing.NoFollow);
+                    await DiagnoseAsync(child, failure).ConfigureAwait(false);
+                    return null;
+                }
+                return result.Info.Kind == FilePathKind.Missing ? 0 : result.Info.Metadata.GetRequiredSize();
             }
         }
 
@@ -317,12 +370,55 @@ public sealed class Tree : IShellTool
         return $"[{number,3}{" KMGTPE"[unit]}]  ";
     }
 
-    private readonly record struct TreeEntry(ReadOnlyMemory<byte> Name, bool IsDirectory, int ListingIndex);
+    private readonly record struct TreeEntry(ReadOnlyMemory<byte> Name, FilePathKind Kind, int ListingIndex, long? Size)
+    {
+        public bool IsDirectory => Kind == FilePathKind.Directory;
+    }
 
-    private int Compare(TreeEntry left, TreeEntry right) =>
-        _args.DirsFirst && left.IsDirectory != right.IsDirectory
-            ? left.IsDirectory ? -1 : 1
-            : ByteMemoryComparer.Compare(left.Name.Span, right.Name.Span);
+    private int Compare(TreeEntry left, TreeEntry right)
+    {
+        if (_args.DirsFirst && left.IsDirectory != right.IsDirectory)
+            return left.IsDirectory ? -1 : 1;
+        if (_args.Reverse)
+            (left, right) = (right, left);
+        var order = _order switch
+        {
+            Order.Version => CompareVersions(left.Name.Span, right.Name.Span),
+            Order.Size => Nullable.Compare(right.Size, left.Size),
+            Order.None => left.ListingIndex.CompareTo(right.ListingIndex),
+            _ => 0
+        };
+        return order != 0 ? order : ByteMemoryComparer.Compare(left.Name.Span, right.Name.Span);
+    }
+
+    // tree uses strverscmp ordering. Leading zeroes introduce fractional runs, so
+    // a002 precedes a02 and a2, whereas unpadded runs compare by digit count.
+    private static int CompareVersions(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        var prefix = left.CommonPrefixLength(right);
+        var start = prefix;
+        while (start > 0 && char.IsAsciiDigit((char)left[start - 1]))
+            start--;
+        var a = DigitCount(left[prefix..]);
+        var b = DigitCount(right[prefix..]);
+        if (start < prefix && left[start] == '0')
+        {
+            if ((a == 0) != (b == 0) && !left[start..prefix].ContainsAnyExcept((byte)'0'))
+                return a == 0 ? 1 : -1;
+        }
+        else if (start < prefix || a > 0 && b > 0 && left[start] != '0' && right[start] != '0')
+        {
+            if (a != b)
+                return a.CompareTo(b);
+        }
+        return left[prefix..].SequenceCompareTo(right[prefix..]);
+
+        static int DigitCount(ReadOnlySpan<byte> bytes)
+        {
+            var end = bytes.IndexOfAnyExceptInRange((byte)'0', (byte)'9');
+            return end < 0 ? bytes.Length : end;
+        }
+    }
 
     private readonly record struct Pattern(ByteGlobPattern Glob, bool DirectoriesOnly, bool FullPath)
     {
