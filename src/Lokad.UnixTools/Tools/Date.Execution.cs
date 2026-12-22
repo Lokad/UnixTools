@@ -14,6 +14,8 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Date
 {
+    private readonly record struct RelativeUnit(int Factor, bool Calendar);
+
     private const int MaximumInputCharacters = 4096;
     private static readonly string[] TimestampFormats =
     [
@@ -136,7 +138,8 @@ public sealed partial class Date
                 await ReportAsync(input.Length > MaximumInputCharacters ? "expression exceeds 4096 characters" : $"invalid date '{input}'")
                     .ConfigureAwait(false);
             else
-                await WriteDateAsync(value).ConfigureAwait(false);
+                await WriteDateAsync(new NanosecondTimestamp(value.Value.ToUniversalTime(), value.NanosecondsWithinTick))
+                    .ConfigureAwait(false);
 
             // This is a deliberately bounded grammar, not the culture-dependent general date parser.
             // Reuse exact calendar parsing for validity; GNU expressions have their own UTC semantics.
@@ -163,7 +166,7 @@ public sealed partial class Date
                     var days = ((int)weekday - (int)now.DayOfWeek + 7) % 7;
                     days = words[0].Equals("last", StringComparison.OrdinalIgnoreCase) ? days - 7 : days == 0 ? 7 : days;
                     return TryShift(new NanosecondTimestamp(new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero)),
-                        days * TimeSpan.TicksPerDay, out value);
+                        0, days * TimeSpan.TicksPerDay, out value);
                 }
 
                 var origin = new NanosecondTimestamp(now);
@@ -183,51 +186,54 @@ public sealed partial class Date
                 }
 
                 var seconds = 0L;
+                var months = 0L;
                 for (var index = firstRelative; index < words.Length; index++)
                 {
                     var word = words[index].AsSpan();
                     long amount;
-                    long unitSeconds;
+                    RelativeUnit unit;
                     if (word.Equals("now", StringComparison.OrdinalIgnoreCase) || word.Equals("today", StringComparison.OrdinalIgnoreCase))
                     {
                         amount = 0;
-                        unitSeconds = 1;
+                        unit = new RelativeUnit(1, false);
                     }
                     else if (word.Equals("yesterday", StringComparison.OrdinalIgnoreCase) || word.Equals("tomorrow", StringComparison.OrdinalIgnoreCase))
                     {
                         amount = word.Equals("yesterday", StringComparison.OrdinalIgnoreCase) ? -1 : 1;
-                        unitSeconds = 86400;
+                        unit = new RelativeUnit(86400, false);
                     }
                     else
                     {
                         amount = 1;
-                        if (long.TryParse(word, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number))
+                        if (long.TryParse(word, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number)
+                            || TryOrdinal(word, out number))
                         {
                             amount = number;
                             if (++index == words.Length)
                                 return false;
                             word = words[index].AsSpan();
                         }
-                        if (!TryUnit(word, out unitSeconds))
+                        if (!TryUnit(word, out unit))
                             return false;
                     }
 
                     // Keep intermediate arithmetic inside the complete supported calendar range.
                     // This also preflights multiplication and accumulation without overflow exceptions.
-                    var maximumSeconds = DateTime.MaxValue.Ticks / TimeSpan.TicksPerSecond;
-                    if (amount < -maximumSeconds / unitSeconds || amount > maximumSeconds / unitSeconds)
+                    var limit = unit.Calendar ? 9999 * 12 : DateTime.MaxValue.Ticks / TimeSpan.TicksPerSecond;
+                    if (amount < -limit / unit.Factor || amount > limit / unit.Factor)
                         return false;
-                    var delta = amount * unitSeconds;
+                    var delta = amount * unit.Factor;
                     if (index + 1 < words.Length && words[index + 1].Equals("ago", StringComparison.OrdinalIgnoreCase))
                     {
                         delta = -delta;
                         index++;
                     }
-                    if (delta < -maximumSeconds - seconds || delta > maximumSeconds - seconds)
+                    ref var total = ref (unit.Calendar ? ref months : ref seconds);
+                    if (delta < -limit - total || delta > limit - total)
                         return false;
-                    seconds += delta;
+                    total += delta;
                 }
-                return TryShift(origin, seconds * TimeSpan.TicksPerSecond, out value);
+                return TryShift(origin, months, seconds * TimeSpan.TicksPerSecond, out value);
 
                 static bool TryEpoch(ReadOnlySpan<char> number, out NanosecondTimestamp timestamp)
                 {
@@ -269,7 +275,7 @@ public sealed partial class Date
                 static bool TryAbsolute(ReadOnlySpan<char> source, out NanosecondTimestamp timestamp)
                 {
                     timestamp = default;
-                    const DateTimeStyles styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal | DateTimeStyles.AllowWhiteSpaces;
+                    const DateTimeStyles styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces;
                     if (DateOnly.TryParseExact(source, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
                     {
                         timestamp = new NanosecondTimestamp(new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
@@ -368,24 +374,46 @@ public sealed partial class Date
                     return false;
                 }
 
-                static bool TryUnit(ReadOnlySpan<char> word, out long seconds)
+                static bool TryOrdinal(ReadOnlySpan<char> word, out long amount)
+                {
+                    amount = word.Equals("next", StringComparison.OrdinalIgnoreCase) ? 1
+                        : word.Equals("last", StringComparison.OrdinalIgnoreCase) ? -1 : 0;
+                    return amount != 0 || word.Equals("this", StringComparison.OrdinalIgnoreCase);
+                }
+
+                static bool TryUnit(ReadOnlySpan<char> word, out RelativeUnit unit)
                 {
                     if (word.EndsWith("s", StringComparison.OrdinalIgnoreCase))
                         word = word[..^1];
-                    seconds = word.Equals("second", StringComparison.OrdinalIgnoreCase) || word.Equals("sec", StringComparison.OrdinalIgnoreCase) ? 1
-                        : word.Equals("minute", StringComparison.OrdinalIgnoreCase) || word.Equals("min", StringComparison.OrdinalIgnoreCase) ? 60
-                        : word.Equals("hour", StringComparison.OrdinalIgnoreCase) ? 3600
-                        : word.Equals("day", StringComparison.OrdinalIgnoreCase) ? 86400
-                        : word.Equals("week", StringComparison.OrdinalIgnoreCase) ? 604800 : 0;
-                    return seconds != 0;
+                    unit = word.Equals("second", StringComparison.OrdinalIgnoreCase) || word.Equals("sec", StringComparison.OrdinalIgnoreCase) ? new(1, false)
+                        : word.Equals("minute", StringComparison.OrdinalIgnoreCase) || word.Equals("min", StringComparison.OrdinalIgnoreCase) ? new(60, false)
+                        : word.Equals("hour", StringComparison.OrdinalIgnoreCase) ? new(3600, false)
+                        : word.Equals("day", StringComparison.OrdinalIgnoreCase) ? new(86400, false)
+                        : word.Equals("week", StringComparison.OrdinalIgnoreCase) ? new(604800, false)
+                        : word.Equals("month", StringComparison.OrdinalIgnoreCase) ? new(1, true)
+                        : word.Equals("year", StringComparison.OrdinalIgnoreCase) ? new(12, true) : default;
+                    return unit.Factor != 0;
                 }
 
-                static bool TryShift(NanosecondTimestamp origin, long ticks, out NanosecondTimestamp timestamp)
+                static bool TryShift(NanosecondTimestamp origin, long months, long ticks, out NanosecondTimestamp timestamp)
                 {
                     timestamp = default;
-                    if (ticks < -origin.Value.UtcTicks || ticks > DateTime.MaxValue.Ticks - origin.Value.UtcTicks)
+                    var start = origin.Value;
+                    var utcTicks = start.UtcTicks;
+                    if (months != 0)
+                    {
+                        // GNU date normalizes the full calendar expression in its
+                        // input zone. AddMonths would clamp Jan 31 to February.
+                        var month = (start.Year - 1) * 12 + start.Month - 1 + months;
+                        if (month is < 0 or >= 9999 * 12)
+                            return false;
+                        var first = new DateOnly((int)(month / 12) + 1, (int)(month % 12) + 1, 1);
+                        utcTicks = (first.DayNumber + start.Day - 1) * TimeSpan.TicksPerDay
+                            + start.TimeOfDay.Ticks - start.Offset.Ticks;
+                    }
+                    if (ticks < -utcTicks || ticks > DateTime.MaxValue.Ticks - utcTicks)
                         return false;
-                    timestamp = new NanosecondTimestamp(new DateTimeOffset(origin.Value.UtcTicks + ticks, TimeSpan.Zero),
+                    timestamp = new NanosecondTimestamp(new DateTimeOffset(utcTicks + ticks, TimeSpan.Zero),
                         origin.NanosecondsWithinTick);
                     return true;
                 }

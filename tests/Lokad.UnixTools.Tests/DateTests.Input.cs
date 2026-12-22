@@ -11,6 +11,22 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class DateTests
 {
     [Theory]
+    [InlineData("2021-01-31 +1 month", "2021-03-03")]
+    [InlineData("2020-02-29 +1 year", "2021-03-01")]
+    [InlineData("2021-01-31 1 month 1 month", "2021-03-31")]
+    [InlineData("2021-01-31 1 day 1 month", "2021-03-04")]
+    [InlineData("2024-03-31 last month", "2024-03-02")]
+    [InlineData("2024-01-01 1 year 1 month ago", "2024-12-01")]
+    [InlineData("2021-02-01T01:00:00+02:00 1 month", "2021-02-28")]
+    public async Task CalendarShiftsNormalizeAfterSummingMonths(string input, string expected)
+    {
+        var host = new MockFileSystem();
+        Assert.Equal(0, await Parse(new DateTestClock(), "-d", input, "+%F").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("2026-01-05", "2026-01-05T00:00:00.000000000")]
     [InlineData("20260105", "2026-01-05T00:00:00.000000000")]
     [InlineData("2026-01-05T13+00:00", "2026-01-05T13:00:00.000000000")]
@@ -42,6 +58,9 @@ public sealed partial class DateTests
     [InlineData("last mon", "2026-09-21T00:00:00.000000000")]
     [InlineData("next Tuesday", "2026-09-29T00:00:00.000000000")]
     [InlineData("last TUE", "2026-09-15T00:00:00.000000000")]
+    [InlineData("1 month", "2026-10-22T13:12:34.000000000")]
+    [InlineData("1 year", "2027-09-22T13:12:34.000000000")]
+    [InlineData("next month", "2026-10-22T13:12:34.000000000")]
     [InlineData("+2 weeks", "2026-10-06T13:12:34.000000000")]
     [InlineData("-2 days", "2026-09-20T13:12:34.000000000")]
     [InlineData("3 hours ago", "2026-09-22T10:12:34.000000000")]
@@ -82,13 +101,14 @@ public sealed partial class DateTests
     [InlineData("2026-01-05\r")]
     [InlineData("2026-01-05\n")]
     [InlineData("2026-01-05\0")]
-    [InlineData("1 month")]
-    [InlineData("1 year")]
+    [InlineData("9223372036854775807 years")]
+    [InlineData("-9223372036854775808 months")]
+    [InlineData("0001-01-01 last month")]
+    [InlineData("9999-12-01 next month")]
     [InlineData("9223372036854775807 weeks")]
     [InlineData("0001-01-01 -1 day")]
     [InlineData("9999-12-31 1 day")]
     [InlineData("2026-01-05 13:12:34 EST")]
-    [InlineData("next month")]
     [InlineData("garbage")]
     public async Task InvalidExpressions_FailWithoutOutput(string expression)
     {

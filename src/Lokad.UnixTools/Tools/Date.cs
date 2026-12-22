@@ -64,7 +64,7 @@ public sealed partial class Date : IShellTool
         numeric offsets (+HH:MM or +HHMM), signed @seconds with fractions,
         and the default, ISO and RFC output forms. Missing zones mean UTC.
         Relative inputs: now, today, yesterday, tomorrow, next/last weekday,
-        or integer seconds/minutes/hours/days/weeks, optionally signed or
+        or integer seconds/minutes/hours/days/weeks/months/years, signed or
         followed by 'ago'. Arithmetic may follow a calendar date/time.
         Weekdays use English names or three-letter abbreviations.
         Empty input means midnight today; today/yesterday retain the clock's time.
@@ -72,7 +72,8 @@ public sealed partial class Date : IShellTool
         Supported years: 0001-9999; numeric offsets: -14:00 to +14:00.
         Expressions are limited to 4096 characters (4096 bytes per file line).
         Invalid batch lines are reported; later lines continue and exit status is 1.
-        Month/year arithmetic, named time zones and clock modification are unsupported.
+        Month and year shifts roll excess days into the following month.
+        Named time zones and clock modification are unsupported.
 
         """.ReplaceLineEndings("\n"));
 
