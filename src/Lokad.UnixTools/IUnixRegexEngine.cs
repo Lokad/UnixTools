@@ -45,6 +45,23 @@ public interface IUnixCaseInsensitiveRegexEngine : IUnixRegexEngine
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern);
 }
 
+/// <summary>Matching modifiers for a sed address or substitution.</summary>
+/// <param name="IgnoreCase">Apply case folding without changing the subject bytes.</param>
+/// <param name="Multiline">Match anchors at LF boundaries and exclude LF from dot and negated bracket expressions.</param>
+public readonly record struct SedRegexOptions(bool IgnoreCase, bool Multiline);
+
+/// <summary>Optional support for GNU sed word and space escapes and multiline matching.</summary>
+public interface IUnixSedRegexEngine : IUnixRegexEngine
+{
+    /// <summary>Compiles a sed BRE or ERE, including patterns with no modifiers.</summary>
+    /// <remarks>Use the ownership, failure and cancellation rules of <see cref="IUnixRegexEngine.TryCompile"/>.
+    /// The caller has already decoded character escapes. Without the multiline modifier, dot includes LF
+    /// and anchors refer to the full pattern space.</remarks>
+    bool TryCompileSed(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
+        SedRegexOptions options, IMemoryBudget memoryBudget,
+        CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern);
+}
+
 /// <summary>A whole match or capture as a byte range. Absent groups have Success false.</summary>
 public readonly record struct UnixRegexCapture(bool Success, int ByteIndex, int ByteLength);
 

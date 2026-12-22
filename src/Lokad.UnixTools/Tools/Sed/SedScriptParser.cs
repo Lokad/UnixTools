@@ -140,11 +140,11 @@ internal static class SedScriptParser
         SedRegex? startRegex = null;
         SedRegex? endRegex = null;
         if (address.Start.Kind == SedAddressTermKind.Regex
-            && !regexCache.TryGet(address.Start.Pattern, regexMode, address.Start.IgnoreCase, out startRegex, out errorMessage))
+            && !regexCache.TryGet(address.Start.Pattern, regexMode, address.Start.Options, out startRegex, out errorMessage))
             return false;
 
         if (address.End.Kind == SedAddressTermKind.Regex
-            && !regexCache.TryGet(address.End.Pattern, regexMode, address.End.IgnoreCase, out endRegex, out errorMessage))
+            && !regexCache.TryGet(address.End.Pattern, regexMode, address.End.Options, out endRegex, out errorMessage))
             return false;
 
         while (index < script.Length && IsScriptWhitespace(script[index]))
@@ -693,9 +693,13 @@ internal static class SedScriptParser
             }
 
             var ignoreCase = false;
-            while (index < script.Length && (script[index] == 'I' || IsScriptWhitespace(script[index])))
-                ignoreCase |= script[index++] == 'I';
-            term = SedAddressTerm.Regex(pattern, ignoreCase);
+            var multiline = false;
+            while (index < script.Length && (script[index] is 'I' or 'M' || IsScriptWhitespace(script[index])))
+            {
+                ignoreCase |= script[index] == 'I';
+                multiline |= script[index++] == 'M';
+            }
+            term = SedAddressTerm.Regex(pattern, new(ignoreCase, multiline));
             return true;
         }
 
@@ -765,6 +769,7 @@ internal static class SedScriptParser
 
         var global = false;
         var ignoreCase = false;
+        var multiline = false;
         var print = false;
         NamedOutput? target = null;
         long first = 0;
@@ -790,6 +795,8 @@ internal static class SedScriptParser
             }
             if (flag is 'i' or 'I')
                 ignoreCase = true;
+            else if (flag is 'm' or 'M')
+                multiline = true;
             else if (flag == 'g' && !global)
                 global = true;
             else if (flag == 'p' && !print)
@@ -801,7 +808,7 @@ internal static class SedScriptParser
             }
         }
 
-        if (!regexCache.TryGet(pattern, regexMode, ignoreCase, out var regex, out errorMessage))
+        if (!regexCache.TryGet(pattern, regexMode, new(ignoreCase, multiline), out var regex, out errorMessage))
             return false;
 
         var maxBackreference = regex?.Captures ?? 9;

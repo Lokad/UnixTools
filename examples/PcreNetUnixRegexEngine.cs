@@ -8,7 +8,7 @@ using PCRE;
 namespace Lokad.UnixTools.Examples;
 
 /// <summary>Sample PCRE.NET provider for the regex syntax supported by UnixTools.</summary>
-public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine
+public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IUnixSedRegexEngine
 {
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     internal const uint HeapLimitKiB = 512;
@@ -22,16 +22,24 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine
     public bool TryCompile(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
         bool dotMatchesNewline, IMemoryBudget memoryBudget,
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern) =>
-        TryCompileCore(pattern, syntax, textMode, dotMatchesNewline, false, memoryBudget, cancellationToken, out compiledPattern);
+        TryCompileCore(pattern, syntax, textMode, dotMatchesNewline, false, default, memoryBudget, cancellationToken, out compiledPattern);
 
     /// <inheritdoc />
     public bool TryCompileIgnoreCase(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
         bool dotMatchesNewline, IMemoryBudget memoryBudget,
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern) =>
-        TryCompileCore(pattern, syntax, textMode, dotMatchesNewline, true, memoryBudget, cancellationToken, out compiledPattern);
+        TryCompileCore(pattern, syntax, textMode, dotMatchesNewline, true, default, memoryBudget, cancellationToken, out compiledPattern);
+
+    /// <inheritdoc />
+    public bool TryCompileSed(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
+        SedRegexOptions options, IMemoryBudget memoryBudget,
+        CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern) =>
+        TryCompileCore(pattern, syntax, textMode, !options.Multiline, options.IgnoreCase,
+            new PosixRegexDialect.Options(true, textMode == UnixRegexTextMode.Bytes, options.Multiline),
+            memoryBudget, cancellationToken, out compiledPattern);
 
     private static bool TryCompileCore(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
-        bool dotMatchesNewline, bool ignoreCase, IMemoryBudget memoryBudget,
+        bool dotMatchesNewline, bool ignoreCase, PosixRegexDialect.Options dialect, IMemoryBudget memoryBudget,
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -43,14 +51,16 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine
             var decoded = encoding.GetString(pattern);
             bool alternatives;
             var translated = syntax == UnixRegexSyntax.Extended
-                ? PosixRegexDialect.TranslateEreToNet(decoded, gnuEscapes: false, out alternatives)
-                : PosixRegexDialect.TranslateBreToNet(decoded, gnuEscapes: false, out alternatives);
+                ? PosixRegexDialect.TranslateEreToNet(decoded, dialect, out alternatives)
+                : PosixRegexDialect.TranslateBreToNet(decoded, dialect, out alternatives);
             // PCRE normally accepts the first successful alternative. A final
             // callout lets VisitMatches explore the remaining alternatives at
             // the same leftmost position without slicing away anchor context.
             if (alternatives)
                 translated = "(?:" + translated + ")(?C)";
             var options = dotMatchesNewline ? PcreOptions.Singleline | PcreOptions.DollarEndOnly : PcreOptions.None;
+            if (dialect.Multiline)
+                options |= PcreOptions.MultiLine | PcreOptions.AltCircumflex;
             if (ignoreCase)
                 options |= PcreOptions.IgnoreCase;
             if (textMode == UnixRegexTextMode.Utf8)

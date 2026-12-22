@@ -30,6 +30,20 @@ public sealed class SedPatternTests
     }
 
     [Theory]
+    [InlineData(@"s/\s/_/g", "a\tb\r\n", "a_b_\n")]
+    [InlineData(@"s/\S/_/g", "a\tb\r\n", "_\t_\r\n")]
+    [InlineData(@"s/\w/_/g", "é 1_\n", "_ __\n")]
+    [InlineData(@"s/\b/_/g", "a cat\n", "_a_ _cat_\n")]
+    [InlineData(@"s/[\w]/_/g", "w\\1\n", "__1\n")]
+    [InlineData(@"N;s/^/x/mg", "a\nb\n", "xa\nxb\n")]
+    [InlineData(@"N;s/^/x/Mmg", "a\n\n", "xa\nx\n")]
+    [InlineData(@"N;s/$/x/Mg", "a\nb\n", "ax\nbx\n")]
+    [InlineData(@"N;s/^b/x/;s/^b/y/M", "a\nb\n", "a\ny\n")]
+    [InlineData(@"N;s/./x/mg", "a\nb\n", "x\nx\n")]
+    [InlineData(@"N;s/[^z]/x/mg", "a\nb\n", "x\nx\n")]
+    [InlineData(@"N;s/./x/g", "a\nb\n", "xxx\n")]
+    [InlineData(@"N;/^B/MIMs//x/g", "a\nb\n", "a\nx\n")]
+    [InlineData(@"N;s/^B/x/miMg", "a\nb\n", "a\nx\n")]
     [InlineData(@"s/\r$//", "cat\r\nr\n", "cat\nr\n")]
     [InlineData(@"s/\x61/b/g", "ax61aa", "bx61bb")]
     [InlineData(@"s/\d97/b/g", "ad97aa", "bd97bb")]
@@ -89,6 +103,8 @@ public sealed class SedPatternTests
     [InlineData("1p;2s//X/", "a\nb\n", 1, "a\n")]
     [InlineData("//p", "a\n", 1, "")]
     [InlineData("//p", "", 0, "")]
+    [InlineData("//Mp", "", 1, "")]
+    [InlineData("s//X/m", "", 1, "")]
     [InlineData(@"s//X/I", "", 1, "")]
     [InlineData(@"//Ip", "", 1, "")]
     [InlineData(@"/a/s//<\1>/", "a\n", 1, "")]
@@ -127,6 +143,17 @@ public sealed class SedPatternTests
         var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", @"s/\x5c(a\x5c)/<\1>/")));
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("<a>b\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task ByteModeUsesAsciiWordCharacters()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([0xe9, 0x61, 0x0a]);
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", @"s/\w/X/g"),
+            PcreNetUnixRegexEngine.Instance, UnixRegexTextMode.Bytes));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 0xe9, 0x58, 0x0a }, host.GetOutputBytes(FileDescriptor.StdOut));
     }
 
     [Fact]

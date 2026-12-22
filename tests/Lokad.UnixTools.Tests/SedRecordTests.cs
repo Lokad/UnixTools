@@ -128,15 +128,17 @@ public sealed class SedRecordTests
         CheckAsync("A\nb\na\nB\n", expected, script);
 
     [Theory]
-    [InlineData("s/a/b/i")]
-    [InlineData("/a/Ip")]
-    public async Task CaseInsensitiveScriptsRequireProviderSupportBeforeEditing(string script)
+    [InlineData("s/a/b/i", "case-insensitive")]
+    [InlineData("/a/Ip", "case-insensitive")]
+    [InlineData("s/a/b/m", "multiline")]
+    [InlineData("/a/Mp", "multiline")]
+    public async Task ModifiersRequireProviderSupportBeforeEditing(string script, string capability)
     {
         var host = new MockFileSystem();
         host.AddFile("/input", "A");
         var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", "-i", script, "input"), new SensitiveOnly()));
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Contains("case-insensitive", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Contains(capability, host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.ResolutionBatches);
         Assert.Equal("A", host.ReadFile("/input"));
     }

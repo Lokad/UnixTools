@@ -31,6 +31,7 @@ internal static class SedMessages
         "Each * in an in-place backup suffix expands to the input name. A single * disables backups.\n" +
         "Supported commands: p, =, d, l [WIDTH], F, y/SOURCE/DEST/, r FILE, R FILE, w FILE, W FILE, s///w FILE, q, Q, s, a, c, i, :label, b, t, T, n, N, P, D, h, H, g, G, x, z.\n" +
         "Use s///i or /pattern/I for case-insensitive matching with a supporting provider.\n" +
+        "Use s///m, s///M or /pattern/M for LF anchors and single-line dots with a supporting provider.\n" +
         "Addresses and substitution patterns decode \\t, \\r, \\n, \\xHH, \\oNNN and \\dNNN before matching.\n" +
         "Substitutions accept byte escapes, & and numbered captures, and \\u, \\l, \\U, \\L, \\E case controls.\n" +
         "b branches unconditionally; t/T branch after a successful/unsuccessful substitution.\n" +

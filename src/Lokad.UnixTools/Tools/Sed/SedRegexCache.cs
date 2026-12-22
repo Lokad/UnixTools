@@ -17,19 +17,19 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
     private readonly IMemoryScope _memory = memoryBudget.CreateScope();
     private readonly Dictionary<SedRegexCacheKey, SedRegex> _regexes = new();
 
-    internal bool TryGet(string pattern, UnixRegexSyntax regexMode, bool ignoreCase,
+    internal bool TryGet(string pattern, UnixRegexSyntax regexMode, SedRegexOptions options,
         out SedRegex? regex, out SedScriptError error)
     {
         error = default;
         if (pattern.Length == 0)
         {
             regex = null;
-            if (ignoreCase)
+            if (options != default)
                 error = SedScriptError.Syntax("sed: cannot specify modifiers on empty regexp\n"u8.ToArray());
-            return !ignoreCase;
+            return options == default;
         }
 
-        var cacheKey = new SedRegexCacheKey(regexMode, pattern, ignoreCase);
+        var cacheKey = new SedRegexCacheKey(regexMode, pattern, options);
         if (_regexes.TryGetValue(cacheKey, out regex))
             return true;
 
@@ -41,22 +41,31 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
 
         var bytes = Encoding.Latin1.GetBytes(pattern);
         IUnixCompiledRegex? compiled;
-        if (ignoreCase)
+        bool success;
+        if (engine is IUnixSedRegexEngine sed)
+        {
+            success = sed.TryCompileSed(bytes, regexMode, textMode, options, _memory, cancellationToken, out compiled);
+        }
+        else if (options.Multiline)
+        {
+            error = SedScriptError.Failure("sed: regex provider does not support multiline matching\n"u8.ToArray());
+            return false;
+        }
+        else if (options.IgnoreCase)
         {
             if (engine is not IUnixCaseInsensitiveRegexEngine supported)
             {
                 error = SedScriptError.Failure("sed: regex provider does not support case-insensitive matching\n"u8.ToArray());
                 return false;
             }
-            if (!supported.TryCompileIgnoreCase(bytes, regexMode, textMode, dotMatchesNewline: true,
-                    _memory, cancellationToken, out compiled))
-            {
-                error = SedScriptError.Syntax(SedMessages.ErrorInvalidRegex);
-                return false;
-            }
+            success = supported.TryCompileIgnoreCase(bytes, regexMode, textMode, dotMatchesNewline: true,
+                _memory, cancellationToken, out compiled);
         }
-        else if (!engine.TryCompile(bytes, regexMode, textMode, dotMatchesNewline: true, _memory,
-                     cancellationToken, out compiled))
+        else
+        {
+            success = engine.TryCompile(bytes, regexMode, textMode, dotMatchesNewline: true, _memory, cancellationToken, out compiled);
+        }
+        if (!success || compiled == null)
         {
             error = SedScriptError.Syntax(SedMessages.ErrorInvalidRegex);
             return false;
@@ -76,5 +85,5 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
         _memory.Dispose();
     }
 
-    private readonly record struct SedRegexCacheKey(UnixRegexSyntax Mode, string Pattern, bool IgnoreCase);
+    private readonly record struct SedRegexCacheKey(UnixRegexSyntax Mode, string Pattern, SedRegexOptions Options);
 }
