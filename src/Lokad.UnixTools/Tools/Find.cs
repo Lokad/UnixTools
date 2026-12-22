@@ -173,8 +173,7 @@ public sealed partial class Find : IShellTool
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        using var facts = new SearchFacts(clock.GetUtcNow());
-        using var reportMemory = _setup.Reports.Length == 0 ? null : host.MemoryBudget.Reserve(ShellOutputBuffer.TargetBufferSize);
+        using var facts = new SearchFacts(clock.GetUtcNow(), host);
         var status = 1;
         (ResolvedPath Path, DescriptorCloseResult Result)? failure = null;
         try
@@ -183,13 +182,7 @@ public sealed partial class Find : IShellTool
         }
         finally
         {
-            // Close all owned reports even after cancellation, keeping the earliest failure.
-            foreach (var (path, descriptor) in facts.Reports.Values)
-            {
-                var result = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
-                if (!result.Closed)
-                    failure ??= (path, result);
-            }
+            failure = await facts.Reports.CloseAsync().ConfigureAwait(false);
         }
         if (status == 0 && failure is { } close)
         {
@@ -232,25 +225,8 @@ public sealed partial class Find : IShellTool
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
 
-            if (_setup.Reports.Length != 0)
-            {
-                // All actions flush synchronously with respect to the next expression term.
-                facts.ReportBuffer = new byte[ShellOutputBuffer.TargetBufferSize];
-                facts.Reports.EnsureCapacity(_setup.Reports.Length);
-                foreach (var report in _setup.Reports)
-                {
-                    var path = report.Path;
-                    var opened = await host.OpenWritableFileAsync(path.Lookup, WritableFileOpenMode.WriteTruncate,
-                        FileCreationMode.OpenOrCreate, FileWriteRetention.ReleaseOnClose, cancellationToken).ConfigureAwait(false);
-                    if (opened.FileDescriptor is not { } descriptor)
-                    {
-                        await ReportPathErrorAsync(diagnostics, output, path.Display, opened.Error, cancellationToken)
-                            .ConfigureAwait(false);
-                        return 1;
-                    }
-                    facts.Reports.Add(report.Key, (path, descriptor));
-                }
-            }
+            if (!await facts.Reports.OpenAsync(_setup.Reports, "find", diagnostics, cancellationToken).ConfigureAwait(false))
+                return 1;
 
             if (_roots is FileList list)
             {
@@ -704,8 +680,7 @@ public sealed partial class Find : IShellTool
                     return true;
                 }
                 var facts = context.VisitCache.Facts;
-                using (var named = new ShellOutputBuffer(context.Host, facts.Reports[report.Key].Descriptor,
-                    facts.ReportBuffer, context.CancellationToken))
+                using (var named = facts.Reports.Borrow(report, context.CancellationToken))
                 {
                     await print.Format.WriteAsync(context, named).ConfigureAwait(false);
                     if (!named.IsOpen)
@@ -1147,13 +1122,7 @@ public sealed partial class Find : IShellTool
     }
 
     private sealed record SizeTerm(SizePredicate Size) : Term;
-    private sealed record Report(ResolvedPath Path)
-    {
-        // Preserve directory requirements and parent traversals in the sharing key.
-        public string Key { get; } = Path.Lookup.Path.EndsWith('/') || Path.Lookup.Path.EndsWith("/.", StringComparison.Ordinal)
-            ? Path.Lookup.Path : PathResolution.GetTraversalKey(Path.Lookup, Path.Absolute);
-    }
-    private sealed record PrintfTerm(PrintFormat Format, Report? Report) : Term;
+    private sealed record PrintfTerm(PrintFormat Format, NamedOutput? Report) : Term;
     private sealed record ExecTerm(ExecAction Action) : Term;
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
@@ -1459,7 +1428,7 @@ public sealed partial class Find : IShellTool
                         _error = "find: invalid report path\n"u8.ToArray();
                         return false;
                     }
-                    var report = new Report(destination);
+                    var report = new NamedOutput(destination);
                     if (name == "fprintf")
                         return ParsePrintf(parser, string.Empty, false, report);
                     AddTerm(new PrintfTerm(new PrintFormat(name == "fprint" ? "%p\n" : "%p\0"), report));
@@ -1624,7 +1593,7 @@ public sealed partial class Find : IShellTool
             return true;
         }
 
-        private bool ParsePrintf(CommandLineOptionParser parser, string value, bool hasValue, Report? report)
+        private bool ParsePrintf(CommandLineOptionParser parser, string value, bool hasValue, NamedOutput? report)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {

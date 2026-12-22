@@ -30,8 +30,8 @@ public sealed partial class Find
     {
         public ReferenceTerm[] References { get; } = tokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray();
         public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().Distinct().ToArray();
-        public Report[] Reports { get; } = tokens.Select(token => token.Term).OfType<PrintfTerm>()
-            .Select(print => print.Report).OfType<Report>().DistinctBy(report => report.Key).ToArray();
+        public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<PrintfTerm>()
+            .Select(print => print.Report).OfType<NamedOutput>().ToArray();
         public RegexTerm[] Patterns { get; } = tokens.Select(token => token.Term).OfType<RegexTerm>().Distinct().ToArray();
 
         public IUnixCompiledRegex? Compile(RegexTerm term, IShellHost host, CancellationToken token)
@@ -46,11 +46,10 @@ public sealed partial class Find
         }
     }
 
-    private sealed class SearchFacts(DateTimeOffset startTime) : IDisposable
+    private sealed class SearchFacts(DateTimeOffset startTime, IShellHost host) : IDisposable
     {
         public DateTimeOffset StartTime { get; } = startTime;
-        public Dictionary<string, (ResolvedPath Path, FileDescriptor Descriptor)> Reports { get; } = new(StringComparer.Ordinal);
-        public byte[] ReportBuffer { get; set; } = [];
+        public NamedOutputs Reports { get; } = new(host);
         public Dictionary<RegexTerm, IUnixCompiledRegex> Patterns { get; } = [];
         public Dictionary<TimestampTerm, DateTimeOffset> Timestamps { get; } = [];
         public Dictionary<FilePathLookup, FileMetadata> References { get; } = [];
