@@ -68,7 +68,7 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             var regex = new PcreRegex8Bit(encoding.GetBytes(translated), encoding,
                 new PcreRegexSettings { NewLine = PcreNewLine.Lf, Options = options });
             cancellationToken.ThrowIfCancellationRequested();
-            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives, textMode);
+            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives, textMode, dialect.GnuEscapes && textMode == UnixRegexTextMode.Utf8);
             transferred = true;
             return true;
         }
@@ -89,14 +89,14 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
         exception.ErrorCode is PcreErrorCode.MatchLimit or PcreErrorCode.DepthLimit or PcreErrorCode.HeapLimit;
 
     private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace,
-        bool alternatives, UnixRegexTextMode mode) : IUnixCompiledRegex
+        bool alternatives, UnixRegexTextMode mode, bool sedUtf8) : IUnixCompiledRegex
     {
         public bool IsMatch(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var matched = buffer.IsMatch(subject);
+                var matched = sedUtf8 ? FindMatch(subject, 0).Success : buffer.IsMatch(subject);
                 cancellationToken.ThrowIfCancellationRequested();
                 return matched;
             }
@@ -104,6 +104,17 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             {
                 throw new UnixRegexMatchLimitException();
             }
+        }
+
+        // MatchInvalidUtf skips the empty final segment after malformed bytes.
+        // Retry at the true end, retaining the whole subject for anchors and captures.
+        private PcreRefMatch8Bit FindMatch(ReadOnlySpan<byte> subject, int offset)
+        {
+            var match = buffer.Match(subject, offset);
+            if (!match.Success && sedUtf8 && offset < subject.Length && subject[^1] >= 128 &&
+                Rune.DecodeLastFromUtf8(subject, out _, out _) != System.Buffers.OperationStatus.Done)
+                return buffer.Match(subject, subject.Length, PcreMatchOptions.Anchored);
+            return match;
         }
 
         public void VisitMatches<TState>(ReadOnlyMemory<byte> subject, ref TState state,
@@ -116,6 +127,22 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 if (alternatives)
                 {
                     VisitAlternatives(subject.Span, ref state, visitor, cancellationToken);
+                    return;
+                }
+                if (sedUtf8)
+                {
+                    for (var offset = 0; offset <= subject.Length;)
+                    {
+                        var match = FindMatch(subject.Span, offset);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!match.Success)
+                            break;
+                        CopyCaptures(captures, match, match.Index, match.Length);
+                        if (!visitor(captures, ref state) ||
+                            !TryAdvance(subject.Span, match.Index, match.Index + match.Length, out offset))
+                            break;
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
                     return;
                 }
                 foreach (var match in buffer.Matches(subject.Span))
@@ -152,7 +179,7 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             };
             for (var offset = 0; offset <= length;)
             {
-                var match = buffer.Match(subject, offset);
+                var match = FindMatch(subject, offset);
                 token.ThrowIfCancellationRequested();
                 if (!match.Success)
                     break;
@@ -162,18 +189,24 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 if (end < length)
                     buffer.Match(subject, start, PcreMatchOptions.Anchored, inspect);
                 token.ThrowIfCancellationRequested();
-                if (!visitor(captures, ref state))
+                if (!visitor(captures, ref state) || !TryAdvance(subject, start, end, out offset))
                     break;
-                offset = end;
-                if (end == start)
-                {
-                    if (end == length)
-                        break;
-                    offset += mode == UnixRegexTextMode.Utf8 && Rune.DecodeFromUtf8(subject[end..], out _, out var size)
-                        == System.Buffers.OperationStatus.Done ? size : 1;
-                }
             }
             token.ThrowIfCancellationRequested();
+        }
+
+        private bool TryAdvance(ReadOnlySpan<byte> subject, int start, int end, out int offset)
+        {
+            offset = end;
+            if (start != end)
+                return true;
+            if (end == subject.Length)
+                return false;
+            // Advance over a scalar or one invalid byte. PCRE can also skip
+            // continuation bytes when resuming inside malformed input.
+            offset += mode == UnixRegexTextMode.Utf8 && Rune.DecodeFromUtf8(subject[end..], out _, out var size)
+                == System.Buffers.OperationStatus.Done ? size : 1;
+            return true;
         }
 
         private static void CopyCaptures(Span<UnixRegexCapture> captures, PcreRefMatch8Bit match, int start, int length)

@@ -264,6 +264,8 @@ The provider receives pattern and subject bytes. Capture coordinates are byte of
 
 The optional `IUnixCaseInsensitiveRegexEngine` interface enables `sed` substitutions with `i` or `I` and addresses such as `/error/Ip`. The sample provider also implements the optional `IUnixSedRegexEngine` for GNU word and space escapes (`\b`, `\w`, `\s`) and multiline matching. For example, `sed 'N;s/^/x/mg'` prefixes both lines. The `m` or `M` substitution flag and the `M` address modifier make anchors match at LF boundaries and exclude LF from dot and negated bracket expressions. Unsupported modifiers fail before input processing. A provider implementing `IUnixSedRegexEngine` receives every sed expression, including those without modifiers.
 
+In UTF-8 mode the example provider preserves malformed bytes and allows `$` to match after an invalid tail. Empty matches preserve complete Unicode scalars and can skip continuation bytes inside a malformed sequence. Use byte mode to expose each byte separately.
+
 For `sed` and `nl`, `WithRegexEngine(engine)` selects UTF-8 scalar matching. Use `WithRegexEngine(engine, UnixRegexTextMode.Bytes)` for byte-wise matching in the style of the C locale. The sample provider preserves malformed subject bytes as nonmatching input in UTF-8 mode. Adapters for engines with a valid-UTF-8 precondition must handle malformed input before calling the engine.
 
 ## Build

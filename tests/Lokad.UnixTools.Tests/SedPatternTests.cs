@@ -145,6 +145,45 @@ public sealed class SedPatternTests
         Assert.Equal("<a>b\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
+    [Theory]
+    [InlineData("s/$/X/", "61FF0A", "61FF580A")]
+    [InlineData("s/^/X/", "61FF0A", "5861FF0A")]
+    [InlineData("s/a/A/g", "61FF0A", "41FF0A")]
+    [InlineData("s/./X/g", "61FF62FF0A", "58FF58FF0A")]
+    [InlineData("s/.*$/X/", "61FF0A", "61FF580A")]
+    [InlineData("s/.*$/X/", "61FF620A", "61FF580A")]
+    [InlineData("s/^$/X/", "FF0A", "FF0A")]
+    [InlineData("s/^|$/X/g", "61FF0A", "5861FF580A")]
+    [InlineData("s/a|$/X/g", "61FF0A", "58FF580A")]
+    [InlineData("s/.* /X/g", "61FF0A", "61FF0A")]
+    [InlineData("s/.*/X/g", "61FFFF0A", "58FF58FF580A")]
+    [InlineData("s/b*/X/g", "C3A9E2820A", "58C3A958E282580A")]
+    [InlineData(@"s/(b*)$/<\1>/", "61FF0A", "61FF3C3E0A")]
+    [InlineData("/$/d", "61FF0A", "")]
+    public async Task MalformedBytesKeepValidIslandsAndAnchorContext(string script, string input, string output)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes(Convert.FromHexString(input));
+        var tool = Assert.IsType<Sed>(SedTestTool.TryParse(BuildInvocation("sed", "-E", script)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Convert.FromHexString(output), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("s/$/X/", "61FF580A")]
+    [InlineData("s/./X/g", "58580A")]
+    [InlineData("s/b*/X/g", "586158FF580A")]
+    public async Task ByteModeAcceptsAnyTrailingByte(string script, string output)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInputBytes([0x61, 0xff, 0x0a]);
+        var tool = Assert.IsType<Sed>(Sed.TryParse(BuildInvocation("sed", script),
+            PcreNetUnixRegexEngine.Instance, UnixRegexTextMode.Bytes));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Convert.FromHexString(output), host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task ByteModeUsesAsciiWordCharacters()
     {
