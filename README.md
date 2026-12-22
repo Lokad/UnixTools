@@ -83,6 +83,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `du --files0-from=-` reads NUL-delimited paths from stdin. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
 
+`du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.
+
 ## File operations
 
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.

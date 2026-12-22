@@ -30,6 +30,10 @@ public partial record DuArgs
     [Argument("Show sizes at least SIZE, or at most SIZE when negative.", Short = 't',
         Long = "threshold", ConsumeNextValueVerbatim = true)]
     public string[] Thresholds { get; init; } = [];
+    [Argument("Show latest modification time, or select atime or ctime.", Long = "time")]
+    public IReadOnlyList<OptionalValue<string>> Times { get; init; } = [];
+    [Argument("Use full-iso, long-iso, iso or +FORMAT.", Long = "time-style", ConsumeNextValueVerbatim = true)]
+    public string[] TimeStyles { get; init; } = [];
     [Argument("Show grand total.", Short = 'c', Long = "total", AllowRepeated = true)] public bool Total { get; init; }
     [Argument("Max depth.", Short = 'd', Long = "max-depth", ConsumeNextValueVerbatim = true)] public int? MaxDepth { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', Long = "human-readable", AllowRepeated = true)] public bool HumanSize { get; init; }
@@ -114,7 +118,19 @@ public sealed class Du : IShellTool
     private readonly TextInputOperand? _pathList;
     private readonly ShellPath _directory;
     private readonly FileDescriptor _stdIn;
-    private readonly record struct Usage(long Bytes, bool IsDirectory);
+    private enum TimeField { Modified, Accessed, Changed }
+    private readonly record struct TimeDisplay(TimeField Field, string Format)
+    {
+        public DateTimeOffset? Select(FileMetadata? metadata) => Field switch
+        {
+            TimeField.Accessed => metadata?.AccessedAt,
+            TimeField.Changed => metadata?.StatusChangedAt,
+            _ => metadata?.ModifiedAt
+        };
+    }
+
+    private readonly TimeDisplay? _time;
+    private readonly record struct Usage(long Bytes, bool IsDirectory, DateTimeOffset? Latest);
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly LinkMode _links;
@@ -130,7 +146,8 @@ public sealed class Du : IShellTool
         TextInputOperand? pathList,
         DuArgs args,
         Units units,
-        Threshold threshold)
+        Threshold threshold,
+        TimeDisplay? time)
     {
         _paths = paths;
         _links = links;
@@ -143,6 +160,7 @@ public sealed class Du : IShellTool
         _args = args;
         _units = units;
         _threshold = threshold;
+        _time = time;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -236,6 +254,34 @@ public sealed class Du : IShellTool
         if (args.Summary && args.MaxDepth is not (null or 0))
             return new Error(Utf8Text.Encode($"du: summarizing conflicts with --max-depth={args.MaxDepth}\n"), invocation, 1);
 
+        TimeDisplay? time = null;
+        if (args.Times.Count > 0)
+        {
+            var field = TimeField.Modified;
+            foreach (var requested in args.Times)
+            {
+                if (!requested.HasValue)
+                    field = TimeField.Modified;
+                else if (IsPrefix(requested.Value, "atime") || IsPrefix(requested.Value, "access")
+                    || IsPrefix(requested.Value, "use"))
+                    field = TimeField.Accessed;
+                else if (IsPrefix(requested.Value, "ctime") || IsPrefix(requested.Value, "status"))
+                    field = TimeField.Changed;
+                else
+                    return new Error(Utf8Text.Encode($"du: invalid time '{requested.Value}'\n"), invocation, 1);
+            }
+            var style = args.TimeStyles.LastOrDefault() ?? "long-iso";
+            var format = style.StartsWith('+') ? style[1..]
+                : IsPrefix(style, "iso") ? "%F"
+                : IsPrefix(style, "long-iso") ? "%F %H:%M"
+                : IsPrefix(style, "full-iso") ? "%F %T.%N %z" : null;
+            if (format == null)
+                return new Error(Utf8Text.Encode($"du: invalid time style '{style}'\n"), invocation, 1);
+            time = new TimeDisplay(field, format);
+
+            static bool IsPrefix(string name, string full) =>
+                name.Length != 0 && full.StartsWith(name, StringComparison.Ordinal);
+        }
         var currentDirectory = invocation.CurrentDirectory;
         if (args.PathLists.Length != 0 && args.Paths.Length != 0)
             return new Error("du: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 1);
@@ -249,7 +295,7 @@ public sealed class Du : IShellTool
             // like GNU du, uses 1 KiB blocks in the absence of a unit option.
             units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
             return new Du(paths, links, invocation, args.ExclusionFiles.Select(ResolveList).ToArray(),
-                list, args, units.Value, threshold);
+                list, args, units.Value, threshold, time);
         }
         catch (ShellPathException error)
         {
@@ -272,8 +318,10 @@ public sealed class Du : IShellTool
         var counted = new HashSet<FileIdentity>();
         var hadError = false;
         long grandTotal = 0;
+        DateTimeOffset? grandLatest = null;
+        var measured = false;
         var exclusions = new List<FileNamePattern>();
-        var overflow = false;
+        var stopped = false;
         try
         {
             foreach (var pattern in _args.Exclude)
@@ -302,17 +350,18 @@ public sealed class Du : IShellTool
                         break;
                     await VisitRootAsync(operand).ConfigureAwait(false);
                 }
+            if (_args.Total && CanContinue())
+                await WriteLineAsync(grandTotal, "total"u8.ToArray(), measured ? grandLatest : DateTimeOffset.UnixEpoch)
+                    .ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException)
         {
             await diagnostics.WriteAsync("du: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
             return 1;
         }
-        if (_args.Total && CanContinue())
-            await WriteLineAsync(output, grandTotal, "total"u8.ToArray()).ConfigureAwait(false);
         return hadError || output.Result.IsError || diagnostics.Result.IsError ? 1 : 0;
 
-        bool CanContinue() => !overflow && output.IsOpen && diagnostics.CanWriteTo(_stdOut);
+        bool CanContinue() => !stopped && output.IsOpen && diagnostics.CanWriteTo(_stdOut);
 
         async Task<TextInputProcessingResult> LoadExclusionsAsync(SequentialTextInput input)
         {
@@ -355,11 +404,13 @@ public sealed class Du : IShellTool
                 return;
             if (usage.Value.Bytes > long.MaxValue - grandTotal)
             {
-                overflow = hadError = true;
+                stopped = hadError = true;
                 await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
                 return;
             }
             grandTotal += usage.Value.Bytes;
+            measured = true;
+            grandLatest = Latest(grandLatest, usage.Value.Latest);
         }
 
         bool Excluded(ReadOnlySpan<byte> path)
@@ -414,12 +465,14 @@ public sealed class Du : IShellTool
             if (!_args.CountLinks && metadata?.Identity is { } identity)
             {
                 if (counted.Contains(identity))
-                    return new Usage(0, directory);
+                    return new Usage(0, directory, null);
                 // Retain the host's immutable identity and allow for hash table growth.
                 memory.Grow(160);
                 counted.Add(identity);
             }
 
+            var latest = _time?.Select(metadata);
+            var directLatest = latest;
             long total = 0;
             long subdirectories = 0;
             if (directory)
@@ -430,7 +483,7 @@ public sealed class Du : IShellTool
                 if (trackBranch)
                 {
                     if (metadata?.Identity is { } key && ancestors?.Contains(key) == true)
-                        return new Usage(0, true);
+                        return new Usage(0, true, null);
                     ancestors = new DirectoryAncestor(ancestors, metadata?.Identity, followedLinks);
                 }
                 var listing = await host.ListDirectoryAsync(path.Lookup, DirectoryMetadataRequest.Available,
@@ -458,9 +511,9 @@ public sealed class Du : IShellTool
                     }
 
                     Usage? result;
-                    if (follow)
+                    if (follow || (_time.HasValue && entry.IsDirectory && listing.Metadata?[index] == null))
                     {
-                        result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + 1, ancestors).ConfigureAwait(false);
+                        result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + (follow ? 1 : 0), ancestors).ConfigureAwait(false);
                     }
                     else
                     {
@@ -491,8 +544,11 @@ public sealed class Du : IShellTool
                     if (childUsage.Bytes > long.MaxValue - total)
                         return await FailAsync(path, new OperationError("total size exceeds the supported range\n")).ConfigureAwait(false);
                     total += childUsage.Bytes;
+                    latest = Latest(latest, childUsage.Latest);
                     if (childUsage.IsDirectory)
                         subdirectories += childUsage.Bytes;
+                    else
+                        directLatest = Latest(directLatest, childUsage.Latest);
                 }
                 if (!success)
                     return null;
@@ -506,31 +562,48 @@ public sealed class Du : IShellTool
             var displayed = _args.SeparateDirectories ? total - subdirectories : total;
             if (output.IsOpen && _threshold.Includes(displayed) && (depth == 0 ||
                     (!_args.Summary && (directory || _args.All) && ShouldEmitAtDepth(depth))))
-                await WriteLineAsync(output, displayed, path.Display).ConfigureAwait(false);
+                await WriteLineAsync(displayed, path.Display, _args.SeparateDirectories ? directLatest : latest).ConfigureAwait(false);
             // The grand total includes every file even with -S and hidden directory rows.
-            return new Usage(total, directory);
+            return new Usage(total, directory, latest);
+        }
+
+        static DateTimeOffset? Latest(DateTimeOffset? left, DateTimeOffset? right) =>
+            left == null || right > left ? right : left;
+
+        async Task WriteLineAsync(long size, ReadOnlyMemory<byte> path, DateTimeOffset? timestamp)
+        {
+            using var formatting = _time.HasValue ? new MemoryCapacity(host.MemoryBudget, 0) : null;
+            var text = "-";
+            if (_time is { } time && timestamp is { } value && formatting != null
+                && !GnuDateFormatting.TryFormat(value, time.Format, GnuDateFormatDialect.Date, int.MaxValue,
+                    out text, length => formatting.Grow(GnuDateFormatting.EstimatedBytesPerCharacter * length)))
+            {
+                stopped = hadError = true;
+                await diagnostics.WriteAsync("du: time format exceeds the string length limit\n", cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (_units.Scale == Scale.Fixed)
+            {
+                await output.WriteIntegerAsync(NumberFormatting.GetBlockCount(size, _units.BlockSize)).ConfigureAwait(false);
+                if (_units.Suffix.Length != 0)
+                    await output.WriteUtf8Async(_units.Suffix.AsMemory()).ConfigureAwait(false);
+            }
+            else
+                await output.WriteAsync(NumberFormatting.FormatScaledSize(size, (int)_units.BlockSize,
+                    _units.Scale == Scale.Si ? "kMGTPE" : "KMGTPE")).ConfigureAwait(false);
+            await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
+            if (_time.HasValue)
+            {
+                await output.WriteUtf8Async(text.AsMemory()).ConfigureAwait(false);
+                await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
+            }
+            await output.WriteAsync(path).ConfigureAwait(false);
+            await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
+            await output.FlushAsync().ConfigureAwait(false);
         }
     }
 
     private bool ShouldEmitAtDepth(int depth) => _args.MaxDepth is null || depth <= _args.MaxDepth.Value;
-
-    private async Task WriteLineAsync(
-        ShellOutputBuffer output,
-        long size,
-        ReadOnlyMemory<byte> path)
-    {
-        if (_units.Scale == Scale.Fixed)
-        {
-            await output.WriteIntegerAsync(NumberFormatting.GetBlockCount(size, _units.BlockSize)).ConfigureAwait(false);
-            if (_units.Suffix.Length != 0)
-                await output.WriteUtf8Async(_units.Suffix.AsMemory()).ConfigureAwait(false);
-        }
-        else
-            await output.WriteAsync(NumberFormatting.FormatScaledSize(size, (int)_units.BlockSize,
-                _units.Scale == Scale.Si ? "kMGTPE" : "KMGTPE")).ConfigureAwait(false);
-        await output.WriteByteAsync((byte)'\t').ConfigureAwait(false);
-        await output.WriteAsync(path).ConfigureAwait(false);
-        await output.WriteByteAsync(_args.Null ? (byte)0 : (byte)'\n').ConfigureAwait(false);
-        await output.FlushAsync().ConfigureAwait(false);
-    }
 }

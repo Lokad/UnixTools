@@ -13,6 +13,58 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DuTests
 {
     [Theory]
+    [InlineData("--time", "2023-11-14 22:13")]
+    [InlineData("--time --time-style=iso", "2023-11-14")]
+    [InlineData("--time-style=full-iso --time", "2023-11-14 22:13:20.000000000 +0000")]
+    [InlineData("--time=atime --time --time-style=bad --time-style=+%s", "1700000000")]
+    [InlineData("--time --time=status --time-style=+%s", "-")]
+    [InlineData("--time=use", "-")]
+    public async Task Du_ReportsLastTimeFieldAndStyleOrMissingMetadata(string flags, string expected)
+    {
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/a", "abc", DateTimeOffset.FromUnixTimeSeconds(1700000000));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", ["-b", .. flags.Split(' '), "a"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal($"3\t{expected}\ta\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, "-bsc", "6\t200")]
+    [InlineData(true, "-bsc", "6\t200")]
+    [InlineData(false, "-bscS", "3\t100")]
+    [InlineData(true, "-bscS", "3\t100")]
+    public async Task Du_TimeFollowsTheEntriesIncludedInEachTotal(bool metadata, string flags, string summary)
+    {
+        var host = new MockFileSystem { IncludeListingMetadata = metadata };
+        host.AddDirectory("/r", DateTimeOffset.UnixEpoch.AddSeconds(1));
+        host.AddDirectory("/r/s", DateTimeOffset.UnixEpoch.AddSeconds(50));
+        host.AddFile("/r/a", "abc", DateTimeOffset.UnixEpoch.AddSeconds(100));
+        host.AddFile("/r/s/b", "def", DateTimeOffset.UnixEpoch.AddSeconds(200));
+        host.AddFile("/r/skip", "x", DateTimeOffset.UnixEpoch.AddSeconds(300));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", flags, "--exclude=skip",
+            "--time", "--time-style=+%s", "r")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal($"{summary}\tr\n6\t200\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--time=bad", "--time")]
+    [InlineData("--time", "--time-style=bad")]
+    public async Task Du_InvalidTimeSelectionFailsBeforeLookup(string first, string last)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Du.TryParse(BuildInvocation("du", first, last, "absent")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("invalid time", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("--files0-from=list", 0, "2\t-\n3\tb\n5\ttotal\n")]
     [InlineData("--files0-from=-", 1, "3\tb\n3\ttotal\n")]
     public async Task Du_ListsDistinguishLiteralDashFromBorrowedInput(string option, int status, string expected)
