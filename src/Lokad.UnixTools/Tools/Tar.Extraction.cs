@@ -16,7 +16,23 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Tar
 {
     private enum ExistingFile { Overwrite, Keep, Skip }
-    private readonly record struct Extraction(bool ToStdout, int Strip, ExistingFile Existing);
+    private readonly record struct Extraction(bool ToStdout, int Strip, ExistingFile Existing, string Top);
+
+    private static bool TryArchiveDirectory(string? fileName, out string directory)
+    {
+        directory = string.Empty;
+        if (fileName == null)
+            return false;
+        foreach (var suffix in new[] { ".tar.gz", ".tgz", ".tar", ".gz" })
+        {
+            if (!fileName.EndsWith(suffix, StringComparison.Ordinal) || fileName.Length == suffix.Length)
+                continue;
+            directory = fileName[..^suffix.Length];
+            return directory is not ("." or "..");
+        }
+        return false;
+    }
+
     private enum ExtractionResult { Processed, Omitted, Kept, Closed, Failed }
 
     private async Task<ExtractionResult> ExtractEntryAsync(
@@ -43,6 +59,20 @@ public sealed partial class Tar
         }
         if (destination == null || destination == root)
             return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
+
+        // The extra directory is part of the destination suffix. The -C traversal
+        // remains the validated base and is never recreated during extraction.
+        if (!_extraction.ToStdout && _extraction.Top.Length > 0)
+        {
+            if (!PathResolution.FitsPathLimits(root.Path, _extraction.Top))
+                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
+            var top = root.TryDescendant(_extraction.Top);
+            if (top == null || !PathResolution.FitsPathLimits(top.Path, name))
+                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
+            destination = top.TryDescendant(ArchiveMemberPath.NormalizeMemberName(name.ToString()));
+            if (destination == null)
+                return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
+        }
 
         var directory = entry.EntryType == TarEntryType.Directory;
         if (!directory && entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))

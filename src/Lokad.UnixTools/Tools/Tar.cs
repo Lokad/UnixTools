@@ -32,6 +32,8 @@ public partial record TarArgs
     [Argument("Use gzip compression.", Short = 'z', Long = "gzip", AllowRepeated = true)] public bool Gzip { get; init; }
     [Argument("Send extracted files to standard output.", Short = 'O', Long = "to-stdout", AllowRepeated = true)]
     public bool ToStdout { get; init; }
+    [Argument("Extract beneath DIR or a directory named for the archive.", Long = "one-top-level")]
+    public IReadOnlyList<OptionalValue<string>> TopLevels { get; init; } = [];
     [Argument("Remove leading components when extracting.", Long = "strip-components", ConsumeNextValueVerbatim = true)]
     public int[] StripComponents { get; init; } = [];
     [Argument("Report existing files and keep them intact.", Short = 'k', Long = "keep-old-files", AllowRepeated = true)]
@@ -86,6 +88,8 @@ public sealed partial class Tar : IShellTool
                             preserve existing files and report an error
               --skip-old-files
                             preserve existing files without failing
+              --one-top-level[=DIR]
+                            place extracted files beneath DIR or the archive basename
               --strip-components=N
                             remove N leading components from extracted paths
           -C, --directory=DIR
@@ -303,7 +307,23 @@ public sealed partial class Tar : IShellTool
         if (args.KeepOld && args.SkipOld)
             return Invalid(invocation, "tar: '--skip-old-files' cannot be used with '--keep-old-files'\n");
         var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip : ExistingFile.Overwrite;
-        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing);
+        var top = string.Empty;
+        if (mode == Mode.Extract && args.TopLevels.Count > 0)
+        {
+            var requested = args.TopLevels[^1];
+            if (requested.HasValue)
+                top = requested.Value;
+            else if (!TryArchiveDirectory(archive?.Absolute.FileName, out top))
+                return Invalid(invocation, "tar: Cannot deduce top-level directory name\n");
+            var prefix = top.AsSpan();
+            while (prefix.StartsWith("./", StringComparison.Ordinal))
+                prefix = prefix[2..];
+            top = prefix.SequenceEqual(".") ? string.Empty : prefix.ToString();
+            if (!PathResolution.FitsPathLimits("", top) || ArchiveMemberPath.TryResolveMember(top, ShellPath.Root) == null)
+                return Invalid(invocation, "tar: invalid top-level directory\n");
+            top = top.TrimEnd('/');
+        }
+        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
         return new Tar(mode, detail, extraction, sources, archive, args.Gzip, occurrence, invocation, options);
     }

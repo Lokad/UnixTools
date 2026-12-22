@@ -8,6 +8,46 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--one-top-level=out", "/out/d/b")]
+    [InlineData("--one-top-level=first --one-top-level=next/out", "/next/out/d/b")]
+    [InlineData("--one-top-level=first --one-top-level", "/data/d/b")]
+    [InlineData("-C base --one-top-level=next", "/base/next/d/b")]
+    [InlineData("-C base --one-top-level=next --strip-components=1", "/base/next/b")]
+    public async Task TopLevelUsesTheFinalChoiceBeneathTheSelectedDirectory(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/base/keep", "keep");
+        host.AddFile("/archives/data.tar", await SelectionArchiveAsync());
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar",
+            ["-xf", "archives/data.tar", .. flags.Split(' '), "d/b"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("B", host.ReadFile(expected));
+        Assert.False(host.FileExists("/d/b"));
+        Assert.False(host.FileExists("/first/d/b"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--one-top-level=../outside")]
+    [InlineData("--one-top-level=/absolute")]
+    [InlineData("--one-top-level")]
+    public void UnsafeOrUnknownTopLevelIsRejectedBeforeExtraction(string flag) =>
+        Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", "-xf", "t", flag)));
+
+    [Fact]
+    public async Task TopLevelDoesNotCreateDirectoriesForStdout()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await SelectionArchiveAsync());
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-xOf", "t", "--one-top-level=out")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("AB", host.GetOutput(FileDescriptor.StdOut));
+        var path = new FilePathLookup(new ShellPath("/out"), FileLinkFollowing.Follow);
+        Assert.Equal(FilePathKind.Missing, (await host.GetPathInfoAsync(path, FilePathInfoRequest.KindOnly, CancellationToken.None)).Kind);
+    }
+
+    [Theory]
     [InlineData("-xkkf t", 2)]
     [InlineData("-x --keep-old-files -f t", 2)]
     [InlineData("-xf t --skip-old-files --skip-old-files", 0)]
