@@ -12,6 +12,25 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ColumnInputErrorTests
 {
     [Theory]
+    [InlineData("-t", "a\n", "b\n", 0, "a\nb\n")]
+    [InlineData("-c80", "a\n", "b\n", 0, "a\tb\n")]
+    [InlineData("-t", "", "", 1, "")]
+    [InlineData("-t", "\n", "", 1, "")]
+    public async Task Column_ReportsSkippedOperandsAndSucceedsWithUsableRows(
+        string mode, string first, string last, int status, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", first);
+        host.AddFile("/b", last);
+        var tool = Parse([mode, "a", "missing", "b"], FileDescriptor.StdIn, FileDescriptor.StdErr);
+
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("column: missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false, false, "open")]
     [InlineData(true, true, "open")]
     [InlineData(false, true, "read")]
@@ -58,7 +77,7 @@ public sealed class ColumnInputErrorTests
         if (!merged)
         {
             var output = Assert.Single(host.Appends, append => append.Descriptor == FileDescriptor.StdOut);
-            Assert.Equal(failureSource == "open" ? "z  a\n" : "z  b  a\n", Encoding.UTF8.GetString(output.Content));
+            Assert.Equal(failureSource == "open" ? "z\ta\n" : "z\tb\ta\n", Encoding.UTF8.GetString(output.Content));
         }
         Assert.Equal(expectedClosed, host.ClosedDescriptors);
         Assert.Equal(merged ? 2 : 4, host.ResolutionBatches.Count);
@@ -117,7 +136,7 @@ public sealed class ColumnInputErrorTests
         Assert.Equal(2, reads);
         Assert.Equal(2, host.Appends.Count);
         Assert.Equal("column: standard input: invalid UTF-8 input\n", Encoding.UTF8.GetString(host.Appends[0].Content));
-        Assert.Equal("a  b\n", Encoding.UTF8.GetString(host.Appends[1].Content));
+        Assert.Equal("a\tb\n", Encoding.UTF8.GetString(host.Appends[1].Content));
         Assert.Empty(host.ClosedDescriptors);
     }
 

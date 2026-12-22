@@ -155,7 +155,7 @@ public sealed class ColumnTests
         Assert.Equal("column: " + (file ? "./input" : "standard input") + ": provider detail\r \n",
             Encoding.UTF8.GetString(host.Appends[0].Content));
         Assert.Equal(FileDescriptor.StdOut, host.Appends[1].Descriptor);
-        Assert.Equal(table ? "a\nb\n" : "a  b\n", Encoding.UTF8.GetString(host.Appends[1].Content));
+        Assert.Equal(table ? "a\nb\n" : "a\tb\n", Encoding.UTF8.GetString(host.Appends[1].Content));
     }
 
     [Fact]
@@ -171,7 +171,7 @@ public sealed class ColumnTests
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal("é  x\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal("é\tx\n"u8.ToArray(), Assert.Single(host.Appends).Content);
     }
 
     [Theory]

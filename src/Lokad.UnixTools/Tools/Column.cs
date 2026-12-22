@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Buffers;
 using System.Collections.Generic;
@@ -32,6 +33,13 @@ public partial record ColumnArgs
     [Argument("String separating output table columns.", Short = 'o', Long = "output-separator")]
     public string? OutputSeparator { get; init; }
 
+    [Argument("Fill rows before columns.", Short = 'x', Long = "fillrows", AllowRepeated = true)]
+    public bool FillRows { get; init; }
+
+    [Argument("Output width in columns (default 80). Zero or unlimited disables wrapping.",
+        Short = 'c', Long = "output-width", ConsumeNextValueVerbatim = true)]
+    public string[] OutputWidths { get; init; } = [];
+
     [Argument("Input files; use - for standard input.", Name = "file")]
     public RawShellPath[] Files { get; init; } = [];
 }
@@ -48,7 +56,7 @@ public partial record ColumnArgs
 public sealed class Column : IShellTool
 {
     private const int DefaultOutputWidthInCodeUnits = 80;
-    private const int DefaultColumnSpacing = 2;
+    private const int TabWidth = 8;
     // Includes the 64 KiB output buffer and fixed bookkeeping.
     private const int FixedWorkspaceBytes = 128 * 1024;
     private const int ArrayHeaderBytes = 32;
@@ -64,28 +72,28 @@ public sealed class Column : IShellTool
     private readonly string _outputSeparator;
     private readonly bool _table;
     private readonly bool _keepEmptyLines;
+    private readonly int _outputWidth;
+    private readonly bool _fillRows;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
 
     private Column(
         IReadOnlyList<TextInputOperand> inputs,
-        SearchValues<char>? separators,
-        string outputSeparator,
-        bool table,
-        bool keepEmptyLines,
-        FileDescriptor stdIn,
-        FileDescriptor stdOut,
-        FileDescriptor stdErr)
+        ColumnArgs args,
+        int outputWidth,
+        CommandInvocation invocation)
     {
         _inputs = inputs;
-        _separators = separators;
-        _outputSeparator = outputSeparator;
-        _table = table;
-        _keepEmptyLines = keepEmptyLines;
-        _stdIn = stdIn;
-        _stdOut = stdOut;
-        _stdErr = stdErr;
+        _separators = args.Table && args.Separator != null ? SearchValues.Create(args.Separator) : null;
+        _outputSeparator = args.OutputSeparator ?? "  ";
+        _table = args.Table;
+        _keepEmptyLines = args.KeepEmptyLines;
+        _fillRows = args.FillRows;
+        _outputWidth = outputWidth;
+        _stdIn = invocation.StdIn;
+        _stdOut = invocation.StdOut;
+        _stdErr = invocation.StdErr;
     }
 
     public static IShellTool? TryParse(CommandInvocation invocation)
@@ -107,10 +115,16 @@ public sealed class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
-        if (args.Separator is { Length: 0 })
-            return new Error(Utf8Text.Encode("column: separator must not be empty\n"), invocation, 1);
-        if (!args.Table && (args.Separator != null || args.OutputSeparator != null))
-            return new Error(Utf8Text.Encode("column: -s and -o require -t\n"), invocation, 1);
+        if (args.Table && args.FillRows)
+            return new Error(Utf8Text.Encode("column: options --fillrows and --table cannot be combined\n"), invocation, 1);
+        var width = DefaultOutputWidthInCodeUnits;
+        foreach (var requested in args.OutputWidths)
+        {
+            if (requested == "unlimited")
+                width = 0;
+            else if (!int.TryParse(requested, NumberStyles.None, CultureInfo.InvariantCulture, out width))
+                return new Error(Utf8Text.Encode($"column: invalid columns argument: '{requested}'\n"), invocation, 1);
+        }
 
         IReadOnlyList<TextInputOperand> inputs;
         try
@@ -124,15 +138,7 @@ public sealed class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
-        return new Column(
-            inputs,
-            args.Separator == null ? null : SearchValues.Create(args.Separator),
-            args.OutputSeparator ?? "  ",
-            args.Table,
-            args.KeepEmptyLines,
-            invocation.StdIn,
-            invocation.StdOut,
-            invocation.StdErr);
+        return new Column(inputs, args, width, invocation);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -143,6 +149,7 @@ public sealed class Column : IShellTool
         var widths = new List<int>();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var hadError = false;
+        var skippedInput = false;
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         foreach (var input in _inputs)
         {
@@ -164,7 +171,10 @@ public sealed class Column : IShellTool
                     await ReportErrorAsync(ShellToolErrors.FormatPathError(
                             "column", inputPath.Display, opened.Error))
                         .ConfigureAwait(false);
-                    hadError = true;
+                    // util-linux reports skipped operands but returns success
+                    // if another operand contributed rows. Read/close errors
+                    // on an opened descriptor still fail the command.
+                    skippedInput = true;
                     continue;
                 }
 
@@ -222,7 +232,8 @@ public sealed class Column : IShellTool
         var rendered = _table
             ? await RenderTableAsync().ConfigureAwait(false)
             : await RenderColumnsAsync().ConfigureAwait(false);
-        return rendered && !hadError ? 0 : 1;
+        var noRows = tableRows.Count == 0 && columnValues.Count == 0;
+        return rendered && !hadError && !diagnostics.Result.IsError && !(skippedInput && noRows) ? 0 : 1;
 
         async ValueTask<InputProcessingResult> ReadRowsAsync(FileDescriptor descriptor)
         {
@@ -325,24 +336,26 @@ public sealed class Column : IShellTool
             foreach (var value in columnValues)
                 maximumWidth = Math.Max(maximumWidth, value.TextWidth);
 
-            var columnWidth = maximumWidth + DefaultColumnSpacing;
-            var columnCount = Math.Min(
-                columnValues.Count,
-                Math.Max(1, (DefaultOutputWidthInCodeUnits + DefaultColumnSpacing) / Math.Max(1, columnWidth)));
-            var rowCount = (columnValues.Count + columnCount - 1) / columnCount;
+            // Each column ends at the next tab stop beyond the longest entry.
+            var tabs = maximumWidth / TabWidth + 1;
+            var columnCount = Math.Min(columnValues.Count, Math.Max(1, _outputWidth / TabWidth / tabs));
+            var rowCount = 1 + (columnValues.Count - 1) / columnCount;
+            var step = _fillRows ? 1 : rowCount;
             for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
             {
                 for (var columnIndex = 0; columnIndex < columnCount; columnIndex++)
                 {
-                    var valueIndex = rowIndex + columnIndex * rowCount;
+                    var valueIndex = _fillRows
+                        ? rowIndex * columnCount + columnIndex
+                        : rowIndex + columnIndex * rowCount;
                     if (valueIndex >= columnValues.Count)
                         break;
 
                     var value = columnValues[valueIndex];
                     await output.WriteUtf8Async(value.Text.AsMemory()).ConfigureAwait(false);
-                    if (valueIndex + rowCount < columnValues.Count)
+                    if (columnIndex + 1 < columnCount && valueIndex + step < columnValues.Count)
                     {
-                        await output.WriteRepeatedByteAsync((byte)' ', columnWidth - value.TextWidth)
+                        await output.WriteRepeatedByteAsync((byte)'\t', tabs - value.TextWidth / TabWidth)
                             .ConfigureAwait(false);
                     }
                 }

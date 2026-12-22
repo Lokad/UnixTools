@@ -21,15 +21,15 @@ public sealed class ColumnTestsEndToEnd
 
         await using var result = await EndToEndHarness.RunScriptAsync("column /items", tree);
 
-        Assert.Equal("a  b  c\n", result.StdOut);
+        Assert.Equal("a\tb\tc\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
     [Theory]
-    [InlineData("column -s ''", "column")]
-    [InlineData("column -s ,", "column")]
-    [InlineData("column -o /", "column")]
+    [InlineData("column -cfoo -c80", "column")]
+    [InlineData("column -c-1", "column")]
+    [InlineData("column -tx", "column")]
     public async Task InvalidOperands_ReturnCommandDiagnostics(string script, string command)
     {
         await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
@@ -39,6 +39,14 @@ public sealed class ColumnTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("column -s ''", "a\nb\n", "a\tb\n")]
+    [InlineData("column -s:", "a\nb\n", "a\tb\n")]
+    [InlineData("column -o,", "a\nb\n", "a\tb\n")]
+    [InlineData("column -c8 -c16", "a\nb\nc\nd\ne\n", "a\td\nb\te\nc\n")]
+    [InlineData("column -c16 -c8", "a\nb\nc\n", "a\nb\nc\n")]
+    [InlineData("column --output-width=16 -xx", "a\nb\nc\nd\ne\n", "a\tb\nc\td\ne\n")]
+    [InlineData("column -c32 --fillrows", "12345678\nb\nc\nd\n", "12345678\tb\nc\t\td\n")]
+    [InlineData("column -t -s ''", "a b\nc d\n", "a b\nc d\n")]
     [InlineData("column -t", "a\n\n \t \n\rb\nb\n", "a\n\rb\nb\n")]
     [InlineData("column -tL --keep-empty-lines", "\na\n\n \t \nb\n", "\na\n\n\nb\n")]
     [InlineData("column -ts,", "a,b\n\n \t\nc,d\n", "a  b\nc  d\n")]
