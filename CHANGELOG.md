@@ -8,6 +8,9 @@
 - `date` and `find -newermt` accept English month names and slash-separated dates.
 - `gzip` and `gunzip` accept `-r` and `--recursive` for physical directory traversal.
 - `gzip -f` and `gunzip -f` support staged replacement and forced stream decoding.
+- `zip -dd` is now a progress option. Previously rejected commands can
+  write archives. `-dd` alone adds or replaces entries, `-ddd` deletes
+  them and `-d -d` remains an error.
 - `unzip -u` and `-f` select entries by destination age. Overwriting still requires `-o`.
 - `unzip` supports automatic and forced name and text conversion with `-L`, `-LL`, `-a` and `-aa`.
 - `diff -F RE` labels unified and traditional context hunks using the optional regex provider.

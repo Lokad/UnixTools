@@ -43,7 +43,9 @@ public partial record ZipArgs
     [Argument("Recurse into directories.", Short = 'r', Long = "recurse", AllowRepeated = true)]
     public bool Recursive { get; init; }
 
-    // Creation already runs quietly; accepting this option preserves error reporting.
+    [Argument("Show one dot per 10 MiB of each input unless quiet.", Long = "display-dots", AllowRepeated = true)]
+    public bool DisplayDots { get; init; }
+
     [Argument("Suppress creation progress (the default).", Short = 'q', Long = "quiet", AllowRepeated = true)]
     public bool Quiet { get; init; }
 
@@ -85,6 +87,7 @@ public sealed partial class Zip : IShellTool
           -f, --freshen                 update newer members only
           -d, --delete                  delete selected archive members without reading source files
           -r, --recurse                 recurse into directories
+          -dd, --display-dots           one progress dot per 10 MiB per file (two -d actions conflict)
           -q, --quiet                   suppress creation progress (the default)
           -j, --junk-paths              store files by basename, without directory entries
           -D, --no-dir-entries          omit directory entries, preserving file paths
@@ -117,6 +120,7 @@ public sealed partial class Zip : IShellTool
     private readonly bool _junkPaths;
     private readonly bool _omitDirectories;
     private readonly bool _mustMatch;
+    private readonly bool _displayDots;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdIn;
@@ -144,6 +148,7 @@ public sealed partial class Zip : IShellTool
         _junkPaths = args.JunkPaths;
         _omitDirectories = args.OmitDirectories || args.JunkPaths;
         _mustMatch = args.MustMatch;
+        _displayDots = args.DisplayDots && !args.Quiet;
         _includes = args.Includes;
         _excludes = args.Excludes;
         _compressionLevel = compressionLevel;
@@ -173,8 +178,8 @@ public sealed partial class Zip : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
-            if (!TryExpandLists(textArguments, out var expanded))
-                return new Error("zip: missing pattern for -i or -x\n"u8.ToArray(), invocation, 16);
+            if (!TryExpandLists(textArguments, out var expanded, out var error))
+                return new Error(error, invocation, 16);
             var tokens = TextToolIO.TokenizeArguments<ZipArgs>(expanded);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);
             while (tokens.Shift() is { } token)
@@ -238,22 +243,55 @@ public sealed partial class Zip : IShellTool
 
         // Only a separate -i/-x value starts a list. Normalize each additional
         // pattern into one occurrence for the generated option binder.
-        static bool TryExpandLists(IReadOnlyList<string> words, out List<string> result)
+        static bool TryExpandLists(IReadOnlyList<string> words, out List<string> result, out ReadOnlyMemory<byte> error)
         {
+            error = default;
+            var mustMatch = false;
+            var displayDots = false;
             result = new List<string>(words.Count);
             for (var index = 0; index < words.Count; index++)
             {
                 var option = words[index];
-                // Info-ZIP treats MM as one flag, including in -qMMr. An
-                // attached -i/-x value and everything after -- are literal.
-                if (option.Length > 1 && option[0] == '-' && option[1] != '-')
+                // Recognize two-letter flags in the original group. Stripping MM
+                // first could turn two conflicting actions in -dMMd into -dd.
+                if (option == "--display-dots-")
+                    continue;
+                if (option.Length > 2 && option[0] == '-' && option[1] != '-')
                 {
-                    var end = option.AsSpan().IndexOfAny('i', 'x');
-                    var flags = end < 0 ? option : option[..end];
-                    if (flags.Contains("MM", StringComparison.Ordinal))
+                    StringBuilder? remaining = null;
+                    var start = 0;
+                    for (var i = 1; i < option.Length && option[i] is not ('i' or 'x'); i++)
                     {
-                        result.Add("--must-match");
-                        option = flags.Replace("MM", "", StringComparison.Ordinal) + option[flags.Length..];
+                        var first = option[i];
+                        // Removing a prefix must never turn a malformed group
+                        // such as -dd--delete into a valid long option.
+                        if (first == '-')
+                        {
+                            error = "zip: invalid '-' in short option group\n"u8.ToArray();
+                            return false;
+                        }
+                        if (first is not ('M' or 'd') || i + 1 == option.Length || option[i + 1] != first)
+                            continue;
+                        remaining ??= new StringBuilder(option.Length);
+                        remaining.Append(option, start, i - start);
+                        i++;
+                        if (first == 'd' && i + 1 < option.Length && option[i + 1] == '-')
+                            i++; // Info-ZIP ignores a negated dot request.
+                        else if (first == 'M' && !mustMatch)
+                        {
+                            result.Add("--must-match");
+                            mustMatch = true;
+                        }
+                        else if (first == 'd' && !displayDots)
+                        {
+                            result.Add("--display-dots");
+                            displayDots = true;
+                        }
+                        start = i + 1;
+                    }
+                    if (remaining != null)
+                    {
+                        option = remaining.Append(option, start, option.Length - start).ToString();
                         if (option == "-")
                             continue;
                     }
@@ -282,7 +320,10 @@ public sealed partial class Zip : IShellTool
                 if (flag == null)
                     continue;
                 if (++index == words.Count || words[index] == "@")
+                {
+                    error = "zip: missing pattern for -i or -x\n"u8.ToArray();
                     return false;
+                }
                 result.Add(words[index]);
                 while (index + 1 < words.Count && !words[index + 1].StartsWith('-'))
                 {
@@ -399,6 +440,8 @@ public sealed partial class Zip : IShellTool
         // Snapshot names and references, never the input payloads. Complete
         // discovery before claiming an output or creating an update sibling.
         var prepared = new Dictionary<string, SourceMember>(StringComparer.Ordinal);
+        ShellDiagnosticWriter? dots = null;
+        byte[]? copyBuffer = null;
         if (_deletePatterns != null && _archive is { } original)
         {
             var names = new List<string>(_deletePatterns.Count);
@@ -422,6 +465,16 @@ public sealed partial class Zip : IShellTool
                     names.Add(value.ToString());
                 return null;
             }
+        }
+
+        // A streamed archive owns stdout, even when stderr aliases it.
+        if (_displayDots && (_archive != null || _stdOut != _stdErr))
+        {
+            const int bufferSize = 64 * 1024;
+            if (!memory.TryResize(memory.Bytes + bufferSize))
+                return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
+            copyBuffer = new byte[bufferSize];
+            dots = _archive == null || _stdOut == _stdErr ? diagnostics : new ShellDiagnosticWriter(host, _stdOut);
         }
 
         var failureStatus = 1;
@@ -716,18 +769,29 @@ public sealed partial class Zip : IShellTool
         {
             var zipEntry = archive.CreateEntry(member.Name, _compressionLevel);
             zipEntry.LastWriteTime = ZipTimestamp(member.ModifiedAt);
+            ArchiveInputResult result;
             if (member is StandardInputMember)
             {
                 // -@ already consumed stdin through EOF. Do not issue a second
                 // read against a descriptor that might be a live stream.
-                return _namesFromStdin || await creation.CopyStandardInputAsync(_stdIn, CopyAsync).ConfigureAwait(false)
-                    == ArchiveInputResult.Written;
+                if (_namesFromStdin)
+                    return true;
+                result = await creation.CopyStandardInputAsync(_stdIn, CopyAsync).ConfigureAwait(false);
             }
-            var file = (FileMember)member;
-            if (file.Entry.IsDirectory)
-                return true;
-
-            return await creation.CopyAsync(file.Root, file.Entry, CopyAsync).ConfigureAwait(false) == ArchiveInputResult.Written;
+            else
+            {
+                var file = (FileMember)member;
+                if (file.Entry.IsDirectory)
+                    return true;
+                result = await creation.CopyAsync(file.Root, file.Entry, CopyAsync).ConfigureAwait(false);
+            }
+            if (dots?.Result.IsError == true)
+            {
+                if (dots != diagnostics)
+                    await diagnostics.ReportOutputFailureAsync("zip", _stdOut, dots.Result, ct).ConfigureAwait(false);
+                return false;
+            }
+            return result == ArchiveInputResult.Written;
 
             async Task CopyAsync(Stream input)
             {
@@ -735,7 +799,29 @@ public sealed partial class Zip : IShellTool
                 var readCompleted = false;
                 try
                 {
-                    await input.CopyToAsync(target, ct).ConfigureAwait(false);
+                    if (dots == null || copyBuffer == null || !dots.Result.CanAcceptMore)
+                        await input.CopyToAsync(target, ct).ConfigureAwait(false);
+                    else
+                    {
+                        const int interval = 10 * 1024 * 1024;
+                        var pending = 0;
+                        var printed = false;
+                        int length;
+                        while ((length = await input.ReadAsync(copyBuffer, ct).ConfigureAwait(false)) > 0)
+                        {
+                            await target.WriteAsync(copyBuffer.AsMemory(0, length), ct).ConfigureAwait(false);
+                            pending += length;
+                            if (pending >= interval)
+                            {
+                                pending -= interval;
+                                if ((await dots.WriteAsync(".", ct).ConfigureAwait(false)).IsError)
+                                    return;
+                                printed = true;
+                            }
+                        }
+                        if (printed)
+                            await dots.WriteAsync("\n", ct).ConfigureAwait(false);
+                    }
                     readCompleted = true;
                 }
                 finally

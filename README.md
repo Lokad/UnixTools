@@ -196,6 +196,8 @@ Check exclusions when using `zip -j`. Info-ZIP drops directory components of eac
 
 `zip -u t.zip a b` adds missing names and replaces entries whose source is newer. `-f` only replaces existing names. With no file operands, both check the archive’s relative names beneath the working directory. Pattern operands select existing archive names. Unchanged archives return 12. Timestamps use UTC DOS fields with two-second precision. Odd seconds round up.
 
+`zip -dd t.zip a` adds or replaces `a`. `-dd` is one progress option, also spelled `--display-dots`. UnixTools emits one dot per 10 MiB of each source, followed by a newline for files that produced dots. It omits Info-ZIP’s per-file summaries. Dots go to stdout for a named archive and stderr for a streamed archive, unless both share the archive descriptor. `-q` suppresses dots. Two separate `-d` flags conflict. `-ddd` combines the progress flag with one deletion.
+
 `zip -d t.zip 'logs/*'` removes matching archive members without reading source files. A directory name alone removes its entry. Quote wildcards to select its children. No matches leave the archive untouched and return 12.
 
 `zip` updates an existing regular archive through an exclusively created sibling. It checks retained members against archive policy and verifies their contents before renaming the closed replacement. Recompression can change extra metadata. Coordinate concurrent writers in the host because rename cannot check that the original version is still current.

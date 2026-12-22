@@ -8,6 +8,75 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ZipUpdateTests
 {
     [Theory]
+    [InlineData("-dd")]
+    [InlineData("-qdd")]
+    [InlineData("-ddq")]
+    [InlineData("-dd -dd")]
+    [InlineData("-dddd")]
+    [InlineData("-MMdd")]
+    [InlineData("-ddMM")]
+    [InlineData("--display-dots")]
+    [InlineData("-dd -xneverdd")]
+    [InlineData("-dd -xdd")]
+    [InlineData("-dd -xdd--delete")]
+    public async Task DisplayDotsReplacesSourceWithoutDeletingOtherMembers(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", ExistingArchive());
+        host.AddFile("/a", "new a");
+        Assert.Equal(0, await RunAsync(host, [.. flags.Split(' '), "t.zip", "a"]));
+        using var updated = new ZipArchive(new MemoryStream(host.ReadFileBytes("/t.zip")));
+        Assert.Equal(["a", "d/b.txt", "d/c.txt"], updated.Entries.Select(e => e.FullName));
+        using var reader = new StreamReader(await updated.Entries[0].OpenAsync(CancellationToken.None));
+        Assert.Equal("new a", await reader.ReadToEndAsync());
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-dd", "t.zip", ".\n", "")]
+    [InlineData("-dd", "-", "", ".\n")]
+    [InlineData("-ddq", "t.zip", "", "")]
+    [InlineData("-dd-", "t.zip", "", "")]
+    [InlineData("--display-dots", "t.zip", ".\n", "")]
+    public async Task ProgressIsPerMemberAndNeverMixedIntoTheArchive(string flags, string archive, string stdout, string stderr)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", new byte[10 * 1024 * 1024]);
+        host.AddFile("/b", "b");
+        var tool = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", [flags, archive, "a", "b"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var contents = archive == "-" ? host.GetOutputBytes(FileDescriptor.StdOut) : host.ReadFileBytes("/t.zip");
+        using var zip = new ZipArchive(new MemoryStream(contents));
+        Assert.Equal([10L * 1024 * 1024, 1L], zip.Entries.Select(entry => entry.Length));
+        if (archive != "-")
+            Assert.Equal(stdout, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(stderr, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task FailedDotWritePreventsUpdateAndReleasesStagingFile()
+    {
+        var host = new MockFileSystem();
+        var original = ExistingArchive();
+        host.AddFile("/t.zip", original);
+        host.AddFile("/a", new byte[10 * 1024 * 1024]);
+        host.BeforeAppend = (descriptor, _, _) =>
+            host.AppendError = descriptor == FileDescriptor.StdOut ? new OperationError("progress failed\n") : null;
+        var tool = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", ["-dd", "t.zip", "a"])));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(original, host.ReadFileBytes("/t.zip"));
+        Assert.False(host.FileExists("/t.zip.zip-tmp"));
+        Assert.Contains("progress failed", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-ddd t.zip a", "d/b.txt,d/c.txt")]
+    [InlineData("-d -dd t.zip a", "d/b.txt,d/c.txt")]
+    [InlineData("-dd -d t.zip a", "d/b.txt,d/c.txt")]
     [InlineData("-d t.zip a", "d/b.txt,d/c.txt")]
     [InlineData("--delete t.zip ./a missing", "d/b.txt,d/c.txt")]
     [InlineData("-d t.zip d/*", "a")]
@@ -53,6 +122,12 @@ public sealed class ZipUpdateTests
 
     [Theory]
     [InlineData("-d -d t.zip a")]
+    [InlineData("-dMMd t.zip a")]
+    [InlineData("-dd--delete t.zip a")]
+    [InlineData("-MM-delete t.zip a")]
+    [InlineData("-dd-- t.zip a")]
+    [InlineData("-ddd -d t.zip a")]
+    [InlineData("-d -dd -d t.zip a")]
     [InlineData("-uf t.zip a")]
     [InlineData("-ff t.zip a")]
     [InlineData("-u --update t.zip a")]
