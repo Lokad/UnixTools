@@ -92,6 +92,9 @@ public sealed class Unzip : IShellTool
           -u               extract missing files and update older ones
           -f               update older files only, including when -u is specified
           -o               overwrite existing files without prompting
+          --o              undo one earlier -o
+          --n              clear all earlier -n switches
+          -x               request extraction before the archive name (default)
           -x PATTERN...    exclude matching members after the archive name
           -j               extract by basename, ignoring directory entries
           -L               lowercase names from legacy systems, repeat for all names
@@ -184,6 +187,8 @@ public sealed class Unzip : IShellTool
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             operands = ZipReadArguments.Split(textArguments, unzip: true);
+            if (operands.InvalidReversal)
+                return new Error("unzip: invalid option reversal\n"u8.ToArray(), invocation, 10);
             if (operands.MissingDirectory)
                 return new Error("unzip: -d requires a directory\n"u8.ToArray(), invocation, 10);
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, operands.Command, [('d', "directory")],

@@ -184,6 +184,63 @@ public sealed class UnzipTests
         Assert.Equal("bravo\n", target.ReadFile("/input/nested/b.txt"));
     }
 
+    [Theory]
+    [InlineData("-o --o", 1, "old")]
+    [InlineData("-o --o -o", 0, "new")]
+    [InlineData("-o -o --o", 0, "new")]
+    [InlineData("-oo ---o", 1, "old")]
+    [InlineData("-oo --o --o", 1, "old")]
+    [InlineData("-o-o", 1, "old")]
+    [InlineData("-o-", 0, "new")]
+    [InlineData("-o- -o", 1, "old")]
+    [InlineData("-o- -n", 0, "new")]
+    [InlineData("--o", 1, "old")]
+    [InlineData("--n -o", 0, "new")]
+    [InlineData("-n -n --n", 1, "old")]
+    [InlineData("-n --n -n", 0, "old")]
+    [InlineData("-no --n", 0, "new")]
+    [InlineData("-x -x -o", 0, "new")]
+    [InlineData("-xx", 1, "old")]
+    [InlineData("-o --", 0, "new")]
+    public async Task OverwriteReversalsUseACountForOverwriteAndASwitchForSkip(string flags, int status, string content)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "t.zip", "a")));
+        Assert.Equal(0, await zip.ExecuteAsync(host, CancellationToken.None));
+        host.AddFile("/a", "old");
+        host.SetStandardInput("y\n");
+        host.BeforeDescriptorRead = descriptor => Assert.NotEqual(FileDescriptor.StdIn, descriptor);
+        var unzip = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip",
+            ["-qq", .. flags.Split(' '), "t.zip"])));
+        Assert.Equal(status, await unzip.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(content, host.ReadFile("/a"));
+        Assert.Equal(status == 1, host.GetOutput(FileDescriptor.StdErr).Length > 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-od--o")]
+    [InlineData("-o -d --o")]
+    [InlineData("--directory=--o -o")]
+    public async Task ReversalsCannotComeFromValuesOrMemberPatterns(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/--o", "new");
+        host.AddFile("/a", "unselected");
+        var zip = Assert.IsType<Zip>(Zip.TryParse(ZipTestHelpers.Invocation("zip", "t.zip", "--", "--o", "a")));
+        Assert.Equal(0, await zip.ExecuteAsync(host, CancellationToken.None));
+        var target = new MockFileSystem();
+        target.AddFile("/t.zip", host.ReadFileBytes("/t.zip"));
+        target.AddFile("/--o/--o", "old");
+        var unzip = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip",
+            [..flags.Split(' '), "t.zip", "--o"])));
+        Assert.Equal(0, await unzip.ExecuteAsync(target, CancellationToken.None));
+        Assert.Equal("new", target.ReadFile("/--o/--o"));
+        Assert.False(target.FileExists("/--o/a"));
+        Assert.Equal(0, target.OpenFileCount);
+    }
+
     [Fact]
     public async Task Unzip_List_WritesMemberNames()
     {

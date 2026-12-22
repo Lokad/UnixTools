@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `unzip` recognizes pre-archive `-x`, `--o` and `--n`. Repeating `-o` twice and undoing it once still permits replacement. Member patterns cannot change this policy.
+
 - `zip -l` and `-ll` now perform text conversion on incoming files and stdin. They may change member bytes. The last conversion applies.
 
 - `zip` now stores common archive suffixes without deflation by default. Override with `-n LIST` or disable with `-n :`. `-X` explicitly selects the existing omission of optional extra fields.
