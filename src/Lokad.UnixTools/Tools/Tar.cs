@@ -64,6 +64,14 @@ public partial record TarArgs
     public string[] Excludes { get; init; } = [];
     [Argument("Read exclusions from FILE.", Short = 'X', Long = "exclude-from", ConsumeNextValueVerbatim = true)]
     public string[] ExcludeFrom { get; init; } = [];
+    [Argument("Anchor subsequent patterns at the beginning of a path.", Long = "anchored", AllowRepeated = true)]
+    public bool Anchored { get; init; }
+    [Argument("Allow matches starting at any path component.", Long = "no-anchored", AllowRepeated = true)]
+    public bool NoAnchored { get; init; }
+    [Argument("Let wildcards cross path separators.", Long = "wildcards-match-slash", AllowRepeated = true)]
+    public bool WildcardsMatchSlash { get; init; }
+    [Argument("Keep wildcards inside a path component.", Long = "no-wildcards-match-slash", AllowRepeated = true)]
+    public bool NoWildcardsMatchSlash { get; init; }
     [Argument("Use wildcards in subsequent names.", Long = "wildcards", AllowRepeated = true)]
     public bool Wildcards { get; init; }
     [Argument("Match subsequent names literally.", Long = "no-wildcards", AllowRepeated = true)]
@@ -128,6 +136,10 @@ public sealed partial class Tar : IShellTool
                             add LF-delimited exclusion patterns from FILE or stdin (-)
               --[no-]wildcards
                             enable or disable globbing for subsequent requests and exclusions
+              --[no-]anchored
+                            match from the start or at any component boundary
+              --[no-]wildcards-match-slash
+                            allow or prevent wildcards crossing path separators
               --[no-]ignore-case
                             enable or disable case folding for subsequent patterns
               --occurrence[=N]
@@ -297,11 +309,16 @@ public sealed partial class Tar : IShellTool
                     case LongArgWithValue { Name: "directory" } directory:
                         sources.Add(new ChangeDirectory(directory.Value));
                         break;
-                    case LongArg { Name: "wildcards" or "no-wildcards" } wildcard:
-                        matching = matching with { Wildcards = wildcard.Name == "wildcards" };
-                        break;
-                    case LongArg { Name: "ignore-case" or "no-ignore-case" } folding:
-                        matching = matching with { IgnoreCase = folding.Name == "ignore-case" };
+                    case LongArg { Name: "wildcards" or "no-wildcards" or "ignore-case" or "no-ignore-case"
+                        or "anchored" or "no-anchored" or "wildcards-match-slash" or "no-wildcards-match-slash" } flag:
+                        matching = flag.Name switch
+                        {
+                            "wildcards" or "no-wildcards" => matching with { Wildcards = flag.Name == "wildcards" },
+                            "ignore-case" or "no-ignore-case" => matching with { IgnoreCase = flag.Name == "ignore-case" },
+                            "anchored" or "no-anchored" => matching with { Anchored = flag.Name == "anchored" },
+                            _ => matching with { RestrictSlash = flag.Name == "no-wildcards-match-slash" }
+                        };
+                        sources.Add(new MatchingOption(flag.Name));
                         break;
                     case LongArgWithValue { Name: "exclude" } exclude:
                         if (!invocation.TryChargeArgumentCopies(6L * exclude.Value.Length, out var error))
@@ -797,13 +814,11 @@ public sealed partial class Tar : IShellTool
             {
                 if ((i & 255) == 0)
                     ct.ThrowIfCancellationRequested();
-                if (filters[i].Matches(member, bytes, ct))
+                if (filters[i].Matches(member, bytes, ct, out var child))
                 {
                     directory = filters[i].Directory;
                     // Directory children belong to the same occurrence. Continue reading
                     // through the end of the archive for integrity and gzip checks.
-                    var prefixLength = filters[i].Name.AsSpan().TrimEnd('/').Length;
-                    var child = filters[i].Recursive && member.Length > prefixLength && member[prefixLength] == '/';
                     var continuing = previousRequest == i;
                     previousRequest = i;
                     if (matched[i] == 0 || !child)

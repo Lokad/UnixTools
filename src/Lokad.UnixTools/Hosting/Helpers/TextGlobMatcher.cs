@@ -29,26 +29,26 @@ public static class TextGlobMatcher
     public static GlobMatchResult MatchUtf8(
         ReadOnlySpan<byte> pattern, in GlobMaskSpan mask, ReadOnlySpan<byte> text,
         bool requireEnd, ref long remainingSteps, CancellationToken cancellationToken, out int length) =>
-        Match(new GlobInput(pattern), in mask, new GlobInput(text), requireEnd,
+        Match(new GlobInput(pattern), in mask, new GlobInput(text), requireEnd, matchSlash: true,
             ref remainingSteps, cancellationToken, out length);
 
     /// <summary>Matches a complete text value under a shared work limit and cancellation token.</summary>
     public static GlobMatchResult MatchText(
         ReadOnlySpan<char> pattern, in GlobMaskSpan mask, ReadOnlySpan<char> text,
         ref long remainingSteps, CancellationToken cancellationToken) =>
-        Match(new GlobInput(pattern), in mask, new GlobInput(text), true,
+        Match(new GlobInput(pattern), in mask, new GlobInput(text), true, matchSlash: true,
             ref remainingSteps, cancellationToken, out _);
 
     internal static bool MatchFileName(ReadOnlySpan<byte> pattern, in GlobMaskSpan mask, ReadOnlySpan<byte> text,
-        bool ignoreCase, CancellationToken token)
+        bool ignoreCase, bool matchSlash, CancellationToken token)
     {
         var work = long.MaxValue;
-        return Match(new GlobInput(pattern, ignoreCase), in mask, new GlobInput(text), true,
+        return Match(new GlobInput(pattern, ignoreCase), in mask, new GlobInput(text), true, matchSlash,
             ref work, token, out _) == GlobMatchResult.Match;
     }
 
     private static GlobMatchResult Match(
-        GlobInput pattern, in GlobMaskSpan mask, GlobInput text, bool requireEnd,
+        GlobInput pattern, in GlobMaskSpan mask, GlobInput text, bool requireEnd, bool matchSlash,
         ref long remainingSteps, CancellationToken cancellationToken, out int length)
     {
         length = -1;
@@ -69,7 +69,7 @@ public static class TextGlobMatcher
 
             if (p < pattern.Length
                 && mask[p] == GlobMask.Active
-                && pattern[p] == '?')
+                && pattern[p] == '?' && (matchSlash || text[t] != '/'))
             {
                 p++;
                 t += text.Width(t);
@@ -83,7 +83,7 @@ public static class TextGlobMatcher
                 continue;
             }
 
-            if (p < pattern.Length && mask[p] == GlobMask.Active && pattern[p] == '[')
+            if (p < pattern.Length && mask[p] == GlobMask.Active && pattern[p] == '[' && (matchSlash || text[t] != '/'))
             {
                 var bracketEnd = p;
                 if (TryMatchBracket(pattern, in mask, ref bracketEnd, text[t], ref remainingSteps, cancellationToken))
@@ -94,7 +94,7 @@ public static class TextGlobMatcher
                 }
                 if (bracketEnd != p)
                 {
-                    if (!TryAdvanceStar(ref p, ref t, star, ref match, text))
+                    if (!TryAdvanceStar(ref p, ref t, star, ref match, text, matchSlash))
                         break;
                     continue;
                 }
@@ -107,7 +107,7 @@ public static class TextGlobMatcher
                 continue;
             }
 
-            if (TryAdvanceStar(ref p, ref t, star, ref match, text))
+            if (TryAdvanceStar(ref p, ref t, star, ref match, text, matchSlash))
                 continue;
 
             break;
@@ -126,9 +126,9 @@ public static class TextGlobMatcher
         return remainingSteps < 0 ? GlobMatchResult.LimitExceeded
             : length >= 0 ? GlobMatchResult.Match : GlobMatchResult.NoMatch;
 
-        static bool TryAdvanceStar(ref int p, ref int t, int star, ref int match, GlobInput text)
+        static bool TryAdvanceStar(ref int p, ref int t, int star, ref int match, GlobInput text, bool matchSlash)
         {
-            if (star < 0 || match == text.Length)
+            if (star < 0 || match == text.Length || !matchSlash && text[match] == '/')
                 return false;
 
             p = star + 1;

@@ -54,6 +54,8 @@ internal sealed class FileNamePattern
         _mask = mask.AsMemory(0, length);
     }
 
+    internal bool MatchSlash { get; init; } = true;
+
     internal bool StartsWithDot => !_pattern.IsEmpty && _pattern.Span[0] == '.';
 
     /// <summary>GNU exclusion rules may start at any component and may span separators.</summary>
@@ -73,5 +75,5 @@ internal sealed class FileNamePattern
 
     internal bool IsMatch(ReadOnlySpan<byte> name, CancellationToken token) =>
         !_danglingEscape && TextGlobMatcher.MatchFileName(_pattern.Span, new GlobMaskSpan(_mask.Span),
-            name, _ignoreCase, token);
+            name, _ignoreCase, MatchSlash, token);
 }

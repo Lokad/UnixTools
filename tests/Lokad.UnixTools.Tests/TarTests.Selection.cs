@@ -221,6 +221,56 @@ public sealed partial class TarTests
     }
 
     [Theory]
+    [InlineData("--anchored b", 2, "")]
+    [InlineData("--no-anchored b", 0, "d/b\n")]
+    [InlineData("--no-anchored e", 0, "d/e/c\n")]
+    [InlineData("--no-anchored --no-recursion e", 2, "")]
+    [InlineData("--no-anchored b --anchored c", 2, "d/b\n")]
+    [InlineData("--no-anchored -T names --anchored", 0, "d/b\n")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/*c", 2, "")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/**c", 2, "")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/e?c", 2, "")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/e[/]c", 2, "")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/*/c", 0, "d/e/c\n")]
+    [InlineData("--wildcards --no-wildcards-match-slash d/*", 0, "d/b\nd/e/c\n")]
+    [InlineData("--wildcards --no-wildcards-match-slash --no-recursion d/*", 0, "d/b\n")]
+    [InlineData("--wildcards --wildcards-match-slash --no-wildcards-match-slash --wildcards-match-slash d/*c", 0, "d/e/c\n")]
+    [InlineData("--wildcards --no-wildcards-match-slash -T patterns --wildcards-match-slash", 2, "")]
+    [InlineData("--anchored -X names --no-anchored --exclude=c", 0, "d/b\n")]
+    [InlineData("--no-wildcards-match-slash --exclude=d/*c --wildcards-match-slash", 0, "d/b\nd/e/c\n")]
+    public async Task MatchingFlagsBindToEachRequestAndExclusion(string flags, int status, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await CreateArchiveAsync(
+            new PaxTarEntry(TarEntryType.RegularFile, "d/b"),
+            new PaxTarEntry(TarEntryType.RegularFile, "d/e/c")));
+        host.AddFile("/names", "b\n");
+        host.AddFile("/patterns", "d/*c\n");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-tf", "t", .. flags.Split(' ')])));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 0, host.GetOutputBytes(FileDescriptor.StdErr).Length == 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--anchored --exclude=b d", 0, "d/\nd/b\n")]
+    [InlineData("--exclude=b --anchored d", 0, "d/\n")]
+    [InlineData("--anchored --no-anchored --exclude=b d", 0, "d/\n")]
+    [InlineData("d --no-anchored", 2, "d/\nd/b\n")]
+    public async Task CreationKeepsTheMatchingModeAtTheExclusion(string flags, int status, string members)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/b", "content");
+        var create = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-cf", "t", .. flags.Split(' ')])));
+        Assert.Equal(status, await create.ExecuteAsync(host, CancellationToken.None));
+        var list = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-tf", "t")));
+        Assert.Equal(0, await list.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(members, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-tf t -X p -X q", "d/\n", 0)]
     [InlineData("tfX t p --exclude-from=q", "d/\n", 0)]
     [InlineData("-tf t -Xp -Xp", "d/\nd/b\n", 0)]

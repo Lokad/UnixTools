@@ -15,10 +15,19 @@ public sealed partial class Tar
 {
     private abstract record Source;
     // By default exclusion patterns are globs and requested member names are literal.
-    private readonly record struct Matching(bool? Wildcards, bool IgnoreCase)
+    private readonly record struct Matching(bool? Wildcards, bool IgnoreCase, bool? Anchored, bool RestrictSlash)
     {
-        public FileNamePattern Exclusion(string name) => Wildcards == false
-            ? FileNamePattern.Literal(name, IgnoreCase) : new FileNamePattern(name, IgnoreCase);
+        public ExclusionPattern Exclusion(string name) => new(Wildcards == false
+            ? FileNamePattern.Literal(name, IgnoreCase) : Glob(name), Anchored == true);
+
+        public FileNamePattern Glob(string name) => new(name, IgnoreCase) { MatchSlash = !RestrictSlash };
+    }
+
+    private sealed record MatchingOption(string Name) : Source;
+    private readonly record struct ExclusionPattern(FileNamePattern Pattern, bool Anchored)
+    {
+        internal bool Matches(ReadOnlySpan<byte> path, CancellationToken token) =>
+            Anchored ? Pattern.IsMatch(path, token) : Pattern.MatchesPathSuffix(path, token);
     }
 
     private sealed record Literal(string Name, Matching Matching) : Source;
@@ -36,7 +45,7 @@ public sealed partial class Tar
         }.Select(name => FileNamePattern.Literal(name, false)).ToArray());
     }
     private sealed record ExclusionFile(TextInputOperand Input, Matching Matching) : Source;
-    private sealed record Exclusion(FileNamePattern Pattern) : Source;
+    private sealed record Exclusion(ExclusionPattern Pattern) : Source;
     private enum TagMode { KeepMarker, KeepDirectory, OmitDirectory }
     private sealed record Tag(string Name, TagMode Mode) : Source;
     private readonly record struct Tags(IReadOnlyList<Tag> Items, int Count);
@@ -51,24 +60,40 @@ public sealed partial class Tar
     private sealed record MemberRequest(string Name, ResolvedPath Directory, bool Recursive, Matching Matching)
     {
         private readonly FileNamePattern? _pattern = Matching.Wildcards == true
-            ? new FileNamePattern(Name.TrimEnd('/'), Matching.IgnoreCase) : null;
+            ? Matching.Glob(Name.TrimEnd('/')) : null;
 
-        public bool Matches(ReadOnlySpan<char> member, ReadOnlySpan<byte> bytes, CancellationToken token)
+        public bool Matches(ReadOnlySpan<char> member, ReadOnlySpan<byte> bytes, CancellationToken token,
+            out bool descendant)
         {
+            descendant = false;
             if (_pattern == null)
             {
                 var filter = Name.AsSpan().TrimEnd('/');
                 var comparison = Matching.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                return member.Equals(filter, comparison) || Recursive && member.Length > filter.Length
-                    && member[filter.Length] == '/' && member.StartsWith(filter, comparison);
+                while (true)
+                {
+                    if (member.Equals(filter, comparison))
+                        return true;
+                    if (Recursive && member.Length > filter.Length && member[filter.Length] == '/' &&
+                        member.StartsWith(filter, comparison))
+                    {
+                        descendant = true;
+                        return true;
+                    }
+                    var separator = member.IndexOf('/');
+                    if (Matching.Anchored != false || separator < 0)
+                        return false;
+                    member = member[(separator + 1)..];
+                }
             }
             while (true)
             {
-                if (_pattern.IsMatch(bytes, token))
+                if (Matching.Anchored == false ? _pattern.MatchesPathSuffix(bytes, token) : _pattern.IsMatch(bytes, token))
                     return true;
                 var slash = bytes.LastIndexOf((byte)'/');
                 if (!Recursive || slash < 0)
                     return false;
+                descendant = true;
                 bytes = bytes[..slash];
             }
         }
@@ -79,7 +104,7 @@ public sealed partial class Tar
 
     // All groups share one append-only list. A group's count freezes its prefix
     // without copying every earlier pattern each time an option changes.
-    private readonly record struct Exclusions(IReadOnlyList<FileNamePattern> Patterns, int Count)
+    private readonly record struct Exclusions(IReadOnlyList<ExclusionPattern> Patterns, int Count)
     {
         public bool Matches(ReadOnlySpan<char> name, bool includeAncestors, CancellationToken token)
         {
@@ -96,7 +121,7 @@ public sealed partial class Tar
             while (!bytes.IsEmpty)
             {
                 for (var index = 0; index < Count; index++)
-                    if (Patterns[index].MatchesPathSuffix(bytes, token))
+                    if (Patterns[index].Matches(bytes, token))
                         return true;
                 var slash = bytes.LastIndexOf((byte)'/');
                 if (!includeAncestors || slash < 0)
@@ -120,12 +145,14 @@ public sealed partial class Tar
         var duplicate = false;
         var recursive = true;
         var separator = (byte)'\n';
-        var patterns = new List<FileNamePattern>();
+        var patterns = new List<ExclusionPattern>();
         var tags = new List<Tag>();
         var applied = new HashSet<Preset>();
         foreach (var source in _sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (source is MatchingOption)
+                continue;
             if (source is FileListDelimiter delimiter)
             {
                 separator = delimiter.Nul ? (byte)0 : (byte)'\n';
@@ -141,7 +168,8 @@ public sealed partial class Tar
             {
                 if (applied.Add(preset) && preset.Patterns.Count != 0)
                 {
-                    patterns.AddRange(preset.Patterns);
+                    foreach (var pattern in preset.Patterns)
+                        patterns.Add(new ExclusionPattern(pattern, false));
                     group = null;
                 }
                 continue;
@@ -234,6 +262,7 @@ public sealed partial class Tar
         {
             var option = _sources[^1] switch
             {
+                MatchingOption flag => "--" + flag.Name,
                 FileListDelimiter delimiter => delimiter.Nul ? "--null" : "--no-null",
                 ChangeDirectory => "-C",
                 Preset preset => preset.Option,
