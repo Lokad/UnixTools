@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `file` supports `-i`, `--mime`, `--mime-type` and `--mime-encoding`
+  from its bounded sample. It also recognizes the ustar signature.
 - `find -printf` and `-fprintf` support field widths, alignment, precision
   and `%Y` target kinds. A host lookup failure with no specific cause
   yields `?` and a warning.

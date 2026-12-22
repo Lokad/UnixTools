@@ -19,6 +19,15 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Identifies file content in the virtual filesystem.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record FileInspectionArgs
 {
+    [Argument("Print the MIME type and character set.", Short = 'i', Long = "mime", AllowRepeated = true)]
+    public bool Mime { get; init; }
+
+    [Argument("Print the MIME type.", Long = "mime-type", AllowRepeated = true)]
+    public bool MimeType { get; init; }
+
+    [Argument("Print the character set.", Long = "mime-encoding", AllowRepeated = true)]
+    public bool MimeEncoding { get; init; }
+
     [Argument("Omit file names. Twice selects brief output only for a single operand.", Short = 'b', Long = "brief", AllowRepeated = true)]
     public bool Brief { get; init; }
 
@@ -60,7 +69,6 @@ public sealed partial class FileInspection : IShellTool
 
     private static readonly byte[] Utf16LittleEndianBom = [0xFF, 0xFE];
     private static readonly byte[] Utf16BigEndianBom = [0xFE, 0xFF];
-    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private static readonly ReadOnlyMemory<byte> StdinName = "/dev/stdin"u8.ToArray();
     private readonly record struct FileList(TextInputOperand Source, FileLinkFollowing Links, Presentation Format);
@@ -69,7 +77,11 @@ public sealed partial class FileInspection : IShellTool
     private readonly IReadOnlyList<FileList> _lists;
     private readonly IReadOnlyList<TextInputOperand?> _inputs;
     private readonly FileDescriptor _stdIn;
-    private readonly record struct Presentation(bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls)
+    [Flags]
+    private enum MimeParts { None = 0, Type = 1, Encoding = 2, Both = Type | Encoding }
+
+    private readonly record struct Presentation(
+        bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls, MimeParts Mime)
     {
         public bool Pad => !Brief && !NoPad && Nuls < 2;
         public byte Terminator => Nuls < 2 ? (byte)'\n' : (byte)0;
@@ -111,7 +123,7 @@ public sealed partial class FileInspection : IShellTool
         var policy = FileLinkFollowing.NoFollow;
         var briefCount = 0;
         var lists = new List<FileList>();
-        var format = new Presentation(false, false, false, ":", 0);
+        var format = new Presentation(false, false, false, ":", 0, MimeParts.None);
         FileInspectionArgs args;
         try
         {
@@ -126,10 +138,16 @@ public sealed partial class FileInspection : IShellTool
                         foreach (var flag in flags.Options)
                             Apply(flag);
                         break;
+                    case LongArg { Name: "mime-type" }:
+                        format = format with { Mime = format.Mime | MimeParts.Type };
+                        break;
+                    case LongArg { Name: "mime-encoding" }:
+                        format = format with { Mime = format.Mime | MimeParts.Encoding };
+                        break;
                     case LongArg option:
                         Apply(option.Name switch
                         {
-                            "brief" => 'b', "print0" => '0', "dereference" => 'L',
+                            "mime" => 'i', "brief" => 'b', "print0" => '0', "dereference" => 'L',
                             "no-dereference" => 'h', "no-pad" => 'N', _ => default
                         });
                         break;
@@ -184,6 +202,7 @@ public sealed partial class FileInspection : IShellTool
                     briefCount++;
                     format = format with { Brief = true };
                     break;
+                case 'i': format = format with { Mime = MimeParts.Both }; break;
                 case '0': format = format with { Nuls = Math.Min(2, format.Nuls + 1) }; break;
                 case 'N': format = format with { NoPad = true }; break;
                 case 'E': format = format with { FailOnMissing = true }; break;
@@ -297,7 +316,7 @@ public sealed partial class FileInspection : IShellTool
                     }
                     if (info.Info.Kind != FilePathKind.File)
                     {
-                        await WriteDescriptionAsync(display, UnixMetadataFormatting.DescribeKind(info.Info.Kind)).ConfigureAwait(false);
+                        await WriteDescriptionAsync(display, Classification.ForEntry(info.Info.Kind)).ConfigureAwait(false);
                         continue;
                     }
 
@@ -337,7 +356,8 @@ public sealed partial class FileInspection : IShellTool
 
                 var length = sampled.BytesRead;
                 var complete = (sampled.ReachedEoF || size <= length) && length <= SampleSize;
-                var description = Identify(input.Path?.Absolute.FileName ?? "", sample.AsSpan(0, Math.Min(length, SampleSize)), complete);
+                var description = Identify(input.Path?.Absolute.FileName ?? "", input.IsStandardInput,
+                    sample.AsSpan(0, Math.Min(length, SampleSize)), complete);
                 await WriteDescriptionAsync(display, description).ConfigureAwait(false);
             }
         }
@@ -397,10 +417,10 @@ public sealed partial class FileInspection : IShellTool
             await output.WriteRepeatedByteAsync((byte)' ', padding + 1).ConfigureAwait(false);
         }
 
-        async ValueTask WriteDescriptionAsync(ReadOnlyMemory<byte> display, string description)
+        async ValueTask WriteDescriptionAsync(ReadOnlyMemory<byte> display, Classification description)
         {
             await WriteLabelAsync(display).ConfigureAwait(false);
-            await output.WriteUtf8Async(description.AsMemory()).ConfigureAwait(false);
+            await output.WriteUtf8Async(description.Render(format.Mime).AsMemory()).ConfigureAwait(false);
             await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
             await output.FlushIfFullAsync().ConfigureAwait(false);
         }
@@ -421,103 +441,6 @@ public sealed partial class FileInspection : IShellTool
             }
             diagnosticOutput = await host.WriteAsync(_stdErr,
                 ShellToolErrors.FormatPathError("file", displayPath, error), cancellationToken).ConfigureAwait(false);
-        }
-
-        string Identify(string fileName, ReadOnlySpan<byte> bytes, bool complete)
-        {
-            if (bytes.IsEmpty)
-                return "empty";
-            var signatureKind = FileContentDetector.Detect(bytes);
-            if (signatureKind != FileContentKind.Unknown)
-            {
-                return signatureKind switch
-                {
-                    FileContentKind.Png => "PNG image data",
-                    FileContentKind.Jpeg => "JPEG image data",
-                    FileContentKind.Gif => "GIF image data",
-                    FileContentKind.WebP => "Web/P image data",
-                    FileContentKind.Pdf => "PDF document",
-                    FileContentKind.Gzip => "gzip compressed data",
-                    FileContentKind.Bzip2 => "bzip2 compressed data",
-                    FileContentKind.Xz => "XZ compressed data",
-                    FileContentKind.Zip => DescribeZip(fileName),
-                    FileContentKind.Parquet => "Apache Parquet data",
-                    FileContentKind.OleCompoundDocument => "Composite Document File V2 document",
-                    FileContentKind.Sqlite => "SQLite 3.x database",
-                    _ => throw new InvalidOperationException("Unknown file signature kind.")
-                };
-            }
-            if (bytes.StartsWith(Utf16LittleEndianBom))
-                return "Unicode text, UTF-16, little-endian text";
-            if (bytes.StartsWith(Utf16BigEndianBom))
-                return "Unicode text, UTF-16, big-endian text";
-
-            var hasUtf8Bom = bytes.StartsWith(Utf8Bom);
-            var content = hasUtf8Bom ? bytes[3..] : bytes;
-            var isAscii = true;
-            foreach (var value in content)
-            {
-                if (value == 0 || value is < 8 or (>= 14 and < 32))
-                    return _options.DescribeBinaryFile(fileName);
-                if (value >= 128)
-                    isAscii = false;
-            }
-
-            if (!isAscii && !IsValidUtf8(content, complete))
-                return _options.DescribeBinaryFile(fileName);
-
-            var textKind = IdentifyText(fileName);
-            if (textKind != null)
-                return textKind;
-
-            return isAscii && !hasUtf8Bom ? "ASCII text" : "Unicode text, UTF-8 text";
-
-            static string DescribeZip(string name)
-            {
-                if (name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
-                    return "Zip archive data, Microsoft Excel .xlsx extension";
-                if (name.EndsWith(".docx", StringComparison.OrdinalIgnoreCase))
-                    return "Zip archive data, Microsoft Word .docx extension";
-                if (name.EndsWith(".pptx", StringComparison.OrdinalIgnoreCase))
-                    return "Zip archive data, Microsoft PowerPoint .pptx extension";
-                return "Zip archive data";
-            }
-
-            static string? IdentifyText(string name)
-            {
-                if (name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-                    return "CSV text";
-                if (name.EndsWith(".tsv", StringComparison.OrdinalIgnoreCase))
-                    return "TSV text";
-                if (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                    return "JSON text data";
-                if (name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                    return "XML document text";
-                if (name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
-                    || name.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
-                {
-                    return "HTML document text";
-                }
-
-                return null;
-            }
-
-            static bool IsValidUtf8(ReadOnlySpan<byte> content, bool hasCompleteSample)
-            {
-                while (!content.IsEmpty)
-                {
-                    var status = Rune.DecodeFromUtf8(content, out _, out var consumed);
-                    if (status == OperationStatus.Done)
-                    {
-                        content = content[consumed..];
-                        continue;
-                    }
-
-                    return status == OperationStatus.NeedMoreData && !hasCompleteSample;
-                }
-
-                return true;
-            }
         }
     }
 }

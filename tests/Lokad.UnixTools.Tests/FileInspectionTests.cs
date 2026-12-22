@@ -11,6 +11,80 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class FileInspectionTests
 {
+    [Theory]
+    [InlineData("-ib", "text/plain; charset=us-ascii")]
+    [InlineData("-bii", "text/plain; charset=us-ascii")]
+    [InlineData("-b --mime --mime", "text/plain; charset=us-ascii")]
+    [InlineData("-b --mime-type", "text/plain")]
+    [InlineData("-b --mime-encoding", "us-ascii")]
+    [InlineData("-b --mime-encoding --mime-type", "text/plain; charset=us-ascii")]
+    [InlineData("-b --mime-type --mime-encoding", "text/plain; charset=us-ascii")]
+    [InlineData("-b --mime-type --mime-encoding --mime-type", "text/plain; charset=us-ascii")]
+    public async Task MimeComponentsAccumulateInEitherOrderWithOneRead(string flags, string description)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "text\n");
+        var tool = ParseFile([.. flags.Split(' '), "a"], FileDescriptor.StdErr);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(description + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(1, host.ReadCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("a", "", "inode/x-empty; charset=binary")]
+    [InlineData("a", "x", "application/octet-stream; charset=binary")]
+    [InlineData("a", "é\n", "text/plain; charset=utf-8")]
+    [InlineData("a", "\ufeffabc", "text/plain; charset=utf-8")]
+    [InlineData("a", "abc\0xyz", "application/octet-stream; charset=binary")]
+    [InlineData("a.csv", "x,y\n1,2\n", "text/csv; charset=us-ascii")]
+    [InlineData("a.json", "{\"key\":\"é\"}\n", "application/json; charset=utf-8")]
+    [InlineData("a.pdf", "%PDF-1.6\n", "application/pdf; charset=us-ascii")]
+    [InlineData("a.xlsx", "PK\u0003\u0004\0\0", "application/zip; charset=binary")]
+    public async Task MimeTypeAndCharsetComeFromTheSameSample(string name, string content, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/" + name, content);
+        Assert.Equal(0, await ParseFile(["-bi", name], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task MimeFormattingIsCapturedAtEachFileList()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "text\n");
+        host.AddFile("/list", "a\n");
+        host.AddDirectory("/dir");
+        var tool = ParseFile(["-b", "-flist", "--mime-type", "-flist", "--mime-encoding", "-flist", "dir", "-"],
+            FileDescriptor.StdErr);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ASCII text\ntext/plain\ntext/plain; charset=us-ascii\ninode/directory; charset=binary\n" +
+            "application/x-empty; charset=binary\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task MimeSignaturesTakePriorityOverFileNameHints()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a.csv", new byte[] { 0x1f, 0x8b, 8, 0 });
+        host.AddFile("/b", new byte[] { 0xff, 0xfe, 65, 0 });
+        var tar = new byte[512];
+        "ustar\0"u8.CopyTo(tar.AsSpan(257));
+        host.AddFile("/c", tar);
+        var tool = ParseFile(["-bi", "a.csv", "b", "c"], FileDescriptor.StdErr);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("application/gzip; charset=binary\ntext/plain; charset=utf-16le\napplication/x-tar; charset=binary\n",
+            host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task GeneratedHelpRemainsAvailableAlongsideTheCommandOption()
     {
