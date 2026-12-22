@@ -118,6 +118,9 @@ public partial record RgArgs
     [Argument("Sort by path.", Long = "sort-files", AllowRepeated = true)] public bool SortFiles { get; init; }
     [Argument("Restore discovery order.", Long = "no-sort-files", AllowRepeated = true)] public bool NoSortFiles { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
+    [Argument("Select the regex engine (default or pcre2).", Long = "engine")] public string? Engine { get; init; }
+    [Argument("Use uncolored pipe output (never or auto).", Long = "color")] public string? Color { get; init; }
+    [Argument("Use the existing configuration-free mode.", Long = "no-config", AllowRepeated = true)] public bool NoConfig { get; init; }
     [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
     [Argument("Use the default regex engine.", Long = "no-pcre2", AllowRepeated = true)] public bool NoPcre2 { get; init; }
     [Argument("Include hidden files.", Short = '.', Long = "hidden", AllowRepeated = true)] public bool IncludeHidden { get; init; }
@@ -135,6 +138,10 @@ public partial record RgArgs
     public bool NoIgnoreFiles { get; init; }
     [Argument("Use explicit ignore files.", Long = "ignore-files", AllowRepeated = true)]
     public bool UseIgnoreFiles { get; init; }
+    [Argument("Ignore ASCII case in local ignore files.", Long = "ignore-file-case-insensitive", AllowRepeated = true)]
+    public bool IgnoreFileCaseInsensitive { get; init; }
+    [Argument("Match case in local ignore files.", Long = "no-ignore-file-case-insensitive", AllowRepeated = true)]
+    public bool NoIgnoreFileCaseInsensitive { get; init; }
     [Argument("Skip local ignore files.", Long = "no-ignore", AllowRepeated = true)] public bool NoIgnore { get; init; }
     [Argument("Use local ignore files.", Long = "ignore", AllowRepeated = true)] public bool Ignore { get; init; }
     [Argument("Skip .ignore and .rgignore.", Long = "no-ignore-dot", AllowRepeated = true)] public bool NoIgnoreDot { get; init; }
@@ -156,8 +163,9 @@ public partial record RgArgs
     [Argument("Omit the separator between context groups.", Long = "no-context-separator", AllowRepeated = true)]
     public bool NoContextSeparator { get; init; }
     [Argument("Print filenames as prefixes.", Long = "no-heading", AllowRepeated = true)] public bool NoHeading { get; init; }
+    [Argument("Show file access errors.", Long = "messages", AllowRepeated = true)] public bool Messages { get; init; }
     [Argument("Suppress file access error messages.", Long = "no-messages", AllowRepeated = true)] public bool NoMessages { get; init; }
-    [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', AllowRepeated = true)] public bool Unrestricted { get; init; }
+    [Argument("Repeat to include hidden files (-uu) and known binary files (-uuu).", Short = 'u', Long = "unrestricted", AllowRepeated = true)] public bool Unrestricted { get; init; }
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)] public bool Help { get; init; }
     [Argument("Pattern (positional) and files.", Name = "pattern-or-file")] public string[] Args { get; init; } = [];
 }
@@ -285,6 +293,8 @@ public sealed partial class Rg : IShellTool
         var follow = false;
         var includeZero = false;
         var ignoreGlobCase = false;
+        var ignoreFileCase = false;
+        var noMessages = false;
         var skipExplicit = false;
         var skipDot = false;
         var skipVcs = false;
@@ -348,6 +358,8 @@ public sealed partial class Rg : IShellTool
             ListFilesWithoutMatch = outputMode == OutputMode.FilesWithoutMatch,
             IncludeZero = includeZero,
             GlobCaseInsensitive = ignoreGlobCase,
+            IgnoreFileCaseInsensitive = ignoreFileCase,
+            NoMessages = noMessages,
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
             JsonOutput = outputMode == OutputMode.Json,
@@ -495,9 +507,22 @@ public sealed partial class Rg : IShellTool
             error = string.Empty;
             while (tokens.Shift() is { } token)
             {
+                if (token is LongArg { Name: "unrestricted" })
+                    token = new ShortArgSet("u");
                 parserArguments.Add(token);
                 switch (token)
                 {
+                    case LongArgWithValue { Name: "engine" } engine:
+                        if (engine.Value is not ("default" or "pcre2"))
+                        {
+                            error = $"rg: unsupported --engine choice '{engine.Value}' (expected default or pcre2)\n";
+                            return false;
+                        }
+                        usePcre2 = engine.Value == "pcre2";
+                        break;
+                    case LongArgWithValue { Name: "color" } color when color.Value is not ("never" or "auto"):
+                        error = $"rg: unsupported --color choice '{color.Value}' (expected auto or never)\n";
+                        return false;
                     case ShortArgWithValue { Name: 'g' or 'G' } glob:
                         globs.Add(new(glob.Value, glob.Name == 'G'));
                         break;
@@ -613,6 +638,10 @@ public sealed partial class Rg : IShellTool
                         case "hidden": includeHidden = true; break;
                         case "follow": follow = true; break;
                         case "no-follow": follow = false; break;
+                        case "messages": noMessages = false; break;
+                        case "no-messages": noMessages = true; break;
+                        case "ignore-file-case-insensitive": ignoreFileCase = true; break;
+                        case "no-ignore-file-case-insensitive": ignoreFileCase = false; break;
                         case "glob-case-insensitive": ignoreGlobCase = true; break;
                         case "no-glob-case-insensitive": ignoreGlobCase = false; break;
                         case "no-ignore-files": skipExplicit = true; break;

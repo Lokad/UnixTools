@@ -8,6 +8,8 @@ public sealed partial class RgTests
 {
     // ripgrep 16, redirected output. Options in a cluster take effect from left to right.
     [Theory]
+    [InlineData("red red\nred\n", "--no-config", "--no-config", "--color=never", "--color", "auto")]
+    [InlineData("red red\nred\n", "--color=auto", "--color=never", "--color=never")]
     [InlineData("red red\nred\n", "-FFnNN")]
     [InlineData("1:red red\n2:red\n", "-FnNn")]
     [InlineData("1:red red\n2:red\n", "--no-line-number", "-Fn")]
@@ -38,6 +40,9 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData("--engine=invalid", "--engine=default", "red", "-")]
+    [InlineData("--color=invalid", "--color=auto", "red", "-")]
+    [InlineData("--unrestricted", "-uu", "--unrestricted", "red", "-")]
     [InlineData("-F", "red", "-", "-")]
     [InlineData("--files", "-", "-")]
     [InlineData("-F", "-f", "-", "--file=-", "/file")]
@@ -60,6 +65,21 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData(true, "--messages")]
+    [InlineData(false, "--no-messages")]
+    [InlineData(true, "--no-messages", "--messages")]
+    [InlineData(false, "--messages", "--no-messages")]
+    [InlineData(true, "--messages", "--no-messages", "--messages")]
+    public async Task MessageSwitchesLeaveFileErrorStatusAlone(bool visible, params string[] options)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", [.. options, "-F", "x", "missing"])));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(visible, host.GetOutput(FileDescriptor.StdErr).Contains("missing", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("-F --no-fixed-strings", "a.b", "a.b\naXb\n")]
     [InlineData("--no-fixed-strings --fixed-strings", "a.b", "a.b\n")]
     [InlineData("--no-multiline --multiline", "a.b\naXb", "a.b\naXb\n")]
@@ -75,6 +95,23 @@ public sealed partial class RgTests
     }
 
     [Theory]
+    [InlineData("--engine=pcre2")]
+    [InlineData("--engine=default")]
+    public async Task EngineOptionRequiresTheConfiguredSearchProvider(string option)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Rg>(Rg.TryParse(BuildInvocation("rg", option, "x", "-"), UnixToolOptions.Default));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("rg: a regular expression engine is required\n", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-P --engine=default", "regex parse error")]
+    [InlineData("--engine=pcre2 --no-pcre2", "regex parse error")]
+    [InlineData("--engine=default -P", "PCRE2")]
+    [InlineData("--engine=pcre2 --engine=pcre2", "PCRE2")]
+    [InlineData("--engine=pcre2 --engine default --engine=pcre2", "PCRE2")]
     [InlineData("-P --no-pcre2", "regex parse error")]
     [InlineData("--no-pcre2 --pcre2", "PCRE2")]
     public async Task LastPcreSwitchSelectsTheProviderMode(string flags, string engine)

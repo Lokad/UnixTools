@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `rg` accepts `--unrestricted`, local ignore-file case switches, `--messages`,
+  `--no-config`, `--color=never/auto` and `--engine=default/pcre2`.
 - `rg` accepts `-G` / `--glob-not` and expands brace alternatives in `-g` and
   `--iglob`. Escape literal braces with a backslash. Malformed patterns fail
   before directory traversal.

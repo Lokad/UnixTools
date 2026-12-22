@@ -63,7 +63,8 @@ public sealed partial class Rg
                         .ConfigureAwait(false);
                     return 2;
                 }
-                var (ignored, failure) = await LoadIgnoreFileAsync(host, file, null, budget.MemoryBudget, cancellationToken)
+                var (ignored, failure) = await LoadIgnoreFileAsync(host, file, null, ignoreCase: false,
+                    budget.MemoryBudget, cancellationToken)
                     .ConfigureAwait(false);
                 if (failure is { } error)
                 {

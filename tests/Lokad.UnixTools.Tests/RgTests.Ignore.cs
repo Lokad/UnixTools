@@ -8,6 +8,33 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("d/A\nd/B\nd/C\n", "--unrestricted")]
+    [InlineData("d/.ignore\nd/A\nd/B\nd/C\n", "--unrestricted", "--unrestricted")]
+    [InlineData("d/.ignore\nd/A\nd/B\nd/C\n", "--unrestricted", "-u")]
+    [InlineData("d/.ignore\nd/A\nd/B\nd/C\n", "-u", "--unrestricted")]
+    [InlineData("d/B\n", "--ignore-file-case-insensitive")]
+    [InlineData("d/B\n", "--ignore-file-case-insensitive", "--ignore-file-case-insensitive")]
+    [InlineData("d/A\nd/B\n", "--ignore-file-case-insensitive", "--no-ignore-file-case-insensitive")]
+    [InlineData("d/B\n", "--no-ignore-file-case-insensitive", "--ignore-file-case-insensitive")]
+    [InlineData("d/B\n", "--ignore-file-case-insensitive", "--no-ignore-file-case-insensitive", "--ignore-file-case-insensitive")]
+    [InlineData("d/B\n", "--ignore-file-case-insensitive", "--ignore-file=list")]
+    public async Task LocalIgnoreCaseAndUnrestrictedFlagsRespectOrder(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/.ignore", "a\nC\n");
+        host.AddFile("/list", "b\n");
+        foreach (var name in new[] { "A", "B", "C" })
+            host.AddFile("/d/" + name, "");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", "--sort=path", .. options, "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("d/sub/b.txt\nd/sub/c.log\n", false)]
     [InlineData("d/sub/b.txt\n", true)]
     [InlineData("d/sub/b.txt\n", false, "--no-require-git")]

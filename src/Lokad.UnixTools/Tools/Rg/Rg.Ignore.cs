@@ -59,7 +59,7 @@ public sealed partial class Rg
             // Consume only regular snapshots. A replacement FIFO cannot turn an
             // implicit control file into a blocking read.
             var captured = file.Snapshot is { } snapshot ? FileSnapshotResult.Success(snapshot) : null;
-            var (compiled, failure) = await LoadIgnoreFileAsync(host, path, captured, memory, cancellationToken)
+            var (compiled, failure) = await LoadIgnoreFileAsync(host, path, captured, _args.IgnoreFileCaseInsensitive, memory, cancellationToken)
                 .ConfigureAwait(false);
             // Incomplete rules could expose excluded paths. Skip this subtree and
             // resume at its next sibling if the diagnostic channel is still usable.
@@ -78,7 +78,8 @@ public sealed partial class Rg
     }
 
     private static async Task<(IReadOnlyList<RgGlob> Rules, OperationError? Error)> LoadIgnoreFileAsync(
-        IShellHost host, ResolvedPath path, FileSnapshotResult? captured, IMemoryBudget memory, CancellationToken token)
+        IShellHost host, ResolvedPath path, FileSnapshotResult? captured, bool ignoreCase,
+        IMemoryBudget memory, CancellationToken token)
     {
         var loader = new SearchPatternLoader(memory);
         var opened = await host.OpenFileAsync(path.Lookup, captured, token).ConfigureAwait(false);
@@ -96,13 +97,13 @@ public sealed partial class Rg
         foreach (var line in lines)
         {
             token.ThrowIfCancellationRequested();
-            if (TryParseIgnore(line.Span, out var glob))
+            if (TryParseIgnore(line.Span, ignoreCase, out var glob))
                 compiled.Add(glob);
         }
         return (compiled, null);
     }
 
-    private static bool TryParseIgnore(ReadOnlySpan<byte> line, out RgGlob glob)
+    private static bool TryParseIgnore(ReadOnlySpan<byte> line, bool ignoreCase, out RgGlob glob)
     {
         glob = default;
         if (line.EndsWith("\r"u8))
@@ -118,7 +119,7 @@ public sealed partial class Rg
             return false;
 
         var text = Encoding.UTF8.GetString(line);
-        glob = CompileGlob(text, negate ? RgGlobAction.Include : RgGlobAction.Exclude, ignoreCase: false);
+        glob = CompileGlob(text, negate ? RgGlobAction.Include : RgGlobAction.Exclude, ignoreCase);
         return true;
     }
 }
