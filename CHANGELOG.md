@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar` accepts `-H`, `--format` (ustar, posix, pax), `--posix`, `--mtime` and `--ignore-failed-read`. The last option lets creation succeed with inaccessible inputs omitted and diagnosed.
+
 - `tar --keep-newer-files` now compares member and host modification times before extraction. It conflicts with `-k` and `--skip-old-files`.
 
 - `tar -i` and `--ignore-zeros` continue across aligned zero records when listing or extracting concatenated archives.

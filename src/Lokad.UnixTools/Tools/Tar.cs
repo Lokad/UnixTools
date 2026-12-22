@@ -26,6 +26,14 @@ namespace Lokad.UnixTools.Tools;
 public partial record TarArgs
 {
     [Argument("Create an archive.", Short = 'c', Long = "create", AllowRepeated = true)] public bool Create { get; init; }
+    [Argument("Write posix (pax) or ustar members.", Short = 'H', Long = "format", ConsumeNextValueVerbatim = true)]
+    public string[] Formats { get; init; } = [];
+    [Argument("Select POSIX pax format.", Long = "posix", AllowRepeated = true)]
+    public bool Posix { get; init; }
+    [Argument("Set member modification time.", Long = "mtime", ConsumeNextValueVerbatim = true)]
+    public string[] ModificationTimes { get; init; } = [];
+    [Argument("Warn about inaccessible input files.", Long = "ignore-failed-read", AllowRepeated = true)]
+    public bool IgnoreFailedRead { get; init; }
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
     [Argument("Increase detail of entry reports.", Short = 'v', Long = "verbose", AllowRepeated = true)] public bool Verbose { get; init; }
@@ -111,6 +119,10 @@ public sealed partial class Tar : IShellTool
         Archive files.
 
           -c, --create       create an archive
+          -H, --format=FORMAT write posix (pax, default) or ustar
+              --posix        select pax format
+              --mtime=DATE   override member modification time (e.g. @0)
+              --ignore-failed-read warn and continue on missing or inaccessible sources
           -x, --extract      extract an archive
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
@@ -171,6 +183,7 @@ public sealed partial class Tar : IShellTool
         """);
 
     private readonly Mode _mode;
+    private readonly CreationSettings _creation;
     private readonly Detail _detail;
     private readonly Extraction _extraction;
     private readonly IReadOnlyList<Source> _sources;
@@ -188,6 +201,7 @@ public sealed partial class Tar : IShellTool
 
     private Tar(
         Mode mode,
+        CreationSettings creation,
         Detail detail,
         Extraction extraction,
         IReadOnlyList<Source> sources,
@@ -201,6 +215,7 @@ public sealed partial class Tar : IShellTool
     {
         _options = options;
         _mode = mode;
+        _creation = creation;
         _detail = detail;
         _extraction = extraction;
         _sources = sources;
@@ -230,6 +245,7 @@ public sealed partial class Tar : IShellTool
         TarArgs args;
         var verbosity = 0;
         var autoCompress = false;
+        var format = TarEntryFormat.Pax;
         var sources = new List<Source>();
         var stdinList = false;
         var matching = new Matching();
@@ -247,10 +263,10 @@ public sealed partial class Tar : IShellTool
                 var index = 1;
                 foreach (var option in key)
                 {
-                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C'))
+                    if (option is not ('a' or 'c' or 't' or 'x' or 'v' or 'z' or 'f' or 'T' or 'X' or 'O' or 'k' or 'i' or 'C' or 'H'))
                         return Invalid(invocation, $"tar: invalid option -- '{option}'\n");
                     expanded.Add("-" + option);
-                    if (option is 'f' or 'T' or 'X' or 'C')
+                    if (option is 'f' or 'T' or 'X' or 'C' or 'H')
                     {
                         if (index == textArguments.Count)
                             return Invalid(invocation, $"tar: option requires an argument -- '{option}'\n");
@@ -262,7 +278,7 @@ public sealed partial class Tar : IShellTool
                 textArguments = expanded;
             }
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
-                [('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
+                [('H', "format"), (null, "mtime"), ('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
                  (null, "exclude-tag"), (null, "exclude-tag-all"), (null, "exclude-tag-under"),
                  (null, "exclude"), (null, "add-file"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
                 return new Error(decodeError, invocation, 2);
@@ -291,6 +307,16 @@ public sealed partial class Tar : IShellTool
                     verbosity++;
                 switch (token)
                 {
+                    case LongArg { Name: "posix" }:
+                        format = TarEntryFormat.Pax;
+                        break;
+                    case ShortArgWithValue { Name: 'H' } or LongArgWithValue { Name: "format" }:
+                        var requestedFormat = token is ShortArgWithValue shortFormat
+                            ? shortFormat.Value : ((LongArgWithValue)token).Value;
+                        if (requestedFormat is not ("posix" or "pax" or "ustar"))
+                            return Invalid(invocation, $"tar: unsupported archive format '{requestedFormat}'\n");
+                        format = requestedFormat == "ustar" ? TarEntryFormat.Ustar : TarEntryFormat.Pax;
+                        break;
                     case LongArg { Name: "auto-compress" or "no-auto-compress" } compression:
                         autoCompress = compression.Name == "auto-compress";
                         break;
@@ -450,208 +476,21 @@ public sealed partial class Tar : IShellTool
                     return Invalid(invocation, $"tar: unsupported compression suffix '{suffix}'\n");
             }
         }
-        return new Tar(mode, detail, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
-    }
-
-    private async Task<int> CreateAsync(
-        IShellHost host, IReadOnlyList<InputGroup> groups, ShellDiagnosticWriter diagnostics, CancellationToken ct)
-    {
-        if (_archive is { } outputArchive)
+        DateTimeOffset? mtime = null;
+        if (args.ModificationTimes.Length != 0)
         {
-            if (await PathResolution.CheckMutationParentAsync(host, outputArchive.Lookup, outputArchive.Absolute, ct)
-                    .ConfigureAwait(false) is { } error)
+            var now = TimeProvider.System.GetUtcNow();
+            foreach (var date in args.ModificationTimes)
             {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", outputArchive.Display, error), ct).ConfigureAwait(false);
-                return 1;
+                if (!DateExpression.TryParse(date, now, out var stamp) || stamp.NanosecondsWithinTick != 0)
+                    return Invalid(invocation, $"tar: invalid or unrepresentable modification time '{date}'\n");
+                mtime = stamp.Value;
             }
-            if (groups.Any(group => group.Paths.Any(path => !path.Absolute.IsRoot
-                && path.Absolute.IsEqualToOrParentOf(outputArchive.Absolute))))
-                return await ReportAsync("tar: archive file is inside an input path\n", ct).ConfigureAwait(false);
+            if (format == TarEntryFormat.Ustar && mtime is { } time && !CreationSettings.FitsUstar(time))
+                return Invalid(invocation, "tar: modification time out of range for ustar\n");
         }
-
-        var descriptor = _stdOut;
-        if (_archive is { } archive)
-        {
-            var opened = await host.OpenWritableFileAsync(archive.Lookup, WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, ct).ConfigureAwait(false);
-            if (opened.FileDescriptor is not { } output)
-            {
-                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", archive.Display, opened.Error), ct).ConfigureAwait(false);
-                return 1;
-            }
-            descriptor = output;
-        }
-
-        var creation = new ArchiveCreation(host, "tar", _archive, diagnostics, ct);
-        return await creation.WriteAsync(descriptor, GenerateAsync).ConfigureAwait(false);
-
-        async Task<bool> GenerateAsync(Stream output)
-        {
-            var completed = false;
-            try
-            {
-                var compressed = _gzip ? new GZipStream(output, CompressionLevel.Optimal, true) : null;
-                try
-                {
-                    Stream target = compressed ?? output;
-
-                    var writer = new TarWriter(target, leaveOpen: true);
-                    var wroteEntry = false;
-                    var entriesCompleted = false;
-                    try
-                    {
-                        foreach (var group in groups)
-                        {
-                            var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
-                                _archive?.Absolute, ArchiveMemberNaming.PreserveOccurrences);
-                            if (!await FileTreeWalker.WalkAsync(host, group.Paths, VisitAsync, SkipAsync, SkipAsync, FileSizeRequest.Exact, _order, ct)
-                                .ConfigureAwait(false))
-                                return false;
-
-                            async Task<FileTreeVisit> VisitAsync(ResolvedPath root, ResolvedPath path, FileTreeEntry entry)
-                            {
-                                var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
-                                if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
-                                {
-                                    await ReportAsync($"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
-                                    return FileTreeVisit.Stop;
-                                }
-                                // Explicit roots were filtered before lookup. Excluded child
-                                // directories must not be listed, even for nested glob matches.
-                                if (group.Excludes.Count != 0 && entry.Lookup != root.Lookup
-                                    && group.Excludes.Matches(name.Span, includeAncestors: false, ct))
-                                    return FileTreeVisit.SkipChildren;
-                                var children = group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
-                                if (entry.IsDirectory && group.Tags.Count > 0)
-                                {
-                                    var selection = await CheckTagsAsync(path).ConfigureAwait(false);
-                                    if (selection == null)
-                                        return FileTreeVisit.SkipChildren;
-                                    children = selection;
-                                }
-                                if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
-                                    return FileTreeVisit.Stop;
-                                return children;
-                            }
-
-                            // Null omits the directory itself. A failed probe must not expose
-                            // its contents. The last matching tag in effect for this root wins.
-                            async Task<FileTreeVisit?> CheckTagsAsync(ResolvedPath path)
-                            {
-                                for (var index = group.Tags.Count - 1; index >= 0; index--)
-                                {
-                                    ct.ThrowIfCancellationRequested();
-                                    var tag = group.Tags.Items[index];
-                                    if (!path.TryChild(tag.Name, FileLinkFollowing.NoFollow, out var marker))
-                                    {
-                                        await SkipAsync(path, DirectoryEntry.InvalidName).ConfigureAwait(false);
-                                        return null;
-                                    }
-                                    var keep = group.Recursive && tag.Mode == TagMode.KeepMarker;
-                                    var result = (await host.ResolvePathsAsync([marker.Lookup],
-                                        keep ? FilePathInfoRequest.MetadataWithExactSize : FilePathInfoRequest.KindOnly,
-                                        keep ? FileSnapshotRequest.Capture : FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
-                                    if (result.Error is { } error)
-                                    {
-                                        if (error.Kind == OperationErrorKind.NotFound)
-                                            continue;
-                                        await SkipAsync(marker, error).ConfigureAwait(false);
-                                        return null;
-                                    }
-                                    if (result.Info.Kind == FilePathKind.Missing)
-                                        continue;
-                                    if (tag.Mode == TagMode.OmitDirectory)
-                                        return null;
-                                    return keep ? FileTreeVisit.Only(marker, result) : FileTreeVisit.SkipChildren;
-                                }
-                                return group.Recursive ? FileTreeVisit.Continue : FileTreeVisit.SkipChildren;
-                            }
-                        }
-
-                        async Task<bool> SkipAsync(ResolvedPath path, OperationError error)
-                        {
-                            creation.Incomplete = true;
-                            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tar", path.Display, error), ct)
-                                .ConfigureAwait(false);
-                            return true;
-                        }
-
-                        // TarWriter emits nothing without entries, including when '.' is empty.
-                        // An empty TAR needs two 512-byte zero records.
-                        if (!wroteEntry)
-                            await target.WriteAsync(new byte[2 * 512], ct).ConfigureAwait(false);
-                        entriesCompleted = true;
-                    }
-                    finally
-                    {
-                        ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
-                    }
-                    completed = true;
-                    return true;
-
-                    async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
-                        ArchiveMemberSelector members, ReadOnlyMemory<char> name)
-                    {
-                        var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
-                        if (selection == ArchiveMemberSelection.Skip)
-                            return true;
-                        if (selection == ArchiveMemberSelection.Conflict)
-                        {
-                            await ReportAsync($"tar: conflicting archive member: {name}\n", ct).ConfigureAwait(false);
-                            return false;
-                        }
-
-                        if (!entry.IsDirectory && _options.RejectsArchiveMember(entry.Path.Path))
-                        {
-                            await ReportAsync($"tar: {_options.ArchiveRejectionMessage}: {entry.Path.Path}\n", ct).ConfigureAwait(false);
-                            return false;
-                        }
-
-                        var written = entry.IsDirectory
-                            ? new PaxTarEntry(TarEntryType.Directory, string.Concat(name.Span, "/"))
-                            : new PaxTarEntry(TarEntryType.RegularFile, name.ToString());
-                        written.ModificationTime = entry.Metadata.ModifiedAt;
-                        if (entry.IsDirectory)
-                            await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
-                        else
-                        {
-                            var result = await creation.CopyAsync(root, entry, async source =>
-                            {
-                                using var input = new LengthAwareReadStream(source, entry.Metadata.GetRequiredSize());
-                                written.DataStream = input;
-                                await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
-                            }).ConfigureAwait(false);
-                            if (result == ArchiveInputResult.Unavailable)
-                            {
-                                creation.Incomplete = true;
-                                return true;
-                            }
-                            if (result == ArchiveInputResult.Failed)
-                                return false;
-                        }
-
-                        wroteEntry = true;
-                        var report = await ReportEntryAsync(host, diagnostics, written, ct).ConfigureAwait(false);
-                        return report.CanAcceptMore;
-                    }
-                }
-                finally
-                {
-                    if (compressed is not null)
-                        await ResourceCleanup.DisposeAsync(compressed, operationFailed: !completed).ConfigureAwait(false);
-                }
-            }
-            catch (InvalidOperationException ex)
-            {
-                await ReportAsync(ex.Message, ct).ConfigureAwait(false);
-                return false;
-            }
-        }
-
-        async Task<int> ReportAsync(string message, CancellationToken token)
-        {
-            await diagnostics.WriteAsync(message, token).ConfigureAwait(false);
-            return 1;
-        }
+        var creation = new CreationSettings(format, mtime, args.IgnoreFailedRead);
+        return new Tar(mode, creation, detail, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
     }
 
     private async Task<int> ReadArchiveAsync(

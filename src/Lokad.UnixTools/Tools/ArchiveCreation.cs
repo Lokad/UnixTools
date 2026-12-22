@@ -11,7 +11,7 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
-internal enum ArchiveInputResult { Written, Unavailable, Failed }
+internal enum ArchiveInputResult { Written, Unavailable, OpenFailed, Failed }
 
 /// <summary>Owns archive and source descriptors for one sequential creation operation.</summary>
 /// <remarks>The format writer owns finalization and borrows the streams only during its callbacks.
@@ -80,14 +80,15 @@ internal sealed class ArchiveCreation(
                 archive?.Display ?? ReadOnlyMemory<byte>.Empty, error), token);
     }
 
-    /// <summary>Opens the version captured by traversal. Only Unavailable precedes the writer callback.</summary>
+    /// <summary>Opens the version captured by traversal. Unavailable and OpenFailed precede the writer callback.</summary>
     public async Task<ArchiveInputResult> CopyAsync(ResolvedPath root, FileTreeEntry entry, Func<Stream, Task> copy)
     {
         var opened = await host.OpenFileAsync(entry.Lookup, entry.Captured, token).ConfigureAwait(false);
         if (opened.FileDescriptor is not { } descriptor)
         {
             await ReportAsync(opened.Error).ConfigureAwait(false);
-            return ArchiveInputResult.Unavailable;
+            return opened.Error?.Kind is OperationErrorKind.NotFound or OperationErrorKind.PermissionDenied
+                or OperationErrorKind.NotDirectory ? ArchiveInputResult.Unavailable : ArchiveInputResult.OpenFailed;
         }
 
         return await CopyDescriptorAsync(descriptor, owned: true, copy, ReportAsync).ConfigureAwait(false);
