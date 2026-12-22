@@ -82,7 +82,7 @@ public sealed partial class Rg
                 continue;
             // Completed buffers occupy a slot until consumed. Matching/output stay
             // on this owner in discovery order while small downloads overlap.
-            while (!_args.Count && !_args.Multiline && pending.Count < FileReadAhead<SmallFileLoadResult>.MaximumFiles
+            while (_args.MaxBytes == null && !_args.Count && !_args.Multiline && pending.Count < FileReadAhead<SmallFileLoadResult>.MaximumFiles
                 && nextPrefetch < files.Count)
             {
                 var candidateIndex = nextPrefetch++;
@@ -117,7 +117,7 @@ public sealed partial class Rg
         {
             using var fileBudget = budget.CreateFileBudget();
             // Preserve small-file size checks when an option selects sequential search.
-            if ((_args.Count || _args.Multiline) && file.Snapshot is { IsBuffered: false } small
+            if (_args.MaxBytes == null && (_args.Count || _args.Multiline) && file.Snapshot is { IsBuffered: false } small
                 && small.Size is < SmallFileSearchThresholdBytes)
             {
                 fileBudget.Charge(small.Size.Value);
@@ -146,7 +146,7 @@ public sealed partial class Rg
             try
             {
                 using var input = new EncodingLineReader(_inputEncoding, host, openedDescriptor,
-                    ShouldDecompress(file.Path.Absolute.Path), fileBudget.MemoryBudget);
+                    ShouldDecompress(file.Path.Absolute.Path), _args.MaxBytes, fileBudget.MemoryBudget);
                 var source = file.Snapshot is null ? SearchSource.Fifo : SearchSource.File;
                 using var reader = new SearchRecords(input, _args, source, fileBudget.MemoryBudget, cancellationToken);
                 result = await SearchReaderAsync(host, diagnostics, input, reader,

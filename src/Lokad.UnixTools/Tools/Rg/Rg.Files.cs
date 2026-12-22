@@ -144,10 +144,10 @@ public sealed partial class Rg
         {
             // Read one line at a time so an early match leaves borrowed stdin positioned
             // for the next command. The reserved input can also be supplied by the host.
-            using var input = new EncodingLineReader(_inputEncoding, host, _stdIn, gzip: false, budget.MemoryBudget);
+            using var input = new EncodingLineReader(_inputEncoding, host, _stdIn, gzip: false, _args.MaxBytes, budget.MemoryBudget);
             using var reader = new SearchRecords(input, _args, SearchSource.StandardInput, budget.MemoryBudget, cancellationToken);
             var implicitStandardInput = _paths.Count == 0 && !_args.PatternFiles.Contains("-")
-                && (_stdIn != FileDescriptor.StdIn
+                && (_args.MaxBytes == 0 || _stdIn != FileDescriptor.StdIn
                 || !await reader.ReachedEof().ConfigureAwait(false) || input.HadReadError);
             var anyMatch = false;
             var groups = new SearchOutput(_args.JsonOutput

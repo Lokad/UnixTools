@@ -217,6 +217,8 @@ By default, grep treats NULs in the current read window as binary data and suppr
 
 By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
 
+Use `rg --max-bytes N` to search the first N bytes of each input after decompression and before text decoding. A byte order mark counts towards this limit. Auto mode preserves malformed UTF-8 bytes. Explicit `-E utf-8` replaces incomplete or invalid sequences with U+FFFD. Use `--max-filesize` to skip large files altogether.
+
 For `rg`, regular files keep NUL bytes within lines. Streamed input such as stdin, gzip data and explicitly decoded text treats them as additional record boundaries during binary detection. A complete line from an earlier read window can appear before the binary summary. Use `-a` to keep raw NUL bytes or `--null-data` to delimit records with NUL.
 
 Use `rg --files -g '*.{cs,txt}' -G 'generated*' src` to list C# and text files under `src` except names starting with `generated`. `-G` / `--glob-not` reverses the selection of its pattern. The last matching glob wins, with `--iglob` patterns applied after the `-g` / `-G` group. Backslash quotes special characters. The 1 MiB and 4,096 pattern limits include intermediate brace expansions.

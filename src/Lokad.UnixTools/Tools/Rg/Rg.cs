@@ -117,6 +117,7 @@ public partial record RgArgs
     [Argument("Sort directory entries in reverse by path, modified time or none.", Long = "sortr", ConsumeNextValueVerbatim = true)] public string? ReverseSort { get; init; }
     [Argument("Sort by path.", Long = "sort-files", AllowRepeated = true)] public bool SortFiles { get; init; }
     [Argument("Restore discovery order.", Long = "no-sort-files", AllowRepeated = true)] public bool NoSortFiles { get; init; }
+    [Argument("Search up to N bytes per input, after decompression and before decoding.", Long = "max-bytes", ConsumeNextValueVerbatim = true)] public ulong? MaxBytes { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
     [Argument("Select the regex engine (default or pcre2).", Long = "engine")] public string? Engine { get; init; }
     [Argument("Use uncolored pipe output (never or auto).", Long = "color")] public string? Color { get; init; }
@@ -698,6 +699,13 @@ public sealed partial class Rg : IShellTool
                         return false;
                     }
                     pathSeparator = bytes.IsEmpty ? null : bytes.Span[0];
+                }
+                if (token is LongArgWithValue { Name: "max-bytes" } limit
+                    && (limit.Value.StartsWith('-')
+                        || !ulong.TryParse(limit.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
+                {
+                    error = $"rg: invalid value for --max-bytes: '{limit.Value}'\n";
+                    return false;
                 }
                 if (token is LongArgWithValue { Name: "max-filesize" } size)
                 {

@@ -129,6 +129,50 @@ public sealed partial class Rg
         }
     }
 
+    // A probe may return the same bytes several times. Charge only the prefix
+    // actually consumed and keep the unread suffix on the original descriptor.
+    private sealed class LimitedInput
+    {
+        private readonly Func<DescriptorReadRequest, CancellationToken, ValueTask<DescriptorReadBuffer>> _read;
+        private readonly DescriptorReadBufferOwner _owner;
+        private DescriptorReadBuffer _active;
+        private ulong _remaining;
+
+        internal LimitedInput(Func<DescriptorReadRequest, CancellationToken, ValueTask<DescriptorReadBuffer>> read,
+            ulong limit, IMemoryBudget budget)
+        {
+            _read = read;
+            _remaining = limit;
+            _owner = new DescriptorReadBufferOwner(Commit, budget, null, length => _active.Retain(length));
+        }
+
+        internal async ValueTask<DescriptorReadBuffer> ReadAsync(DescriptorReadRequest request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_remaining == 0)
+                return DescriptorReadBuffer.EndOfFile;
+
+            var maximum = (int)Math.Min((ulong)request.MaximumBytes, _remaining);
+            _active = await _read(maximum == request.MaximumBytes ? request
+                : new DescriptorReadRequest(maximum, () => Math.Min(maximum, request.MinimumBytes)), token)
+                .ConfigureAwait(false);
+            var outcome = _active.Result;
+            if (outcome.BytesRead == 0)
+                return _active;
+            if ((ulong)outcome.BytesRead == _remaining && !outcome.IsError)
+                outcome = ByteReadResult.Success(outcome.BytesRead, true);
+            return _owner.Borrow(_active.Content, outcome, canRetain: false);
+        }
+
+        private void Commit(int count)
+        {
+            using var borrow = _active;
+            _active = default;
+            borrow.Consume(count);
+            _remaining -= (ulong)count;
+        }
+    }
+
     /// <summary>Decodes before framing, borrowing the source descriptor without closing it.</summary>
     private sealed class EncodingLineReader : IDisposable
     {
@@ -180,9 +224,9 @@ public sealed partial class Rg
         internal OperationError? ReadError { get; private set; }
         internal bool HadReadError => ReadError.HasValue;
 
-        internal EncodingLineReader(InputEncoding encoding, IShellHost host, FileDescriptor descriptor, bool gzip, IMemoryBudget budget)
+        internal EncodingLineReader(InputEncoding encoding, IShellHost host, FileDescriptor descriptor, bool gzip, ulong? maxBytes, IMemoryBudget budget)
             : this(encoding, (request, token) => host.ReadAsync(descriptor, request, token),
-                (limit, memory, token) => host.ReadLinesAsync(descriptor, limit, memory, token), gzip, budget)
+                (limit, memory, token) => host.ReadLinesAsync(descriptor, limit, memory, token), gzip, maxBytes, budget)
         {
         }
 
@@ -194,13 +238,13 @@ public sealed partial class Rg
         private EncodingLineReader(InputEncoding encoding, MemoryInput descriptor, bool gzip, IMemoryBudget budget)
             : this(encoding, descriptor.ReadAsync,
                 (limit, memory, token) => DescriptorReader.ReadLinesAsync(descriptor,
-                    static (source, request, cancel) => source.ReadAsync(request, cancel), limit, memory, token), gzip, budget)
+                    static (source, request, cancel) => source.ReadAsync(request, cancel), limit, memory, token), gzip, null, budget)
         {
         }
 
         private EncodingLineReader(InputEncoding encoding,
             Func<DescriptorReadRequest, CancellationToken, ValueTask<DescriptorReadBuffer>> read,
-            Func<int, IMemoryBudget, CancellationToken, ValueTask<ReadResult>> readLines, bool gzip, IMemoryBudget budget)
+            Func<int, IMemoryBudget, CancellationToken, ValueTask<ReadResult>> readLines, bool gzip, ulong? maxBytes, IMemoryBudget budget)
         {
             _encoding = encoding;
             _read = read;
@@ -217,8 +261,6 @@ public sealed partial class Rg
                     _gzip = new GzipReadStream(_compressedSource);
                     _inflated = new StreamDescriptorReader(_gzip, DescriptorReader.BufferSize, budget);
                     _read = _inflated.ReadAsync;
-                    _readLines = (limit, memory, token) => DescriptorReader.ReadLinesAsync(_inflated,
-                        static (source, request, cancel) => source.ReadAsync(request, cancel), limit, memory, token);
                 }
                 catch
                 {
@@ -226,6 +268,12 @@ public sealed partial class Rg
                     throw;
                 }
             }
+
+            if (maxBytes is { } bytes)
+                _read = new LimitedInput(_read, bytes, budget).ReadAsync;
+            if (gzip || maxBytes != null)
+                _readLines = (limit, memory, token) => DescriptorReader.ReadLinesAsync(_read,
+                    static (source, request, cancel) => source(request, cancel), limit, memory, token);
         }
 
         // A reusable raw record includes its NUL when present. Consume only through
@@ -392,9 +440,9 @@ public sealed partial class Rg
                     break;
                 }
             }
-            // Native rg passes UTF-8 through, including malformed bytes. Other
-            // encodings replace malformed sequences rather than throwing codec errors.
-            if (codec.CodePage != Encoding.UTF8.CodePage)
+            // Auto passes malformed UTF-8 through. An explicit codec replaces
+            // malformed sequences, including a code point cut by --max-bytes.
+            if (_encoding.ExplicitCodec || codec.CodePage != Encoding.UTF8.CodePage)
             {
                 _scratchMemory = _memoryBudget.Reserve(ScratchBudgetBytes);
                 codec = (Encoding)codec.Clone();
