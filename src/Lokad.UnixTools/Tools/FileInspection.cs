@@ -166,17 +166,17 @@ public sealed partial class FileInspection : IShellTool
                     case LongArgWithValue { Name: "separator" } separator:
                         format = format with { Separator = separator.Value };
                         break;
-                    case ShortArgWithValue { Name: 'f' } list:
-                        AddList(list.Value);
-                        break;
-                    case LongArgWithValue { Name: "files-from" } list:
-                        AddList(list.Value);
+                    case ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "files-from" }:
+                        var name = token is ShortArgWithValue shortList ? shortList.Value : ((LongArgWithValue)token).Value;
+                        if (!TextInputOperand.TryResolve(name, invocation.CurrentDirectory, out var operand))
+                            return new Error("file: invalid file list path\n"u8.ToArray(), invocation, 1);
+                        lists.Add(new FileList(operand, policy, format));
                         break;
                 }
             }
             args = Parser.ParseTokenized<FileInspectionArgs>(new TokenizedArguments(arguments));
         }
-        catch (Exception ex) when (ex is ParseException or ShellPathException)
+        catch (ParseException ex)
         {
             return new Error(Utf8Text.Encode($"file: {ex.Message}\n"), invocation, 1);
         }
@@ -225,14 +225,6 @@ public sealed partial class FileInspection : IShellTool
             }
         }
 
-        // file fixes the classifier (MIME and decompression) on the first -f.
-        // Label formatting still changes between lists and positional inputs.
-        void AddList(string name)
-        {
-            var operand = name == "-" ? TextInputOperand.StandardInput
-                : new TextInputOperand(PathResolution.ResolveReadArgument(name, invocation.CurrentDirectory));
-            lists.Add(new FileList(operand, policy, format));
-        }
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)

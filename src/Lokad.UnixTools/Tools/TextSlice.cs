@@ -21,14 +21,14 @@ internal sealed partial class TextSlice : IShellTool
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
-    private readonly IReadOnlyList<TextInputOperand> _inputs;
+    private readonly IReadOnlyList<TextInputOperand?> _inputs;
     private readonly Selection _selection;
     private readonly Unit _unit;
     private readonly long _count;
     private readonly byte _delimiter;
     private readonly bool _headers;
 
-    private TextSlice(CommandInvocation invocation, IReadOnlyList<TextInputOperand> inputs,
+    private TextSlice(CommandInvocation invocation, IReadOnlyList<TextInputOperand?> inputs,
         Selection selection, Unit unit, long count, byte delimiter, bool headers)
     {
         _stdIn = invocation.StdIn;
@@ -63,7 +63,12 @@ internal sealed partial class TextSlice : IShellTool
             if (!output.CanAcceptMore || !diagnostics.CanWriteTo(_stdOut))
                 break;
             cancellationToken.ThrowIfCancellationRequested();
-            var input = _inputs.Count == 0 ? TextInputOperand.StandardInput : _inputs[index];
+            if ((_inputs.Count == 0 ? TextInputOperand.StandardInput : _inputs[index]) is not { } input)
+            {
+                hadError = true;
+                await diagnostics.WriteAsync($"{command}: invalid input path\n", cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             var descriptor = _stdIn;
             var name = head || _inputs.Count > 0 ? StandardInputName : ReadOnlyMemory<byte>.Empty;
             long? size = null;

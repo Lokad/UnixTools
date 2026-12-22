@@ -6,6 +6,13 @@ namespace Lokad.UnixTools.Tests;
 public sealed class InvalidOperandTests
 {
     [Theory]
+    [InlineData("head", 1, "")]
+    [InlineData("tail", 1, "")]
+    [InlineData("cat", 1, "")]
+    [InlineData("du", 1, "--files0-from=a\tb")]
+    [InlineData("du", 1, "-X", "")]
+    [InlineData("file", 1, "-f", "")]
+    [InlineData("file", 1, "--files-from=a\nb")]
     [InlineData("tar", 2, "-tf", "")]
     [InlineData("tar", 2, "-cf", "", "a")]
     [InlineData("tar", 2, "-cf", "../archive", "a")]
@@ -32,6 +39,22 @@ public sealed class InvalidOperandTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal("keep", host.ReadFile("/a"));
         Assert.Equal("sentinel", host.ReadFile("/out.zip"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("head")]
+    [InlineData("tail")]
+    public async Task RejectedInputDoesNotDiscardOtherFilesOrConsumeStdin(string name)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "first\n");
+        host.AddFile("/b", "second\n");
+        host.SetStandardInput("unexpected\n");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories[name];
+        Assert.Equal(1, await factory(Invocation(name, ["a", "", "b"])).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("==> a <==\nfirst\n\n==> b <==\nsecond\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains(name, host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
 

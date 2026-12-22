@@ -288,25 +288,25 @@ public sealed class Du : IShellTool
         var currentDirectory = invocation.CurrentDirectory;
         if (args.PathLists.Length != 0 && args.Paths.Length != 0)
             return new Error("du: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 1);
-        try
+        var paths = args.Paths.Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory)).ToList();
+        TextInputOperand? list = null;
+        if (args.PathLists.Length != 0)
         {
-            var paths = args.Paths.Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory)).ToList();
-            TextInputOperand? list = args.PathLists.Length == 0 ? null : ResolveList(args.PathLists[^1]);
-            if (list == null && paths.Count == 0)
-                paths.Add(PathResolution.ResolveReadArgument(".", currentDirectory));
-            // Preserve the established byte default. Explicit --apparent-size,
-            // like GNU du, uses 1 KiB blocks in the absence of a unit option.
-            units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
-            return new Du(paths, links, invocation, args.ExclusionFiles.Select(ResolveList).ToArray(),
-                list, args, units.Value, threshold, time);
+            if (!TextInputOperand.TryResolve(args.PathLists[^1], currentDirectory, out var source))
+                return new Error("du: invalid file list path\n"u8.ToArray(), invocation, 1);
+            list = source;
         }
-        catch (ShellPathException error)
-        {
-            return new Error(Utf8Text.Encode($"du: {error.Message}\n"), invocation, 1);
-        }
+        else if (paths.Count == 0)
+            paths.Add(PathResolution.ResolveReadArgument(".", currentDirectory));
 
-        TextInputOperand ResolveList(string name) => name == "-" ? TextInputOperand.StandardInput
-            : new TextInputOperand(PathResolution.ResolveReadArgument(name, currentDirectory));
+        var exclusions = new TextInputOperand[args.ExclusionFiles.Length];
+        for (var index = 0; index < exclusions.Length; index++)
+            if (!TextInputOperand.TryResolve(args.ExclusionFiles[index], currentDirectory, out exclusions[index]))
+                return new Error("du: invalid exclusion file path\n"u8.ToArray(), invocation, 1);
+        // Preserve the established byte default. Explicit --apparent-size,
+        // like GNU du, uses 1 KiB blocks in the absence of a unit option.
+        units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
+        return new Du(paths, links, invocation, exclusions, list, args, units.Value, threshold, time);
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)

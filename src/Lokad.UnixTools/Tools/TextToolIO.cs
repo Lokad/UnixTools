@@ -1407,6 +1407,18 @@ internal readonly record struct TextInputOperand(ResolvedPath? Path)
 
     public static TextInputOperand StandardInput { get; } = default;
 
+    /// <summary>Resolve an explicit read operand where a lone dash borrows stdin.</summary>
+    internal static bool TryResolve(string name, ShellPath directory, out TextInputOperand operand)
+    {
+        operand = StandardInput;
+        if (name == "-")
+            return true;
+        if (!PathResolution.TryResolveReadArgument(name, directory, out var path))
+            return false;
+        operand = new TextInputOperand(path);
+        return true;
+    }
+
     public bool IsStandardInput => Path == null;
 }
 

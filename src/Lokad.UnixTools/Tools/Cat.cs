@@ -84,7 +84,7 @@ public sealed class Cat : IShellTool
         }
         catch (ParseException ex)
         {
-            return new Error(Utf8Text.Encode($"cat: {ex.Message}\n"), invocation, 2);
+            return new Error(Utf8Text.Encode($"cat: {ex.Message}\n"), invocation, 1);
         }
 
         var showNonPrinting = args.V || args.LowerE || args.LowerT || args.A;

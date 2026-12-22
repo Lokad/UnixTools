@@ -23,7 +23,7 @@ internal sealed partial class TextSlice
         var count = 10L;
         var headers = Headers.Automatic;
         var delimiter = (byte)'\n';
-        var inputs = new List<TextInputOperand>();
+        var inputs = new List<TextInputOperand?>();
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         var first = true;
         while (parser.TryRead(out var item))
@@ -34,8 +34,8 @@ internal sealed partial class TextSlice
             {
                 if (!invocation.TryDecodeArgument(item.ArgumentValue, out var path, out var error))
                     return new Error(error, invocation, 2);
-                inputs.Add(path == "-" ? TextInputOperand.StandardInput
-                    : new TextInputOperand(PathResolution.ResolveReadArgument(path, invocation.CurrentDirectory)));
+                // Preserve the position of a rejected name for headers and partial output.
+                inputs.Add(TextInputOperand.TryResolve(path, invocation.CurrentDirectory, out var input) ? input : null);
                 continue;
             }
 
