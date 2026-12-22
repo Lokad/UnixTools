@@ -12,9 +12,10 @@ internal static class SedCommandLineParser
 {
     internal static SedInvocation Parse(CommandInvocation invocation)
     {
-        var paths = new List<ResolvedPath>();
+        var paths = new List<ResolvedPath?>();
         var scripts = new List<SedScriptSource>();
         var error = ReadOnlyMemory<byte>.Empty;
+        var errorStatus = 1;
         var currentDirectory = invocation.CurrentDirectory;
         var suppressAutoPrint = false;
         string? backupSuffix = null;
@@ -37,7 +38,8 @@ internal static class SedCommandLineParser
                 {
                     if (!invocation.TryDecodeArgument(item.ArgumentValue, out var argument, out error))
                         break;
-                    paths.Add(PathResolution.ResolveReadArgument(argument, currentDirectory));
+                    paths.Add(PathResolution.TryResolveReadArgument(argument, currentDirectory, out var resolved)
+                        ? resolved : null);
                 }
                 continue;
             }
@@ -121,7 +123,13 @@ internal static class SedCommandLineParser
                     {
                         if (!invocation.TryDecodeArgument(value, out var path, out error))
                             break;
-                        scripts.Add(SedScriptSource.File(PathResolution.ResolveReadArgument(path, currentDirectory)));
+                        if (!PathResolution.TryResolveReadArgument(path, currentDirectory, out var script))
+                        {
+                            error = "sed: invalid script file path\n"u8.ToArray();
+                            errorStatus = 4;
+                            break;
+                        }
+                        scripts.Add(SedScriptSource.File(script));
                     }
                     continue;
                 default:
@@ -136,7 +144,8 @@ internal static class SedCommandLineParser
         if (error.IsEmpty && !showHelp && scripts.Count == 0)
             error = SedMessages.ErrorMissingScript;
         var edit = backupSuffix == null ? null : new SedInPlaceEdit(backupSuffix, currentDirectory);
-        return new SedInvocation(paths, scripts, error, invocation.StdIn, invocation.StdOut, invocation.StdErr,
+        return new SedInvocation(paths, scripts, new SedScriptError(error, errorStatus),
+            invocation.StdIn, invocation.StdOut, invocation.StdErr,
             currentDirectory, sandbox, edit, separate, terminator, listWidth, unbuffered, suppressAutoPrint, regexMode, showHelp);
     }
 

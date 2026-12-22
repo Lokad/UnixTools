@@ -370,12 +370,19 @@ public sealed partial class Grep : IShellTool
                     if (token is ShortArgWithValue { Name: 'e' } or LongArgWithValue { Name: "regexp" })
                         inlinePatterns.Add(Utf8Text.Encode(value));
                     else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
-                        patternFiles.Add(new SearchPatternFile(
-                            PathResolution.ResolveReadArgument(value, currentDirectory), inlinePatterns.Count));
+                    {
+                        if (!PathResolution.TryResolveReadArgument(value, currentDirectory, out var source))
+                            return new Error("grep: invalid pattern file path\n"u8.ToArray(), invocation, 2);
+                        patternFiles.Add(new SearchPatternFile(source, inlinePatterns.Count));
+                    }
                     else if (token is LongArgWithValue { Name: "include" or "exclude" } filter)
                         filters.Add(new InlineFilter(new FileTraversal.Rule(Utf8Text.Encode(value), filter.Name == "include")));
                     else if (token is LongArgWithValue { Name: "exclude-from" })
-                        filters.Add(new ExclusionFile(PathResolution.ResolveReadArgument(value, currentDirectory)));
+                    {
+                        if (!PathResolution.TryResolveReadArgument(value, currentDirectory, out var source))
+                            return new Error("grep: invalid exclusion file path\n"u8.ToArray(), invocation, 2);
+                        filters.Add(new ExclusionFile(source));
+                    }
                     else if (token is ShortArgWithValue { Name: 'D' } or LongArgWithValue { Name: "devices" })
                     {
                         if (value is not ("read" or "skip"))
@@ -464,9 +471,8 @@ public sealed partial class Grep : IShellTool
             filePaths = filePaths[1..];
         }
 
-        var resolvedPaths = filePaths
-            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
-            .ToList();
+        if (!PathResolution.TryResolveReadArguments(filePaths, currentDirectory, out var resolvedPaths))
+            return new Error("grep: invalid input path\n"u8.ToArray(), invocation, 2);
 
         if (resolvedPaths.Count == 0 && directories == FileTraversal.DirectoryMode.Recurse)
         {

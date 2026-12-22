@@ -6,6 +6,13 @@ namespace Lokad.UnixTools.Tests;
 public sealed class InvalidOperandTests
 {
     [Theory]
+    [InlineData("grep", 2, "-F", "a", "")]
+    [InlineData("grep", 2, "-f", "", "a")]
+    [InlineData("grep", 2, "-e", "a", "--exclude-from=a\tb", "a")]
+    [InlineData("rg", 2, "-F", "a", "")]
+    [InlineData("rg", 2, "-f", "", "a")]
+    [InlineData("sed", 4, "-f", "", "a")]
+    [InlineData("sed", 2, "-i.bak", "p", "")]
     [InlineData("head", 1, "")]
     [InlineData("tail", 1, "")]
     [InlineData("cat", 1, "")]
@@ -55,6 +62,21 @@ public sealed class InvalidOperandTests
         Assert.Equal(1, await factory(Invocation(name, ["a", "", "b"])).ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("==> a <==\nfirst\n\n==> b <==\nsecond\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Contains(name, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("p", "a\nb\n")]
+    [InlineData("N;p", "a\nb\n")]
+    public async Task SedReportsInvalidInputBetweenFilesEvenDuringLookahead(string script, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.AddFile("/b", "b\n");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["sed"];
+        Assert.Equal(2, await factory(Invocation("sed", ["-n", script, "a", "", "b"])).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("sed: invalid input path\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
 

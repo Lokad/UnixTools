@@ -25,9 +25,9 @@ internal sealed partial class SedFiles(IShellHost host, SedInvocation invocation
 
         // A truncating writer must never erase a named input before it is read.
         var protectedPaths = new HashSet<ShellPath>();
-        foreach (var input in invocation.Paths)
+        foreach (var operand in invocation.Paths)
         {
-            if (!invocation.InPlace && input.Display.Span.SequenceEqual("-"u8))
+            if (operand is not { } input || !invocation.InPlace && input.Display.Span.SequenceEqual("-"u8))
                 continue;
             protectedPaths.Add(input.Absolute);
             if (invocation.Edit is not { } edit)

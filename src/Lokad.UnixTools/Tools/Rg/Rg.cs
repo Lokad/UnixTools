@@ -461,13 +461,14 @@ public sealed partial class Rg : IShellTool
             if (token is ShortArgWithValue { Name: 'e' } or LongArgWithValue { Name: "regexp" })
                 precedingInlineCount++;
             else if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
-                patternFiles.Add(new SearchPatternFile(
-                    PathResolution.ResolveReadArgument(args.PatternFiles[patternFiles.Count], currentDirectory),
-                    precedingInlineCount));
+            {
+                if (!PathResolution.TryResolveReadArgument(args.PatternFiles[patternFiles.Count], currentDirectory, out var source))
+                    return new Error("rg: invalid pattern file path\n"u8.ToArray(), invocation, 2);
+                patternFiles.Add(new SearchPatternFile(source, precedingInlineCount));
+            }
         }
-        var paths = filePaths
-            .Select(f => PathResolution.ResolveReadArgument(f, currentDirectory))
-            .ToList();
+        if (!PathResolution.TryResolveReadArguments(filePaths, currentDirectory, out var paths))
+            return new Error("rg: invalid input path\n"u8.ToArray(), invocation, 2);
 
         // Only reverse path order sorts the explicit roots. Sort this
         // invocation's private list once, retaining repeated operands.

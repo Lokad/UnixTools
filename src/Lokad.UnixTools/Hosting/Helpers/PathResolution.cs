@@ -150,6 +150,18 @@ public static class PathResolution
     public static bool TryResolveReadArgument(string raw, ShellPath currentDirectory, out ResolvedPath resolved) =>
         TryResolveOperand(raw, currentDirectory, new FileEntryPath(currentDirectory), clampAtRoot: true, out resolved);
 
+    internal static bool TryResolveReadArguments(IReadOnlyList<string> names, ShellPath directory, out List<ResolvedPath> paths)
+    {
+        paths = new List<ResolvedPath>(names.Count);
+        foreach (var name in names)
+        {
+            if (!TryResolveReadArgument(name, directory, out var path))
+                return false;
+            paths.Add(path);
+        }
+        return true;
+    }
+
     internal static bool TryResolveReadArgument(string raw, ResolvedPath directory, out ResolvedPath resolved) =>
         TryResolveOperand(raw, directory.Absolute, directory.Lookup.EntryPath, clampAtRoot: true, out resolved);
 

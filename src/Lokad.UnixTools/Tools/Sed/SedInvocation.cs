@@ -73,9 +73,9 @@ internal sealed class SedInPlaceEdit(string suffix, ShellPath directory)
 }
 
 internal sealed record SedInvocation(
-    IReadOnlyList<ResolvedPath> Paths,
+    IReadOnlyList<ResolvedPath?> Paths,
     IReadOnlyList<SedScriptSource> Scripts,
-    ReadOnlyMemory<byte> ErrorMessage,
+    SedScriptError Error,
     FileDescriptor StdIn,
     FileDescriptor StdOut,
     FileDescriptor StdErr,

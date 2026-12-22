@@ -84,10 +84,10 @@ internal static class SedExecutor
             return 0;
         }
 
-        if (!invocation.ErrorMessage.IsEmpty)
+        if (!invocation.Error.Message.IsEmpty)
         {
-            await diagnostics.WriteAsync(invocation.ErrorMessage, cancellationToken).ConfigureAwait(false);
-            return 1;
+            await diagnostics.WriteAsync(invocation.Error.Message, cancellationToken).ConfigureAwait(false);
+            return invocation.Error.Status;
         }
 
         var commands = new List<SedCommand>();
@@ -186,7 +186,11 @@ internal static class SedExecutor
                 return 4;
             if (!invocation.InPlace && !diagnostics.CanWriteTo(invocation.StdOut))
                 break;
-            var path = invocation.Paths[index];
+            if (invocation.Paths[index] is not { } path)
+            {
+                await InvalidInputAsync().ConfigureAwait(false);
+                continue;
+            }
             var absolutePath = path.Absolute;
             if (invocation.InPlace
                 && await PathResolution.CheckMutationParentAsync(host, path.Lookup, path.Absolute, cancellationToken).ConfigureAwait(false) is { } parentError)
@@ -305,7 +309,12 @@ internal static class SedExecutor
                     while (++index < invocation.Paths.Count)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        activePath = invocation.Paths[index];
+                        if (invocation.Paths[index] is not { } nextPath)
+                        {
+                            await InvalidInputAsync().ConfigureAwait(false);
+                            continue;
+                        }
+                        activePath = nextPath;
                         var nextOpen = await OpenInputAsync(activePath, scope).ConfigureAwait(false);
                         if (nextOpen.FileDescriptor is not { } nextDescriptor)
                         {
@@ -510,6 +519,12 @@ internal static class SedExecutor
         DelimitedRecordReader CreateInputReader(FileDescriptor descriptor) =>
             new(host, descriptor, invocation.Terminator, DelimitedRecordStorage.Reusable, outputBuffers.ReadMemory.Grow,
                 keepBorrow: !invocation.Unbuffered && descriptor != invocation.StdOut && descriptor != invocation.StdErr, cancellationToken);
+
+        async ValueTask InvalidInputAsync()
+        {
+            errorStatus = 2;
+            await diagnostics.WriteAsync("sed: invalid input path\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);
+        }
 
         async ValueTask<FileOpenResult> OpenInputAsync(ResolvedPath input, SedReadScope scope)
         {
