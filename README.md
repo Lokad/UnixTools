@@ -55,6 +55,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 ## File operations
 
+A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
+
 For an in-place edit, `sed -i.bak` appends `.bak` to each input name. A suffix
 containing `*` expands each star to the original operand. For example,
 `sed -i'backups/*' 's/old/new/' a` saves the original as `backups/a` in an

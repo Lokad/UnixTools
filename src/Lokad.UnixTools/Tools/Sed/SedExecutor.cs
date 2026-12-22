@@ -908,7 +908,7 @@ internal static class SedExecutor
         printSubstitution = false;
         SubstitutionResult ApplySubstitution(SedCommand.Substitute action)
         {
-            var replacement = new SubstitutionOutput(line.Content, action.Replacement, action.Flags, memoryBudget);
+            var replacement = new SubstitutionOutput(line.Content, action.Replacement, action.Flags, memoryBudget, cancellationToken);
             try
             {
                 action.Regex.VisitMatches(line.Content, ref replacement, VisitMatch, cancellationToken);
@@ -1030,8 +1030,8 @@ internal static class SedExecutor
         }
     }
 
-    private struct SubstitutionOutput(ReadOnlyMemory<byte> subject, ReadOnlyMemory<byte> replacement,
-        SubstitutionFlags flags, MemoryCapacity memory)
+    private struct SubstitutionOutput(ReadOnlyMemory<byte> subject, SedReplacement replacement,
+        SubstitutionFlags flags, MemoryCapacity memory, CancellationToken token)
     {
         private const int MaximumInitialOutputBytes = 4096;
         private ByteMemoryBuilder? _output;
@@ -1051,29 +1051,7 @@ internal static class SedExecutor
 
             var output = _output ??= new ByteMemoryBuilder(Math.Min(subject.Length, MaximumInitialOutputBytes), memory);
             output.Append(subject.Span[_consumed..match.ByteIndex]);
-            var template = replacement.Span;
-            while (!template.IsEmpty)
-            {
-                var marker = template.IndexOf((byte)'$');
-                if (marker < 0)
-                {
-                    output.Append(template);
-                    break;
-                }
-
-                output.Append(template[..marker]);
-                // Replacement normalization emits only escaped dollars and numbered captures.
-                var selector = template[marker + 1];
-                if (selector == (byte)'$')
-                    output.Append((byte)'$');
-                else
-                {
-                    var capture = captures[selector - (byte)'0'];
-                    if (capture.Success)
-                        output.Append(subject.Span.Slice(capture.ByteIndex, capture.ByteLength));
-                }
-                template = template[(marker + 2)..];
-            }
+            replacement.Append(output, subject.Span, captures, token);
 
             _consumed = _previousEnd;
             return flags.Global;

@@ -41,5 +41,5 @@ internal abstract record SedCommand(SedSelector Selector)
     internal sealed record Text(SedSelector Selector, SedTextAction Action, ReadOnlyMemory<byte> Content)
         : SedCommand(Selector);
     internal sealed record Substitute(SedSelector Selector, IUnixCompiledRegex Regex,
-        ReadOnlyMemory<byte> Replacement, SubstitutionFlags Flags) : SedCommand(Selector);
+        SedReplacement Replacement, SubstitutionFlags Flags) : SedCommand(Selector);
 }

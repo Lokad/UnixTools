@@ -718,7 +718,7 @@ internal static class SedScriptParser
             return false;
 
         var maxBackreference = CountCaptureGroups(pattern, regexMode);
-        if (!TryNormalizeReplacement(replacement, maxBackreference, out var normalizedReplacement))
+        if (!SedReplacement.TryParse(replacement, maxBackreference, regexCache.TextMode, out var template))
         {
             errorMessage = SedMessages.ErrorInvalidBackreference;
             return false;
@@ -727,7 +727,7 @@ internal static class SedScriptParser
         command = new SedCommand.Substitute(
             selector,
             regex,
-            Encoding.Latin1.GetBytes(normalizedReplacement),
+            template,
             new SubstitutionFlags(first == 0 ? 1 : first, global, print));
         return true;
     }
@@ -799,69 +799,6 @@ internal static class SedScriptParser
         return count;
     }
 
-    private static bool TryNormalizeReplacement(string replacement, int maxBackreference, out string normalizedReplacement)
-    {
-        var sb = new StringBuilder(replacement.Length);
-
-        for (var i = 0; i < replacement.Length; i++)
-        {
-            var c = replacement[i];
-            if (c == '\\' && i + 1 < replacement.Length)
-            {
-                var next = replacement[i + 1];
-                if (next >= '1' && next <= '9')
-                {
-                    var reference = next - '0';
-                    if (reference > maxBackreference)
-                    {
-                        normalizedReplacement = string.Empty;
-                        return false;
-                    }
-
-                    sb.Append('$');
-                    sb.Append(next);
-                    i++;
-                    continue;
-                }
-
-                if (next == '$')
-                {
-                    sb.Append("$$");
-                    i++;
-                    continue;
-                }
-
-                if (next == 'n')
-                {
-                    sb.Append('\n');
-                    i++;
-                    continue;
-                }
-
-                sb.Append(next);
-                i++;
-                continue;
-            }
-
-            if (c == '$')
-            {
-                sb.Append("$$");
-                continue;
-            }
-
-            if (c == '&')
-            {
-                sb.Append("$0");
-                continue;
-            }
-
-            sb.Append(c);
-        }
-
-        normalizedReplacement = sb.ToString();
-        return true;
-    }
-
     private static bool TryReadRegexAddressDelimiter(string script, ref int index, out char delimiter)
     {
         delimiter = script[index];
@@ -924,6 +861,10 @@ internal static class SedScriptParser
                 var next = script[index + 1];
                 if (next == delimiter)
                 {
+                    // An escaped ampersand in a replacement remains literal,
+                    // even when it also serves as the command delimiter.
+                    if (!isRegex && delimiter == '&')
+                        content?.Append('\\');
                     content?.Append(delimiter);
                     index += 2;
                     continue;

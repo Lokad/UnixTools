@@ -94,6 +94,7 @@ public sealed partial class SedTests
 
     [Theory]
     [InlineData("s/.*/&&/")]
+    [InlineData(@"s/.*/\U&&/")]
     [InlineData(@"s/^\(.*\)$/\1\1/g")]
     public async Task Sed_RejectsRepeatedSubstitutionGrowth(string substitution)
     {

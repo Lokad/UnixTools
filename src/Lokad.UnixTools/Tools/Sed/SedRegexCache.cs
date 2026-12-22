@@ -10,6 +10,7 @@ namespace Lokad.UnixTools.Tools;
 internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine? engine, UnixRegexTextMode textMode,
     CancellationToken cancellationToken) : IDisposable
 {
+    internal UnixRegexTextMode TextMode => textMode;
     private readonly IMemoryScope _memory = memoryBudget.CreateScope();
     private readonly Dictionary<SedRegexCacheKey, IUnixCompiledRegex> _regexes = new();
 
