@@ -8,6 +8,34 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("d/c.log\n", "--no-ignore-parent")]
+    [InlineData("d/c.log\n", "--no-ignore-parent", "--no-ignore-parent")]
+    [InlineData("d/c.log\n", "--ignore", "--no-ignore-parent")]
+    [InlineData("d/b.txt\nd/c.log\n", "--no-ignore-parent", "--no-ignore")]
+    [InlineData("d/b.txt\nd/c.log\n", "--no-ignore", "--no-ignore-parent")]
+    public async Task NoIgnoreParentKeepsControlFileProbesInsideTheSearchRoot(string expected, params string[] options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/.ignore", "d/c.log\n");
+        host.AddFile("/d/.ignore", "b.txt\n");
+        host.AddFile("/d/c.log", "");
+        host.AddFile("/d/b.txt", "");
+        host.AfterReadOpen = path =>
+        {
+            Assert.Equal("/d/.ignore", path.Path);
+            return Task.CompletedTask;
+        };
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            ["--files", "--sort=path", .. options, "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.DoesNotContain(host.ResolutionBatches.SelectMany(batch => batch), path => path.Path == "/.ignore");
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("d/A\nd/B\nd/C\n", "--unrestricted")]
     [InlineData("d/.ignore\nd/A\nd/B\nd/C\n", "--unrestricted", "--unrestricted")]
     [InlineData("d/.ignore\nd/A\nd/B\nd/C\n", "--unrestricted", "-u")]

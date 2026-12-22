@@ -24,6 +24,7 @@
   per-directory `--filelimit`. `--fromfile` displays a hierarchy from path lists.
 - `ls` supports comma and column layouts, explicit widths and tab stops,
   sorting by displayed width and GNU name quoting styles.
+- `rg --no-ignore-parent` accepts the existing search-root boundary explicitly.
 - `rg -U` accepts `--multiline-dotall` and its negation. Search providers
   receive this setting through `RgRegexOptions.MultilineDotall`. Update
   the optional PCRE.NET provider sources when upgrading.
