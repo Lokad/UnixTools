@@ -51,9 +51,12 @@ public sealed partial class Rg
             {
                 var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
                 var contextOnly = trailing && owner._args.Passthru;
-                var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput || owner._replacement != null) && !owner._args.InvertMatch;
-                using var occurrences = needSpans && !Binary && !contextOnly
-                    ? patterns.EnumerateLineMatches(line, cancellationToken).GetEnumerator() : null;
+                var needSpans = _onlyMatching || (owner._args.Column || owner._args.JsonOutput || groups.Stats != null || owner._replacement != null) && !owner._args.InvertMatch;
+                var spans = needSpans && !Binary && !contextOnly
+                    ? patterns.EnumerateLineMatches(line, cancellationToken) : null;
+                if (spans != null && groups.Stats is { } stats)
+                    spans = stats.Count(spans, line.Length);
+                using var occurrences = spans?.GetEnumerator();
                 // After reaching -m, classify the remaining context normally
                 // but never extend that window when another line matches.
                 var matched = !contextOnly && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
@@ -75,6 +78,7 @@ public sealed partial class Rg
                         Completed = true;
                         return;
                     }
+                    groups.Stats?.Add(1, 0);
                     while (Output.CanAcceptMore && _before.TryDequeue(out var before))
                     {
                         await WriteAsync(before, null).ConfigureAwait(false);
@@ -95,6 +99,11 @@ public sealed partial class Rg
                     else if (Output.CanAcceptMore)
                         await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Matching,
                             offset, occurrences?.Current.Start + 1), occurrences).ConfigureAwait(false);
+                    // Plain line output only needs the first match. Complete the same
+                    // cursor for --stats unless the printer already consumed it.
+                    if (groups.Stats != null && occurrences != null && !_onlyMatching && owner._replacement == null)
+                        while (Output.CanAcceptMore && occurrences.MoveNext())
+                            cancellationToken.ThrowIfCancellationRequested();
                     _after = trailing ? _after - 1 : owner._afterContext;
                 }
                 else if (Binary)

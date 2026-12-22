@@ -184,27 +184,5 @@ public sealed partial class Rg
                 $"{{\"secs\":{elapsed.Ticks / TimeSpan.TicksPerSecond},\"nanos\":{elapsed.Ticks % TimeSpan.TicksPerSecond * 100},\"human\":\"{elapsed.TotalSeconds:F6}s\"}}"));
 
         private ValueTask WriteAsync(string value) => Output.WriteUtf8Async(value.AsMemory());
-
-        private sealed class Statistics
-        {
-            public TimeSpan Elapsed;
-            public long Searches;
-            public long SearchesWithMatch;
-            public long BytesSearched;
-            public long BytesPrinted;
-            public long MatchedLines;
-            public long Matches;
-
-            public void Add(Statistics file)
-            {
-                Elapsed += file.Elapsed;
-                Searches += file.Searches;
-                SearchesWithMatch += file.SearchesWithMatch;
-                BytesSearched += file.BytesSearched;
-                BytesPrinted += file.BytesPrinted;
-                MatchedLines += file.MatchedLines;
-                Matches += file.Matches;
-            }
-        }
     }
 }

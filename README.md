@@ -221,6 +221,8 @@ Use `rg --type-list` to see the file types from ripgrep 16.0.0. `-t NAME` includ
 
 `rg --crlf` recognizes CRLF while preserving original records and byte positions. Newly terminated records use CRLF. A later `--null-data` switches to NUL framing. Regex providers receive the selected convention through `RgRegexOptions.Crlf` and `RgRegexOptions.NullData`.
 
+Use `rg --stats pattern src` to append counts and elapsed times. With `-q` this still searches all selected files for the totals. A later `--no-stats` disables the text report. JSON output always includes its own statistics.
+
 Use `rg --json` for ripgrep-style JSON Lines events. Each matching input has `begin` and `end` events around the `match` and `context` records. A final `summary` includes totals even when nothing matched. Paths, lines and submatches use `text` for UTF-8 or Base64 in `bytes` for malformed input. Offsets count bytes after decoding. Configured binary extensions still suppress payloads unless you use `-a`.
 
 Use `rg --json-flat` for the original UnixTools JSON format. It emits one flat object per output record with `type`, `path`, `line_number` and `line`, or a `binary_match` object with `path` and `nul_offset`. Line text includes a final LF and replaces malformed UTF-8.

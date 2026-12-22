@@ -32,6 +32,7 @@ public sealed partial class Rg
 
         // Each search owner writes to one stdout, sequentially. Reuse its physical buffer
         // across records so formatting does not make an admission call for every match.
+        public long BytesPrinted => _output?.BytesWritten ?? 0;
         public ShellOutputBuffer GetOutput(IShellHost host, FileDescriptor descriptor, CancellationToken cancellationToken) =>
             _output ??= new ShellOutputBuffer(host, descriptor, cancellationToken);
 

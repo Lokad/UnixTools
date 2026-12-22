@@ -89,9 +89,10 @@ public sealed partial class Rg
 
     // Files are printed in discovery order. Delay the separator until the next
     // output line so inputs with no matches never create empty groups.
-    private sealed class SearchOutput(JsonEvents? events)
+    private sealed class SearchOutput(JsonEvents? events, TextStatistics? statistics)
     {
         public JsonEvents? Events { get; } = events;
+        public TextStatistics? Stats { get; } = statistics;
         private bool _hasOutput;
         private int _previousLine;
 

@@ -151,7 +151,8 @@ public sealed partial class Rg
                 || !await reader.ReachedEof().ConfigureAwait(false) || input.HadReadError);
             var anyMatch = false;
             var groups = new SearchOutput(_args.JsonOutput
-                ? new JsonEvents(_args, _replacement, host, _stdOut, budget, cancellationToken) : null);
+                ? new JsonEvents(_args, _replacement, host, _stdOut, budget, cancellationToken) : null,
+                _args.Stats ? new TextStatistics() : null);
             var fileCount = 0;
 
             for (var pathIndex = 0; pathIndex < paths.Count;)
@@ -178,17 +179,19 @@ public sealed partial class Rg
 
             if (output.CanAcceptMore && groups.Events is { } events)
                 output = await events.WriteSummaryAsync().ConfigureAwait(false);
+            else if (output.CanAcceptMore && groups.Stats is { } stats)
+                output = await stats.WriteAsync(budget.GetOutput(host, _stdOut, cancellationToken)).ConfigureAwait(false);
             if (!output.CanAcceptMore)
                 return output.IsError || hadError ? 2 : 0;
             return hadError ? 2 : anyMatch ? 0 : 1;
 
-            bool CanContinue() => output.CanAcceptMore && !(QuietSearch && anyMatch);
+            bool CanContinue() => output.CanAcceptMore && !(StopOnFirstFile && anyMatch);
 
             void Accept(SearchOutcome search)
             {
                 anyMatch |= search.Matched;
                 // Only errors preceding the winning input are superseded by -q.
-                hadError = search.HadError || hadError && !(QuietSearch && search.Matched);
+                hadError = search.HadError || hadError && !(StopOnFirstFile && search.Matched);
                 output = search.Output;
             }
 

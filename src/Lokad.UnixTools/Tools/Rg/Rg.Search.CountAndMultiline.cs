@@ -60,7 +60,8 @@ public sealed partial class Rg
             using var lineMemory = budget.BeginTemporaryAllocation();
             var line = reader.ReadRecord();
             budget.AddLine(line.Length);
-            var occurrences = _args.OnlyMatching && !_args.InvertMatch && !QuietSearch && !ListsFilesByMatch
+            var occurrences = !_args.InvertMatch && (groups.Stats != null
+                || _args.OnlyMatching && !QuietSearch && !ListsFilesByMatch)
                 ? patterns.CountMatches(line, cancellationToken)
                 : IsLineMatch(line, patterns, cancellationToken) ? 1 : 0;
             if (ShouldStop(ref stop, occurrences != 0, input, reader.BytesSearched))
@@ -68,9 +69,10 @@ public sealed partial class Rg
             if (occurrences == 0)
                 continue;
             matchingLines++;
-            if (QuietSearch || ListsFilesByMatch)
+            groups.Stats?.Add(1, occurrences);
+            if (groups.Stats == null && (QuietSearch || ListsFilesByMatch))
                 break;
-            count += occurrences;
+            count += _args.OnlyMatching ? occurrences : 1;
             if (_maxMatches > 0 && matchingLines >= _maxMatches)
                 break;
         }
@@ -116,7 +118,7 @@ public sealed partial class Rg
 
         async Task<SearchOutcome> SearchMultilineAsync(ReadOnlyMemory<byte> content)
         {
-            if (!_args.InvertMatch && (QuietSearch || ListsFilesByMatch || searchAsBinary && !_args.Count))
+            if (groups.Stats == null && !_args.InvertMatch && (QuietSearch || ListsFilesByMatch || searchAsBinary && !_args.Count))
             {
                 var matched = false;
                 patterns.VisitMatches(content, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, span =>
@@ -132,7 +134,7 @@ public sealed partial class Rg
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch && !_args.JsonOutput;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
             var useSpans = _args.JsonOutput || _replacement != null;
-            var recountMatches = selectMultilineMatches && (summary || onlyMatching || useSpans);
+            var recountMatches = selectMultilineMatches && (summary || onlyMatching || useSpans || groups.Stats != null);
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
                 : MatchTraversal.Occurrences;
@@ -151,7 +153,7 @@ public sealed partial class Rg
             var limitLineCount = 0;
             var limitLineEnd = 0;
             var positiveLimitReached = false;
-            var selectedLimit = QuietSearch || ListsFilesByMatch ? 1 : _maxMatches;
+            var selectedLimit = groups.Stats == null && (QuietSearch || ListsFilesByMatch) ? 1 : _maxMatches;
             var matchStartLimit = _args.InvertMatch && selectedLimit > 0
                 ? LimitToFirstLines(selectedLimit)
                 : MatchStartLimit.Unbounded;
@@ -292,6 +294,7 @@ public sealed partial class Rg
             if (_args.InvertMatch && selectedLimit > 0)
                 selectedCount = Math.Min(selectedCount, selectedLimit);
             var hasMatch = selectedCount > 0;
+            groups.Stats?.Add(selectedCount, _args.InvertMatch ? (summary ? selectedCount : 0) : acceptedCount);
             if (summary)
             {
                 // Inverted summaries count selected lines, without rematching those

@@ -129,6 +129,8 @@ public partial record RgArgs
     [Argument("List files without matches.", Long = "files-without-match", AllowRepeated = true)] public bool ListFilesWithoutMatch { get; init; }
     [Argument("Print zero counts.", Long = "include-zero", AllowRepeated = true)] public bool IncludeZero { get; init; }
     [Argument("Suppress zero counts.", Long = "no-include-zero", AllowRepeated = true)] public bool NoIncludeZero { get; init; }
+    [Argument("Print search statistics.", Long = "stats", AllowRepeated = true)] public bool Stats { get; init; }
+    [Argument("Omit text statistics.", Long = "no-stats", AllowRepeated = true)] public bool NoStats { get; init; }
     [Argument("Write ripgrep JSON events.", Long = "json", AllowRepeated = true)] public bool JsonOutput { get; init; }
     [Argument("Use the original flat JSON record format.", Long = "json-flat", AllowRepeated = true)] public bool FlatJson { get; init; }
     [Argument("Disable JSON output.", Long = "no-json", AllowRepeated = true)] public bool NoJson { get; init; }
@@ -197,6 +199,7 @@ public sealed partial class Rg : IShellTool
     private readonly RgArgs _args;
     private byte Terminator => _args.NullData ? (byte)0 : (byte)'\n';
     private bool QuietSearch => _args.Quiet && !_args.JsonOutput;
+    private bool StopOnFirstFile => QuietSearch && !_args.Stats;
     private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
     private readonly int _beforeContext;
     private readonly int _afterContext;
@@ -295,6 +298,7 @@ public sealed partial class Rg : IShellTool
         var ignoreGlobCase = false;
         var ignoreFileCase = false;
         var noMessages = false;
+        var stats = false;
         var skipExplicit = false;
         var skipDot = false;
         var skipVcs = false;
@@ -360,6 +364,7 @@ public sealed partial class Rg : IShellTool
             GlobCaseInsensitive = ignoreGlobCase,
             IgnoreFileCaseInsensitive = ignoreFileCase,
             NoMessages = noMessages,
+            Stats = stats && outputMode is not (OutputMode.Json or OutputMode.Files or OutputMode.FlatJson),
             Count = outputMode is OutputMode.Count or OutputMode.CountMatches,
             OnlyMatching = args.OnlyMatching || outputMode == OutputMode.CountMatches,
             JsonOutput = outputMode == OutputMode.Json,
@@ -638,6 +643,8 @@ public sealed partial class Rg : IShellTool
                         case "hidden": includeHidden = true; break;
                         case "follow": follow = true; break;
                         case "no-follow": follow = false; break;
+                        case "stats": stats = true; break;
+                        case "no-stats": stats = false; break;
                         case "messages": noMessages = false; break;
                         case "no-messages": noMessages = true; break;
                         case "ignore-file-case-insensitive": ignoreFileCase = true; break;

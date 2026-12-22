@@ -59,7 +59,7 @@ public sealed partial class Rg
         var nextPrefetch = 0;
         // Quiet searches have no ordered stdout. Try already-buffered input before
         // starting downloads.
-        if (QuietSearch)
+        if (StopOnFirstFile)
         {
             foreach (var file in files)
             {
@@ -78,7 +78,7 @@ public sealed partial class Rg
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = files[index];
-            if (QuietSearch && file.Snapshot?.IsBuffered == true)
+            if (StopOnFirstFile && file.Snapshot?.IsBuffered == true)
                 continue;
             // Completed buffers occupy a slot until consumed. Matching/output stay
             // on this owner in discovery order while small downloads overlap.
@@ -103,7 +103,7 @@ public sealed partial class Rg
             }
             else
                 search = await SearchFileAsync(file).ConfigureAwait(false);
-            if (QuietSearch && search.Matched)
+            if (StopOnFirstFile && search.Matched)
                 return search;
             anyMatch |= search.Matched;
             hadError |= search.HadError;
@@ -140,7 +140,7 @@ public sealed partial class Rg
                     ? DescriptorWriteResult.Open : diagnostics.Result);
             }
 
-            var failed = hadError && !QuietSearch;
+            var failed = hadError && !StopOnFirstFile;
             SearchOutcome result;
             OperationError? closeError = null;
             try
@@ -181,7 +181,7 @@ public sealed partial class Rg
                 return new SearchOutcome(false, true, diagnostics.CanWriteTo(_stdOut)
                     ? DescriptorWriteResult.Open : diagnostics.Result);
             }
-            var observeClose = !hadError || QuietSearch;
+            var observeClose = !hadError || StopOnFirstFile;
             if (observeClose && content.ReadError is null)
                 content.Close.Exception?.Throw();
             var inputError = content.ReadError ?? (observeClose ? content.Close.Error : null);
@@ -265,10 +265,13 @@ public sealed partial class Rg
     {
         groups.BeginInput();
         groups.Events?.BeginSearch(path);
-        var outcome = _args.Multiline || _args.Count || ListsFilesByMatch || QuietSearch
+        var summary = _args.Count || ListsFilesByMatch || QuietSearch;
+        groups.Stats?.BeginSearch(summary ? 0 : budget.BytesPrinted);
+        var outcome = _args.Multiline || summary
             ? await SearchCountOrMultilineAsync(host, diagnostics, reader, input, path, patternSet, budget,
                 groups, searchAsBinary, cancellationToken).ConfigureAwait(false)
             : await SearchLinesAsync().ConfigureAwait(false);
+        groups.Stats?.EndSearch(reader.BytesSearched, summary ? 0 : budget.BytesPrinted);
         if (outcome.Output.CanAcceptMore && groups.Events is { } events)
         {
             var output = await events.EndSearchAsync(reader.BytesSearched, input.NulOffset, outcome.Matched).ConfigureAwait(false);

@@ -8,6 +8,8 @@ public sealed partial class RgTests
 {
     // ripgrep 16, redirected output. Options in a cluster take effect from left to right.
     [Theory]
+    [InlineData("red red\nred\n", "--no-stats")]
+    [InlineData("red red\nred\n", "--stats", "--no-stats")]
     [InlineData("red red\nred\n", "--no-config", "--no-config", "--color=never", "--color", "auto")]
     [InlineData("red red\nred\n", "--color=auto", "--color=never", "--color=never")]
     [InlineData("red red\nred\n", "-FFnNN")]
