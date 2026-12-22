@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Formats.Tar;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -51,6 +52,8 @@ public partial record TarArgs
     public bool IgnoreCase { get; init; }
     [Argument("Match subsequent names case-sensitively.", Long = "no-ignore-case", AllowRepeated = true)]
     public bool NoIgnoreCase { get; init; }
+    [Argument("Select the Nth occurrence of each requested member.", Long = "occurrence")]
+    public IReadOnlyList<OptionalValue<string>> Occurrences { get; init; } = [];
     [Argument("Do not descend into following directories.", Long = "no-recursion", AllowRepeated = true)]
     public bool NoRecursion { get; init; }
     [Argument("Restore recursive selection.", Long = "recursion", AllowRepeated = true)]
@@ -94,6 +97,8 @@ public sealed partial class Tar : IShellTool
                             enable or disable globbing for subsequent requests and exclusions
               --[no-]ignore-case
                             enable or disable case folding for subsequent patterns
+              --occurrence[=N]
+                            select occurrence N of each requested member (default 1, 0 for all)
               --no-recursion select following directories without their children
               --recursion    restore recursive directory selection
           -f, --file=FILE    use FILE as the archive
@@ -117,6 +122,7 @@ public sealed partial class Tar : IShellTool
     private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
     private readonly bool _gzip;
+    private readonly long _occurrence;
     private readonly ShellPath _currentDirectory;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
@@ -131,6 +137,7 @@ public sealed partial class Tar : IShellTool
         IReadOnlyList<Source> sources,
         ResolvedPath? archive,
         bool gzip,
+        long occurrence,
         CommandInvocation invocation,
         UnixToolOptions options)
     {
@@ -141,6 +148,7 @@ public sealed partial class Tar : IShellTool
         _sources = sources;
         _archive = archive;
         _gzip = gzip;
+        _occurrence = occurrence;
         _currentDirectory = invocation.CurrentDirectory;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
@@ -280,6 +288,16 @@ public sealed partial class Tar : IShellTool
         if (mode == Mode.Create && !sources.Any(source => source is Literal or FileList))
             return Invalid(invocation, "tar: Cowardly refusing to create an empty archive\n");
 
+        long occurrence = 0;
+        foreach (var requested in args.Occurrences)
+        {
+            occurrence = 1;
+            if (requested.HasValue && (!long.TryParse(requested.Value, NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out occurrence) || occurrence < 0))
+                return Invalid(invocation, "tar: Invalid occurrence number\n");
+        }
+        if (occurrence != 0 && (mode == Mode.Create || !sources.Any(source => source is Literal or FileList)))
+            return Invalid(invocation, "tar: --occurrence requires member names when listing or extracting\n");
         if (args.StripComponents.Any(count => count < 0))
             return Invalid(invocation, "tar: Invalid number of elements\n");
         if (args.KeepOld && args.SkipOld)
@@ -287,7 +305,7 @@ public sealed partial class Tar : IShellTool
         var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip : ExistingFile.Overwrite;
         var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => Detail.Verbose };
-        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, invocation, options);
+        return new Tar(mode, detail, extraction, sources, archive, args.Gzip, occurrence, invocation, options);
     }
 
     private async Task<int> CreateAsync(
@@ -557,8 +575,9 @@ public sealed partial class Tar : IShellTool
         ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
         var filters = selection.Requests;
-        using var reservation = host.MemoryBudget.Reserve(filters.Count);
-        var matched = new bool[filters.Count];
+        using var reservation = host.MemoryBudget.Reserve(sizeof(long) * (long)filters.Count);
+        var matched = new long[filters.Count];
+        var previousRequest = -1;
         var hasWildcards = filters.Any(filter => filter.Matching.Wildcards == true);
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
@@ -596,10 +615,11 @@ public sealed partial class Tar : IShellTool
 
         for (var i = 0; i < matched.Length; i++)
         {
-            if (matched[i])
+            if (matched[i] >= Math.Max(1, _occurrence))
                 continue;
             failed = true;
-            await diagnostics.WriteAsync($"tar: {filters[i].Name}: Not found in archive\n", ct).ConfigureAwait(false);
+            var reason = matched[i] == 0 ? "Not found in archive" : "Required occurrence not found in archive";
+            await diagnostics.WriteAsync($"tar: {filters[i].Name}: {reason}\n", ct).ConfigureAwait(false);
         }
         if (!failed)
             return 0;
@@ -624,10 +644,20 @@ public sealed partial class Tar : IShellTool
                 if (filters[i].Matches(member, bytes, ct))
                 {
                     directory = filters[i].Directory;
-                    matched[i] = true;
-                    return true;
+                    // Directory children belong to the same occurrence. Continue reading
+                    // through the end of the archive for integrity and gzip checks.
+                    var prefixLength = filters[i].Name.AsSpan().TrimEnd('/').Length;
+                    var child = filters[i].Recursive && member.Length > prefixLength && member[prefixLength] == '/';
+                    var continuing = previousRequest == i;
+                    previousRequest = i;
+                    if (matched[i] == 0 || !child)
+                        matched[i]++;
+                    else if (!continuing && _occurrence != 0)
+                        return false;
+                    return _occurrence == 0 || matched[i] == _occurrence;
                 }
             }
+            previousRequest = -1;
             return false;
         }
     }

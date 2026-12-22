@@ -8,6 +8,58 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--occurrence a", "A", 0)]
+    [InlineData("--occurrence=2 a", "B", 0)]
+    [InlineData("--occurrence=2 --occurrence=1 a", "A", 0)]
+    [InlineData("--occurrence=2 --occurrence=0 a", "AB", 0)]
+    [InlineData("--occurrence=2 a d/f", "BY", 0)]
+    [InlineData("--occurrence=2 d", "YZ", 0)]
+    [InlineData("--occurrence=2 --wildcards d/*", "Y", 0)]
+    [InlineData("--occurrence=3 a", "", 2)]
+    public async Task OccurrenceCountsEachRequestAndKeepsDirectoryChildren(string flags, string expected, int status)
+    {
+        using var a = new MemoryStream("A"u8.ToArray());
+        using var b = new MemoryStream("B"u8.ToArray());
+        using var x = new MemoryStream("X"u8.ToArray());
+        using var y = new MemoryStream("Y"u8.ToArray());
+        using var z = new MemoryStream("Z"u8.ToArray());
+        var host = new MockFileSystem();
+        host.AddFile("/t", await CreateArchiveAsync(
+            new PaxTarEntry(TarEntryType.RegularFile, "a") { DataStream = a },
+            new PaxTarEntry(TarEntryType.Directory, "d/"),
+            new PaxTarEntry(TarEntryType.RegularFile, "d/f") { DataStream = x },
+            new PaxTarEntry(TarEntryType.RegularFile, "a") { DataStream = b },
+            new PaxTarEntry(TarEntryType.Directory, "d/"),
+            new PaxTarEntry(TarEntryType.RegularFile, "d/f") { DataStream = y },
+            new PaxTarEntry(TarEntryType.RegularFile, "d/g") { DataStream = z }));
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-xOf", "t", .. flags.Split(' ')])));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        if (status == 0)
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        else
+            Assert.Contains("Required occurrence", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-cf t --occurrence=1 a")]
+    [InlineData("-tf t --occurrence")]
+    [InlineData("-tf t --occurrence=-1 a")]
+    [InlineData("-tf t --occurrence=x --occurrence=1 a")]
+    public async Task InvalidOccurrencesFailBeforeArchiveAccess(string args)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", "preserved");
+        var tool = Tar.TryParse(BuildInvocation("tar", args.Split(' ')));
+        Assert.NotNull(tool);
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal("preserved", host.ReadFile("/t"));
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData("-tf t -X p -X q", "d/\n", 0)]
     [InlineData("tfX t p --exclude-from=q", "d/\n", 0)]
     [InlineData("-tf t -Xp -Xp", "d/\nd/b\n", 0)]
