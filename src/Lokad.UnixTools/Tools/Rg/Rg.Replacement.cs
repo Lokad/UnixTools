@@ -73,42 +73,63 @@ public sealed partial class Rg
     // spanning several lines need the start offsets in the resulting text.
     private sealed class MatchCounts(bool keepOffsets, SearchBudget budget)
     {
-        private readonly List<int>? _starts = keepOffsets ? [] : null;
+        private readonly List<MatchSpan>? _spans = keepOffsets ? [] : null;
         private int _total;
         private int _first;
         private int _offset;
         public int Count { get; private set; }
-        public IEnumerable<int> Starts => _starts ?? throw new InvalidOperationException("Match offsets were not retained.");
+        public long ReservedBytes { get; private set; }
+        public IReadOnlyList<MatchSpan> Spans => _spans ?? throw new InvalidOperationException("Match offsets were not retained.");
+        public IEnumerable<int> Starts => Spans.Select(span => span.Start);
+        public int Offset => _offset;
+        public int First => _first;
 
-        public void Add(int start)
+        public void Add(MatchSpan span)
         {
             _total++;
-            if (_starts == null)
+            if (_spans == null)
                 return;
-            if (_starts.Count == _starts.Capacity)
-                budget.Charge(4L * Math.Max(4L, 2L * _starts.Capacity));
-            _starts.Add(start);
+            if (_spans.Count == _spans.Capacity)
+            {
+                var bytes = 8L * Math.Max(4L, 2L * _spans.Capacity) + (_spans.Count == 0 ? 128 : 0);
+                budget.Charge(bytes);
+                ReservedBytes += bytes;
+            }
+            _spans.Add(span);
+        }
+
+        public static MatchCounts Capture(IEnumerator<MatchSpan> positioned, SearchBudget budget, int length, CancellationToken token)
+        {
+            var counts = new MatchCounts(true, budget);
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                if (positioned.Current.Start < length)
+                    counts.Add(positioned.Current);
+            } while (positioned.MoveNext());
+            counts.BeginPart(0, length);
+            return counts;
         }
 
         public void BeginPart(int offset, int length)
         {
             _first += Count;
             _offset = offset;
-            Count = _starts == null ? _total : CountBefore(length);
+            Count = _spans == null ? _total : CountBefore(length);
         }
 
         public int Hidden(int visible) => Count - CountBefore(visible);
 
         private int CountBefore(int length)
         {
-            if (_starts == null)
+            if (_spans == null)
                 return 0;
             var low = _first;
-            var high = _starts.Count;
+            var high = _spans.Count;
             while (low < high)
             {
                 var mid = low + (high - low) / 2;
-                if (_starts[mid] < _offset + length)
+                if (_spans[mid].Start < _offset + length)
                     low = mid + 1;
                 else
                     high = mid;
@@ -122,24 +143,24 @@ public sealed partial class Rg
         IEnumerator<MatchSpan> positioned, bool multilineOffsets, CancellationToken token)
     {
         using var temporary = budget.BeginTemporaryAllocation();
-        if (_args.MaxColumns is not { Bytes: > 0 })
-            return await WriteVimLinesAsync(host, path, line, groups, budget, Starts(), multilineOffsets, token)
+        if (!Color && _args.MaxColumns is not { Bytes: > 0 })
+            return await WriteVimLinesAsync(host, path, line, groups, budget, EnumerateSpans().Select(span => span.Start), multilineOffsets, token)
                 .ConfigureAwait(false);
 
         // A preview or omission needs the full match count before the first copy.
         var counts = new MatchCounts(true, budget);
-        foreach (var start in Starts())
-            counts.Add(start);
+        foreach (var span in EnumerateSpans())
+            counts.Add(span);
         return await WriteVimLinesAsync(host, path, line with { Counts = counts }, groups, budget, counts.Starts,
             multilineOffsets, token).ConfigureAwait(false);
 
-        IEnumerable<int> Starts()
+        IEnumerable<MatchSpan> EnumerateSpans()
         {
             do
             {
                 token.ThrowIfCancellationRequested();
                 if (positioned.Current.Start < line.Content.Length)
-                    yield return positioned.Current.Start;
+                    yield return positioned.Current;
             } while (positioned.MoveNext());
         }
     }
@@ -190,8 +211,8 @@ public sealed partial class Rg
     {
         using var buffer = new ByteMemoryBuilder(0, budget.MemoryBudget);
         using var temporary = budget.BeginTemporaryAllocation();
-        var counts = PrintEachMatch || !onlyMatching && _args.MaxColumns is { Bytes: > 0 }
-            ? new MatchCounts(PrintEachMatch || _args.MaxColumnsPreview || _args.Multiline, budget) : null;
+        var counts = PrintEachMatch || !onlyMatching && (Color || _args.MaxColumns is { Bytes: > 0 })
+            ? new MatchCounts(Color || PrintEachMatch || _args.MaxColumnsPreview || _args.Multiline, budget) : null;
         var previousEnd = 0;
         var delta = 0L;
         var lineNumber = line.LineNumber;
@@ -210,8 +231,9 @@ public sealed partial class Rg
                 lineNumber += line.Content.Span[previousEnd..span.Start].Count(Terminator);
             if (!onlyMatching)
                 buffer.Append(line.Content[previousEnd..span.Start]);
-            counts?.Add(buffer.Length);
+            var start = buffer.Length;
             replacement.Append(buffer, line.Content.Slice(span.Start, span.Length), token);
+            counts?.Add(new MatchSpan(start, buffer.Length - start));
             previousEnd = span.Start + span.Length;
             if (onlyMatching)
             {

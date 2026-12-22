@@ -51,15 +51,18 @@ public sealed partial class Rg
             {
                 var trailing = owner._maxMatches > 0 && _matches >= owner._maxMatches;
                 var contextOnly = trailing && owner._args.Passthru;
-                var needSpans = _onlyMatching || owner.PrintEachMatch || (owner._args.Column || owner._args.JsonOutput || groups.Stats != null || owner._replacement != null) && !owner._args.InvertMatch;
+                var highlight = owner.Color && (!owner._args.InvertMatch || owner.HasContext || owner._args.Passthru);
+                var needSpans = highlight || _onlyMatching || owner.PrintEachMatch || (owner._args.Column || owner._args.JsonOutput || groups.Stats != null || owner._replacement != null) && !owner._args.InvertMatch;
                 var spans = needSpans && !Binary && !contextOnly
                     ? patterns.EnumerateLineMatches(line, cancellationToken) : null;
-                if (spans != null && groups.Stats is { } stats)
+                if (spans != null && !owner._args.InvertMatch && groups.Stats is { } stats)
                     spans = stats.Count(spans, line.Length);
                 using var occurrences = spans?.GetEnumerator();
                 // After reaching -m, classify the remaining context normally
                 // but never extend that window when another line matches.
-                var matched = !contextOnly && (occurrences?.MoveNext() ?? owner.IsLineMatch(line, patterns, cancellationToken));
+                var positioned = occurrences?.MoveNext() == true ? occurrences : null;
+                var matched = !contextOnly && (occurrences == null ? owner.IsLineMatch(line, patterns, cancellationToken)
+                    : owner._args.InvertMatch == (positioned == null));
                 var stop = owner.ShouldStop(ref _stop, matched, input, _bytes);
                 if (matched)
                 {
@@ -82,7 +85,7 @@ public sealed partial class Rg
                     while (Output.CanAcceptMore && _before.TryDequeue(out var before))
                     {
                         await WriteAsync(before, null).ConfigureAwait(false);
-                        Release(before.Content.Length);
+                        Release(before);
                     }
                     if (Output.CanAcceptMore && _onlyMatching && occurrences != null && owner._replacement == null)
                     {
@@ -98,10 +101,10 @@ public sealed partial class Rg
                     }
                     else if (Output.CanAcceptMore)
                         await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Matching,
-                            offset, occurrences?.Current.Start + 1), occurrences).ConfigureAwait(false);
+                            offset, positioned?.Current.Start + 1), positioned).ConfigureAwait(false);
                     // Plain line output only needs the first match. Complete the same
                     // cursor for --stats unless the printer already consumed it.
-                    if (groups.Stats != null && occurrences != null && !_onlyMatching && !owner.PrintEachMatch && owner._replacement == null)
+                    if (groups.Stats != null && !highlight && occurrences != null && !_onlyMatching && !owner.PrintEachMatch && owner._replacement == null)
                         while (Output.CanAcceptMore && occurrences.MoveNext())
                             cancellationToken.ThrowIfCancellationRequested();
                     _after = trailing ? _after - 1 : owner._afterContext;
@@ -113,14 +116,14 @@ public sealed partial class Rg
                 }
                 else if (_after > 0 && (!owner._args.StopOnNonmatch || stop) || owner._args.Passthru)
                 {
-                    await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null), null).ConfigureAwait(false);
+                    await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null), positioned).ConfigureAwait(false);
                     if (_after > 0)
                         _after--;
                 }
                 else if (_beforeLimit > 0)
                 {
                     if (_before.Count == _beforeLimit)
-                        Release(_before.Dequeue().Content.Length);
+                        Release(_before.Dequeue());
                     if (_before.Count == _before.EnsureCapacity(0))
                     {
                         // Include both arrays while Queue grows; keep this charge until disposal.
@@ -132,7 +135,9 @@ public sealed partial class Rg
                     var retained = 2L * line.Length;
                     budget.Charge(retained);
                     _retainedMemory += retained;
-                    _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null));
+                    var counts = positioned == null ? null : MatchCounts.Capture(positioned, budget, line.Length, cancellationToken);
+                    _retainedMemory += counts?.ReservedBytes ?? 0;
+                    _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null) { Counts = counts });
                 }
                 Completed = !Output.CanAcceptMore
                     || stop
@@ -145,9 +150,11 @@ public sealed partial class Rg
 
             async ValueTask WriteAsync(LineInfo value, IEnumerator<MatchSpan>? positioned)
             {
-                using var context = value.Kind == LineKind.Context && owner._args.InvertMatch &&
+                using var temporary = budget.BeginTemporaryAllocation();
+                using var context = value.Kind == LineKind.Context && owner._args.InvertMatch && positioned == null &&
                     (groups.Events != null || owner._replacement != null)
-                    ? patterns.EnumerateLineMatches(value.Content, cancellationToken).GetEnumerator() : null;
+                    ? value.Counts?.Spans.GetEnumerator() ?? patterns.EnumerateLineMatches(value.Content, cancellationToken).GetEnumerator()
+                    : null;
                 if (context?.MoveNext() == true)
                     positioned = context;
                 if (groups.Events is { } events)
@@ -167,6 +174,8 @@ public sealed partial class Rg
                         positioned, multilineOffsets: false, cancellationToken).ConfigureAwait(false);
                     return;
                 }
+                if (owner.Color && positioned != null)
+                    value = value with { Counts = MatchCounts.Capture(positioned, budget, value.Content.Length, cancellationToken) };
                 Output = await owner.WriteOutputLineAsync(host, path, value, groups, budget, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -179,9 +188,9 @@ public sealed partial class Rg
                     _separateBinaryGroup, budget, cancellationToken).ConfigureAwait(false);
         }
 
-        private void Release(int length)
+        private void Release(LineInfo line)
         {
-            var bytes = 2L * length;
+            var bytes = 2L * line.Content.Length + (line.Counts?.ReservedBytes ?? 0);
             _retainedMemory -= bytes;
             budget.Release(bytes);
         }

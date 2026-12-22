@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `rg --color=always` and `--color=ansi` highlight matches, replacements and prefixes. JSON stays unstyled.
+
 - `grep --color=always` and `--colour=always` now emit ANSI highlighting on pipes. Bare color flags also force color. The last choice applies.
 
 - `column --tree`, `--tree-id` and `--tree-parent` now order table rows and render branches or nested JSON children.

@@ -134,6 +134,7 @@ public sealed partial class Rg
             var onlyMatching = _args.OnlyMatching && !_args.InvertMatch && !_args.JsonOutput;
             var selectMultilineMatches = !_args.InvertMatch && patterns.UsesMultilineRegexSearch;
             var useSpans = _args.JsonOutput || _replacement != null || PrintEachMatch;
+            var highlight = Color && !onlyMatching && !useSpans && !summary;
             var recountMatches = selectMultilineMatches && (summary || onlyMatching || useSpans || groups.Stats != null);
             var traversal = selectMultilineMatches ? MatchTraversal.MultilineSelection
                 : _args.InvertMatch && patterns.UsesMultilineRegexSearch ? MatchTraversal.InvertedLineSelection
@@ -176,7 +177,7 @@ public sealed partial class Rg
                 // a later match cannot extend output past their frozen end.
                 if (positiveLimitReached)
                     span = span with { Length = Math.Min(span.Length, limitLineEnd - span.Start) };
-                if (!selectMultilineMatches)
+                if (!selectMultilineMatches || highlight && !recountMatches)
                     AcceptOccurrence(span);
                 var lastByte = span.Length == 0 ? span.Start : span.Start + span.Length - 1;
                 var lastLine = startLine + content.Span[span.Start..lastByte].Count(Terminator);
@@ -224,7 +225,7 @@ public sealed partial class Rg
             void AcceptOccurrence(MatchSpan span)
             {
                 acceptedCount++;
-                if ((onlyMatching || useSpans) && !summary)
+                if ((onlyMatching || useSpans || highlight) && !summary)
                 {
                     budget.Charge(32);
                     accepted.Add(span);
@@ -328,6 +329,7 @@ public sealed partial class Rg
             var start = 0;
             var selectedIndex = 0;
             var occurrenceIndex = 0;
+            var colorIndex = 0;
             var occurrenceColumn = 0;
             for (var line = 0; line < outputLineCount && output.CanAcceptMore; line++)
             {
@@ -465,8 +467,33 @@ public sealed partial class Rg
 
             async Task WriteLineAsync(int lineNumber, ReadOnlyMemory<byte> line, LineKind kind, long offset, int? column)
             {
-                output = await WriteOutputLineAsync(host, path, new LineInfo(lineNumber, line, kind, offset, column),
-                    groups, budget, cancellationToken).ConfigureAwait(false);
+                using var temporary = budget.BeginTemporaryAllocation();
+                var record = new LineInfo(lineNumber, line, kind, offset, column);
+                if (highlight && colorIndex < accepted.Count)
+                {
+                    var first = (int)offset;
+                    var end = first + line.Length;
+                    MatchCounts? ranges = null;
+                    while (colorIndex < accepted.Count && accepted[colorIndex].Start < end)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var span = accepted[colorIndex];
+                        var left = Math.Max(first, span.Start);
+                        var right = Math.Min(end, span.Start + span.Length);
+                        if (right > left)
+                        {
+                            ranges ??= new MatchCounts(true, budget);
+                            ranges.Add(new MatchSpan(left - first, right - left));
+                        }
+                        if (span.Start + span.Length > end)
+                            break;
+                        colorIndex++;
+                    }
+                    ranges?.BeginPart(0, line.Length);
+                    record = record with { Counts = ranges };
+                }
+                output = await WriteOutputLineAsync(host, path, record, groups, budget, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
     }

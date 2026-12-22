@@ -62,6 +62,8 @@ public sealed partial class Rg
 
     private async ValueTask WritePathAsync(ShellOutputBuffer output, ReadOnlyMemory<byte> path)
     {
+        if (Color)
+            await output.WriteAsync(FileColor).ConfigureAwait(false);
         if (_separators.Path is { } separator && separator != '/')
         {
             while (output.Result.CanAcceptMore)
@@ -75,6 +77,8 @@ public sealed partial class Rg
             }
         }
         await output.WriteAsync(path).ConfigureAwait(false);
+        if (Color)
+            await output.WriteAsync(ResetColor).ConfigureAwait(false);
     }
 
     private static readonly ReadOnlyMemory<byte> OmittedMatchingLine = "[Omitted long matching line]"u8.ToArray();
@@ -158,9 +162,12 @@ public sealed partial class Rg
             content = content[start..];
         }
         var trimmed = line.Content.Length - content.Length;
+        var highlight = Color && (line.Counts != null || line.Kind == LineKind.OnlyMatching && line.Column.HasValue);
         ReadOnlyMemory<byte> suffix = ReadOnlyMemory<byte>.Empty;
         if (_args.MaxColumns is { Bytes: > 0 } limit && (ulong)content.Length > limit.Bytes)
         {
+            if (!_args.MaxColumnsPreview)
+                highlight = false;
             if (_args.MaxColumnsPreview)
             {
                 // The threshold counts bytes, but native previews count grapheme clusters.
@@ -208,20 +215,35 @@ public sealed partial class Rg
         }
         if (_args.ShowLineNumbers)
         {
+            if (Color)
+                await output.WriteAsync(LineNumberColor).ConfigureAwait(false);
             await output.WriteIntegerAsync(line.LineNumber).ConfigureAwait(false);
+            if (Color)
+                await output.WriteAsync(ResetColor).ConfigureAwait(false);
             await output.WriteAsync(separator).ConfigureAwait(false);
         }
         if (_args.Column && line.Column is { } column)
         {
+            if (Color)
+                await output.WriteAsync(ResetColor).ConfigureAwait(false);
             await output.WriteIntegerAsync(column).ConfigureAwait(false);
+            if (Color)
+                await output.WriteAsync(ResetColor).ConfigureAwait(false);
             await output.WriteAsync(separator).ConfigureAwait(false);
         }
         if (_args.ByteOffset)
         {
+            if (Color)
+                await output.WriteAsync(ResetColor).ConfigureAwait(false);
             await output.WriteIntegerAsync(line.ByteOffset).ConfigureAwait(false);
+            if (Color)
+                await output.WriteAsync(ResetColor).ConfigureAwait(false);
             await output.WriteAsync(separator).ConfigureAwait(false);
         }
-        await output.WriteAsync(content).ConfigureAwait(false);
+        if (highlight)
+            await WriteColoredAsync(output, line, content, trimmed, cancellationToken).ConfigureAwait(false);
+        else
+            await output.WriteAsync(content).ConfigureAwait(false);
         await output.WriteAsync(suffix).ConfigureAwait(false);
         if (!suffix.IsEmpty || content.IsEmpty || content.Span[^1] != Terminator)
             await output.WriteAsync(RecordEnd).ConfigureAwait(false);

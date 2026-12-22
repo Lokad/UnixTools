@@ -305,7 +305,7 @@ Use `rg --json` for ripgrep-style JSON Lines events. Each matching input has `be
 
 Use `rg --json-flat` for the original UnixTools JSON format. It emits one flat object per output record with `type`, `path`, `line_number` and `line`, or a `binary_match` object with `path` and `nul_offset`. Line text includes a final LF and replaces malformed UTF-8.
 
-`rg --no-config --color=never --engine=default pattern src` uses the configured search provider. The last of `--engine=default`, `--engine=pcre2`, `-P` and `--no-pcre2` selects its mode. Pipes support `--color=auto` and `never`. No process configuration is read. `--messages` restores file diagnostics after `--no-messages`.
+`rg --no-config --color=never --engine=default pattern src` uses the configured search provider. The last of `--engine=default`, `--engine=pcre2`, `-P` and `--no-pcre2` selects its mode. Use `--color=always` or `--color=ansi` to force ANSI escapes in text output. Pipes stay plain with `--color=auto` or `never`. The last choice wins. No process configuration is read. `--messages` restores file diagnostics after `--no-messages`.
 
 `--unrestricted` counts together with `-u`, up to three occurrences. They disable local ignore files, include hidden entries and enable binary search, in that order. `--ignore-file-case-insensitive` folds ASCII case in local rules until reversed with `--no-ignore-file-case-insensitive`. Explicit `--ignore-file` patterns remain case-sensitive.
 

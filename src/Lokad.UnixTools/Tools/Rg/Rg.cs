@@ -125,7 +125,7 @@ public partial record RgArgs
     [Argument("Search up to N bytes per input, after decompression and before decoding.", Long = "max-bytes", ConsumeNextValueVerbatim = true)] public ulong? MaxBytes { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
     [Argument("Select the regex engine (default or pcre2).", Long = "engine")] public string? Engine { get; init; }
-    [Argument("Use uncolored pipe output (never or auto).", Long = "color")] public string? Color { get; init; }
+    [Argument("Use always or ansi for color on pipes, never or auto for plain output.", Long = "color")] public string? Color { get; init; }
     [Argument("Use the existing configuration-free mode.", Long = "no-config", AllowRepeated = true)] public bool NoConfig { get; init; }
     [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
     [Argument("Use the default regex engine.", Long = "no-pcre2", AllowRepeated = true)] public bool NoPcre2 { get; init; }
@@ -216,6 +216,7 @@ public sealed partial class Rg : IShellTool
     /// <summary> Gets the parsed arguments. </summary>
     private readonly RgArgs _args;
     private byte Terminator => _args.NullData ? (byte)0 : (byte)'\n';
+    private bool Color => _args.Color is "always" or "ansi" && !_args.JsonOutput && !_args.FlatJson;
     private bool QuietSearch => _args.Quiet && !_args.JsonOutput;
     private bool StopOnFirstFile => QuietSearch && !_args.Stats;
     private bool ListsFilesByMatch => _args.ListFilesWithMatches || _args.ListFilesWithoutMatch;
@@ -352,8 +353,6 @@ public sealed partial class Rg : IShellTool
             return new Error(Utf8Text.Encode($"rg: {ex.Message}\n"), invocation, 2);
         }
 
-        if (args.Color is "always" or "ansi")
-            return new Error("rg: forced color is not supported\n"u8.ToArray(), invocation, 2);
         showColumn ??= args.VimGrep;
         if (args.VimGrep && filenameMode == FilenameMode.Default)
             filenameMode = FilenameMode.Show;
