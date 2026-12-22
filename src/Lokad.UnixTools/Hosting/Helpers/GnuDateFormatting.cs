@@ -14,6 +14,23 @@ public enum GnuDateFormatDialect
     Strftime
 }
 
+/// <summary>A timestamp rounded down to a CLR tick and the remaining 0–99 nanoseconds.</summary>
+internal readonly record struct NanosecondTimestamp
+{
+    internal DateTimeOffset Value { get; }
+    internal int NanosecondsWithinTick { get; }
+
+    internal NanosecondTimestamp(DateTimeOffset value) : this(value, 0) { }
+
+    internal NanosecondTimestamp(DateTimeOffset value, int nanosecondsWithinTick)
+    {
+        if ((uint)nanosecondsWithinTick >= 100)
+            throw new ArgumentOutOfRangeException(nameof(nanosecondsWithinTick));
+        Value = value;
+        NanosecondsWithinTick = nanosecondsWithinTick;
+    }
+}
+
 /// <summary>Formats timestamps using GNU date-style percent directives.</summary>
 public static class GnuDateFormatting
 {
@@ -49,8 +66,18 @@ public static class GnuDateFormatting
         GnuDateFormatDialect dialect,
         int maximumLength,
         out string result,
+        Action<int> reserveCharacters) =>
+        TryFormat(new NanosecondTimestamp(value), format, dialect, maximumLength, out result, reserveCharacters);
+
+    internal static bool TryFormat(
+        NanosecondTimestamp timestamp,
+        string format,
+        GnuDateFormatDialect dialect,
+        int maximumLength,
+        out string result,
         Action<int> reserveCharacters)
     {
+        var value = timestamp.Value;
         if (maximumLength < 0)
             throw new ArgumentOutOfRangeException(nameof(maximumLength));
 
@@ -243,7 +270,7 @@ public static class GnuDateFormatting
             builder.EnsureCapacity(capacity);
         }
 
-        static FormattedDirective FormatDirective(
+        FormattedDirective FormatDirective(
             DateTimeOffset directiveValue,
             char specifier,
             int colonCount,
@@ -331,10 +358,10 @@ public static class GnuDateFormatting
             };
         }
 
-        static string FormatNanoseconds(DateTimeOffset directiveValue)
+        string FormatNanoseconds(DateTimeOffset directiveValue)
         {
             var ticksWithinSecond = directiveValue.Ticks % TimeSpan.TicksPerSecond;
-            var nanoseconds = ticksWithinSecond * 100;
+            var nanoseconds = ticksWithinSecond * 100 + timestamp.NanosecondsWithinTick;
             return nanoseconds.ToString(Culture).PadLeft(9, '0');
         }
 

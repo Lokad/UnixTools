@@ -68,7 +68,7 @@ public sealed partial class Date : IShellTool
         followed by 'ago'. Arithmetic may follow a calendar date/time.
         Weekdays use English names or three-letter abbreviations.
         Empty input means midnight today; today/yesterday retain the clock's time.
-        Fractions accept up to 9 digits and round down to 100 ns precision.
+        Explicit fractions preserve up to 9 digits, including negative epochs.
         Supported years: 0001-9999; numeric offsets: -14:00 to +14:00.
         Expressions are limited to 4096 characters (4096 bytes per file line).
         Invalid batch lines are reported; later lines continue and exit status is 1.

@@ -49,14 +49,14 @@ public sealed partial class Date
             if (info.Kind == FilePathKind.Missing)
                 await ReportAsync($"{Utf8Text.Decode(reference.File.Display)}: No such file or directory").ConfigureAwait(false);
             else
-                await WriteDateAsync(info.Metadata.ModifiedAt.ToUniversalTime()).ConfigureAwait(false);
+                await WriteDateAsync(new NanosecondTimestamp(info.Metadata.ModifiedAt.ToUniversalTime())).ConfigureAwait(false);
             return exitCode;
         }
 
         // All relative expressions in one invocation share the execution-time clock reading.
         var now = _clock.GetUtcNow().ToUniversalTime();
         if (_source is CurrentTime)
-            await WriteDateAsync(now).ConfigureAwait(false);
+            await WriteDateAsync(new NanosecondTimestamp(now)).ConfigureAwait(false);
         else if (_source is Expression expression)
             await WriteExpressionAsync(expression.Text).ConfigureAwait(false);
         else if (_source is BatchInput batch)
@@ -140,7 +140,7 @@ public sealed partial class Date
 
             // This is a deliberately bounded grammar, not the culture-dependent general date parser.
             // Reuse exact calendar parsing for validity; GNU expressions have their own UTC semantics.
-            static bool TryParseInput(string input, DateTimeOffset now, out DateTimeOffset value)
+            static bool TryParseInput(string input, DateTimeOffset now, out NanosecondTimestamp value)
             {
                 value = default;
                 if (input.Length > MaximumInputCharacters || input.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
@@ -148,7 +148,7 @@ public sealed partial class Date
                 var text = input.AsSpan().Trim(" \t");
                 if (text.IsEmpty)
                 {
-                    value = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+                    value = new NanosecondTimestamp(new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero));
                     return true;
                 }
                 if (text[0] == '@')
@@ -162,10 +162,11 @@ public sealed partial class Date
                 {
                     var days = ((int)weekday - (int)now.DayOfWeek + 7) % 7;
                     days = words[0].Equals("last", StringComparison.OrdinalIgnoreCase) ? days - 7 : days == 0 ? 7 : days;
-                    return TryShift(new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero), days * TimeSpan.TicksPerDay, out value);
+                    return TryShift(new NanosecondTimestamp(new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero)),
+                        days * TimeSpan.TicksPerDay, out value);
                 }
 
-                var origin = now;
+                var origin = new NanosecondTimestamp(now);
                 var firstRelative = 0;
                 // Default and RFC output have at most six words. Preserve timestamp offsets,
                 // but a signed count following a calendar date belongs to the relative unit.
@@ -228,7 +229,7 @@ public sealed partial class Date
                 }
                 return TryShift(origin, seconds * TimeSpan.TicksPerSecond, out value);
 
-                static bool TryEpoch(ReadOnlySpan<char> number, out DateTimeOffset timestamp)
+                static bool TryEpoch(ReadOnlySpan<char> number, out NanosecondTimestamp timestamp)
                 {
                     timestamp = default;
                     var digits = number;
@@ -255,22 +256,30 @@ public sealed partial class Date
                     var maximum = (DateTime.MaxValue.Ticks + 1 - DateTimeOffset.UnixEpoch.Ticks) / (decimal)TimeSpan.TicksPerSecond;
                     if (seconds < minimum || seconds >= maximum)
                         return false;
-                    var ticks = decimal.Floor(seconds * TimeSpan.TicksPerSecond) + DateTimeOffset.UnixEpoch.Ticks;
-                    timestamp = new DateTimeOffset((long)ticks, TimeSpan.Zero);
+                    // Floor before extracting the remainder so @-0.000000001
+                    // lies 99 ns after the final tick of the previous second.
+                    var exactTicks = seconds * TimeSpan.TicksPerSecond;
+                    var ticks = decimal.Floor(exactTicks);
+                    timestamp = new NanosecondTimestamp(
+                        new DateTimeOffset((long)ticks + DateTimeOffset.UnixEpoch.Ticks, TimeSpan.Zero),
+                        (int)((exactTicks - ticks) * 100));
                     return true;
                 }
 
-                static bool TryAbsolute(ReadOnlySpan<char> source, out DateTimeOffset timestamp)
+                static bool TryAbsolute(ReadOnlySpan<char> source, out NanosecondTimestamp timestamp)
                 {
                     timestamp = default;
                     const DateTimeStyles styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal | DateTimeStyles.AllowWhiteSpaces;
                     if (DateOnly.TryParseExact(source, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
                     {
-                        timestamp = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+                        timestamp = new NanosecondTimestamp(new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
                         return true;
                     }
-                    if (DateTimeOffset.TryParseExact(source, "ddd MMM d HH:mm:ss 'UTC' yyyy", CultureInfo.InvariantCulture, styles, out timestamp))
+                    if (DateTimeOffset.TryParseExact(source, "ddd MMM d HH:mm:ss 'UTC' yyyy", CultureInfo.InvariantCulture, styles, out var value))
+                    {
+                        timestamp = new NanosecondTimestamp(value);
                         return true;
+                    }
 
                     // Normalize the spellings exact parsing does not share with GNU date.
                     // Scratch is bounded by the expression limit, including a longer UTC suffix.
@@ -311,6 +320,7 @@ public sealed partial class Date
                         buffer.Slice(length - 6, 6).CopyTo(buffer[end..]);
                         length = end + 6;
                     }
+                    var remainder = 0;
                     var point = -1;
                     for (var index = 1; index < length; index++)
                         if (buffer[index] is '.' or ',' && char.IsAsciiDigit(buffer[index - 1]))
@@ -329,11 +339,17 @@ public sealed partial class Date
                         buffer[point] = '.';
                         if (count > 7)
                         {
+                            remainder = (buffer[point + 8] - '0') * 10;
+                            if (count == 9)
+                                remainder += buffer[point + 9] - '0';
                             buffer[end..length].CopyTo(buffer[(point + 8)..]);
                             length -= count - 7;
                         }
                     }
-                    return DateTimeOffset.TryParseExact(buffer[..length], TimestampFormats, CultureInfo.InvariantCulture, styles, out timestamp);
+                    if (!DateTimeOffset.TryParseExact(buffer[..length], TimestampFormats, CultureInfo.InvariantCulture, styles, out value))
+                        return false;
+                    timestamp = new NanosecondTimestamp(value, remainder);
+                    return true;
                 }
 
                 static bool TryWeekday(string word, out DayOfWeek weekday)
@@ -364,12 +380,13 @@ public sealed partial class Date
                     return seconds != 0;
                 }
 
-                static bool TryShift(DateTimeOffset origin, long ticks, out DateTimeOffset timestamp)
+                static bool TryShift(NanosecondTimestamp origin, long ticks, out NanosecondTimestamp timestamp)
                 {
                     timestamp = default;
-                    if (ticks < -origin.UtcTicks || ticks > DateTime.MaxValue.Ticks - origin.UtcTicks)
+                    if (ticks < -origin.Value.UtcTicks || ticks > DateTime.MaxValue.Ticks - origin.Value.UtcTicks)
                         return false;
-                    timestamp = new DateTimeOffset(origin.UtcTicks + ticks, TimeSpan.Zero);
+                    timestamp = new NanosecondTimestamp(new DateTimeOffset(origin.Value.UtcTicks + ticks, TimeSpan.Zero),
+                        origin.NanosecondsWithinTick);
                     return true;
                 }
             }
@@ -382,7 +399,7 @@ public sealed partial class Date
             outputOpen &= diagnostics.CanWriteTo(_invocation.StdOut);
         }
 
-        async Task WriteDateAsync(DateTimeOffset value)
+        async Task WriteDateAsync(NanosecondTimestamp value)
         {
             cancellationToken.ThrowIfCancellationRequested();
             formattingMemory.Resize(0);

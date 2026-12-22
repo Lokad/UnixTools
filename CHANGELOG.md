@@ -170,6 +170,8 @@
 - `fold` supports `-b`, `-c`, `-s` and numeric widths. Carriage returns reset the
   display column. `nl` pads after the sign. `column` skips blank rows unless
   `-L` is set. `date` uses the last value within each source and format family.
+  It preserves all nine fractional digits of explicit timestamps. Host clocks
+  and file timestamps keep the precision supplied by the host.
 - Registered `echo` accepts consecutive Bash option groups and interprets
   escapes under `-e`. Registered `printf` returns 1 for numeric range errors.
   `expr length` counts UTF-8 characters. `seq` accepts `-s` and `-f` for integer ranges.

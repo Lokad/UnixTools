@@ -96,7 +96,7 @@ public sealed class DateTestsEndToEnd
             """.ReplaceLineEndings("\n"), EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2026-01-05\n2026-01-05 2026-W02 1\n2026-01-06 2026-W02 2\n0.123456700\n", result.StdOut);
+        Assert.Equal("2026-01-05\n2026-01-05 2026-W02 1\n2026-01-06 2026-W02 2\n0.123456789\n", result.StdOut);
         Assert.Empty(result.StdErr);
     }
 }
