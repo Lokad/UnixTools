@@ -17,7 +17,7 @@ public sealed partial class Find
         private readonly byte[] _literals;
         private readonly Field[] _fields;
         private readonly List<Part> _parts = [];
-        private readonly string? _error;
+        internal string? Error { get; }
         private readonly bool _needsMetadata;
 
         internal bool NeedsSize { get; }
@@ -70,7 +70,7 @@ public sealed partial class Find
                 }
                 if (index == bytes.Length)
                 {
-                    _error = "find: error: % at end of format string";
+                    Error = "find: error: % at end of format string";
                     break;
                 }
                 var code = (char)bytes[index++];
@@ -107,12 +107,12 @@ public sealed partial class Find
             }
         }
 
-        internal async Task WriteAsync(EvaluationContext context)
+        internal async Task WriteAsync(EvaluationContext context, ShellOutputBuffer output)
         {
             var token = context.CancellationToken;
             token.ThrowIfCancellationRequested();
-            if (_error != null)
-                throw new FindRuntimeErrorException(_error);
+            if (Error != null)
+                throw new FindRuntimeErrorException(Error);
 
             if (_needsMetadata)
                 await EnsureMetadataAsync(context.Host, context.VisitCache,
@@ -138,7 +138,6 @@ public sealed partial class Find
                 };
             }
 
-            var output = context.Output;
             foreach (var part in _parts)
             {
                 if (!output.IsOpen)

@@ -59,6 +59,8 @@ public sealed partial class Find : IShellTool
         Actions:
           -print, -print0           print paths with LF or NUL delimiters
           -printf FORMAT           print formatted fields (see below)
+          -fprint FILE, -fprint0 FILE, -fprintf FILE FORMAT
+                                   truncate FILE before traversal and send output there
           -ls                      print detailed file metadata
           -exec COMMAND ... \;      replace each {} with the path for this match
           -exec COMMAND ... {} +    run a command with batches of matching paths
@@ -170,9 +172,42 @@ public sealed partial class Find : IShellTool
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        using var facts = new SearchFacts(clock.GetUtcNow());
+        using var reportMemory = _setup.Reports.Length == 0 ? null : host.MemoryBudget.Reserve(ShellOutputBuffer.TargetBufferSize);
+        var status = 1;
+        (ResolvedPath Path, DescriptorCloseResult Result)? failure = null;
         try
         {
-            using var facts = new SearchFacts(clock.GetUtcNow());
+            status = await RunAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Close all owned reports even after cancellation, keeping the earliest failure.
+            foreach (var (path, descriptor) in facts.Reports.Values)
+            {
+                var result = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
+                if (!result.Closed)
+                    failure ??= (path, result);
+            }
+        }
+        if (status == 0 && failure is { } close)
+        {
+            close.Result.Exception?.Throw();
+            if (close.Result.Error != null)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("find", close.Path.Display, close.Result.Error),
+                    cancellationToken).ConfigureAwait(false);
+                return 1;
+            }
+        }
+        return status;
+    }
+
+    private async Task<int> RunAsync(IShellHost host, SearchFacts facts, ShellOutputBuffer output,
+        ShellDiagnosticWriter diagnostics, CancellationToken cancellationToken)
+    {
+        try
+        {
             foreach (var term in _setup.Timestamps)
             {
                 if (!DateExpression.TryParse(term.Text, facts.StartTime, out var stamp))
@@ -195,6 +230,26 @@ public sealed partial class Find : IShellTool
             }
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
+
+            if (_setup.Reports.Length != 0)
+            {
+                // All actions flush synchronously with respect to the next expression term.
+                facts.ReportBuffer = new byte[ShellOutputBuffer.TargetBufferSize];
+                facts.Reports.EnsureCapacity(_setup.Reports.Length);
+                foreach (var report in _setup.Reports)
+                {
+                    var path = report.Path;
+                    var opened = await host.OpenWritableFileAsync(path.Lookup, WritableFileOpenMode.WriteTruncate,
+                        FileCreationMode.OpenOrCreate, FileWriteRetention.ReleaseOnClose, cancellationToken).ConfigureAwait(false);
+                    if (opened.FileDescriptor is not { } descriptor)
+                    {
+                        await ReportPathErrorAsync(diagnostics, output, path.Display, opened.Error, cancellationToken)
+                            .ConfigureAwait(false);
+                        return 1;
+                    }
+                    facts.Reports.Add(report.Key, (path, descriptor));
+                }
+            }
 
             if (_roots is FileList list)
             {
@@ -642,7 +697,25 @@ public sealed partial class Find : IShellTool
                 await context.Output.FlushAsync().ConfigureAwait(false);
                 return true;
             case PrintfTerm print:
-                await print.Format.WriteAsync(context).ConfigureAwait(false);
+                if (print.Report is not { } report)
+                {
+                    await print.Format.WriteAsync(context, context.Output).ConfigureAwait(false);
+                    return true;
+                }
+                var facts = context.VisitCache.Facts;
+                using (var named = new ShellOutputBuffer(context.Host, facts.Reports[report.Key].Descriptor,
+                    facts.ReportBuffer, context.CancellationToken))
+                {
+                    await print.Format.WriteAsync(context, named).ConfigureAwait(false);
+                    if (!named.IsOpen)
+                    {
+                        await ReportPathErrorAsync(context.Diagnostics, context.Output, report.Path.Display,
+                            named.Result.Error ?? new OperationError("Output closed before report completed\n"),
+                            context.CancellationToken).ConfigureAwait(false);
+                        context.Control = TraversalControl.Quit;
+                        return false;
+                    }
+                }
                 return true;
             case SimpleTerm { Kind: SimpleKind.Ls }:
                 await ExecuteLsAsync().ConfigureAwait(false);
@@ -1218,7 +1291,13 @@ public sealed partial class Find : IShellTool
     }
 
     private sealed record SizeTerm(SizePredicate Size) : Term;
-    private sealed record PrintfTerm(PrintFormat Format) : Term;
+    private sealed record Report(ResolvedPath Path)
+    {
+        // Preserve directory requirements and parent traversals in the sharing key.
+        public string Key { get; } = Path.Lookup.Path.EndsWith('/') || Path.Lookup.Path.EndsWith("/.", StringComparison.Ordinal)
+            ? Path.Lookup.Path : PathResolution.GetTraversalKey(Path.Lookup, Path.Absolute);
+    }
+    private sealed record PrintfTerm(PrintFormat Format, Report? Report) : Term;
     private sealed record ExecTerm(ExecAction Action) : Term;
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
@@ -1513,7 +1592,22 @@ public sealed partial class Find : IShellTool
                 case "iwholename":
                     return ParsePattern(parser, value, hasValue, PatternSubject.Path, name[0] == 'i');
                 case "printf":
-                    return ParsePrintf(parser, value, hasValue);
+                    return ParsePrintf(parser, value, hasValue, null);
+                case "fprint":
+                case "fprint0":
+                case "fprintf":
+                    if (!TryReadValue(parser, value, hasValue, out var output)
+                        || !PathResolution.TryResolveArgument(output, _currentDirectory, out var destination))
+                    {
+                        _errorCode = 1;
+                        _error = "find: invalid report path\n"u8.ToArray();
+                        return false;
+                    }
+                    var report = new Report(destination);
+                    if (name == "fprintf")
+                        return ParsePrintf(parser, string.Empty, false, report);
+                    AddTerm(new PrintfTerm(new PrintFormat(name == "fprint" ? "%p\n" : "%p\0"), report));
+                    return true;
                 case "mtime":
                 case "mmin":
                     return ParseNumeric(parser, value, hasValue, name == "mtime" ? TimeUnit.Days : TimeUnit.Minutes);
@@ -1673,7 +1767,7 @@ public sealed partial class Find : IShellTool
             return true;
         }
 
-        private bool ParsePrintf(CommandLineOptionParser parser, string value, bool hasValue)
+        private bool ParsePrintf(CommandLineOptionParser parser, string value, bool hasValue, Report? report)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {
@@ -1687,7 +1781,14 @@ public sealed partial class Find : IShellTool
             if (!_invocation.TryChargeArgumentCopies(Encoding.UTF8.GetByteCount(text)
                     + 48L * text.AsSpan().Count('%'), out _error))
                 return false;
-            AddTerm(new PrintfTerm(new PrintFormat(text)));
+            var format = new PrintFormat(text);
+            if (report != null && format.Error != null)
+            {
+                _errorCode = 1;
+                _error = Utf8Text.EncodeLine(format.Error);
+                return false;
+            }
+            AddTerm(new PrintfTerm(format, report));
             return true;
         }
 
