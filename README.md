@@ -63,6 +63,8 @@ For plain paths without branches or totals, use `tree -if --noreport`. The `-P` 
 
 `tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-r` reverses the order within each group.
 
+`tree --prune` drops branches with no visible descendants. Combine it with `--matchdirs` to keep matching empty directories. `-o FILE` opens the report after discovery finishes, so a newly created report stays out of its own listing. Both modes retain entries against the host memory budget.
+
 ## Dates
 
 `stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.

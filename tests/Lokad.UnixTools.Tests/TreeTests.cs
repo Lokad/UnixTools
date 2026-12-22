@@ -9,11 +9,92 @@ using ShellTreeTool = Lokad.UnixTools.Tools.Tree;
 using Lokad.UnixTools.Tree;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed class TreeTests
 {
+    [Theory]
+    [InlineData("-P a", "d\ns\nt\na\n\n3 directories, 1 file\n")]
+    [InlineData("-P s", "d\ns\nb\nt\na\n\n3 directories, 2 files\n")]
+    [InlineData("-P empty", "d\n\n0 directories, 0 files\n")]
+    [InlineData("-P empty --matchdirs", "d\nempty\n\n2 directories, 0 files\n")]
+    [InlineData("-P a -L1", "d\n\n0 directories, 0 files\n")]
+    [InlineData("-P s -L1 --matchdirs", "d\ns\n\n2 directories, 0 files\n")]
+    [InlineData("-d", "d\nempty\ns\nt\n\n4 directories\n")]
+    public async Task PruneCountsOnlySurvivingBranches(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/s/t/a", "a");
+        host.AddFile("/d/s/b", "b");
+        host.AddDirectory("/d/empty");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["-i", "--prune", "--prune", .. flags.Split(' '), "d"])));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task NamedReportDoesNotDiscoverItselfOrOverwriteEarlierOption()
+    {
+        var budget = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/keep", "sentinel");
+        host.AddDirectory("/d/z");
+        host.AddFile("/d/a/x", "");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "--prune", "-o", "keep", "-od/result", "d")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d\n└── a\n    └── x\n\n2 directories, 1 file\n", host.ReadFile("/d/result"));
+        Assert.Equal("sentinel", host.ReadFile("/keep"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task UnaffordableReportLeavesExistingFileInPlace()
+    {
+        var budget = new MemoryGovernor(65536);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/keep", "sentinel");
+        host.AddFile("/d/a", "a");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-okeep", "d")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("budget", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("sentinel", host.ReadFile("/keep"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(true, "tree: report: write failed\n")]
+    [InlineData(false, "tree: report: close failed\n")]
+    public async Task ReportOwnerClosesOnceAndKeepsFirstFailure(bool writeError, string expected)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueDirectoryEntries([]);
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueAppendResult(writeError ? DescriptorWriteResult.Failure(new OperationError("write failed\n"))
+            : DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "-oreport", "--noreport", "d")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
+        Assert.Equal(FileDescriptor.StdErr, host.Appends[^1].Descriptor);
+        Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(host.Appends[^1].Content));
+    }
+
     [Theory]
     [InlineData("-v --sort=name", "a002\na02\na10\na2\n")]
     [InlineData("--sort=name -vv", "a002\na02\na2\na10\n")]

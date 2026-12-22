@@ -29,6 +29,10 @@ public partial record TreeArgs
     [Argument("Ignore patterns (pipe-separated).", Short = 'I', ConsumeNextValueVerbatim = true)] public string[] IgnorePatterns { get; init; } = [];
     [Argument("Include matching files (pipe-separated).", Short = 'P', ConsumeNextValueVerbatim = true)]
     public string[] Patterns { get; init; } = [];
+    [Argument("Remove empty branches after filtering.", Long = "prune", AllowRepeated = true)]
+    public bool Prune { get; init; }
+    [Argument("Write the completed listing to a file.", Short = 'o', ConsumeNextValueVerbatim = true)]
+    public string? Output { get; init; }
     [Argument("Include descendants of matching directories.", Long = "matchdirs", AllowRepeated = true)]
     public bool MatchDirectories { get; init; }
     [Argument("Reverse the sort order.", Short = 'r', AllowRepeated = true)]
@@ -51,6 +55,8 @@ public partial record TreeArgs
 public sealed class Tree : IShellTool
 {
     private enum Order { Name, Version, Size, None }
+    private readonly record struct Node(ReadOnlyMemory<byte> Name, FilePathKind Kind, long? Size, List<Node>? Children);
+    private readonly ResolvedPath? _destination;
     private readonly Order _order;
     private readonly TreeArgs _args;
     private readonly ResolvedPath[] _paths;
@@ -60,10 +66,11 @@ public sealed class Tree : IShellTool
     private readonly Pattern[] _include;
     private readonly bool _matchPaths;
 
-    private Tree(TreeArgs args, Order order, CommandInvocation invocation)
+    private Tree(TreeArgs args, Order order, ResolvedPath? destination, CommandInvocation invocation)
     {
         _args = args;
         _order = order;
+        _destination = destination;
         _stdOut = invocation.StdOut;
         _stdErr = invocation.StdErr;
         _paths = args.Paths.Length == 0 ? [Resolve(".")] : args.Paths.Select(p => Resolve(p.Raw)).ToArray();
@@ -123,7 +130,15 @@ public sealed class Tree : IShellTool
                 }
                 arguments.Add(token);
             }
-            return new Tree(Parser.ParseTokenized<TreeArgs>(new TokenizedArguments(arguments)), order, invocation);
+            var args = Parser.ParseTokenized<TreeArgs>(new TokenizedArguments(arguments));
+            ResolvedPath? destination = null;
+            if (args.Output is { } output)
+            {
+                if (!PathResolution.TryResolveArgument(output, invocation.CurrentDirectory, out var path))
+                    return new Error("tree: invalid output path\n"u8.ToArray(), invocation, 1);
+                destination = path;
+            }
+            return new Tree(args, order, destination, invocation);
         }
         catch (ParseException ex)
         {
@@ -134,8 +149,30 @@ public sealed class Tree : IShellTool
     /// <inheritdoc />
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
-        using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        try
+        {
+            return await RunAsync(host, diagnostics, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            await diagnostics.WriteAsync("tree: shared memory budget exhausted\n", cancellationToken).ConfigureAwait(false);
+            return 1;
+        }
+    }
+
+    private async Task<int> RunAsync(IShellHost host, ShellDiagnosticWriter diagnostics, CancellationToken cancellationToken)
+    {
+        // Reserve the writer before any output can be truncated. The stdout writer is idle for -o
+        // and relinquishes its buffer before the named writer receives it.
+        using var reservation = host.MemoryBudget.Reserve(ShellOutputBuffer.TargetBufferSize);
+        var storage = new byte[ShellOutputBuffer.TargetBufferSize];
+        using var standard = new ShellOutputBuffer(host, _stdOut, storage, cancellationToken);
+        var output = standard;
+        using var retained = new MemoryCapacity(host.MemoryBudget, 0);
+        var prune = _args.Prune && !_args.DirsOnly;
+        List<Node>? roots = prune || _destination.HasValue ? [] : null;
+        var errors = 0;
         var sizesRequested = _args.HumanSize || _args.ShowSize;
         var needChildSizes = sizesRequested || _order == Order.Size;
         var ancestors = new List<bool>();
@@ -158,42 +195,116 @@ public sealed class Tree : IShellTool
             var missing = kind == FilePathKind.Missing;
             if (missing)
                 status = 2;
-            else if (kind != FilePathKind.Directory)
-                files++;
-            await WriteEntryAsync(path.Display, sizesRequested && !missing ? result.Info.Metadata.GetRequiredSize() : null,
-                kind != FilePathKind.Directory).ConfigureAwait(false);
+            long? size = sizesRequested && !missing ? result.Info.Metadata.GetRequiredSize() : null;
+            if (roots == null)
+                await WriteEntryAsync(path.Display, size, kind != FilePathKind.Directory).ConfigureAwait(false);
+            else
+                retained.Grow(256L + path.Display.Length);
+            List<Node>? children = roots != null && kind == FilePathKind.Directory ? [] : null;
             if (kind == FilePathKind.Directory && output.IsOpen)
-                await VisitAsync(path, MatchesDirectory(path)).ConfigureAwait(false);
+            {
+                await VisitAsync(path, MatchesDirectory(path), children).ConfigureAwait(false);
+                if (children is { Count: > 0 })
+                    directories++;
+            }
+            else if (!missing)
+                files++;
+            roots?.Add(new Node(path.Display, kind, size, children));
         }
 
-        if (output.IsOpen && !_args.NoReport)
+        if (_destination is not { } target)
         {
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-            await output.WriteIntegerAsync(directories).ConfigureAwait(false);
-            await output.WriteUtf8Async(directories == 1 ? " directory".AsMemory() : " directories".AsMemory()).ConfigureAwait(false);
-            if (!_args.DirsOnly)
-            {
-                await output.WriteUtf8Async(", ".AsMemory()).ConfigureAwait(false);
-                await output.WriteIntegerAsync(files).ConfigureAwait(false);
-                await output.WriteUtf8Async(files == 1 ? " file".AsMemory() : " files".AsMemory()).ConfigureAwait(false);
-            }
-            await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
-            await output.FlushAsync().ConfigureAwait(false);
+            await RenderAsync().ConfigureAwait(false);
+            return Math.Max(status, output.Result.IsError ? 1 : 0);
         }
-        return Math.Max(status, output.Result.IsError ? 1 : 0);
+
+        // Finish discovery first so a newly created report cannot become its own input.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (status != 0 && roots is { Count: 0 })
+            return status;
+        standard.Dispose();
+        var opened = await host.OpenWritableFileAsync(target.Lookup, WritableFileOpenMode.WriteTruncate,
+            FileCreationMode.OpenOrCreate, FileWriteRetention.ReleaseOnClose, cancellationToken).ConfigureAwait(false);
+        if (opened.FileDescriptor is not { } owned)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tree", target.Display, opened.Error),
+                cancellationToken).ConfigureAwait(false);
+            return Math.Max(status, 1);
+        }
+
+        var completed = false;
+        OperationError? failure = null;
+        try
+        {
+            using var named = new ShellOutputBuffer(host, owned, storage, cancellationToken);
+            output = named;
+            await RenderAsync().ConfigureAwait(false);
+            completed = output.IsOpen;
+            if (!completed)
+                failure = output.Result.Error ?? new OperationError("Output closed before the listing was written\n");
+        }
+        finally
+        {
+            var close = await host.CloseOwnedDescriptorAsync(owned, operationFailed: !completed).ConfigureAwait(false);
+            failure ??= close;
+        }
+        if (failure != null)
+        {
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tree", target.Display, failure),
+                cancellationToken).ConfigureAwait(false);
+            return Math.Max(status, 1);
+        }
+        return status;
+
+        async Task RenderAsync()
+        {
+            if (roots != null)
+                await WriteNodesAsync(roots, true).ConfigureAwait(false);
+            if (output.IsOpen && !_args.NoReport)
+            {
+                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                await output.WriteIntegerAsync(directories).ConfigureAwait(false);
+                await output.WriteUtf8Async(directories == 1 ? " directory".AsMemory() : " directories".AsMemory()).ConfigureAwait(false);
+                if (!_args.DirsOnly)
+                {
+                    await output.WriteUtf8Async(", ".AsMemory()).ConfigureAwait(false);
+                    await output.WriteIntegerAsync(files).ConfigureAwait(false);
+                    await output.WriteUtf8Async(files == 1 ? " file".AsMemory() : " files".AsMemory()).ConfigureAwait(false);
+                }
+                await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
+                await output.FlushAsync().ConfigureAwait(false);
+            }
+        }
+
+        async Task WriteNodesAsync(List<Node> nodes, bool root)
+        {
+            for (var index = 0; index < nodes.Count && output.IsOpen; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var node = nodes[index];
+                if (!root)
+                    ancestors.Add(index + 1 < nodes.Count);
+                await WriteEntryAsync(node.Name, node.Size, root && node.Kind != FilePathKind.Directory).ConfigureAwait(false);
+                if (node.Children is { Count: > 0 } descendants && output.IsOpen)
+                    await WriteNodesAsync(descendants, false).ConfigureAwait(false);
+                if (!root)
+                    ancestors.RemoveAt(ancestors.Count - 1);
+            }
+        }
 
         async Task DiagnoseAsync(ResolvedPath path, OperationError error)
         {
+            errors++;
             status = Math.Max(status, 1);
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("tree", path.Display, error), output,
                 cancellationToken).ConfigureAwait(false);
         }
 
         bool MatchesDirectory(ResolvedPath path) =>
-            _args.MatchDirectories && _include.Length > 0 && Matches(_include, true,
+            (_args.MatchDirectories || prune) && _include.Length > 0 && Matches(_include, true,
                 Utf8Text.Encode(path.Absolute.FileName).Span, path.Display.Span, cancellationToken);
 
-        async Task VisitAsync(ResolvedPath path, bool includeAll)
+        async Task VisitAsync(ResolvedPath path, bool includeAll, List<Node>? nodes)
         {
             if (ancestors.Count >= _args.MaxDepth)
                 return;
@@ -209,7 +320,7 @@ public sealed class Tree : IShellTool
             }
 
             var entries = listing.Entries;
-            using var storage = new MemoryCapacity(host.MemoryBudget, 0);
+            using var listingMemory = new MemoryCapacity(host.MemoryBudget, 0);
             var listed = new List<TreeEntry>();
             for (var index = 0; index < entries.Count; index++)
             {
@@ -234,7 +345,7 @@ public sealed class Tree : IShellTool
                     !Matches(_include, false, name.Span, full.Span, cancellationToken))
                     continue;
 
-                storage.Grow(192L + name.Length);
+                listingMemory.Grow(192L + name.Length);
                 listed.Add(new TreeEntry(name, entry.Kind, index, listing.Metadata?[index]?.Size));
             }
 
@@ -258,7 +369,7 @@ public sealed class Tree : IShellTool
             }
 
             // Like tree, only count a starting directory if it has visible children.
-            if (ancestors.Count == 0 && listed.Count > 0)
+            if (nodes == null && ancestors.Count == 0 && listed.Count > 0)
                 directories++;
             for (var index = 0; index < listed.Count && output.IsOpen; index++)
             {
@@ -275,16 +386,32 @@ public sealed class Tree : IShellTool
 
                 var child = entry.IsDirectory || _args.FullPath
                     ? path.Child(name, FileLinkFollowing.NoFollow) : default;
+                var display = _args.FullPath ? child.Display : entry.Name;
+                var checkpoint = retained.Bytes;
                 ancestors.Add(index + 1 < listed.Count);
-                await WriteEntryAsync(_args.FullPath ? child.Display : entry.Name, size, false).ConfigureAwait(false);
+                if (nodes == null)
+                    await WriteEntryAsync(display, size, false).ConfigureAwait(false);
+                else
+                    retained.Grow(256L + display.Length);
+                List<Node>? children = nodes != null && entry.IsDirectory ? [] : null;
+                var keep = true;
                 if (entry.IsDirectory)
                 {
-                    directories++;
+                    var matched = MatchesDirectory(child);
+                    var priorErrors = errors;
                     if (output.IsOpen)
-                        await VisitAsync(child, includeAll || MatchesDirectory(child)).ConfigureAwait(false);
+                        await VisitAsync(child, includeAll || matched, children).ConfigureAwait(false);
+                    // An incomplete listing does not establish that the directory is empty.
+                    keep = !prune || children is { Count: > 0 } || priorErrors != errors || matched && _args.MatchDirectories;
+                    if (keep)
+                        directories++;
                 }
                 else
                     files++;
+                if (keep)
+                    nodes?.Add(new Node(display, entry.Kind, size, children));
+                else
+                    retained.Resize(checkpoint);
                 ancestors.RemoveAt(ancestors.Count - 1);
             }
 
