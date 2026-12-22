@@ -197,6 +197,15 @@ public sealed class Comm : IShellTool
                     : order.Compare(left.Value.Content, right.Value.Content);
                 var column = comparison < 0 ? CommColumn.First : comparison > 0 ? CommColumn.Second : CommColumn.Common;
                 order.SawUnpaired |= column != CommColumn.Common;
+                // The first unequal pair enables automatic checking of the
+                // transitions into these records. Diagnose each in merge order.
+                if (_order == OrderCheck.Automatic && order.SawUnpaired)
+                {
+                    if (comparison <= 0)
+                        await ReportDisorderAsync(0).ConfigureAwait(false);
+                    if (comparison >= 0)
+                        await ReportDisorderAsync(1).ConfigureAwait(false);
+                }
                 counts[(int)column]++;
                 var record = comparison > 0 ? right.GetValueOrDefault() : left.GetValueOrDefault();
                 await WriteColumnAsync(record, column).ConfigureAwait(false);
@@ -246,10 +255,20 @@ public sealed class Comm : IShellTool
                 ? DelimitedRecordReader.GetRetainedMemoryBytes(value.Content) : 0;
             if (record is not { } current)
                 order.Release(index);
-            else if (order.IsFirstDisorder(index, current.Content))
+            else
+            {
+                order.Observe(index, current.Content);
+                if (_order == OrderCheck.Always)
+                    await ReportDisorderAsync(index).ConfigureAwait(false);
+            }
+            return record;
+        }
+
+        async ValueTask ReportDisorderAsync(int index)
+        {
+            if (order.TryReportDisorder(index))
                 await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
                     output, cancellationToken).ConfigureAwait(false);
-            return record;
         }
 
         async ValueTask WriteColumnAsync(DelimitedRecord record, CommColumn column)

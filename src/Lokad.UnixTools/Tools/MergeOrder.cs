@@ -10,28 +10,44 @@ internal enum OrderCheck { Automatic, Always, Never }
 internal sealed class MergeOrder(OrderCheck check, bool ignoreCase)
 {
     private readonly ReadOnlyMemory<byte>[] _previous = new ReadOnlyMemory<byte>[2];
+    private readonly bool[] _descending = new bool[2];
     private readonly bool[] _reported = new bool[2];
 
     public bool SawUnpaired { get; set; }
     public bool HasError => _reported[0] || _reported[1];
     public bool ShouldStop => HasError && check == OrderCheck.Always;
 
-    /// <summary>Tests adjacent keys only after a mismatch in automatic mode, once per disordered input.</summary>
-    public bool IsFirstDisorder(int index, ReadOnlyMemory<byte> key)
+    /// <summary>Record only the transition into the current key. No extra record is retained.</summary>
+    public void Observe(int index, ReadOnlyMemory<byte> key)
     {
         if (check == OrderCheck.Never || _reported[index])
-            return false;
-        var previous = _previous[index];
+            return;
+        _descending[index] = Compare(_previous[index], key) > 0;
         _previous[index] = key;
-        if ((check == OrderCheck.Automatic && !SawUnpaired)
-            || Compare(previous, key) <= 0)
+    }
+
+    /// <summary>Claim a diagnostic at most once per input, when the current key is consumed.</summary>
+    public bool TryReportDisorder(int index)
+    {
+        if (!_descending[index] || (check == OrderCheck.Automatic && !SawUnpaired))
             return false;
         _reported[index] = true;
-        _previous[index] = default;
+        Release(index);
         return true;
     }
 
-    public void Release(int index) => _previous[index] = default;
+    /// <summary>Join checks order immediately when looking ahead to the next group.</summary>
+    public bool IsFirstDisorder(int index, ReadOnlyMemory<byte> key)
+    {
+        Observe(index, key);
+        return TryReportDisorder(index);
+    }
+
+    public void Release(int index)
+    {
+        _previous[index] = default;
+        _descending[index] = false;
+    }
 
     public int Compare(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) => ignoreCase
         ? ByteMemoryComparer.CompareAsciiIgnoreCase(left.Span, right.Span)

@@ -3,6 +3,33 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class CommTestsEndToEnd
 {
     [Theory]
+    [InlineData("", "a", "b", "\t\tz\na\n\tb\n", 1)]
+    [InlineData("--total", "a", "b", "\t\tz\na\n\tb\n1\t1\t1\ttotal\n", 1)]
+    [InlineData("-z", "b", "a", "\t\tz\0\ta\0b\0", 2)]
+    [InlineData("-123", "b", "a", "", 2)]
+    public async Task FirstUnequalPairChecksBothIncomingTransitions(
+        string options, string left, string right, string output, int first)
+    {
+        var end = options == "-z" ? '\0' : '\n';
+        var tree = EndToEndHarness.BuildTree([("/l", $"z{end}{left}{end}"), ("/r", $"z{end}{right}{end}")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {options} l r", tree);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Equal($"comm: file {first} is not in sorted order\ncomm: file {3 - first} is not in sorted order\n" +
+            "comm: input is not in sorted order\n", result.StdErr);
+    }
+
+    [Fact]
+    public async Task EarlierMatchingDisorderIsNotReplayedAtALaterMismatch()
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", "z\na\na\n"), ("/r", "z\na\nb\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync("comm l r", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("\t\tz\n\t\ta\na\n\tb\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("-12", "c\n", "comm: file 1 is not in sorted order\ncomm: input is not in sorted order\n")]
     [InlineData("--check-order --nocheck-order -12", "c\n", "")]
     [InlineData("--nocheck-order --check-order --check-order --total", "\ta\n\tb\n\t\tc\n",
