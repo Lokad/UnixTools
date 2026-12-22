@@ -11,6 +11,7 @@ public sealed partial class Find
     private sealed class SearchFacts(DateTimeOffset startTime)
     {
         public DateTimeOffset StartTime { get; } = startTime;
+        public Dictionary<TimestampTerm, DateTimeOffset> Timestamps { get; } = [];
         public Dictionary<FilePathLookup, FileMetadata> References { get; } = [];
     }
 

@@ -676,8 +676,48 @@ public sealed class FindTests
         Assert.Equal("/b.txt", invocation.Arguments[1].ToUtf8String());
     }
 
+    [Theory]
+    [InlineData("-mtime 0 -daystart -mtime 1", "yesterday\nmidnight\n")]
+    [InlineData("-daystart -mtime 0", "noon\nlate\n")]
+    [InlineData("-daystart -daystart -mmin 1", "late\n")]
+    [InlineData("-newermt @0", "noon\nlate\n")]
+    [InlineData("-newermt 1970-01-01", "noon\nlate\n")]
+    [InlineData("-newermt now -newermt now", "late\n")]
+    [InlineData("-newermm noon", "late\n")]
+    public async Task AgeAnchorsArePositionalAndReferencesAreStrict(string predicates, string expected)
+    {
+        var clock = new DateTestClock { Now = DateTimeOffset.UnixEpoch.AddHours(12) };
+        var host = new MockFileSystem();
+        host.AddFile("/yesterday", "", DateTimeOffset.UnixEpoch.AddMinutes(-1));
+        host.AddFile("/midnight", "", DateTimeOffset.UnixEpoch);
+        host.AddFile("/noon", "", clock.Now);
+        host.AddFile("/late", "", DateTimeOffset.UnixEpoch.AddDays(1).AddSeconds(-30));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find",
+            ["yesterday", "midnight", "noon", "late", .. predicates.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, clock, CancellationToken.None));
+        Assert.Equal(1, clock.Reads);
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task InvalidDateFailsBeforeTraversalEvenWhenUnreachable()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "keep");
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "a", "-delete", "-o", "-newermt", "@x")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("-newermt", host.GetOutput(FileDescriptor.StdErr));
+        Assert.True(host.FileExists("/a"));
+    }
+
     // GNU findutils 4.10.0, with file timestamps fixed around 2026-01-01 00:00 UTC.
     [Theory]
+    [InlineData("-mmin", "+0.5", 30, "/older\n")]
+    [InlineData("-mmin", "-.5", 30, "/younger\n")]
+    [InlineData("-mmin", "5e-1", 30, "/younger\n")]
+    [InlineData("-mtime", ".5", 43200, "/cutoff\n/older\n")]
+    [InlineData("-mtime", "+.5", 129600, "/older\n")]
     [InlineData("-mmin", "0", 0, "/younger\n")]
     [InlineData("-mmin", "1", 60, "/younger\n")]
     [InlineData("-mmin", "2", 60, "/cutoff\n/older\n")]

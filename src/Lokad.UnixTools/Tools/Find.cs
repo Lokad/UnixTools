@@ -36,14 +36,16 @@ public sealed partial class Find : IShellTool
           -path GLOB, -ipath GLOB    match paths, ignoring case with -ipath
           -wholename, -iwholename    aliases for -path and -ipath
           -readable, -writable, -executable    test effective access
-          -newer FILE               modification time strictly after FILE
+          -newer FILE, -newermm FILE  modification time strictly after FILE
+          -newermt DATE             strictly after a UTC date expression or @seconds
+          -daystart                 measure subsequent ages from the next UTC midnight
           -samefile FILE            same object as FILE, requires host identities
           -mtime [+|-]N             age in complete 24-hour periods
           -mmin [+|-]N              Nth minute of age (1 for the first minute)
           -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
                                     bytes (c), two bytes (w), KiB (k), MiB (M), GiB (G)
           -empty                    empty files or directories
-        Numeric prefixes: +N means greater than N, -N less than N, N exactly N.
+        Numeric prefixes: +N means greater than N, -N less than N, N exactly N. Ages may be fractional.
 
         Expressions (in precedence order):
           ( EXPR ), ! TEST, -not TEST
@@ -85,6 +87,7 @@ public sealed partial class Find : IShellTool
 
     private readonly StartingPoints _roots;
     private readonly IReadOnlyList<ReferenceTerm> _references;
+    private readonly IReadOnlyList<TimestampTerm> _timestamps;
     /// <summary> Gets whether the expression contains an explicit action. </summary>
     private readonly bool _hasExplicitAction;
     /// <summary>Size required to preserve cached metadata before an action can change the file.</summary>
@@ -111,6 +114,7 @@ public sealed partial class Find : IShellTool
     private Find(
         StartingPoints roots,
         IReadOnlyList<ReferenceTerm> references,
+        IReadOnlyList<TimestampTerm> timestamps,
         ExpressionNode? expression,
         IReadOnlyList<ExecAction> execPlusActions,
         FileDescriptor stdOut,
@@ -125,6 +129,7 @@ public sealed partial class Find : IShellTool
     {
         _roots = roots;
         _references = references;
+        _timestamps = timestamps;
         _expression = expression;
         _execPlusActions = execPlusActions;
         _stdOut = stdOut;
@@ -166,6 +171,16 @@ public sealed partial class Find : IShellTool
         try
         {
             var facts = new SearchFacts(clock.GetUtcNow());
+            foreach (var term in _timestamps)
+            {
+                if (!DateExpression.TryParse(term.Text, facts.StartTime, out var stamp))
+                {
+                    await diagnostics.WriteAsync("find: invalid date for -newermt\n"u8.ToArray(), cancellationToken)
+                        .ConfigureAwait(false);
+                    return 1;
+                }
+                facts.Timestamps.Add(term, stamp.Value);
+            }
             if (!await ReadReferencesAsync(host, facts, output, diagnostics, cancellationToken).ConfigureAwait(false))
                 return 1;
 
@@ -443,7 +458,11 @@ public sealed partial class Find : IShellTool
         await EnsureMetadataAsync(host, visit, FileSizeRequest.KnownOnly, cancellationToken)
             .ConfigureAwait(false);
 
-        return term.Matches(visit.Facts.StartTime - visit.Metadata.ModifiedAt);
+        var start = visit.Facts.StartTime;
+        var age = start - visit.Metadata.ModifiedAt;
+        if (term.DayStart)
+            age += TimeSpan.FromDays(1) - start.TimeOfDay;
+        return term.Matches(age);
     }
 
     private static async Task<bool> MatchesSizeAsync(
@@ -717,6 +736,8 @@ public sealed partial class Find : IShellTool
                 result = term switch
                 {
                     AccessTerm access => await HasAccessAsync(access.Required).ConfigureAwait(false),
+                    TimestampTerm timestamp => await IsNewerAsync(context.VisitCache.Facts.Timestamps[timestamp])
+                        .ConfigureAwait(false),
                     ReferenceTerm reference => await MatchesReferenceAsync(reference).ConfigureAwait(false),
                     TypeTerm type => type.Kinds.Contains(type.Complementary
                         ? await ComplementaryKindAsync().ConfigureAwait(false) : context.Kind),
@@ -781,14 +802,22 @@ public sealed partial class Find : IShellTool
                 return (visit.Metadata.EffectiveAccess & required) != 0;
             }
 
+            async Task<bool> IsNewerAsync(DateTimeOffset baseline)
+            {
+                var visit = context.VisitCache;
+                await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
+                    .ConfigureAwait(false);
+                return visit.Metadata.ModifiedAt > baseline;
+            }
+
             async Task<bool> MatchesReferenceAsync(ReferenceTerm reference)
             {
                 var visit = context.VisitCache;
                 var baseline = visit.Facts.References[reference.Path.Lookup];
+                if (reference.Test == ReferenceTest.Newer)
+                    return await IsNewerAsync(baseline.ModifiedAt).ConfigureAwait(false);
                 await EnsureMetadataAsync(context.Host, visit, FileSizeRequest.KnownOnly, context.CancellationToken)
                     .ConfigureAwait(false);
-                if (reference.Test == ReferenceTest.Newer)
-                    return visit.Metadata.ModifiedAt > baseline.ModifiedAt;
                 if (visit.Metadata.Identity is { } identity)
                     return identity == baseline.Identity;
                 // Unknown identity must not become a positive result through ! or -o.
@@ -1148,7 +1177,8 @@ public sealed partial class Find : IShellTool
     private enum ReferenceTest { Newer, SameFile }
     private sealed record ReferenceTerm(ReferenceTest Test, ResolvedPath Path) : Term;
     private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds, bool Complementary) : Term;
-    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, int Count) : Term
+    private sealed record TimestampTerm(string Text) : Term;
+    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, decimal Count, bool DayStart) : Term
     {
         public bool Matches(TimeSpan age)
         {
@@ -1157,7 +1187,7 @@ public sealed partial class Find : IShellTool
             // ticks directly so neither rounding nor a large count moves a boundary.
             var days = Unit == TimeUnit.Days;
             var width = days ? TimeSpan.TicksPerDay : TimeSpan.TicksPerMinute;
-            var threshold = (Int128)Count * width;
+            var threshold = Count * width;
             if (Comparison == NumericComparison.LessThan)
                 return age.Ticks < threshold + (days ? TimeSpan.TicksPerSecond : 0);
 
@@ -1191,6 +1221,7 @@ public sealed partial class Find : IShellTool
         /// <summary> Accumulates path arguments before predicates. </summary>
         private readonly List<ResolvedPath> _paths = [];
         private TextInputOperand? _filesFrom;
+        private bool _dayStart;
         /// <summary> Accumulates predicate expression tokens. </summary>
         private readonly List<ExpressionToken> _expressionTokens = [];
         /// <summary> Accumulates batched exec actions to flush at the end. </summary>
@@ -1354,6 +1385,7 @@ public sealed partial class Find : IShellTool
             return new Find(
                 roots,
                 _expressionTokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray(),
+                _expressionTokens.Select(token => token.Term).OfType<TimestampTerm>().Distinct().ToArray(),
                 expression,
                 _execPlusActions,
                 _invocation.StdOut,
@@ -1405,6 +1437,15 @@ public sealed partial class Find : IShellTool
                         return false;
                     }
                     return AddSimple(SimpleKind.True);
+                case "newermt":
+                    if (!TryReadValue(parser, value, hasValue, out var date))
+                    {
+                        _errorCode = 1;
+                        return false;
+                    }
+                    AddTerm(new TimestampTerm(date));
+                    return true;
+                case "newermm":
                 case "newer":
                 case "samefile":
                     if (!TryReadValue(parser, value, hasValue, out var raw)
@@ -1414,7 +1455,7 @@ public sealed partial class Find : IShellTool
                         return false;
                     }
                     var policy = _linkMode == LinkMode.Physical ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow;
-                    AddTerm(new ReferenceTerm(name == "newer" ? ReferenceTest.Newer : ReferenceTest.SameFile,
+                    AddTerm(new ReferenceTerm(name == "samefile" ? ReferenceTest.SameFile : ReferenceTest.Newer,
                         path.WithLinkFollowing(policy)));
                     return true;
                 case "type":
@@ -1451,6 +1492,9 @@ public sealed partial class Find : IShellTool
                 case "not":
                     AddExpressionToken(ExpressionToken.NotToken());
                     return true;
+                case "daystart":
+                    _dayStart = true;
+                    return AddSimple(SimpleKind.True);
                 case "follow":
                     _linkMode = LinkMode.FollowAll;
                     return AddSimple(SimpleKind.True);
@@ -1622,7 +1666,7 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new TimeTerm(unit, comparison, numericValue));
+            AddTerm(new TimeTerm(unit, comparison, numericValue, _dayStart));
             return true;
         }
 
@@ -1871,9 +1915,9 @@ public sealed partial class Find : IShellTool
         }
 
         /// <summary>
-        /// Parses a comparison prefix and integer value from a span.
+        /// Parses a comparison prefix and fractional age.
         /// </summary>
-        private static bool TryParseComparison(ReadOnlySpan<char> span, out NumericComparison comparison, out int value)
+        private static bool TryParseComparison(ReadOnlySpan<char> span, out NumericComparison comparison, out decimal value)
         {
             comparison = NumericComparison.Equal;
             value = 0;
@@ -1893,12 +1937,9 @@ public sealed partial class Find : IShellTool
                 span = span[1..];
             }
 
-            if (!Integers.TryParseInt(span, out value))
-            {
-                return false;
-            }
-
-            return value >= 0;
+            // Bound the product with TicksPerDay even for ages beyond the host date range.
+            return decimal.TryParse(span, NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
+                CultureInfo.InvariantCulture, out value) && value <= 1e15m;
         }
 
         /// <summary>
