@@ -34,7 +34,7 @@ public sealed partial class Rg
     private static readonly ReadOnlyMemory<byte> BinaryOffsetPrefix = " (found \"\\0\" byte around offset "u8.ToArray();
 
     private async ValueTask<DescriptorWriteResult> WriteBinaryMatchAsync(
-        IShellHost host, InputName path, long? nulOffset, SearchBudget budget, CancellationToken cancellationToken)
+        IShellHost host, InputName path, long? nulOffset, bool separate, SearchBudget budget, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var outputMemory = budget.BeginTemporaryAllocation();
@@ -51,6 +51,11 @@ public sealed partial class Rg
         }
         else
         {
+            if (separate && _separators.Group is { } group)
+            {
+                await output.WriteAsync(group).ConfigureAwait(false);
+                await output.WriteAsync(RecordEnd).ConfigureAwait(false);
+            }
             // Binary summaries are diagnostics, not NUL-delimited filename records.
             if (path.ShowPrefix)
             {

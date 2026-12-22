@@ -10,6 +10,41 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RgTests
 {
+    private const string BinaryAtThree = "binary file matches (found \"\\0\" byte around offset 3)\n";
+
+    [Theory]
+    [InlineData("x\na\0", "-", "-B1", 1, "")]
+    [InlineData("x\na\0", "f", "-B1", 1, "")]
+    [InlineData("x\na\0", "-", "-n -m1 -C1", 1, "")]
+    [InlineData("x\na\0", "-", "-C0", 0, BinaryAtThree)]
+    [InlineData("x\na\0", "-", "-A1", 0, BinaryAtThree)]
+    [InlineData("x\na\0", "-", "-a -C1", 0, "x\na\0\n")]
+    [InlineData("x\na\0", "-", "-B1 -c", 0, "1\n")]
+    [InlineData("x\0a\n", "-", "-B1", 1, "")]
+    [InlineData("x\0a\n", "f", "-B1", 0, "binary file matches (found \"\\0\" byte around offset 1)\n")]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-A0 -C1", 0, "a\n--\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-C1 -A0", 0, "a\n--\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-B1", 0, "a\n--\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "f", "-B1", 0, BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-B1 --context-separator=K", 0, "a\nK\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-B1 --no-context-separator", 0, "a\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-B2", 0, "a\n" + BinaryAtThree)]
+    [InlineData("a\nx\0b\na\0xx\n", "-", "-C1", 0, "a\n" + BinaryAtThree)]
+    public async Task BinaryContextPrecedesMatchNotification(string content, string path, string flags,
+        int status, string expected)
+    {
+        var host = new MockFileSystem();
+        if (path == "-")
+            host.SetStandardInput(content);
+        else
+            host.AddFile("/f", content);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", ["-F", .. flags.Split(' '), "a", path])));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("x\0a\n", "f", "-v", 1, "")]
     [InlineData("x\0a\n", "f", "-vc", 1, "")]

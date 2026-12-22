@@ -99,9 +99,11 @@ public sealed partial class Rg
 
         public bool FirstLine => _previousLine == 0;
 
+        public bool HasGapBefore(int lineNumber) => !FirstLine && lineNumber - _previousLine > 1;
+
         public bool BeginLine(int lineNumber)
         {
-            var separate = _hasOutput && (_previousLine == 0 || lineNumber - _previousLine > 1);
+            var separate = _hasOutput && (FirstLine || HasGapBefore(lineNumber));
             _hasOutput = true;
             _previousLine = lineNumber;
             return separate;

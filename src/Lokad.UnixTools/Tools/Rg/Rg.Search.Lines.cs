@@ -24,6 +24,7 @@ public sealed partial class Rg
         private int _lineNumber;
         private int _matches;
         private StopState _stop;
+        private bool _separateBinaryGroup;
         private long _bytes;
         private bool Binary => knownBinary || input.IsBinaryAt(_bytes) && !owner._args.JsonOutput;
         private long _retainedMemory;
@@ -59,6 +60,14 @@ public sealed partial class Rg
                 var stop = owner.ShouldStop(ref _stop, matched, input, _bytes);
                 if (matched)
                 {
+                    // Binary detection stops the printer on its first output
+                    // event. Pending before-context precedes the match itself.
+                    if (Binary && _beforeLimit > 0 && _lineNumber > 1)
+                    {
+                        _separateBinaryGroup = groups.HasGapBefore(_lineNumber - _beforeLimit);
+                        Completed = true;
+                        return;
+                    }
                     if (!trailing)
                         _matches++;
                     if (Binary)
@@ -89,7 +98,10 @@ public sealed partial class Rg
                     _after = trailing ? _after - 1 : owner._afterContext;
                 }
                 else if (Binary)
+                {
+                    Completed = _after > 0 || owner._args.Passthru || stop;
                     return;
+                }
                 else if (_after > 0 && (!owner._args.StopOnNonmatch || stop) || owner._args.Passthru)
                 {
                     await WriteAsync(new LineInfo(_lineNumber, line, LineKind.Context, offset, null), null).ConfigureAwait(false);
@@ -148,7 +160,8 @@ public sealed partial class Rg
         public async ValueTask FinishAsync(CancellationToken cancellationToken)
         {
             if (Binary && HasMatch && Output.CanAcceptMore && !owner._args.JsonOutput)
-                Output = await owner.WriteBinaryMatchAsync(host, path, input.NulOffset, budget, cancellationToken).ConfigureAwait(false);
+                Output = await owner.WriteBinaryMatchAsync(host, path, input.NulOffset,
+                    _separateBinaryGroup, budget, cancellationToken).ConfigureAwait(false);
         }
 
         private void Release(int length)

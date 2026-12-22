@@ -95,7 +95,7 @@ public sealed partial class Rg
             if (ListsFilesByMatch)
                 output = await WriteFileNameAsync(host, path.Display, budget, cancellationToken).ConfigureAwait(false);
             else if (searchAsBinary && !_args.Count)
-                output = await WriteBinaryMatchAsync(host, path, input.NulOffset, budget, cancellationToken).ConfigureAwait(false);
+                output = await WriteBinaryMatchAsync(host, path, input.NulOffset, false, budget, cancellationToken).ConfigureAwait(false);
             else
             {
                 using var outputMemory = budget.BeginTemporaryAllocation();
