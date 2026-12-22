@@ -70,7 +70,7 @@ public sealed class UnixToolRegistryTests
     {
         var hints = new Dictionary<string, string> { [".ref"] = "external reference" };
         var options = new UnixToolOptions([], hints);
-        var invocation = Invoke("file", "/binary.REF", "/text.ref", "/pdf.ref", "/other.bin");
+        var invocation = Invoke("file", "-N", "/binary.REF", "/text.ref", "/pdf.ref", "/other.bin");
         var tool = UnixToolRegistry.CreateAll(options).Select("file").Factories["file"](invocation);
         hints.Clear();
 
