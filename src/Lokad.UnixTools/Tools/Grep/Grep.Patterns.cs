@@ -70,7 +70,7 @@ public sealed partial class Grep
                 source.RemoveRange(writeIndex, source.Count - writeIndex);
             }
 
-            var needsOnlyMatchExtraction = args.OnlyMatching
+            var needsOnlyMatchExtraction = args.HighlightLines || args.OnlyMatching
                 && !args.InvertMatch
                 && !args.CountOnly
                 && !args.ListFilesOnly
