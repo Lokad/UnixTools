@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `gzip -N` and `gunzip -N` now opt into original header names and timestamps. Extraction can create a different sibling. A header redirect cannot replace an occupied name. The default continues to omit and ignore stored metadata.
+
 - `unzip` recognizes pre-archive `-x`, `--o` and `--n`. Repeating `-o` twice and undoing it once still permits replacement. Member patterns cannot change this policy.
 
 - `zip -l` and `-ll` now perform text conversion on incoming files and stdin. They may change member bytes. The last conversion applies.

@@ -63,8 +63,8 @@ public sealed partial class Gzip
     // Only listing and verbose modes need compressed byte counts. Count the
     // first member header and retain the final trailer across arbitrary read
     // boundaries. The normal decoder is responsible for validation of every
-    // member. No name or comment bytes are retained or used as paths.
-    private sealed class GzipFraming
+    // member. Only -N requests the first header's bounded name and timestamp.
+    private sealed partial class GzipFraming
     {
         private enum Part { Fixed, ExtraLow, ExtraHigh, Extra, Name, Comment, HeaderCrc, Body }
         private readonly byte[] _trailer = new byte[8];
@@ -96,7 +96,11 @@ public sealed partial class Gzip
                         if (_header == 4)
                             _flags = value;
                         if (_header == 10)
+                        {
+                            if ((_flags & 8) == 0)
+                                _nameEnd = 0;
                             Next();
+                        }
                         break;
                     case Part.ExtraLow:
                         _remaining = value;
@@ -115,6 +119,12 @@ public sealed partial class Gzip
                             Next();
                         break;
                     case Part.Name:
+                        if (value == 0)
+                        {
+                            _nameEnd = (int)_header - 1;
+                            Next();
+                        }
+                        break;
                     case Part.Comment:
                         if (value == 0)
                             Next();
@@ -132,6 +142,7 @@ public sealed partial class Gzip
                 else if ((_flags & 8) != 0)
                 {
                     _flags &= ~8;
+                    _nameStart = (int)_header;
                     _part = Part.Name;
                 }
                 else if ((_flags & 16) != 0)
