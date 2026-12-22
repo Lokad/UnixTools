@@ -83,7 +83,7 @@ public sealed partial class Zip
         }
 
         async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
-            ShellDiagnosticWriter writer, ReadOnlyMemory<byte> archiveName, CancellationToken token)
+            ShellDiagnosticWriter writer, ResolvedPath? openedPath, CancellationToken token)
         {
             if (prepareUpdates != null)
             {

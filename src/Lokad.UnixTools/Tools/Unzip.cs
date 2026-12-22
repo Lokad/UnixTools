@@ -44,6 +44,9 @@ public partial record UnzipArgs
     [Argument("Replace older files only.", Short = 'f', AllowRepeated = true)]
     public bool Freshen { get; init; }
 
+    [Argument("Save existing files before replacement.", Short = 'B', AllowRepeated = true)]
+    public bool Backup { get; init; }
+
     [Argument("Overwrite existing files without prompting.", Short = 'o', AllowRepeated = true)]
     public bool Overwrite { get; init; }
 
@@ -94,7 +97,9 @@ public sealed class Unzip : IShellTool
           -t, --test       test archive integrity
           -p, --pipe       write extracted data to standard output
           -q               suppress progress, repeat to suppress the test summary
-          -n               skip existing files, including when -o is also specified
+          -n               skip existing files, except when -B is active
+          -B               save replaced files as name~, name~1, ... (replace name~ with -o)
+          --B              cancel earlier -B switches
           -u               extract missing files and update older ones
           -f               update older files only, including when -u is specified
           -o               overwrite existing files without prompting
@@ -126,6 +131,7 @@ public sealed class Unzip : IShellTool
     private enum Selection { All, Update, Freshen }
     private readonly Selection _selection;
     private readonly Replacement _replacement;
+    private readonly BackupOptions? _backup;
     private readonly int _quiet;
     private readonly UnzipConversion _lowercase;
     private readonly UnzipConversion _text;
@@ -159,6 +165,8 @@ public sealed class Unzip : IShellTool
             (false, true) => Replacement.Overwrite,
             (false, false) => Replacement.WarnOnCollision
         };
+        _backup = args.Backup
+            ? new BackupOptions(_replacement == Replacement.Overwrite ? BackupMode.Simple : BackupMode.FirstFree, "~") : null;
         _quiet = quiet;
         _lowercase = lowercase;
         _text = text;
@@ -295,12 +303,13 @@ public sealed class Unzip : IShellTool
 
     private async Task<int> ProcessMembersAsync(
         IShellHost host, ZipArchive archive, ZipArchiveInput input, ShellDiagnosticWriter diagnostics,
-        ReadOnlyMemory<byte> archiveName, CancellationToken ct)
+        ResolvedPath? archivePath, CancellationToken ct)
     {
+        var archiveName = archivePath?.Display ?? "-"u8.ToArray();
         var extract = _mode == Mode.Extract;
         if (_replacement == Replacement.IgnoreOverwriteFlag)
             await diagnostics.WriteAsync("unzip: both -n and -o specified, ignoring -o\n", ct).ConfigureAwait(false);
-        var skip = _replacement != Replacement.Overwrite;
+        var skip = _backup == null && _replacement != Replacement.Overwrite;
         if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
@@ -367,8 +376,8 @@ public sealed class Unzip : IShellTool
                 destination = flat;
             }
             var creation = skip ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate;
-            DateTimeOffset? existing = null;
-            if (extract && _selection != Selection.All)
+            FileMetadata? existing = null;
+            if (extract && (_selection != Selection.All || _backup != null))
             {
                 if (directory && _selection == Selection.Freshen)
                     continue;
@@ -388,12 +397,12 @@ public sealed class Unzip : IShellTool
                     }
                     else
                     {
-                        if (_replacement is Replacement.Skip or Replacement.IgnoreOverwriteFlag)
+                        if (skip && _replacement is Replacement.Skip or Replacement.IgnoreOverwriteFlag)
                             continue;
                         if (current.Info.Kind != FilePathKind.File || !current.Info.HasMetadata)
-                            return await ReportMemberErrorAsync(entry, new OperationError("Cannot compare destination time\n"))
+                            return await ReportMemberErrorAsync(entry, new OperationError("Not a regular file\n"))
                                 .ConfigureAwait(false);
-                        existing = current.Info.Metadata.ModifiedAt;
+                        existing = current.Info.Metadata;
                         creation = FileCreationMode.OpenExisting;
                     }
                 }
@@ -413,9 +422,9 @@ public sealed class Unzip : IShellTool
             {
                 var convert = _mode != Mode.Test && (_text == UnzipConversion.All ||
                     _text == UnzipConversion.Automatic && (metadata.InternalAttributes & 1) != 0);
-                var payload = await input.OpenPayloadAsync(index, entry, buffer, existing.HasValue, ct).ConfigureAwait(false);
+                var payload = await input.OpenPayloadAsync(index, entry, buffer, existing.HasValue && _selection != Selection.All, ct).ConfigureAwait(false);
                 using var source = payload.Content;
-                if (existing is { } time)
+                if (_selection != Selection.All && existing is { ModifiedAt: var time })
                 {
                     var newer = payload.ModifiedSeconds is { } seconds
                         ? seconds > time.ToUnixTimeSeconds()
@@ -444,6 +453,17 @@ public sealed class Unzip : IShellTool
                     continue;
                 }
 
+                if (_backup != null)
+                {
+                    var path = new ResolvedPath(Utf8Text.Encode(name), destination,
+                        new FilePathLookup(destination, FileLinkFollowing.NoFollow));
+                    var problem = await ArchiveReplacement.WriteAsync(host, diagnostics, "unzip", archivePath,
+                        path, existing, _backup, CopyAsync, ct).ConfigureAwait(false);
+                    if (problem is { } error)
+                        return await ReportMemberErrorAsync(entry, error).ConfigureAwait(false);
+                    continue;
+                }
+
                 var lookup = new FilePathLookup(destination, skip || _selection != Selection.All
                     ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
                 var writeError = await host.WriteFileContentAsync(lookup, CopyAsync, creation, ct).ConfigureAwait(false);
@@ -460,7 +480,7 @@ public sealed class Unzip : IShellTool
             }
             catch (InvalidDataException ex)
             {
-                // A failed CRC leaves delivered data in place. Other selected entries
+                // A failed CRC leaves direct writes in place. Staged replacements are discarded. Other selected entries
                 // can still be read independently using their directory offsets.
                 await diagnostics.WriteAsync($"unzip: {ex.Message}\n", ct).ConfigureAwait(false);
                 status = 2;

@@ -18,14 +18,14 @@ internal sealed class ZipArchiveListing(
 {
     public async Task<int> ListAsync(
         IShellHost host, ZipArchive archive, ZipArchiveInput input,
-        ShellDiagnosticWriter diagnostics, ReadOnlyMemory<byte> archiveName, CancellationToken ct)
+        ShellDiagnosticWriter diagnostics, ResolvedPath? archivePath, CancellationToken ct)
     {
         await using var output = diagnostics.CreateOutputStream(standardOutput, ct);
         var unzip = kind == ZipArchiveListingKind.Unzip;
         var detailed = args.Format == ZipinfoFormat.Long;
         if (args.ShowHeader)
         {
-            await WriteAsync($"Archive:  {Utf8Text.Decode(archiveName)}\n").ConfigureAwait(false);
+            await WriteAsync($"Archive:  {(archivePath is { } path ? Utf8Text.Decode(path.Display) : "-")}\n").ConfigureAwait(false);
             if (!unzip)
                 await WriteAsync(FormattableString.Invariant(
                     $"Zip file size: {input.Stream.Length} bytes, number of entries: {archive.Entries.Count}\n")).ConfigureAwait(false);

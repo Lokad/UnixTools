@@ -478,6 +478,27 @@ public sealed class ZipTests
 
 internal static class ZipTestHelpers
 {
+    internal static MockFileSystem Archive(string name, ReadOnlySpan<byte> data, byte system, bool text)
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);
+            entry.LastWriteTime = new DateTimeOffset(2023, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var member = entry.Open();
+            member.Write(data);
+        }
+        var bytes = buffer.ToArray();
+        // Pin both central-directory fields independently of the OS running the test.
+        var header = bytes.AsSpan().LastIndexOf("PK\x01\x02"u8);
+        Assert.True(header >= 0);
+        bytes[header + 5] = system;
+        bytes[header + 36] = text ? (byte)1 : (byte)0;
+        var host = new MockFileSystem();
+        host.AddFile("/t.zip", bytes);
+        return host;
+    }
+
     // Stored member a=A whose payload was changed to X without updating either CRC.
     public static byte[] BadCrcArchive() => Convert.FromBase64String(
             "UEsDBBQAAAAAAAAAIQCLntnTAQAAAAEAAAABAAAAYVhQSwECFAMUAAAAAAAAACEAi57Z0wEAAAABAAAAAQAAAAAAAAAAAAAAgAEAAAAAYVBLBQYAAAAAAQABAC8AAAAgAAAAAAA=");

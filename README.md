@@ -252,6 +252,8 @@ ZIP patterns match entire member names, including directory separators. Quote wi
 
 `unzip -L` lowercases ASCII letters for legacy archive origins such as DOS. `-LL` applies this to all names before matching. `-a` converts marked text entries to LF and removes DOS end markers. `-aa` converts every selected payload. The default preserves bytes. Both options accept separate repeats.
 
+`unzip -B data.zip` saves the existing regular file at the first free `name~`, `name~1`, `name~2` and so on. With `-o`, it replaces `name~`. `-n` disables `-o` but leaves `-B` active. `--B` cancels all preceding `-B` flags. Backup extraction verifies each member before publishing it and uses the same recovery procedure as tar.
+
 `unzip -u` selects missing files and files older than their archive entries. `-f` selects only older files and takes precedence over `-u`. Add `-o` to authorize replacement. `-n` conflicts with `-f`. The time comparison uses whole seconds from a local ZIP Unix timestamp field when present and otherwise uses DOS two-second resolution in UTC. A missing `-d` directory stays absent under `-f`.
 
 Use `unzip -Z1` or `zipinfo -1` for one member name per line. `unzip -l` prints a table and `-ll` or `-v` adds methods, compressed sizes and checksums. `unzip -c` prints member names and contents, while `-p` emits only the bytes.

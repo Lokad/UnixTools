@@ -92,10 +92,13 @@ internal sealed record ZipReadArguments(
     {
         private int _overwrite;
         private bool _skip;
+        private bool _backup;
         private int _negations;
 
         public void Apply(List<string> command)
         {
+            if (_backup)
+                command.Insert(0, "-B");
             if (_overwrite > 0)
                 command.Insert(0, "-o");
             if (_skip)
@@ -107,7 +110,7 @@ internal sealed record ZipReadArguments(
             remaining = word;
             // Keep long names for the CLI binder. Accept an explicit reversal
             // of one switch, never reinterpret an unknown long name as consent.
-            if (word[1] == '-' && word.AsSpan().TrimStart('-') is not ("o" or "n" or "x"))
+            if (word[1] == '-' && word.AsSpan().TrimStart('-') is not ("o" or "n" or "x" or "B"))
                 return _negations == 0;
             var end = word.IndexOf('d');
             if (end < 0)
@@ -123,6 +126,10 @@ internal sealed record ZipReadArguments(
                         break;
                     case 'o':
                         _overwrite = _negations == 0 ? _overwrite + 1 : Math.Max(0, _overwrite - _negations);
+                        _negations = 0;
+                        break;
+                    case 'B':
+                        _backup = _negations == 0;
                         _negations = 0;
                         break;
                     case 'n':
