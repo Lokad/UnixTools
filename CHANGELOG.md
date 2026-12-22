@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- `sort +POS1 [-POS2]` now selects a key. Prefix key-like file operands with
+  `./` or place them after `--`. This affects the inputs to `sort -o`.
+
 - A directory encountered during a normal `sed` read now stops further output
   and edits with status 4. A missing input still allows later edits.
 

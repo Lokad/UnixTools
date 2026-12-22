@@ -12,6 +12,56 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SortTests
 {
     [Theory]
+    [InlineData("+1 a", "02 a\n01 b\n11 b\n")]
+    [InlineData("a +1", "02 a\n01 b\n11 b\n")]
+    [InlineData("+1 -2 a", "02 a\n01 b\n11 b\n")]
+    [InlineData("+1 -k1 a", "02 a\n01 b\n11 b\n")]
+    [InlineData("-k1 +1 a", "01 b\n02 a\n11 b\n")]
+    [InlineData("+0.1 -0.2 a", "01 b\n11 b\n02 a\n")]
+    [InlineData("+1r -2 a", "01 b\n11 b\n02 a\n")]
+    [InlineData("+1 -2r a", "01 b\n11 b\n02 a\n")]
+    [InlineData("+1 -2 -r a", "11 b\n01 b\n02 a\n")]
+    [InlineData("-s +1 -1 a", "11 b\n02 a\n01 b\n")]
+    [InlineData("-- +1", "file one\n")]
+    [InlineData("+1x", "literal\n")]
+    public async Task HistoricalKeysRespectPriorityAndLiteralPaths(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/+1", "file one\n");
+        host.AddFile("/+1x", "literal\n");
+        host.AddFile("/a", "11 b\n02 a\n01 b\n");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["sort"];
+        var tool = factory(BuildInvocation("sort", options.Split(' ')));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("+1 +2", 0)]
+    [InlineData("+1 -2x", 2)]
+    [InlineData("+1 -2.", 2)]
+    [InlineData("+1R", 2)]
+    public async Task HistoricalKeysNeverMixKeyOperandsIntoOutput(string options, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/+1", "file one\n");
+        host.AddFile("/+2", "file two\n");
+        host.AddFile("/a", "11 b\n02 a\n01 b\n");
+        host.AddFile("/b", "sentinel");
+        if (status != 0)
+            host.BeforeWritableOpen = _ => Assert.Fail("Unexpected writable open");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["sort"];
+        var tool = factory(BuildInvocation("sort", [..options.Split(' '), "-o", "b", "a"]));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status == 0 ? "02 a\n01 b\n11 b\n" : "sentinel", host.ReadFile("/b"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(status == 0, host.GetOutputBytes(FileDescriptor.StdErr).Length == 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("--sort=version", "-V", "v2\nv10\n", "v2\nv10\n")]
     [InlineData("--sort=v", "--sort=version", "v10\nv2\n", "v2\nv10\n")]
     [InlineData("--sort", "numeric", "10\n2\n", "2\n10\n")]

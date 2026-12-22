@@ -16,6 +16,7 @@ public sealed class CommandLineOptionParser
     private bool _parsingOptions = true;
     private int _argumentIndex;
     internal int ArgumentsConsumed => _argumentIndex;
+    internal bool ParsingOptions => _parsingOptions;
     private ReadOnlyMemory<byte> _shortGroup;
 
     /// <summary>Retains the finished argument list; callers must not mutate it.</summary>

@@ -42,6 +42,7 @@ public sealed partial class Sort : IShellTool
           -V, --version-sort              natural sort of version numbers within text
           -z, --zero-terminated           end records with NUL, not newline
           -t, --field-separator=SEP       use SEP as the field separator
+          +POS1 [-POS2]                   zero-based start and exclusive end of a historical key
           -k, --key=KEY                   sort by FIELD[.BYTE][,FIELD[.BYTE]] in priority order
               --sort=WORD                 numeric, general-numeric, human-numeric, month or version
               --files0-from=FILE          read NUL-terminated input names from FILE, or - for stdin
@@ -129,7 +130,7 @@ public sealed partial class Sort : IShellTool
         var unique = false;
         var stable = false;
         var zeroTerminated = false;
-        var keyValues = new List<ShellValue>();
+        var specifications = new List<KeySpecification>();
         var files = new List<RawShellPath>();
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
@@ -138,6 +139,32 @@ public sealed partial class Sort : IShellTool
             {
                 if (!invocation.TryDecodeArgument(item.ArgumentValue, out var pathText, out var decodeError))
                     return new Error(decodeError, invocation, 2);
+                // A failed +POS match is an ordinary path. Only an immediately
+                // following -DIGIT word can supply the exclusive end.
+                if (parser.ParsingOptions && pathText.StartsWith('+')
+                    && TryParseKeyField(pathText.AsSpan(1), true, true, out var start, out var modifiers)
+                    && IsHistoricalSuffix(modifiers))
+                {
+                    var flags = OrderFlags.None;
+                    if (!TryApplyKeyModifiers(pathText, start.Field, modifiers, ref flags, out var error))
+                        return new Error(Utf8Text.Encode(error), invocation, 2);
+                    KeyPosition? end = null;
+                    if (parser.ArgumentsConsumed < invocation.Arguments.Count
+                        && invocation.Arguments[parser.ArgumentsConsumed].Bytes.Span is [(byte)'-', >= (byte)'0' and <= (byte)'9', ..])
+                    {
+                        parser.TryReadRaw(out var endValue);
+                        if (!invocation.TryDecodeArgument(endValue, out var endText, out decodeError))
+                            return new Error(decodeError, invocation, 2);
+                        if (!TryParseKeyField(endText.AsSpan(1), false, true, out var limit, out var suffix)
+                            || !IsHistoricalSuffix(suffix))
+                            return new Error("sort: invalid key\n"u8.ToArray(), invocation, 2);
+                        if (!TryApplyKeyModifiers(endText, start.Field, suffix, ref flags, out error))
+                            return new Error(Utf8Text.Encode(error), invocation, 2);
+                        end = limit;
+                    }
+                    specifications.Add(new KeySpecification(start, end, flags));
+                    continue;
+                }
                 if (!RawShellPath.TryParse(pathText, out var path))
                 {
                     return new Error(ByteMemoryBuilder.CreateUnaccounted(0).Append("sort: invalid value `"u8)
@@ -230,7 +257,11 @@ public sealed partial class Sort : IShellTool
 
                 if (option == (byte)'k')
                 {
-                    keyValues.Add(value);
+                    if (!invocation.TryDecodeArgument(value, out var keyText, out var decodeError))
+                        return new Error(decodeError, invocation, 2);
+                    if (!TryParseKey(keyText, out var key, out var error))
+                        return new Error(Utf8Text.Encode(error), invocation, 2);
+                    specifications.Add(key);
                     continue;
                 }
 
@@ -279,14 +310,16 @@ public sealed partial class Sort : IShellTool
             }
         }
 
-        var keys = new List<SortKey>();
-        foreach (var keyValue in keyValues)
+        var keys = new List<SortKey>(specifications.Count);
+        foreach (var (start, end, modifiers) in specifications)
         {
-            if (!invocation.TryDecodeArgument(keyValue, out var keyText, out var decodeError))
-                return new Error(decodeError, invocation, 2);
-            if (!TryParseKey(keyText, globalComparison, out var key, out var error))
-                return new Error(Utf8Text.Encode(error), invocation, 2);
-            keys.Add(key);
+            // GNU sort inherits global options only when neither position has modifiers.
+            var flags = modifiers == OrderFlags.None ? globalComparison : modifiers;
+            if (!ComparisonOptions.TryCreate(flags & ~OrderFlags.IgnoreLeadingBlanks, out var comparison))
+                return new Error("sort: incompatible ordering options\n"u8.ToArray(), invocation, 2);
+            var blanks = modifiers == OrderFlags.None && (flags & OrderFlags.IgnoreLeadingBlanks) != 0;
+            keys.Add(new SortKey(blanks ? start with { SkipBlanks = true } : start,
+                blanks && end is { } limit ? limit with { SkipBlanks = true } : end, comparison));
         }
         if (keys.Count == 0)
         {
@@ -356,10 +389,17 @@ public sealed partial class Sort : IShellTool
             _ => OrderFlags.None
         };
 
+        static bool IsHistoricalSuffix(ReadOnlySpan<char> suffix)
+        {
+            foreach (var flag in suffix)
+                if (flag != 'R' && OrderFlag(flag) == OrderFlags.None)
+                    return false;
+            return true;
+        }
+
         static bool TryParseKey(
             string key,
-            OrderFlags globalComparison,
-            out SortKey sortKey,
+            out KeySpecification sortKey,
             out string error)
         {
             sortKey = default;
@@ -369,48 +409,46 @@ public sealed partial class Sort : IShellTool
             var startText = commaIndex < 0 ? key.AsSpan() : key.AsSpan(0, commaIndex);
             KeyPosition end = default;
             ReadOnlySpan<char> endModifiers = default;
-            if (!TryParseKeyField(startText, true, out var start, out var startModifiers)
-                || commaIndex >= 0 && !TryParseKeyField(key.AsSpan(commaIndex + 1), false, out end, out endModifiers))
+            if (!TryParseKeyField(startText, true, false, out var start, out var startModifiers)
+                || commaIndex >= 0 && !TryParseKeyField(key.AsSpan(commaIndex + 1), false, false, out end, out endModifiers))
             {
                 error = "sort: invalid key\n";
                 return false;
             }
 
-            // GNU sort inherits global options only when neither position has modifiers.
-            var inherit = startModifiers.IsEmpty && endModifiers.IsEmpty;
-            var comparison = inherit ? globalComparison : OrderFlags.None;
+            var comparison = OrderFlags.None;
             if (!TryApplyKeyModifiers(key, start.Field, startModifiers, ref comparison, out error)
                 || !TryApplyKeyModifiers(key, start.Field, endModifiers, ref comparison, out error))
                 return false;
-            if (!ComparisonOptions.TryCreate(comparison & ~OrderFlags.IgnoreLeadingBlanks, out var options))
-            {
-                error = "sort: incompatible ordering options\n";
-                return false;
-            }
-            if (inherit && (globalComparison & OrderFlags.IgnoreLeadingBlanks) != 0)
-            {
-                start = start with { SkipBlanks = true };
-                end = end with { SkipBlanks = true };
-            }
-            sortKey = new SortKey(start, commaIndex >= 0 ? end : null, options);
+            sortKey = new KeySpecification(start, commaIndex >= 0 ? end : null, comparison);
             return true;
         }
 
-        static bool TryParseKeyField(ReadOnlySpan<char> text, bool isStart,
+        static bool TryParseKeyField(ReadOnlySpan<char> text, bool isStart, bool historical,
             out KeyPosition position, out ReadOnlySpan<char> modifiers)
         {
             position = default;
             modifiers = default;
-            if (!TryNumber(ref text, out var field) || field == 0)
+            if (!TryNumber(ref text, out var field) || !historical && field == 0)
                 return false;
-            var offset = isStart ? 1 : 0;
+            var offset = isStart && !historical ? 1 : 0;
             if (text.StartsWith("."))
             {
                 text = text[1..];
-                if (!TryNumber(ref text, out offset) || isStart && offset == 0)
+                if (!TryNumber(ref text, out offset) || isStart && !historical && offset == 0)
                     return false;
             }
 
+            if (historical)
+            {
+                // -F.0 ends at the end of field F, while -F.C with C > 0
+                // includes C bytes of field F+1. GNU clamps -0 to field 1.
+                if ((isStart || offset != 0) && field < int.MaxValue)
+                    field++;
+                field = Math.Max(field, 1);
+                if (isStart && offset < int.MaxValue)
+                    offset++;
+            }
             modifiers = text;
             position = new KeyPosition(field, offset, text.Contains('b'));
             return true;
@@ -831,6 +869,9 @@ public sealed partial class Sort : IShellTool
 
     /// <summary> Holds the optional field separator as a non-null value. </summary>
     private readonly record struct FieldSeparator(bool IsCustom, byte Value);
+
+    /// <summary>A parsed key awaiting global options that may appear later in the command.</summary>
+    private readonly record struct KeySpecification(KeyPosition Start, KeyPosition? End, OrderFlags Modifiers);
 
     /// <summary>Holds a validated field range and its effective comparison options.</summary>
     private readonly record struct SortKey(KeyPosition Start, KeyPosition? End, ComparisonOptions Comparison);

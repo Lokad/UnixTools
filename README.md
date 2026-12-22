@@ -95,7 +95,7 @@ The `printf` command accepts Bash-style binary integers as well as decimal, octa
 
 ## Ordering records
 
-`sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode.
+`sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
 
 `uniq -1` skips one field. Historical digits accumulate across options, so `uniq -1 -2` means `uniq -f12`. An explicit `-f` resets the historical count. `uniq +1` skips one character. The last of `+N` and `-s N` wins, even after an input name. Use `-- +1` or `./+1` to name a file. `cat -u` is accepted for compatibility and leaves host writes unchanged.
 
