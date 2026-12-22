@@ -8,6 +8,45 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FindLinkTests
 {
     [Theory]
+    [InlineData(FilePathKind.Directory, "d", "d")]
+    [InlineData(FilePathKind.File, "f", "f")]
+    [InlineData(FilePathKind.Missing, "N", "l")]
+    public async Task TargetKindReusesLookupAcrossFieldsAndPredicates(FilePathKind target, string marker, string xtype)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.SymbolicLink));
+        host.EnqueuePathInfo(FilePathInfo.FromKind(target));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, "link", "-printf", "%y:%Y:%2Y", "-xtype", xtype, "-printf", "%Y"));
+        Assert.Equal(2, host.PathInfoRequests.Count);
+        Assert.Equal(FileLinkFollowing.Follow, host.PathInfoRequests[1].LinkFollowing);
+        Assert.Equal($"l:{marker}: {marker}{marker}", System.Text.Encoding.UTF8.GetString(host.Appends.SelectMany(a => a.Content).ToArray()));
+    }
+
+    [Theory]
+    [InlineData(OperationErrorKind.NotFound, "missing\n", "N")]
+    [InlineData(OperationErrorKind.NotDirectory, "bad parent\n", "N")]
+    [InlineData(OperationErrorKind.PermissionDenied, "denied\n", "?")]
+    [InlineData(OperationErrorKind.Unknown, "Too many levels of symbolic links\n", "?")]
+    public async Task TargetLookupErrorsUseHostClassification(OperationErrorKind kind, string message, string marker)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.SymbolicLink));
+        host.EnqueuePathInfoError(new OperationError(message) { Kind = kind });
+        if (marker == "?")
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.Equal(0, await RunAsync(host, "link", "-printf", "%Y%Y"));
+        Assert.Equal(2, host.PathInfoRequests.Count);
+        Assert.Equal(marker == "?" ? 2 : 1, host.Appends.Count);
+        Assert.Equal(FileDescriptor.StdOut, host.Appends[^1].Descriptor);
+        Assert.Equal(marker + marker, System.Text.Encoding.UTF8.GetString(host.Appends[^1].Content));
+        if (marker == "?")
+            Assert.Equal(FileDescriptor.StdErr, host.Appends[0].Descriptor);
+    }
+
+    [Theory]
     [InlineData("-P", FilePathKind.SymbolicLink, FilePathKind.File, "l", "f")]
     [InlineData("-P", FilePathKind.SymbolicLink, FilePathKind.Missing, "l", "l")]
     [InlineData("-L", FilePathKind.File, FilePathKind.SymbolicLink, "f", "l")]

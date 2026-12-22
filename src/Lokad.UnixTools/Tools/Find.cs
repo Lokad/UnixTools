@@ -69,7 +69,9 @@ public sealed partial class Find : IShellTool
           -prune                   skip descending into this directory
           -quit                    stop the search
 
-        Printf fields: %p %f %h %H %P %s %b %k %S %d %M %m %t %y %%.
+        Printf fields: %p %f %h %H %P %s %b %k %S %d %M %m %t %y %Y %%.
+        Use %10p, %-5s or %.8f for byte width, left alignment or precision.
+        %Y reports the target kind, N for missing and ? for other lookup errors.
         Time fields include %TY, %Tm, %Td and %T@. Escapes include \n, \t, \0, \c, \\.
         Include \n or \0 explicitly to terminate each formatted record.
 
@@ -277,7 +279,7 @@ public sealed partial class Find : IShellTool
                 await _execPlusActions[index].FlushAsync(this, host, cancellationToken).ConfigureAwait(false);
             }
 
-            return _hadError ? 1 : 0;
+            return _hadError || diagnostics.Result.IsError ? 1 : 0;
         }
         catch (UnixRegexMatchLimitException)
         {
@@ -365,7 +367,7 @@ public sealed partial class Find : IShellTool
         {
             // A logical child already has its physical kind from the directory listing.
             PhysicalKind = path.Lookup.LinkFollowing == FileLinkFollowing.Follow ? listed?.Kind : kind,
-            Target = dangling ? FilePathInfo.FromKind(FilePathKind.Missing) : null
+            Target = dangling ? FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Missing)) : null
         };
         if (info.HasMetadata)
         {
@@ -746,6 +748,19 @@ public sealed partial class Find : IShellTool
 
         public ReadOnlyMemory<byte> RootPath { get; } = rootPath;
 
+        // Access predicates, -xtype and %Y interpret failed lookups differently.
+        // Retain the host result, including failures, for the current visit.
+        public async ValueTask<FilePathResolutionResult> ResolveTargetAsync()
+        {
+            if (VisitCache.Target is { } known)
+                return known;
+            var followed = VisitCache.Path.WithLinkFollowing(FileLinkFollowing.Follow);
+            var result = (await Host.ResolvePathsAsync([followed.Lookup], FilePathInfoRequest.Metadata,
+                FileSnapshotRequest.None, CancellationToken).ConfigureAwait(false))[0];
+            VisitCache.Target = result;
+            return result;
+        }
+
         public ReadOnlyMemory<byte> Name { get; } = name;
 
         public FilePathKind Kind { get; } = kind;
@@ -844,17 +859,10 @@ public sealed partial class Find : IShellTool
 
             async ValueTask<FilePathInfo> TargetAsync()
             {
-                var visit = context.VisitCache;
-                if (visit.Target is { } target)
-                    return target;
-                var followed = visit.Path.WithLinkFollowing(FileLinkFollowing.Follow);
-                var result = (await context.Host.ResolvePathsAsync([followed.Lookup], FilePathInfoRequest.Metadata,
-                    FileSnapshotRequest.None, context.CancellationToken).ConfigureAwait(false))[0];
+                var result = await context.ResolveTargetAsync().ConfigureAwait(false);
                 if (result.Error is { Kind: not OperationErrorKind.NotFound } error)
-                    throw new ShellPathInfoException(followed.Lookup, error);
-                var info = result.Error == null ? result.Info : FilePathInfo.FromKind(FilePathKind.Missing);
-                visit.Target = info;
-                return info;
+                    throw new ShellPathInfoException(context.VisitCache.Path.WithLinkFollowing(FileLinkFollowing.Follow).Lookup, error);
+                return result.Error == null ? result.Info : FilePathInfo.FromKind(FilePathKind.Missing);
             }
 
             async Task<bool> HasAccessAsync(FileAccessRights required)
@@ -986,7 +994,7 @@ public sealed partial class Find : IShellTool
     {
         public SearchFacts Facts { get; } = facts;
         public ResolvedPath Path { get; } = path;
-        public FilePathInfo? Target { get; set; }
+        public FilePathResolutionResult? Target { get; set; }
         public FilePathKind? PhysicalKind { get; set; }
 
         public DirectoryListingResult? Listing { get; set; }
@@ -1592,7 +1600,7 @@ public sealed partial class Find : IShellTool
             // The compiled action owns the encoded literal bytes and at most
             // two parts per directive, including spare list capacity.
             if (!_invocation.TryChargeArgumentCopies(Encoding.UTF8.GetByteCount(text)
-                    + 48L * text.AsSpan().Count('%'), out _error))
+                    + 80L * text.AsSpan().Count('%'), out _error))
                 return false;
             var format = new PrintFormat(text);
             if (report != null && format.Error != null)

@@ -13,6 +13,47 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FindPrintfTests
 {
     [Theory]
+    [InlineData("[%10p][%-5s][%05s][%.1s]", "[         a][12   ][   12][1]")]
+    [InlineData("[%5.3s][%.0s][%04d][%+5.3d]", "[   12][][0000][ +000]")]
+    [InlineData("[%4y][%-3Y][%.0Y][%05y]", "[   f][f  ][][    f]")]
+    [InlineData("[%6.4T@][%6.4T+]", "[  1700][  2023]")]
+    [InlineData("[%#m][%05m][%6.4m]", "[0777][00777][  0777]")]
+    public async Task WidthAndPrecisionApplyPerUseOfTheSameValue(string format, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "123456789012", DateTimeOffset.FromUnixTimeSeconds(1700000000));
+        Assert.Equal(0, await Parse("a", "-printf", format).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.InRange(host.PathInfoBatches.Count, 1, 2);
+    }
+
+    [Fact]
+    public async Task ReportPrecisionCountsBytesAndKeepsTruncatedUtf8()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/éabc", "data");
+        Assert.Equal(0, await Parse("éabc", "-fprintf", "report", "%3.2p|%-3.1f|%2s").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new byte[] { 32, 0xc3, 0xa9, 124, 0xc3, 32, 32, 124, 32, 52 }, host.ReadFileBytes("/report"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("%2147483648p")]
+    [InlineData("%.99999999999p")]
+    [InlineData("%5")]
+    public async Task InvalidSizeCannotPublishAPartialRecord(string suffix)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "");
+        Assert.Equal(1, await Parse("a", "-printf", "prefix" + suffix).ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("width or precision", host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("%p")]
     [InlineData("%f")]
     [InlineData("%h")]

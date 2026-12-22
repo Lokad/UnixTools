@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- `find -printf` and `-fprintf` support field widths, alignment, precision
+  and `%Y` target kinds. A host lookup failure with no specific cause
+  yields `?` and a warning.
 - `diff` and `sdiff` support `--tabsize` for comparison, expansion and layout.
   `diff` accepts `-T`, `--normal` and `--color=never/auto`. `-E` accounts
   for Unicode display widths before a tab.

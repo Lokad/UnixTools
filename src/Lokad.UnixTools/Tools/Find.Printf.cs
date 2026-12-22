@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text;
 using Lokad.UnixTools.Helpers;
+using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -11,8 +13,11 @@ public sealed partial class Find
     /// <summary>Parse once per action. Expand each distinct field at most once per visit.</summary>
     private sealed class PrintFormat
     {
-        private readonly record struct Field(char Code, char Time);
-        private readonly record struct Part(int Offset, int Length, int FieldIndex);
+        private readonly record struct Field(char Code, char Time, int? SignificantDigits);
+        private readonly record struct Part(int Offset, int Length, int FieldIndex, Layout Layout);
+        [Flags]
+        private enum Flags { None = 0, Left = 1, Plus = 2, Space = 4, Alternate = 8, Zero = 16 }
+        private readonly record struct Layout(Flags Flags, int Width, int? Precision);
 
         private readonly byte[] _literals;
         private readonly Field[] _fields;
@@ -79,30 +84,75 @@ public sealed partial class Find
                     bytes[written++] = value;
                     continue;
                 }
+                index--;
+                var flags = Flags.None;
+                while (index < bytes.Length)
+                {
+                    var flag = (char)bytes[index] switch
+                    {
+                        '-' => Flags.Left,
+                        '+' => Flags.Plus,
+                        ' ' => Flags.Space,
+                        '#' => Flags.Alternate,
+                        '0' => Flags.Zero,
+                        _ => Flags.None
+                    };
+                    if (flag == Flags.None)
+                        break;
+                    flags |= flag;
+                    index++;
+                }
+                var width = Number(ref index);
+                int? precision = null;
+                if (index < bytes.Length && bytes[index] == '.')
+                {
+                    index++;
+                    precision = Number(ref index);
+                }
+                if (width < 0 || precision < 0 || index == bytes.Length)
+                {
+                    Error = "find: invalid format width or precision";
+                    break;
+                }
+                code = (char)bytes[index++];
                 if (code == 'T' && index == bytes.Length)
                 {
                     bytes[written++] = value;
                     bytes[written++] = (byte)code;
                     continue;
                 }
-                var field = new Field(code, code == 'T' ? (char)bytes[index++] : '\0');
+                var field = new Field(code, code == 'T' ? (char)bytes[index++] : '\0',
+                    code == 'S' ? Math.Clamp(precision ?? 6, 1, 99) : null);
                 NeedsSize |= code is 's' or 'b' or 'k' or 'S';
                 _needsMetadata |= NeedsSize || code is 'T' or 't' or 'M' or 'm';
                 if (!fields.TryGetValue(field, out var slot))
                     fields.Add(field, slot = fields.Count);
                 FlushLiteral();
-                _parts.Add(new Part(0, 0, slot));
+                _parts.Add(new Part(0, 0, slot, new(flags, width, precision)));
             }
             FlushLiteral();
             _fields = new Field[fields.Count];
             foreach (var (field, slot) in fields)
                 _fields[slot] = field;
 
+            int Number(ref int index)
+            {
+                var value = 0;
+                while (index < bytes.Length && bytes[index] is >= (byte)'0' and <= (byte)'9')
+                {
+                    var digit = bytes[index++] - '0';
+                    if (value > (int.MaxValue - digit) / 10)
+                        return -1;
+                    value = value * 10 + digit;
+                }
+                return value;
+            }
+
             void FlushLiteral()
             {
                 if (start == written)
                     return;
-                _parts.Add(new Part(start, written - start, -1));
+                _parts.Add(new Part(start, written - start, -1, default));
                 start = written;
             }
         }
@@ -126,6 +176,8 @@ public sealed partial class Find
                 var field = _fields[i];
                 values[i] = field.Code switch
                 {
+                    'Y' when context.Kind == FilePathKind.SymbolicLink =>
+                        Utf8Text.Encode(await TargetKindAsync().ConfigureAwait(false)),
                     'p' => context.Path,
                     'H' => context.RootPath,
                     'h' => Parent(context.Path),
@@ -145,12 +197,43 @@ public sealed partial class Find
                 token.ThrowIfCancellationRequested();
                 ReadOnlyMemory<byte> content = part.FieldIndex >= 0
                     ? values[part.FieldIndex] : _literals.AsMemory(part.Offset, part.Length);
+                var (flags, width, precision) = part.Layout;
+                var left = (flags & Flags.Left) != 0;
+                var sign = (byte)0;
+                var zeros = 0;
+                var code = part.FieldIndex >= 0 ? _fields[part.FieldIndex].Code : '\0';
+                if (code is 'd' or 'm' or 'S')
+                {
+                    if (code != 'm')
+                        sign = (byte)((flags & Flags.Plus) != 0 ? '+' : (flags & Flags.Space) != 0 ? ' ' : 0);
+                    if (code != 'S')
+                    {
+                        if (precision == 0 && content.Span.SequenceEqual("0"u8))
+                            content = default;
+                        zeros = Math.Max(0, precision.GetValueOrDefault() - content.Length);
+                        if (code == 'm' && (flags & Flags.Alternate) != 0 && !content.Span.StartsWith("0"u8))
+                            zeros = Math.Max(1, zeros);
+                    }
+                    if ((flags & Flags.Zero) != 0 && !left && (precision == null || code == 'S'))
+                        zeros = Math.Max(0, width - content.Length - (sign != 0 ? 1 : 0));
+                }
+                else if (precision is { } maximum && content.Length > maximum)
+                    content = content[..maximum];
+                var padding = (int)Math.Max(0, (long)width - content.Length - zeros - (sign != 0 ? 1 : 0));
+                if (!left && padding > 0)
+                    await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
+                if (sign != 0)
+                    await output.WriteByteAsync(sign).ConfigureAwait(false);
+                if (zeros > 0)
+                    await output.WriteRepeatedByteAsync((byte)'0', zeros).ConfigureAwait(false);
                 while (output.IsOpen && !content.IsEmpty)
                 {
                     var length = Math.Min(64 * 1024, content.Length);
                     await output.WriteAsync(content[..length]).ConfigureAwait(false);
                     content = content[length..];
                 }
+                if (left && padding > 0)
+                    await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
             }
             // Flush before the next action can mutate this path or dispatch a command.
             await output.FlushAsync().ConfigureAwait(false);
@@ -160,26 +243,42 @@ public sealed partial class Find
                 's' => size.ToString(CultureInfo.InvariantCulture),
                 'b' => NumberFormatting.GetBlockCount(size, 512).ToString(CultureInfo.InvariantCulture),
                 'k' => NumberFormatting.GetBlockCount(size, 1024).ToString(CultureInfo.InvariantCulture),
-                'S' => size == 0 ? "1.0" : ((double)NumberFormatting.GetBlockCount(size, 512) * 512 / size)
-                    .ToString("G", CultureInfo.InvariantCulture),
+                'S' => (size == 0 ? 1d : (double)NumberFormatting.GetBlockCount(size, 512) * 512 / size)
+                    .ToString($"g{field.SignificantDigits}", CultureInfo.InvariantCulture),
                 'd' => context.Depth.ToString(CultureInfo.InvariantCulture),
                 'M' => PermissionFormatting.FormatSymbolic(context.Kind, metadata.EffectiveAccess),
                 'm' => PermissionFormatting.FormatOctal(metadata.EffectiveAccess),
                 't' => GnuDateFormatting.FormatFindTimestamp(metadata.ModifiedAt),
                 'T' => GnuDateFormatting.TryFormatFindTimeDirective(metadata.ModifiedAt, field.Time, out var time)
                     ? time : throw new FindRuntimeErrorException($"'%T{field.Time}' is not supported on this system."),
-                'y' => context.Kind switch
-                {
-                    FilePathKind.Directory => "d",
-                    FilePathKind.File => "f",
-                    FilePathKind.BlockDevice => "b",
-                    FilePathKind.CharacterDevice => "c",
-                    FilePathKind.Fifo => "p",
-                    FilePathKind.Socket => "s",
-                    FilePathKind.SymbolicLink => "l",
-                    _ => "?"
-                },
+                'y' or 'Y' => Kind(context.Kind),
                 _ => throw new FindRuntimeErrorException($"'%{field.Code}' is not supported on this system.")
+            };
+
+            async ValueTask<string> TargetKindAsync()
+            {
+                var target = await context.ResolveTargetAsync().ConfigureAwait(false);
+                if (target.Error is not { } error)
+                    return target.Info.Kind == FilePathKind.Missing ? "N" : Kind(target.Info.Kind);
+                if (error.Kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory)
+                    return "N";
+                // The host has no separate ELOOP classification. Never infer it
+                // from diagnostic text. A failed %Y is a warning, not a failed walk.
+                await context.Diagnostics.WriteAsync(ShellToolErrors.FormatPathError("find", context.Path, error),
+                    context.Output, token).ConfigureAwait(false);
+                return "?";
+            }
+
+            static string Kind(FilePathKind kind) => kind switch
+            {
+                FilePathKind.Directory => "d",
+                FilePathKind.File => "f",
+                FilePathKind.BlockDevice => "b",
+                FilePathKind.CharacterDevice => "c",
+                FilePathKind.Fifo => "p",
+                FilePathKind.Socket => "s",
+                FilePathKind.SymbolicLink => "l",
+                _ => "?"
             };
 
             static ReadOnlyMemory<byte> Parent(ReadOnlyMemory<byte> path)
