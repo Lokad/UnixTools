@@ -6,6 +6,26 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData("-U", "a.b", 1, "")]
+    [InlineData("--multiline-dotall", "a.b", 1, "")]
+    [InlineData("-U --multiline-dotall", "a.b", 0, "a\nb\n")]
+    [InlineData("--multiline-dotall --multiline-dotall -U", "a.b", 0, "a\nb\n")]
+    [InlineData("-U --multiline-dotall --no-multiline-dotall", "a.b", 1, "")]
+    [InlineData("--no-multiline-dotall --multiline-dotall -U", "a.b", 0, "a\nb\n")]
+    [InlineData("-U --multiline-dotall --no-multiline-dotall --multiline-dotall", "a.b", 0, "a\nb\n")]
+    [InlineData("-U --multiline-dotall --no-multiline", "a.b", 1, "")]
+    [InlineData("-U --multiline-dotall --no-multiline -U", "a.b", 0, "a\nb\n")]
+    [InlineData("-U --multiline-dotall --stop-on-nonmatch", "a.b", 1, "")]
+    [InlineData("-UP --multiline-dotall", "a.b", 0, "a\nb\n")]
+    [InlineData("-Ux --multiline-dotall", "a.b", 0, "a\nb\n")]
+    [InlineData("-UF --multiline-dotall", "a.b", 1, "")]
+    [InlineData("-U --multiline-dotall", "(?-s:a.b)", 1, "")]
+    [InlineData("-U --no-multiline-dotall", "(?s:a.b)", 0, "a\nb\n")]
+    [InlineData("-Uc --multiline-dotall", ".", 0, "4\n")]
+    public Task DotallIsIndependentOfSearchModeAndInlineModifiers(string flags, string pattern, int status, string output) =>
+        CheckRecordsAsync("a\nb\n", status, output, [.. flags.Split(' '), pattern]);
+
+    [Theory]
     [InlineData("--trim --no-trim", "   a\n\ta\n a\n")]
     [InlineData("--no-trim --trim", "a\na\na\n")]
     [InlineData("--trim --column -b", "2:4:4:a\n3:2:9:a\n6:2:16:a\n")]

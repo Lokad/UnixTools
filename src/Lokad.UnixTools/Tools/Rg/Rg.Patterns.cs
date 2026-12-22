@@ -128,7 +128,12 @@ public sealed partial class Rg
                 return PatternSetBuildResult.FromError("rg: a regular expression engine is required\n"u8.ToArray());
 
             var options = new RgRegexOptions(args.UsePcre2, args.Multiline, args.Count && args.OnlyMatching,
-                ignoreCase, args.WordMatch) { Crlf = args.Crlf, NullData = args.NullData };
+                ignoreCase, args.WordMatch)
+            {
+                Crlf = args.Crlf,
+                NullData = args.NullData,
+                MultilineDotall = args.MultilineDotall
+            };
             // Apply assertions before alternatives compete, so a shorter match cannot
             // hide a whole-line alternative. Keep the provider's original capture numbers.
             var expressions = args.WholeLine ? patterns.Select(AnchorLine).ToArray() : patterns;

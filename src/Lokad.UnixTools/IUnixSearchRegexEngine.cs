@@ -59,6 +59,10 @@ public interface IGrepMatches : IDisposable
 public readonly record struct RgRegexOptions(
     bool UsePcre2, bool Multiline, bool CountOnlyMatching, bool IgnoreCase, bool WordMatch)
 {
+    /// <summary>When multiline search is active, let dot match newlines by default. Inline
+    /// modifiers can override this. Providers lacking this mode should return a compilation error.</summary>
+    public bool MultilineDotall { get; init; }
+
     /// <summary>Recognize CR, LF and CRLF boundaries for anchors and dots without changing byte offsets.</summary>
     public bool Crlf { get; init; }
 

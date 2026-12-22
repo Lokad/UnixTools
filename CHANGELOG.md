@@ -24,6 +24,9 @@
   per-directory `--filelimit`. `--fromfile` displays a hierarchy from path lists.
 - `ls` supports comma and column layouts, explicit widths and tab stops,
   sorting by displayed width and GNU name quoting styles.
+- `rg -U` accepts `--multiline-dotall` and its negation. Search providers
+  receive this setting through `RgRegexOptions.MultilineDotall`. Update
+  the optional PCRE.NET provider sources when upgrading.
 - `rg --vimgrep` prints a location and line for each occurrence.
 - `rg --max-bytes N` limits each input before decoding. Explicit `-E utf-8`
   replaces malformed sequences, while auto mode preserves the original bytes.

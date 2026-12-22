@@ -87,6 +87,10 @@ public partial record RgArgs
     [Argument("Only matching.", Short = 'o', Long = "only-matching", AllowRepeated = true)] public bool OnlyMatching { get; init; }
     [Argument("Count matching lines (occurrences with -o).", Short = 'c', Long = "count", AllowRepeated = true)] public bool Count { get; init; }
     [Argument("Allow matches to span lines; buffers input within the search memory limit.", Short = 'U', Long = "multiline", AllowRepeated = true)] public bool Multiline { get; init; }
+    [Argument("Let dot match newlines during multiline regex searches.", Long = "multiline-dotall", AllowRepeated = true)]
+    public bool MultilineDotall { get; init; }
+    [Argument("Restore the default dot behavior.", Long = "no-multiline-dotall", AllowRepeated = true)]
+    public bool NoMultilineDotall { get; init; }
     [Argument("Search each record independently.", Long = "no-multiline", AllowRepeated = true)] public bool NoMultiline { get; init; }
     [Argument("Source encoding; auto detects UTF-8/UTF-16 BOMs, none searches raw bytes. Names match iconv.", Short = 'E', Long = "encoding", ConsumeNextValueVerbatim = true)] public string[] Encodings { get; init; } = [];
     [Argument("Restore automatic BOM detection.", Long = "no-encoding", AllowRepeated = true)] public bool NoEncoding { get; init; }
@@ -283,6 +287,7 @@ public sealed partial class Rg : IShellTool
         var fixedString = false;
         var usePcre2 = false;
         var lineMode = LineMode.Records;
+        var dotall = false;
         var searchZip = false;
         byte? pathSeparator = null;
         var noContextSeparator = false;
@@ -347,6 +352,7 @@ public sealed partial class Rg : IShellTool
             FixedString = fixedString,
             UsePcre2 = usePcre2,
             Multiline = lineMode == LineMode.Multiline,
+            MultilineDotall = lineMode == LineMode.Multiline && dotall,
             StopOnNonmatch = lineMode == LineMode.StopOnNonmatch,
             SearchZip = searchZip,
             Heading = heading && !args.VimGrep,
@@ -619,6 +625,8 @@ public sealed partial class Rg : IShellTool
                         case "no-fixed-strings": fixedString = false; break;
                         case "pcre2": usePcre2 = true; break;
                         case "no-pcre2": usePcre2 = false; break;
+                        case "multiline-dotall": dotall = true; break;
+                        case "no-multiline-dotall": dotall = false; break;
                         case "multiline": lineMode = LineMode.Multiline; break;
                         case "no-multiline":
                             if (lineMode == LineMode.Multiline)

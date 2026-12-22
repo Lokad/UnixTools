@@ -66,6 +66,8 @@ public sealed partial class PcreNetSearchRegexEngine
                 options |= PcreOptions.NeverBackslashC;
             if (args.Multiline)
                 options |= PcreOptions.MultiLine;
+            if (args.Multiline && args.MultilineDotall)
+                options |= PcreOptions.Singleline;
             if (args.IgnoreCase)
                 options |= PcreOptions.IgnoreCase;
             var pattern = BuildAlternation(patterns, args.WordMatch, args.UsePcre2);
