@@ -10,6 +10,58 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SedReadErrorTests
 {
     [Theory]
+    [InlineData("-i.bak y/A/X/ d a b", 4, false, false, false)]
+    [InlineData("-i.bak y/A/X/ a d b", 4, true, false, true)]
+    [InlineData("-i.bak y/A/X/ a b d", 4, true, true, true)]
+    [InlineData("-i.bak y/A/X/ a missing b", 2, true, true, true)]
+    [InlineData("-i.bak -i y/A/X/ a d b", 4, true, false, false)]
+    [InlineData("-i -i.bak y/A/X/ a d b", 4, true, false, true)]
+    public async Task DirectoryStopsEditsWhileMissingInputsAllowLaterEdits(
+        string arguments, int status, bool editedA, bool editedB, bool backup)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A\n");
+        host.AddFile("/b", "AB\n");
+        host.AddDirectory("/d");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["sed"];
+        var tool = factory(Invocation(arguments.Split(' ')));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(editedA ? "X\n" : "A\n", host.ReadFile("/a"));
+        Assert.Equal(editedB ? "XB\n" : "AB\n", host.ReadFile("/b"));
+        Assert.Equal(backup && editedA, host.FileExists("/a.bak"));
+        Assert.Equal(backup && editedB, host.FileExists("/b.bak"));
+        if (backup && editedA)
+            Assert.Equal("A\n", host.ReadFile("/a.bak"));
+        if (backup && editedB)
+            Assert.Equal("AB\n", host.ReadFile("/b.bak"));
+        Assert.False(host.FileExists("/a.sed-tmp"));
+        Assert.False(host.FileExists("/b.sed-tmp"));
+        Assert.Contains(status == 4 ? "d: Is a directory" : "missing: No such file", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-n p a d b", 4, "A\n")]
+    [InlineData("-ns p a d b", 4, "A\n")]
+    [InlineData("-n 2N;p a d b", 4, "A\n")]
+    [InlineData("-n N;p a d b", 0, "A\nB\n")]
+    [InlineData("-n $p a d b", 0, "B\n")]
+    [InlineData("-n $p d a b", 4, "")]
+    [InlineData("-n $p a d", 0, "A\n")]
+    public async Task OnlyLookaheadSkipsDirectories(string arguments, int status, string stdout)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A\n");
+        host.AddFile("/b", "B\n");
+        host.AddDirectory("/d");
+        Assert.Equal(status, await Tool(arguments.Split(' ')).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(stdout, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(status == 4, host.GetOutput(FileDescriptor.StdErr).Length > 0);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("", "x")]
     [InlineData("z\n", "xz\nz\n")]
     public async Task MultilineLookaheadDoesNotTurnAFailedFileIntoSuccessfulEof(string following, string expected)
@@ -242,8 +294,11 @@ public sealed class SedReadErrorTests
     }
 
     private static Sed Tool(params string[] args) =>
-        Assert.IsType<Sed>(SedTestTool.TryParse(new CommandInvocation("sed", args.Select(ShellValue.FromText).ToArray(),
-            ShellPath.Root, [], FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdErr)));
+        Assert.IsType<Sed>(SedTestTool.TryParse(Invocation(args)));
+
+    private static CommandInvocation Invocation(string[] args) =>
+        new("sed", args.Select(ShellValue.FromText).ToArray(), ShellPath.Root, [],
+            FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdErr);
 
     private static string Output(TestOperationVisitor host, FileDescriptor descriptor) =>
         Encoding.UTF8.GetString(host.Appends.Where(append => append.Descriptor == descriptor)

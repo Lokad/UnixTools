@@ -153,6 +153,8 @@ A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\
 
 `sed` opens `w FILE`, `W FILE` and `s///w FILE` destinations once before reading data, even when no record matches. `W` writes only the first pattern-space record. The filename extends to the end of the script line. Use separate `-e` arguments for following commands. `--sandbox` disables script file commands. Write commands reject direct input and backup name collisions. Use distinct files because host aliases may be invisible to the command.
 
+A directory encountered as a regular `sed` input stops the command with status 4. Earlier edits remain in place. A missing input sets status 2 and later inputs are still processed.
+
 For an in-place edit, `sed -i.bak` appends `.bak` to each input name. A suffix
 containing `*` expands each star to the original operand. For example,
 `sed -i'backups/*' 's/old/new/' a` saves the original as `backups/a` in an

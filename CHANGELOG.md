@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- A directory encountered during a normal `sed` read now stops further output
+  and edits with status 4. A missing input still allows later edits.
+
 - `uniq +N` now skips characters like `-s N`. Use `--` before filenames
   such as `+1` to keep them literal, including output paths.
 

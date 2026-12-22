@@ -7,10 +7,14 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
+/// <summary>A regular cycle must read its next file. GNU sed probes for a
+/// nonempty file instead when testing $ or advancing with n or N.</summary>
+internal enum SedReadScope { CurrentFile, NextCycle, Lookahead }
+
 /// <summary>Reads records while allowing sed commands to cross input-file boundaries lazily.</summary>
 internal sealed class SedInputReader(
     DelimitedRecordReader reader,
-    Func<DelimitedRecordReader, ValueTask<DelimitedRecordReader?>>? advanceInput,
+    Func<DelimitedRecordReader, SedReadScope, ValueTask<DelimitedRecordReader?>>? advanceInput,
     Func<bool> hasMoreInputs) : IDisposable
 {
     private DelimitedRecordReader _reader = reader;
@@ -23,19 +27,19 @@ internal sealed class SedInputReader(
 
     internal bool CanAdvance => advanceInput != null && !_completed && hasMoreInputs();
 
-    internal async ValueTask<DelimitedRecord?> ReadNextAsync(bool crossFileBoundary)
+    internal async ValueTask<DelimitedRecord?> ReadNextAsync(SedReadScope scope)
     {
         if (_completed)
             return null;
         while (true)
         {
             var record = await _reader.ReadNextAsync().ConfigureAwait(false);
-            if (record != null || !crossFileBoundary || !CanAdvance || advanceInput is not { } advance)
+            if (record != null || scope == SedReadScope.CurrentFile || !CanAdvance || advanceInput is not { } advance)
                 return record;
 
             // The callback reports failures and closes the previous owned descriptor.
             DisposeReader();
-            var next = await advance(_reader).ConfigureAwait(false);
+            var next = await advance(_reader, scope).ConfigureAwait(false);
             ReadFailureReported = true;
             if (next == null)
             {

@@ -216,11 +216,13 @@ internal static class SedExecutor
                     continue;
                 }
             }
-            var open = await OpenInputAsync(path).ConfigureAwait(false);
+            var open = await OpenInputAsync(path, SedReadScope.NextCycle).ConfigureAwait(false);
             var descriptor = open.FileDescriptor;
 
             if (descriptor is not { } openedDescriptor)
             {
+                if (errorStatus == 4)
+                    return errorStatus;
                 continue;
             }
 
@@ -266,7 +268,7 @@ internal static class SedExecutor
                         await CloseInputAsync(activeDescriptor, activePath.Display, failed).ConfigureAwait(false);
                 }
 
-                if (files.Failed)
+                if (files.Failed || errorStatus == 4)
                     return 4;
                 if (processResult.Failed)
                 {
@@ -286,7 +288,7 @@ internal static class SedExecutor
 
                 continue;
 
-                async ValueTask<DelimitedRecordReader?> AdvanceInputAsync(DelimitedRecordReader previous)
+                async ValueTask<DelimitedRecordReader?> AdvanceInputAsync(DelimitedRecordReader previous, SedReadScope scope)
                 {
                     if (previous.ReadFailure.Error is { } readError)
                     {
@@ -304,9 +306,11 @@ internal static class SedExecutor
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         activePath = invocation.Paths[index];
-                        var nextOpen = await OpenInputAsync(activePath).ConfigureAwait(false);
+                        var nextOpen = await OpenInputAsync(activePath, scope).ConfigureAwait(false);
                         if (nextOpen.FileDescriptor is not { } nextDescriptor)
                         {
+                            if (errorStatus == 4)
+                                return null;
                             continue;
                         }
                         context.InputName = activePath.Display;
@@ -507,14 +511,19 @@ internal static class SedExecutor
             new(host, descriptor, invocation.Terminator, DelimitedRecordStorage.Reusable, outputBuffers.ReadMemory.Grow,
                 keepBorrow: !invocation.Unbuffered && descriptor != invocation.StdOut && descriptor != invocation.StdErr, cancellationToken);
 
-        async ValueTask<FileOpenResult> OpenInputAsync(ResolvedPath input)
+        async ValueTask<FileOpenResult> OpenInputAsync(ResolvedPath input, SedReadScope scope)
         {
             if (!invocation.InPlace && IsStandardInput(input))
                 return FileOpenResult.Opened(invocation.StdIn, null);
             var open = await host.OpenFileAsync(input.Lookup, cancellationToken).ConfigureAwait(false);
             if (open.FileDescriptor == null)
             {
-                errorStatus = 2;
+                var directory = open.Error?.Kind == OperationErrorKind.IsDirectory;
+                // A directory is a fatal read failure, except when the GNU
+                // lookahead probe skips it as an input with no next byte.
+                if (directory && scope == SedReadScope.Lookahead)
+                    return open;
+                errorStatus = directory ? 4 : 2;
                 await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("sed", input.Display, open.Error), cancellationToken).ConfigureAwait(false);
             }
             return open;
@@ -654,7 +663,7 @@ internal static class SedExecutor
         SedOutputBuffers buffers,
         bool isLastInput,
         FileDescriptor output,
-        Func<DelimitedRecordReader, ValueTask<DelimitedRecordReader?>>? advanceInput,
+        Func<DelimitedRecordReader, SedReadScope, ValueTask<DelimitedRecordReader?>>? advanceInput,
         Func<bool> hasMoreInputs,
         CancellationToken cancellationToken)
     {
@@ -765,7 +774,7 @@ internal static class SedExecutor
             }
 
             var steps = 0;
-            var next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
+            var next = await reader.ReadNextAsync(SedReadScope.CurrentFile).ConfigureAwait(false);
             while (true)
             {
                 if (next == null)
@@ -773,7 +782,7 @@ internal static class SedExecutor
                     if (!reader.CanAdvance)
                         yield break;
                     yield return SedOutputChunk.Flush;
-                    next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
+                    next = await reader.ReadNextAsync(SedReadScope.NextCycle).ConfigureAwait(false);
                     if (next == null)
                         yield break;
                 }
@@ -789,7 +798,7 @@ internal static class SedExecutor
                 buffers.ReadMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
                 // In -u mode do not consume the next record until an address or command needs it.
                 var nextKnown = !invocation.Unbuffered;
-                next = nextKnown ? await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false) : null;
+                next = nextKnown ? await reader.ReadNextAsync(SedReadScope.CurrentFile).ConfigureAwait(false) : null;
                 // Failure ends this input, but is not successful EOF for '$' or separator insertion.
                 var descriptorCompleted = (nextKnown || !current.HasTerminator) && next == null && !reader.ReadFailure.IsError;
                 context.StartLine(invocation.SuppressAutoPrint, isLastInput && descriptorCompleted && !reader.CanAdvance);
@@ -810,7 +819,7 @@ internal static class SedExecutor
                     if (addressMatch == SedAddressMatch.NeedsLastLine)
                     {
                         yield return SedOutputChunk.Flush;
-                        next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
+                        next = await reader.ReadNextAsync(SedReadScope.Lookahead).ConfigureAwait(false);
                         if (!nextKnown)
                             descriptorCompleted = next == null && !reader.ReadFailure.IsError;
                         nextKnown = true;
@@ -905,7 +914,7 @@ internal static class SedExecutor
                             if (!nextKnown || next == null && reader.CanAdvance)
                             {
                                 yield return SedOutputChunk.Flush;
-                                next = await reader.ReadNextAsync(crossFileBoundary: true).ConfigureAwait(false);
+                                next = await reader.ReadNextAsync(SedReadScope.Lookahead).ConfigureAwait(false);
                             }
                             if (next is not { } following)
                             {
@@ -923,7 +932,7 @@ internal static class SedExecutor
                             patternMemory.Resize(0);
                             buffers.ReadMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
                             nextKnown = !invocation.Unbuffered;
-                            next = nextKnown ? await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false) : null;
+                            next = nextKnown ? await reader.ReadNextAsync(SedReadScope.CurrentFile).ConfigureAwait(false) : null;
                             descriptorCompleted = (nextKnown || !current.HasTerminator) && next == null && !reader.ReadFailure.IsError;
                             context.StartLine(invocation.SuppressAutoPrint, isLastInput && descriptorCompleted && !reader.CanAdvance);
                             break;
@@ -981,7 +990,7 @@ internal static class SedExecutor
                 }
 
                 if (!nextKnown)
-                    next = await reader.ReadNextAsync(crossFileBoundary: false).ConfigureAwait(false);
+                    next = await reader.ReadNextAsync(SedReadScope.CurrentFile).ConfigureAwait(false);
 
                 SedPatternSpace FirstRecord()
                 {
