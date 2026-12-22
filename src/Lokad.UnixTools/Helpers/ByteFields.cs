@@ -7,6 +7,8 @@ namespace Lokad.UnixTools.Helpers;
 internal enum ByteFieldWhitespace
 {
     Blanks,
+    /// <summary>Default join fields in NUL-terminated records also split at LF.</summary>
+    BlanksAndLineFeed,
     /// <summary>An explicitly empty join separator treats the complete record as one field.</summary>
     WholeRecord,
     /// <summary>Sort fields include their leading space/tab/LF run.</summary>
@@ -95,7 +97,7 @@ internal static class ByteFields
         end = cursor;
         return true;
 
-        bool IsSeparator(byte value) => whitespace == ByteFieldWhitespace.BlanksWithLeading
+        bool IsSeparator(byte value) => whitespace is ByteFieldWhitespace.BlanksWithLeading or ByteFieldWhitespace.BlanksAndLineFeed
             ? AsciiByte.IsSortBlank(value)
             : value is (byte)' ' or (byte)'\t';
     }

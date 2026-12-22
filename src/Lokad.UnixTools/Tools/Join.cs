@@ -170,7 +170,8 @@ public sealed class Join : IShellTool
             else
                 return Invalid("-t requires a single byte");
         }
-        var whitespace = separatorText == "" ? ByteFieldWhitespace.WholeRecord : ByteFieldWhitespace.Blanks;
+        var whitespace = separatorText == "" ? ByteFieldWhitespace.WholeRecord
+            : args.ZeroTerminated ? ByteFieldWhitespace.BlanksAndLineFeed : ByteFieldWhitespace.Blanks;
         var replacement = args.EmptyFields.FirstOrDefault() ?? "";
         if (args.EmptyFields.Any(value => value != replacement))
             return Invalid("conflicting empty-field replacement strings");

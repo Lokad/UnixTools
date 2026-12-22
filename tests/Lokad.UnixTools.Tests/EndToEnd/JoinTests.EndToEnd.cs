@@ -91,6 +91,21 @@ public sealed class JoinTestsEndToEnd
         Assert.DoesNotContain("missing", result.StdErr);
     }
 
+    [Theory]
+    [InlineData("\n", "a b c\0")]
+    [InlineData("\n\t ", "a b c\0")]
+    [InlineData("\r", "")]
+    [InlineData("\v", "")]
+    [InlineData("\f", "")]
+    public async Task DefaultNulFieldsUseOnlySpaceTabAndLf(string blank, string output)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", $"a{blank}b\0"), ("/r", $"a{blank}c\0")]);
+        await using var result = await EndToEndHarness.RunScriptAsync("join -z l r", tree);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Fact]
     public async Task NulModeUsesTheSelectedFieldAndRetainsLf()
     {
