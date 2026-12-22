@@ -6,6 +6,49 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class GrepRecordTests
 {
+    [Theory]
+    [InlineData("-C0", "a:a\n--\na:a\n")]
+    [InlineData("-A1 -h", "a\n--\na\n")]
+    [InlineData("-C0 -on", "a:1:a\n--\na:1:a\n")]
+    [InlineData("-z -C0", "a:a\n\0--\na:a\n\0")]
+    [InlineData("-Z -C0", "a\0a\n--\na\0a\n")]
+    [InlineData("-C0 -c", "a:1\nempty:0\nb:0\na:1\n")]
+    [InlineData("-A1 --no-group-separator --group-separator=+", "a:a\n+\na:a\n")]
+    [InlineData("-C0 --no-group-separator", "a:a\na:a\n")]
+    public async Task ContextSeparatesOutputGroupsAcrossInputs(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.AddFile("/b", "b\n");
+        host.AddFile("/empty", "");
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation(
+            "grep", ["-F", ..flags.Split(' '), "a", "a", "empty", "b", "a"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-C0")]
+    [InlineData("-oC0")]
+    public async Task ClosingASeparatorSuppressesTheNextFileAndRetiresAllOpens(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.BeforeAppend = (_, bytes, _) =>
+        {
+            if (bytes.Span.SequenceEqual("--\n"u8))
+                host.AppendRemainsOpen = false;
+        };
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation(
+            "grep", "-F", flags, "a", "a", "a", "a")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a:a\n--\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     // GNU grep 3.12 with multibyte content, embedded LF, adjacent NULs and an unfinished record.
     [Theory]
     [InlineData("-Fzznb", "1:0:πx\nx\03:7:zxx\0")]

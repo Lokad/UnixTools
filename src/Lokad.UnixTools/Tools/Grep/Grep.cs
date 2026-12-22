@@ -882,6 +882,7 @@ public sealed partial class Grep : IShellTool
         }
 
         var anyMatch = false;
+        var previousGroup = false;
         var anyError = false;
         var output = DescriptorWriteResult.Open;
         var includeFilename = _args.ShowFilename;
@@ -918,7 +919,7 @@ public sealed partial class Grep : IShellTool
 
             async Task SearchStandardInputAsync() =>
                 Accept(await SearchDescriptorAsync(host, diagnostics, _standardInputName, _stdIn,
-                    includeFilename, patternSet, cancellationToken).ConfigureAwait(false));
+                    includeFilename, patternSet, previousGroup, cancellationToken).ConfigureAwait(false));
         }
         catch (MemoryBudgetExceededException)
         {
@@ -1113,6 +1114,7 @@ public sealed partial class Grep : IShellTool
         void Accept(SearchResult result)
         {
             anyMatch |= result.Matched;
+            previousGroup |= result.EmittedGroup;
             // Quiet success supersedes earlier operands. A host failure returned with
             // this match (including a failed read carrying bytes) still belongs to it.
             anyError = result.HadError || anyError && !(_args.Quiet && result.Matched);
@@ -1167,6 +1169,7 @@ public sealed partial class Grep : IShellTool
                         openedDescriptor,
                         showName,
                         patternSet,
+                        previousGroup,
                         cancellationToken)
                     .ConfigureAwait(false);
                 failed = result.HadError || result.Output.IsError;
@@ -1190,7 +1193,7 @@ public sealed partial class Grep : IShellTool
                     }
                 }
             }
-            return new SearchResult(result.Matched, failed, diagnostics.CanWriteTo(_stdOut) ? result.Output : diagnostics.Result);
+            return result with { HadError = failed, Output = diagnostics.CanWriteTo(_stdOut) ? result.Output : diagnostics.Result };
         }
     }
 
@@ -1201,6 +1204,7 @@ public sealed partial class Grep : IShellTool
         FileDescriptor descriptor,
         bool includeFilename,
         PatternSet patternSet,
+        bool previousGroup,
         CancellationToken cancellationToken)
     {
         var beforeContext = _args.BeforeContext ?? 0;
@@ -1302,7 +1306,10 @@ public sealed partial class Grep : IShellTool
         {
             if (!Printable(line.Content))
                 return true;
-            if (!_contextGroupSeparator.IsEmpty && hasOutputGroup && line.LineNumber > lastOutputLine + 1)
+            // Offsets and line numbers reset for each input. A previous group
+            // survives empty and nonmatching files until a line is emitted.
+            var separate = hasOutputGroup ? line.LineNumber > lastOutputLine + 1 : previousGroup;
+            if (!_contextGroupSeparator.IsEmpty && separate)
             {
                 if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
                     return false;
@@ -1466,8 +1473,7 @@ public sealed partial class Grep : IShellTool
                 {
                     var contextStart = Math.Max(1L, progress.LineNumber - (long)beforeContext);
                     var separatesContextGroup = useContext
-                        && hasOnlyMatchContextGroup
-                        && contextStart > onlyMatchContextEnd + 1;
+                        && (hasOnlyMatchContextGroup ? contextStart > onlyMatchContextEnd + 1 : previousGroup);
                     if (await WriteOnlyMatchesAsync(populatedOnlyMatchCursor, line, separatesContextGroup)
                         .ConfigureAwait(false))
                     {
@@ -1541,7 +1547,10 @@ public sealed partial class Grep : IShellTool
             if (_stdErr == _stdOut)
                 outputResult = diagnostic;
         }
-        return new SearchResult(progress.MatchCount != 0, readFailure.IsError, outputResult);
+        return new SearchResult(progress.MatchCount != 0, readFailure.IsError, outputResult)
+        {
+            EmittedGroup = hasOutputGroup || hasOnlyMatchContextGroup
+        };
     }
 
     private ReadOnlyMemory<byte> FormatFileName(ReadOnlyMemory<byte> name) =>
@@ -1615,23 +1624,11 @@ public sealed partial class Grep : IShellTool
             cancellationToken);
 
     /// <summary> Retains matches, input errors and the downstream output outcome of a search. </summary>
-    private readonly struct SearchResult
+    private readonly record struct SearchResult(bool Matched, bool HadError, DescriptorWriteResult Output)
     {
         public static SearchResult None => new(false, false, DescriptorWriteResult.Open);
         public static SearchResult Error => new(false, true, DescriptorWriteResult.Open);
-
-        public SearchResult(bool matched, bool hadError, DescriptorWriteResult output)
-        {
-            Matched = matched;
-            HadError = hadError;
-            Output = output;
-        }
-
-        public bool Matched { get; }
-
-        public bool HadError { get; }
-
-        public DescriptorWriteResult Output { get; }
+        public bool EmittedGroup { get; init; }
     }
 
     /// <summary>Position before a record and the number of records selected in this input.</summary>
