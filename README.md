@@ -111,6 +111,8 @@ Use `diff -c` or `diff -C N` for traditional context output. Repeated context op
 
 `cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
 
+Use `column -s : -K` to read the first row as headings. Repeating `-K` still consumes just one row across all inputs. Alternatively, `column -t -C name=Key -C name=Value,right` defines successive columns. `hidden` suppresses a column. Choose one source of headings from `-K`, `-N` and `-C`.
+
 Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` hides columns, `-R` right-aligns them and `-O` places selected columns first. Each option accepts names or one-based positions in the original table. Its last occurrence wins. `-d` hides the heading row. `-J` requires column names and emits JSON, with `null` for empty cells. `-n` sets the JSON table name.
 
 ## Apparent disk usage

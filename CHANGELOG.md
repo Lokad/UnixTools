@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `column -K` reads the first row as headings. Repeated `-C` defines
+  successive columns, including alignment and visibility.
 - `tree` supports case-insensitive patterns, files-first ordering, ASCII
   branches, quoted names, type indicators, modification times and a
   per-directory `--filelimit`. `--fromfile` displays a hierarchy from path lists.

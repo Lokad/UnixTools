@@ -13,24 +13,50 @@ public sealed partial class Column
     [Flags]
     private enum Style : byte { None = 0, Hidden = 1, Right = 2, Ordered = 4 }
 
-    private async Task<bool> RenderTableAsync(List<ColumnRow> rows, List<int> widths, ShellOutputBuffer output,
+    private async Task<bool> RenderTableAsync(IReadOnlyList<ColumnRow> rows, ColumnRow? heading, List<int> widths, ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics, MemoryCapacity memory, CancellationToken token)
     {
         if (rows.Count == 0)
             return true;
         string[] names;
+        Style[] styles;
         try
         {
             // WidthMemoryBytes includes the style and order arrays. Prepay extra columns
             // introduced by headings, name slices and the optional JSON key copies.
-            if (_args.Names is { } headings)
-            {
-                var count = headings.AsSpan().Count(',') + 1;
-                memory.Grow((long)count * (96 + WidthMemoryBytes) + 4L * headings.Length);
-            }
+            var count = heading?.Fields.Count ?? (_args.Names is { } headings
+                ? headings.AsSpan().Count(',') + 1 : _args.Definitions.Length);
+            var length = (long)(heading?.Text.Length ?? _args.Names?.Length ?? 0);
+            foreach (var definition in _args.Definitions)
+                length += definition.Length;
+            memory.Grow((long)count * (96 + WidthMemoryBytes) + 4L * length);
             if (_args.Json)
                 memory.Grow(64 + 2L * (_args.TableName?.Length ?? 0));
-            names = _args.Names?.Split(',') ?? [];
+            names = _args.Names?.Split(',') ?? new string[count];
+            styles = new Style[Math.Max(widths.Count, count)];
+            if (heading is { } first)
+            {
+                for (var index = 0; index < count; index++)
+                    names[index] = Field(first, index).ToString();
+            }
+            for (var index = 0; index < _args.Definitions.Length; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                var definition = _args.Definitions[index].AsSpan();
+                names[index] = "";
+                foreach (var range in definition.Split(','))
+                {
+                    var property = definition[range];
+                    var equals = property.IndexOf('=');
+                    var key = equals < 0 ? property : property[..equals];
+                    switch (key)
+                    {
+                        case "name" when equals >= 0: names[index] = property[(equals + 1)..].ToString(); break;
+                        case "right": styles[index] |= Style.Right; break;
+                        case "hidden": styles[index] |= Style.Hidden; break;
+                    }
+                }
+            }
         }
         catch (MemoryBudgetExceededException)
         {
@@ -39,10 +65,15 @@ public sealed partial class Column
 
         if (_args.Json && names.Length < widths.Count)
         {
-            var line = rows.FindIndex(row => row.Fields.Count > names.Length) + 2;
+            var line = 2;
+            while (line - 2 < rows.Count && rows[line - 2].Fields.Count <= names.Length)
+                line++;
             return await FailAsync($"line {line}: for JSON the name of the column {names.Length + 1} is required")
                 .ConfigureAwait(false);
         }
+
+        if (_args.Json && Array.IndexOf(names, "") is var missing && missing >= 0)
+            return await FailAsync($"for JSON the name of the column {missing + 1} is required").ConfigureAwait(false);
 
         var header = !_args.NoHeadings && names.Length != 0 && !_args.Json;
         while (widths.Count < names.Length)
@@ -54,7 +85,6 @@ public sealed partial class Column
         }
 
         // All selectors refer to original indices, regardless of display order or visibility.
-        var styles = new Style[widths.Count];
         var order = new int[widths.Count];
         var visible = 0;
         if (!Apply(_args.Hide, Style.Hidden, out var error)

@@ -27,7 +27,7 @@ public partial record ColumnArgs
     [Argument("Keep empty input lines.", Short = 'L', Long = "keep-empty-lines", AllowRepeated = true)]
     public bool KeepEmptyLines { get; init; }
 
-    [Argument("Characters separating table fields.", Short = 's', Long = "separator", ConsumeNextValueVerbatim = true)]
+    [Argument("Characters separating table fields.", Short = 's', LongNames = new[] { "separator", "input-separator" }, ConsumeNextValueVerbatim = true)]
     public string? Separator { get; init; }
 
     [Argument("String separating output table columns.", Short = 'o', Long = "output-separator", ConsumeNextValueVerbatim = true)]
@@ -39,6 +39,12 @@ public partial record ColumnArgs
     [Argument("Output width in columns (default 80). Zero or unlimited disables wrapping.",
         Short = 'c', Long = "output-width", ConsumeNextValueVerbatim = true)]
     public string[] OutputWidths { get; init; } = [];
+
+    [Argument("Use the first input row as column names.", Short = 'K', Long = "table-header-as-columns", AllowRepeated = true)]
+    public bool HeaderAsColumns { get; init; }
+
+    [Argument("Define one column with name=NAME, right or hidden.", Short = 'C', Long = "table-column", ConsumeNextValueVerbatim = true)]
+    public string[] Definitions { get; init; } = [];
 
     [Argument("Comma-separated table headings.", Short = 'N', Long = "table-columns", ConsumeNextValueVerbatim = true)]
     public string? Names { get; init; }
@@ -131,6 +137,7 @@ public sealed partial class Column : IShellTool
         {
             if (!TextToolIO.TryGetUnixArguments(invocation,
                 [('s', "separator"), ('o', "output-separator"), ('c', "output-width"), ('N', "table-columns"),
+                 ('C', "table-column"), (null, "input-separator"),
                  ('H', "table-hide"), ('R', "table-right"), ('O', "table-order"),
                  ('l', "table-columns-limit"), ('n', "table-name")],
                 out var textArguments, out var decodeError))
@@ -142,13 +149,14 @@ public sealed partial class Column : IShellTool
             return new Error(Utf8Text.Encode($"column: {ex.Message}\n"), invocation, 1);
         }
 
-        if (args.Json)
-        {
-            if (string.IsNullOrEmpty(args.Names))
-                return new Error("column: option --table-columns or --table-column required for --json\n"u8.ToArray(), invocation, 1);
+        var definitions = args.Definitions.Length > 0;
+        if (args.HeaderAsColumns && (definitions || args.Names != null) || definitions && args.Names != null)
+            return new Error("column: -K, -C and -N cannot be combined\n"u8.ToArray(), invocation, 1);
+        if (args.Json && !args.HeaderAsColumns && !definitions && string.IsNullOrEmpty(args.Names))
+            return new Error("column: option --table-columns or --table-column required for --json\n"u8.ToArray(), invocation, 1);
+        if (args.Json || args.HeaderAsColumns)
             args = args with { Table = true };
-        }
-        if (!args.Table && (args.Names != null || args.Hide != null || args.Right != null || args.Order != null))
+        if (!args.Table && (definitions || args.Names != null || args.Hide != null || args.Right != null || args.Order != null))
             return new Error("column: option --table required for all --table-*\n"u8.ToArray(), invocation, 1);
         var limit = int.MaxValue;
         foreach (var requested in args.Limits)
@@ -184,6 +192,7 @@ public sealed partial class Column : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, FixedWorkspaceBytes);
+        ColumnRow? heading = null;
         var tableRows = new List<ColumnRow>();
         var columnValues = new List<ColumnValue>();
         var widths = new List<int>();
@@ -266,7 +275,7 @@ public sealed partial class Column : IShellTool
             return 1;
 
         var rendered = _args.Table
-            ? await RenderTableAsync(tableRows, widths, output, diagnostics, memory, cancellationToken).ConfigureAwait(false)
+            ? await RenderTableAsync(tableRows, heading, widths, output, diagnostics, memory, cancellationToken).ConfigureAwait(false)
             : await RenderColumnsAsync().ConfigureAwait(false);
         var noRows = tableRows.Count == 0 && columnValues.Count == 0;
         return rendered && !hadError && !diagnostics.Result.IsError && !(skippedInput && noRows) ? 0 : 1;
@@ -301,6 +310,11 @@ public sealed partial class Column : IShellTool
                     if (_args.Table)
                     {
                         var fields = SplitFields(line, _separators);
+                        if (_args.HeaderAsColumns && heading == null)
+                        {
+                            heading = new ColumnRow(line, fields);
+                            continue;
+                        }
                         while (widths.Count < fields.Count)
                             widths.Add(0);
                         for (var index = 0; index < fields.Count; index++)
