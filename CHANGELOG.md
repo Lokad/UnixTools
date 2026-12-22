@@ -19,7 +19,9 @@
   Backup suffixes now expand every `*` to the input name. A lone `*` disables
   backups. Quote templates such as `-i'*.bak'` to prevent shell expansion.
 - `sed` script syntax errors now return 1. Substitutions interpret byte
-  escapes and case controls. Double a backslash for a literal backslash.
+  escapes and case controls. Addresses and patterns now decode character
+  escapes too. For example, `\t` matches a tab. Check in-place scripts
+  before running them. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
 - `rg` adds ordered type filters, custom types, explicit ignore files and
   modification-time sorting. `-r` supports literal text and the whole match.

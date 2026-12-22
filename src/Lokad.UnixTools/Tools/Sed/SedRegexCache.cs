@@ -28,7 +28,7 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
             return false;
         }
 
-        var bytes = Encoding.Latin1.GetBytes(DecodeNewlines(pattern));
+        var bytes = Encoding.Latin1.GetBytes(pattern);
         if (ignoreCase)
         {
             if (engine is not IUnixCaseInsensitiveRegexEngine supported)
@@ -52,26 +52,6 @@ internal sealed class SedRegexCache(IMemoryBudget memoryBudget, IUnixRegexEngine
 
         _regexes.Add(cacheKey, regex);
         return true;
-
-        static string DecodeNewlines(string pattern)
-        {
-            // sed interprets \n before compiling the selected dialect.
-            var decoded = new System.Text.StringBuilder(pattern.Length);
-            for (var index = 0; index < pattern.Length; index++)
-            {
-                if (pattern[index] == '\\' && index + 1 < pattern.Length)
-                {
-                    var next = pattern[++index];
-                    if (next == 'n')
-                        decoded.Append('\n');
-                    else
-                        decoded.Append('\\').Append(next);
-                }
-                else
-                    decoded.Append(pattern[index]);
-            }
-            return decoded.ToString();
-        }
     }
 
     public void Dispose()

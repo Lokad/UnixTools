@@ -119,6 +119,8 @@ For `iconv`, `tar`, `unzip` and `split` a required short option takes the entire
 
 `sed 'y/abc/ABC/'` transliterates corresponding characters without a regex provider. The default UTF-8 mode preserves malformed bytes and allows a replacement to change the encoded length. Byte mode pairs individual bytes.
 
+`sed` decodes character escapes in addresses and substitution patterns before compiling the regex. For example, `sed '/\t/d'` removes lines containing a tab and `sed 's/\r$//'` removes a trailing carriage return. A numeric escape such as `\x2e` becomes a regex dot. Use `[.]` to match a literal period.
+
 A `sed` substitution can insert bytes with `\xHH`, `\oNNN` or `\dNNN` and use `\t` and `\n` for tab and LF. Use `\u` or `\l` to change the next character, or `\U` and `\L` for a run ending at `\E` or the end of the replacement. For example, `sed -E 's/([a-z]+)/\u\1/g'` capitalizes the first letter of each matched word.
 
 `sed` queues `r FILE` after the current pattern and streams the file when the queue drains. `0r FILE` inserts it before the first record. `R FILE` queues one record per execution, sharing a cursor across commands for the same path. `-s` restarts that cursor for each input. A file that cannot be opened is treated as empty. A failed read after opening retains partial data and reports an error.

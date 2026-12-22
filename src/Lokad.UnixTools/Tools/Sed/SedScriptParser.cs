@@ -869,7 +869,30 @@ internal static class SedScriptParser
         var sb = new StringBuilder();
         var success = TryScanDelimitedSection(script, delimiter, ref index, isRegex, sb);
         content = success ? sb.ToString() : string.Empty;
-        return success;
+        if (!isRegex || !content.Contains('\\'))
+            return success;
+
+        // Work on the delimited script bytes (stored as Latin-1), before counting
+        // groups. A decoded byte can itself be regex syntax, e.g. \x2e is dot.
+        sb.Clear();
+        for (var offset = 0; offset < content.Length; offset++)
+        {
+            if (content[offset] != '\\' || offset + 1 == content.Length)
+            {
+                sb.Append(content[offset]);
+                continue;
+            }
+
+            var escape = content[++offset];
+            if (escape == 'c' && offset + 1 == content.Length)
+                return false;
+            if (escape is 'a' or 'f' or 'n' or 'r' or 't' or 'v' or 'c' or 'x' or 'd' or 'o' or '\n')
+                sb.Append((char)SedByteEscape.Decode(content, ref offset));
+            else
+                sb.Append('\\').Append(escape); // Keep regex escapes and doubled backslashes intact.
+        }
+        content = sb.ToString();
+        return true;
     }
 
     private static bool TryScanDelimitedSection(
