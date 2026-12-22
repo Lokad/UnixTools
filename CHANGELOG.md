@@ -13,6 +13,8 @@
 - `sed` script syntax errors now return 1. Substitutions interpret byte
   escapes and case controls. Double a backslash for a literal backslash.
   The sample regex provider now supports `s///i` and `/pattern/I`.
+- `cp` and `mv` add simple and numbered backups and `--strip-trailing-slashes`.
+  `cp -H` follows operand links and `-L` follows links recursively with cycle checks.
 - `zip -d` removes matching members. `-u` and `-f` compare source timestamps
   with ZIP’s two-second DOS time fields. New entries use UTC and round odd
   seconds up. Repeated or conflicting actions fail before writing.

@@ -21,6 +21,12 @@ public partial record MvArgs
     public bool Update { get; init; }
     [Argument("Control replacement (all, older, none or none-fail).", Long = "update")]
     public IReadOnlyList<OptionalValue<string>> Updates { get; init; } = [];
+    [Argument("Back up existing destinations.", Short = 'b', AllowRepeated = true)]
+    public bool Backup { get; init; }
+    [Argument("Back up existing destinations (none, simple, existing or numbered).", Long = "backup")]
+    public IReadOnlyList<OptionalValue<string>> Backups { get; init; } = [];
+    [Argument("Use this simple backup suffix.", Short = 'S', Long = "suffix", ConsumeNextValueVerbatim = true)]
+    public string[] Suffixes { get; init; } = [];
     [Argument("Remove trailing slashes on source operands.", Long = "strip-trailing-slashes", AllowRepeated = true)]
     public bool StripTrailingSlashes { get; init; }
     [Argument("Report each successful transfer.", Short = 'v', Long = "verbose", AllowRepeated = true)]
@@ -76,12 +82,13 @@ public sealed class Mv : IShellTool
         TransferPolicy policy;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetUnixArguments(invocation, [('S', "suffix"), ('t', "target-directory")],
+                    out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<MvArgs>(textArguments);
             if (Parser.IsHelpRequested<MvArgs>(tokens))
                 return TextToolHelp.FromArguments<MvArgs>("mv", invocation.StdOut, failureExitCode: 1);
-            if (!TransferOptions.TryRead(tokens, TransferKind.Move, out policy, out var parsed, out var optionError))
+            if (!TransferOptions.TryRead(invocation, tokens, TransferKind.Move, out policy, out var parsed, out var optionError))
                 return new Error(Utf8Text.Encode($"mv: {optionError}\n"), invocation, 1);
             args = Parser.ParseTokenized<MvArgs>(parsed);
         }

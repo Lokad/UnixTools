@@ -136,6 +136,10 @@ In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma eva
 
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
+`cp` and `mv` support `-b`, `--backup[=CONTROL]` and `-S SUFFIX`. The last suffix wins and enables backups. The default control (`existing`) advances an existing numbered series or uses a simple suffix (`~` by default). Use `simple` to replace a prior simple backup, `numbered` for exclusive names such as `file.~1~`, or `none` to disable backups. The command environment can supply `VERSION_CONTROL` and `SIMPLE_BACKUP_SUFFIX`. Backup options conflict with no-clobber.
+
+Backup and replacement are separate host operations. The tool renames the old entry, requires a free destination and attempts to restore the saved entry on failure or cancellation. A competing arrival or partial write can leave both entries in place. There is no atomic multi-entry transaction. Use distinct sources and backup names, as the host may lack identity information for aliases.
+
 `--strip-trailing-slashes` removes trailing slashes on explicit sources copied or moved into a directory. For a direct transfer, GNU `cp` keeps the directory requirement. `mv` strips when replacing an existing entry or using `-T`.
 
 `mv -f` cancels a preceding `-n`. For `cp`, `-n` takes precedence in either order. Force uses the host's replacement operation. A failed copy never triggers a separate deletion of the destination. Recursive `cp` normally rejects symbolic links because the host cannot create them. `-H` follows links in explicit source operands, while `-L` follows links throughout the walk. The last of `-H`, `-L` and `-P` wins. Logical walks detect ancestor loops by directory identity and limit link traversal to 40 per branch. A closed verbose output stops further mutations, preserving completed operations.

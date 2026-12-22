@@ -13,20 +13,22 @@ using Lokad.UnixTools.Hosting.Tools;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>One invocation's source checks, successful targets and host transfer policy.</summary>
-internal sealed class CopyOperations(
+internal sealed partial class CopyOperations(
     IShellHost host, ShellDiagnosticWriter diagnostics, VerboseOutput verbose, TransferKind operation,
     TransferPolicy policy, TransferOperands operands)
     : IDisposable
 {
     private readonly string _commandName = operation == TransferKind.Copy ? "cp" : "mv";
-    private readonly Dictionary<ShellPath, string>? _written = operands.Sources.Count > 1 ? new() : null;
+    private readonly Dictionary<ShellPath, string>? _written =
+        operands.Sources.Count > 1 && policy.Backup?.Mode != BackupMode.Numbered ? new() : null;
     private readonly MemoryCapacity _memory = new(host.MemoryBudget, 0);
     private long _writtenBytes;
     private FilePathInfo? _copyTarget;
     private FileIdentity? _targetDirectoryIdentity;
     internal bool InferredMissingTarget { get; private set; }
     private bool FollowChildren => policy.Links == CopyLinks.Logical;
-    private FilePathInfoRequest InfoRequest => policy.Links is CopyLinks.Logical or CopyLinks.Roots || policy.Update == TransferUpdate.Older
+    private FilePathInfoRequest InfoRequest => policy.Backup != null ||
+        policy.Links is CopyLinks.Logical or CopyLinks.Roots || policy.Update == TransferUpdate.Older
         ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
 
     internal static OperationError UnsupportedLink => new("cannot preserve symbolic links\n");
@@ -118,6 +120,32 @@ internal sealed class CopyOperations(
         }
 
         var cached = _copyTarget.HasValue && operands.Target.Lookup == destination.Lookup ? _copyTarget : null;
+        // A backup moves the directory entry, even when the last component is a link.
+        if (policy.Backup != null)
+        {
+            destination = destination.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            cached = await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (cached == null)
+                return false;
+        }
+        // Listings may omit metadata even when requested. Recheck a recursive
+        // source only if the destination needs an age or identity comparison.
+        var compareAge = policy.Update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
+            (!conflict || operation == TransferKind.Copy);
+        if (compareAge && cached == null)
+        {
+            cached = await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (cached == null)
+                return false;
+        }
+        if (!sourceInfo.HasMetadata && cached is { Kind: not FilePathKind.Missing } &&
+            (compareAge || policy.Backup != null))
+        {
+            if (await TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } current)
+                return false;
+            sourceInfo = current;
+        }
+
         var mode = FileOverwriteMode.ReplaceExisting;
         if (policy.Update is TransferUpdate.None or TransferUpdate.NoneFail)
         {
@@ -140,26 +168,16 @@ internal sealed class CopyOperations(
             }
             mode = FileOverwriteMode.RequireNewDestination;
         }
-        else if (policy.Update == TransferUpdate.Older && sourceInfo.Kind != FilePathKind.Directory &&
-            (!conflict || operation == TransferKind.Copy))
+        else if (compareAge && cached is { } targetInfo)
         {
-            var target = cached ?? await TryGetPathInfoAsync(destination, cancellationToken).ConfigureAwait(false);
-            if (target == null)
-                return false;
-            if (target.Value.Kind == FilePathKind.Missing)
+            if (targetInfo.Kind == FilePathKind.Missing)
             {
                 // Refuse to overwrite an arrival for which we never compared times.
                 mode = FileOverwriteMode.RequireNewDestination;
             }
             else
             {
-                if (!sourceInfo.HasMetadata)
-                {
-                    if (await TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } current)
-                        return false;
-                    sourceInfo = current;
-                }
-                var existing = target.Value.Metadata;
+                var existing = targetInfo.Metadata;
                 var incoming = sourceInfo.Metadata;
                 if (source.Lookup.EntryPath == destination.Lookup.EntryPath ||
                     incoming.Identity != null && incoming.Identity == existing.Identity)
@@ -191,10 +209,34 @@ internal sealed class CopyOperations(
             return false;
         }
 
-        var error = operation == TransferKind.Move
-            ? await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath, mode, cancellationToken)
-                .ConfigureAwait(false)
-            : await host.CopyFileAsync(source.Lookup, destination.Lookup, mode, cancellationToken).ConfigureAwait(false);
+        ResolvedPath? saved = null;
+        if (policy.Backup is { } backup && cached is { } existingTarget)
+        {
+            if (existingTarget.Kind != FilePathKind.Missing)
+            {
+                saved = await BackupAsync(backup, source, sourceInfo, destination, existingTarget, cancellationToken)
+                    .ConfigureAwait(false);
+                if (saved == null)
+                    return false;
+            }
+            mode = FileOverwriteMode.RequireNewDestination;
+        }
+
+        FileTransferError? error;
+        var completed = false;
+        try
+        {
+            error = operation == TransferKind.Move
+                ? await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath, mode, cancellationToken)
+                    .ConfigureAwait(false)
+                : await host.CopyFileAsync(source.Lookup, destination.Lookup, mode, cancellationToken).ConfigureAwait(false);
+            completed = error == null;
+        }
+        finally
+        {
+            if (!completed && saved is { } original)
+                await RestoreAsync(original, destination).ConfigureAwait(false);
+        }
         if (policy.Update is TransferUpdate.None or TransferUpdate.NoneFail &&
             error is { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
             return await SkipAsync().ConfigureAwait(false);
@@ -211,7 +253,7 @@ internal sealed class CopyOperations(
             _writtenBytes = nextBytes;
         }
         if (verbose.Enabled)
-            await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
+            await ReportTransferAsync(source, destination, saved, cancellationToken).ConfigureAwait(false);
         return true;
 
         async ValueTask<bool> SkipAsync()
@@ -224,11 +266,12 @@ internal sealed class CopyOperations(
         }
     }
 
-    private ValueTask ReportTransferAsync(ResolvedPath source, ResolvedPath destination, CancellationToken token)
+    private ValueTask ReportTransferAsync(ResolvedPath source, ResolvedPath destination, ResolvedPath? backup, CancellationToken token)
     {
         var prefix = operation == TransferKind.Move ? "renamed " : "";
+        var detail = backup is { } path ? $" (backup: {UnixPathFormatting.Quote(path.Display)})" : "";
         return verbose.WriteLineAsync(
-            $"{prefix}{UnixPathFormatting.Quote(source.Display)} -> {UnixPathFormatting.Quote(destination.Display)}", token);
+            $"{prefix}{UnixPathFormatting.Quote(source.Display)} -> {UnixPathFormatting.Quote(destination.Display)}{detail}", token);
     }
 
     // Dot segments can be removed, but a link followed by ".." can reach a
@@ -315,7 +358,7 @@ internal sealed class CopyOperations(
         }
 
         if (verbose.Enabled && creation is DirectoryCreationResult.Created)
-            await ReportTransferAsync(source, destination, cancellationToken).ConfigureAwait(false);
+            await ReportTransferAsync(source, destination, null, cancellationToken).ConfigureAwait(false);
         var success = true;
         for (var index = 0; index < listing.Entries.Count && verbose.CanContinue; index++)
         {

@@ -1,5 +1,6 @@
 using Lokad.Cli;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 
@@ -11,18 +12,25 @@ internal enum TransferUpdate { All, Older, None, NoneFail }
 
 internal enum CopyLinks { Default, Physical, Roots, Logical }
 
-internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links);
+internal enum BackupMode { Simple, Existing, Numbered }
+
+internal readonly record struct BackupOptions(BackupMode Mode, string Suffix);
+
+internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links, BackupOptions? Backup);
 
 internal static class TransferOptions
 {
     // -n overrides update modes. Only mv treats a later -f as cancelling -n.
-    internal static bool TryRead(TokenizedArguments tokens, TransferKind kind, out TransferPolicy policy,
+    internal static bool TryRead(CommandInvocation invocation, TokenizedArguments tokens, TransferKind kind, out TransferPolicy policy,
         out TokenizedArguments arguments, out string error)
     {
         var noClobber = false;
         var parsed = new List<ITokenizedArguments>();
         var update = TransferUpdate.All;
         var links = CopyLinks.Default;
+        var backup = false;
+        string? control = null;
+        string? suffix = null;
         error = string.Empty;
         while (tokens.Shift() is { } token)
         {
@@ -40,7 +48,9 @@ internal static class TransferOptions
                                 'L' => CopyLinks.Logical,
                                 _ => links
                             };
-                        if (flag == 'n')
+                        if (flag == 'b')
+                            backup = true;
+                        else if (flag == 'n')
                             noClobber = true;
                         else if (flag == 'f' && kind == TransferKind.Move)
                             noClobber = false;
@@ -48,6 +58,10 @@ internal static class TransferOptions
                             update = TransferUpdate.Older;
                     }
                     break;
+                case LongArg { Name: "backup" }: backup = true; break;
+                case LongArgWithValue { Name: "backup" } value: backup = true; control = value.Value; break;
+                case ShortArgWithValue { Name: 'S' } value: backup = true; suffix = value.Value; break;
+                case LongArgWithValue { Name: "suffix" } value: backup = true; suffix = value.Value; break;
                 case LongArg { Name: "dereference" }: links = CopyLinks.Logical; break;
                 case LongArg { Name: "no-dereference" }: links = CopyLinks.Physical; break;
                 case LongArg { Name: "no-clobber" }: noClobber = true; break;
@@ -73,7 +87,38 @@ internal static class TransferOptions
         arguments = new TokenizedArguments(parsed);
         if (noClobber)
             update = TransferUpdate.None;
-        policy = new TransferPolicy(update, links);
+        BackupOptions? options = null;
+        if (backup && error.Length == 0)
+        {
+            if (update is TransferUpdate.None or TransferUpdate.NoneFail)
+                error = "cannot combine --backup with no-clobber";
+            foreach (var variable in invocation.Environment)
+            {
+                var version = control == null && variable.Name == "VERSION_CONTROL";
+                if (!version && (suffix != null || variable.Name != "SIMPLE_BACKUP_SUFFIX"))
+                    continue;
+                if (!invocation.TryDecodeArgument(variable.Value, out var text, out var decodeError))
+                {
+                    error = Utf8Text.Decode(decodeError).TrimEnd();
+                    break;
+                }
+                if (version)
+                    control = text;
+                else
+                    suffix = text;
+            }
+            if (string.IsNullOrEmpty(suffix) || suffix.Contains('/'))
+                suffix = "~";
+            switch (control)
+            {
+                case "none" or "off": break;
+                case "simple" or "never": options = new(BackupMode.Simple, suffix); break;
+                case "numbered" or "t": options = new(BackupMode.Numbered, suffix); break;
+                case null or "" or "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
+                default: error = $"invalid argument '{control}' for '--backup'"; break;
+            }
+        }
+        policy = new TransferPolicy(update, links, options);
         return error.Length == 0;
     }
 }

@@ -238,6 +238,62 @@ internal static class TextToolIO
         return Rune.DecodeFromUtf8(bytes[..(length + 1)], out rune, out _) == OperationStatus.Done;
     }
 
+    private static bool TakesValue(IReadOnlyList<(char Short, string Long)> valueOptions, char? shortName, string? longName)
+    {
+        foreach (var option in valueOptions)
+            if (option.Short == shortName || option.Long == longName)
+                return true;
+        return false;
+    }
+
+    /// <summary>Preserves an attached '=' for options with required arguments.</summary>
+    internal static bool TryGetUnixArguments(CommandInvocation invocation,
+        IReadOnlyList<(char Short, string Long)> valueOptions,
+        out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
+    {
+        if (!invocation.TryGetTextArguments(out decoded, out error))
+            return false;
+        // Lokad.Cli consumes an optional '=' after an attached short
+        // option. Unix tools keep it as the first byte of the value.
+        if (valueOptions.Count != 0)
+        {
+            string[]? normalized = null;
+            for (var index = 0; index < decoded.Count; index++)
+            {
+                var word = decoded[index];
+                if (word == "--")
+                    break;
+                if (word.StartsWith("--", StringComparison.Ordinal))
+                {
+                    if (!word.Contains('=') && TakesValue(valueOptions, null, word[2..]))
+                        index++;
+                    continue;
+                }
+                if (!word.StartsWith('-'))
+                    continue;
+                for (var offset = 1; offset < word.Length; offset++)
+                {
+                    if (!TakesValue(valueOptions, word[offset], null))
+                        continue;
+                    if (++offset == word.Length)
+                        index++;
+                    else if (word[offset] == '=')
+                    {
+                        if (!invocation.TryChargeArgumentCopies(word.Length + 1L, out error))
+                            return false;
+                        normalized ??= System.Linq.Enumerable.ToArray(decoded);
+                        normalized[index] = word.Insert(offset, "=");
+                    }
+                    break;
+                }
+            }
+            if (normalized != null)
+                decoded = normalized;
+        }
+
+        return true;
+    }
+
     /// <summary>Tokenizes once, retaining complete Unicode option names in lexical errors.</summary>
     public static TokenizedArguments TokenizeArguments<TArgs>(IReadOnlyList<string> arguments)
         where TArgs : ICliParsed<TArgs>
@@ -323,51 +379,10 @@ internal static class TextToolIO
             }
         }
 
-        if (!invocation.TryGetTextArguments(out var decoded, out var decodeError))
+        if (!TryGetUnixArguments(invocation, valueOptions, out var decoded, out var decodeError))
         {
             error = new FlagError(decodeError, InvalidOption: false);
             return false;
-        }
-
-        // Lokad.Cli consumes an optional '=' after an attached short
-        // option. Unix tools keep it as the first byte of the value.
-        if (valueOptions.Count != 0)
-        {
-            string[]? normalized = null;
-            for (var index = 0; index < decoded.Count; index++)
-            {
-                var word = decoded[index];
-                if (word == "--")
-                    break;
-                if (word.StartsWith("--", StringComparison.Ordinal))
-                {
-                    if (!word.Contains('=') && TakesValue(null, word[2..]))
-                        index++;
-                    continue;
-                }
-                if (!word.StartsWith('-'))
-                    continue;
-                for (var offset = 1; offset < word.Length; offset++)
-                {
-                    if (!TakesValue(word[offset], null))
-                        continue;
-                    if (++offset == word.Length)
-                        index++;
-                    else if (word[offset] == '=')
-                    {
-                        if (!invocation.TryChargeArgumentCopies(word.Length + 1L, out var copyError))
-                        {
-                            error = new FlagError(copyError, InvalidOption: false);
-                            return false;
-                        }
-                        normalized ??= System.Linq.Enumerable.ToArray(decoded);
-                        normalized[index] = word.Insert(offset, "=");
-                    }
-                    break;
-                }
-            }
-            if (normalized != null)
-                decoded = normalized;
         }
 
         try
@@ -377,8 +392,8 @@ internal static class TextToolIO
             while (cursor.Shift() is { } token)
             {
                 // The CLI tokenizer accepts --flag=value even for switches.
-                if (token is ShortArgWithValue shortValue && !TakesValue(shortValue.Name, null)
-                    || token is LongArgWithValue longValue && !TakesValue(null, longValue.Name))
+                if (token is ShortArgWithValue shortValue && !TakesValue(valueOptions, shortValue.Name, null)
+                    || token is LongArgWithValue longValue && !TakesValue(valueOptions, null, longValue.Name))
                 {
                     error = FindFlagError();
                     return false;
@@ -391,14 +406,6 @@ internal static class TextToolIO
         catch (ParseException)
         {
             error = FindFlagError();
-            return false;
-        }
-
-        bool TakesValue(char? shortName, string? longName)
-        {
-            foreach (var option in valueOptions)
-                if (option.Short == shortName || option.Long == longName)
-                    return true;
             return false;
         }
 
@@ -421,8 +428,8 @@ internal static class TextToolIO
 
                 var shortOption = item.Kind == CommandLineOptionKind.ShortOption;
                 if (valueOptions.Count > 0 && (shortOption
-                    ? TakesValue((char)item.ShortName, null)
-                    : item.LongName.TryGetUtf8Text(out var longName) && TakesValue(null, longName)))
+                    ? TakesValue(valueOptions, (char)item.ShortName, null)
+                    : item.LongName.TryGetUtf8Text(out var longName) && TakesValue(valueOptions, null, longName)))
                 {
                     var value = item.Value;
                     if (!item.HasValue && !parser.TryReadShortGroupRemainder(out value) && !parser.TryReadRaw(out value))
