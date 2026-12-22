@@ -4,6 +4,9 @@
 
 ### Upgrading from 0.2.0
 
+- Separate `tree` output and pattern arguments from their options. Use
+  `tree -o report d`. Letters following `-o`, `-I` or `-P` in a group are
+  flags. Depths such as `-L1` still work.
 - Check paths in `iconv -o`, `tar -f`, `-C`, `-T`, `-X` and `unzip -d`.
   A directly attached `=` now belongs to the path. Separate the value
   with a space to avoid changing which file is read or overwritten.

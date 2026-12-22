@@ -26,14 +26,14 @@ public partial record TreeArgs
     [Argument("Include hidden (dot) entries.", Short = 'a', AllowRepeated = true)] public bool IncludeDot { get; init; }
     [Argument("Directories only.", Short = 'd', AllowRepeated = true)] public bool DirsOnly { get; init; }
     [Argument("Full path.", Short = 'f', AllowRepeated = true)] public bool FullPath { get; init; }
-    [Argument("Ignore patterns (pipe-separated).", Short = 'I', ConsumeNextValueVerbatim = true)] public string[] IgnorePatterns { get; init; } = [];
-    [Argument("Include matching files (pipe-separated).", Short = 'P', ConsumeNextValueVerbatim = true)]
+    [Argument("Ignore patterns (separate argument, pipe-separated).", Short = 'I', ConsumeNextValueVerbatim = true)] public string[] IgnorePatterns { get; init; } = [];
+    [Argument("Include matching files (separate argument, pipe-separated).", Short = 'P', ConsumeNextValueVerbatim = true)]
     public string[] Patterns { get; init; } = [];
     [Argument("Render the listing and summary as JSON.", Short = 'J', AllowRepeated = true)]
     public bool Json { get; init; }
     [Argument("Remove empty branches after filtering.", Long = "prune", AllowRepeated = true)]
     public bool Prune { get; init; }
-    [Argument("Write the completed listing to a file.", Short = 'o', ConsumeNextValueVerbatim = true)]
+    [Argument("Write the listing to a file supplied as the next argument.", Short = 'o', ConsumeNextValueVerbatim = true)]
     public string? Output { get; init; }
     [Argument("Include descendants of matching directories.", Long = "matchdirs", AllowRepeated = true)]
     public bool MatchDirectories { get; init; }
@@ -105,7 +105,9 @@ public sealed partial class Tree : IShellTool
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
-            var tokens = TextToolIO.TokenizeArguments<TreeArgs>(textArguments);
+            if (!TryExpandGroups(textArguments, out var expanded, out var error))
+                return new Error(error, invocation, 1);
+            var tokens = TextToolIO.TokenizeArguments<TreeArgs>(expanded);
             if (Parser.IsHelpRequested<TreeArgs>(tokens))
                 return TextToolHelp.FromArguments<TreeArgs>("tree", invocation.StdOut, failureExitCode: 1);
 
@@ -145,6 +147,69 @@ public sealed partial class Tree : IShellTool
         catch (ParseException ex)
         {
             return new Error(Utf8Text.Encode($"tree: {ex.Message}\n"), invocation, 1);
+        }
+
+        // tree -oi report takes the next word for -o and continues parsing i.
+        // Only -L consumes digits inside a group (including -L1i).
+        bool TryExpandGroups(IReadOnlyList<string> words, out List<string> expanded, out ReadOnlyMemory<byte> error)
+        {
+            expanded = new List<string>(words.Count);
+            error = default;
+            for (var index = 0; index < words.Count; index++)
+            {
+                var word = words[index];
+                if (word == "--")
+                {
+                    for (; index < words.Count; index++)
+                        expanded.Add(words[index]);
+                    break;
+                }
+                if (word.Length < 2 || word[0] != '-' || word[1] == '-')
+                {
+                    expanded.Add(word);
+                    if (word == "--sort" && index + 1 < words.Count)
+                        expanded.Add(words[++index]);
+                    continue;
+                }
+
+                var start = 1;
+                for (var offset = 1; offset < word.Length; offset++)
+                {
+                    if (word[offset] is '=' or '-')
+                    {
+                        error = Utf8Text.Encode($"tree: Invalid argument -`{word[offset]}'.\n");
+                        return false;
+                    }
+                    var takesValue = word[offset] is 'o' or 'I' or 'P' or 'L';
+                    if (!takesValue && offset + 1 < word.Length)
+                        continue;
+
+                    var attached = word[offset] == 'L' && offset + 1 < word.Length && char.IsAsciiDigit(word[offset + 1]);
+                    if (attached)
+                        while (offset + 1 < word.Length && char.IsAsciiDigit(word[offset + 1]))
+                            offset++;
+                    if (start == 1 && offset + 1 == word.Length)
+                        expanded.Add(word);
+                    else
+                    {
+                        var length = offset - start + 1;
+                        if (!invocation.TryChargeArgumentCopies(1L + length, out error))
+                            return false;
+                        expanded.Add(string.Concat("-", word.AsSpan(start, length)));
+                    }
+                    start = offset + 1;
+                    if (takesValue && !attached)
+                    {
+                        if (++index >= words.Count)
+                        {
+                            error = Utf8Text.Encode($"tree: Missing argument to -{word[offset]} option.\n");
+                            return false;
+                        }
+                        expanded.Add(words[index]);
+                    }
+                }
+            }
+            return true;
         }
     }
 

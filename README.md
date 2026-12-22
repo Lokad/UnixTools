@@ -59,7 +59,7 @@ By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-
 
 Recursive listings check directory identities along the current branch and stop after 40 followed child links.
 
-For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives.
+For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives. Give `-I`, `-P` and `-o` their values as separate words. In `tree -oi report d`, `i` suppresses indentation and `report` names the output file.
 
 `tree --matchdirs -P PATTERN` includes descendants of matching directories while retaining `-I` exclusions. Use `-v` for version order, `--sort=size` for descending size, `--sort=name` for byte order or `--sort=none` for listing order. `-r` reverses the order within each group.
 

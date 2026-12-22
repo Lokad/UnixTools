@@ -37,7 +37,7 @@ public sealed class TreeTests
         var host = new MockFileSystem();
         host.AddFile("/d/s/a", "");
         var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
-            BuildInvocation("tree", "-JdfL1", "-oreport", "d")));
+            BuildInvocation("tree", "-JdfL1", "-o", "report", "d")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("""
@@ -89,6 +89,50 @@ public sealed class TreeTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("-o=out")]
+    [InlineData("-oout")]
+    [InlineData("-io=out")]
+    [InlineData("-Ib")]
+    [InlineData("-I=a")]
+    [InlineData("-P*.txt")]
+    [InlineData("-L=1")]
+    public async Task InvalidGroupCannotPublishAReport(string option)
+    {
+        var host = new MockFileSystem
+        {
+            BeforeWritableOpen = _ => throw new InvalidOperationException("Unexpected file creation")
+        };
+        host.AddFile("/out", "keep");
+        host.AddDirectory("/d");
+        var tool = Assert.IsType<Error>(ShellTreeTool.TryParse(BuildInvocation("tree", "--noreport", option, "d")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.PathInfoBatches);
+        Assert.Equal("keep", host.ReadFile("/out"));
+    }
+
+    [Theory]
+    [InlineData("-oi out -P a -L1")]
+    [InlineData("-oP out a -L1i")]
+    [InlineData("-Li 1 -Po a out")]
+    [InlineData("-L1 -iIo b out")]
+    [InlineData("-iIPo b a out -L1")]
+    public async Task GroupedOptionsConsumeSeparateWordsInOrder(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/a", "a");
+        host.AddFile("/d/b", "b");
+        host.AddFile("/d/z/a", "sub");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["--noreport", ..flags.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d\na\nz\n", host.ReadFile("/out"));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task NamedReportDoesNotDiscoverItselfOrOverwriteEarlierOption()
     {
@@ -98,7 +142,7 @@ public sealed class TreeTests
         host.AddDirectory("/d/z");
         host.AddFile("/d/a/x", "");
         var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
-            BuildInvocation("tree", "--prune", "-o", "keep", "-od/result", "d")));
+            BuildInvocation("tree", "--prune", "-o", "keep", "-o", "d/result", "d")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("d\n└── a\n    └── x\n\n2 directories, 1 file\n", host.ReadFile("/d/result"));
@@ -116,7 +160,7 @@ public sealed class TreeTests
         var host = new MockFileSystem { MemoryBudget = budget };
         host.AddFile("/keep", "sentinel");
         host.AddFile("/d/a", "a");
-        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-okeep", "d")));
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(BuildInvocation("tree", "-o", "keep", "d")));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Contains("budget", host.GetOutput(FileDescriptor.StdErr));
@@ -139,7 +183,7 @@ public sealed class TreeTests
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
         var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
-            BuildInvocation("tree", "-oreport", "--noreport", "d")));
+            BuildInvocation("tree", "-o", "report", "--noreport", "d")));
 
         Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
