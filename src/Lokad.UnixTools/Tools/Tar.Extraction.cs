@@ -16,7 +16,7 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Tar
 {
     private enum ExistingFile { Overwrite, Keep, Skip, KeepNewer }
-    private readonly record struct Extraction(bool ToStdout, int Strip, ExistingFile Existing, string Top);
+    private readonly record struct Extraction(bool ToStdout, int Strip, ExistingFile Existing, string Top, BackupOptions? Backup);
 
     private static bool TryArchiveDirectory(string? fileName, out string directory)
     {
@@ -57,7 +57,7 @@ public sealed partial class Tar
             }
             destination = root.TryDescendant(name.ToString());
         }
-        if (destination == null || destination == root)
+        if (destination == null || destination.Equals(root))
             return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
 
         // The extra directory is part of the destination suffix. The -C traversal
@@ -100,10 +100,10 @@ public sealed partial class Tar
                 return ExtractionResult.Processed;
             }
 
-            var exclusive = _extraction.Existing != ExistingFile.Overwrite;
+            var exclusive = _extraction.Existing != ExistingFile.Overwrite || _extraction.Backup != null;
             var lookup = Lookup(destination, exclusive ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
-            if (_extraction.Existing == ExistingFile.KeepNewer)
-                return await ExtractIfNewerAsync(new ResolvedPath(Utf8Text.Encode(entry.Name), destination, lookup))
+            if (_extraction.Existing == ExistingFile.KeepNewer || _extraction.Backup != null)
+                return await ExtractStagedAsync(new ResolvedPath(Utf8Text.Encode(entry.Name), destination, lookup))
                     .ConfigureAwait(false);
             var failure = await host.WriteFileContentAsync(lookup, target => data.CopyToAsync(target, ct),
                 exclusive ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate, ct).ConfigureAwait(false);
@@ -132,55 +132,32 @@ public sealed partial class Tar
                 : await FileErrorAsync(new OperationError("Output closed before the file was written\n")).ConfigureAwait(false);
         }
 
-        async Task<ExtractionResult> ExtractIfNewerAsync(ResolvedPath target)
+        async Task<ExtractionResult> ExtractStagedAsync(ResolvedPath target)
         {
             var current = (await host.ResolvePathsAsync([target.Lookup], FilePathInfoRequest.Metadata,
                 FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
             if (current.Error is { } error)
                 return await FileErrorAsync(error).ConfigureAwait(false);
-            if (current.Info.Kind == FilePathKind.Missing)
+            if (current.Info.Kind == FilePathKind.Missing && _extraction.Backup == null)
             {
                 var creation = await host.WriteFileAsync(target.Lookup, data, FileCreationMode.CreateNew, ct)
                     .ConfigureAwait(false);
                 return creation is { } failure ? await FileErrorAsync(failure).ConfigureAwait(false)
                     : ExtractionResult.Processed;
             }
-            if (current.Info.Kind != FilePathKind.File || !current.Info.HasMetadata)
+            if (current.Info.Kind != FilePathKind.Missing && (current.Info.Kind != FilePathKind.File || !current.Info.HasMetadata))
                 return await FailAsync($"tar: {entry.Name}: Not a regular file\n").ConfigureAwait(false);
-            var original = current.Info.Metadata;
-            if (original.ModifiedAt >= entry.ModificationTime)
+            FileMetadata? original = current.Info.HasMetadata ? current.Info.Metadata : null;
+            if (_extraction.Backup == null && original?.ModifiedAt >= entry.ModificationTime)
             {
                 await diagnostics.WriteAsync($"tar: {entry.Name}: Current file is newer or same age\n", ct)
                     .ConfigureAwait(false);
                 return ExtractionResult.Processed;
             }
 
-            var temporary = await TemporaryOutput.CreateAsync(host, target, ".tar-tmp", ct).ConfigureAwait(false);
-            if (temporary.Opened.FileDescriptor is not { } descriptor)
-                return await FileErrorAsync(temporary.Opened.Error ?? new OperationError("Cannot create\n")).ConfigureAwait(false);
-            var published = false;
-            try
-            {
-                var close = await host.WriteAndCloseAsync(descriptor, output => data.CopyToAsync(output, ct), ct)
-                    .ConfigureAwait(false);
-                if (close is { } closeError)
-                    return await FileErrorAsync(closeError).ConfigureAwait(false);
-                var validation = await TemporaryOutput.ValidateReplacementAsync(host, target.Lookup, original, ct)
-                    .ConfigureAwait(false);
-                if (validation is { } changed)
-                    return await FileErrorAsync(changed).ConfigureAwait(false);
-                var rename = await host.RenameEntryAsync(temporary.Path.Lookup.EntryPath, target.Lookup.EntryPath,
-                    FileOverwriteMode.ReplaceExisting, ct).ConfigureAwait(false);
-                if (rename is { } failed)
-                    return await FileErrorAsync(failed.Error).ConfigureAwait(false);
-                published = true;
-                return ExtractionResult.Processed;
-            }
-            finally
-            {
-                if (!published)
-                    await temporary.DiscardAsync(host, diagnostics, "tar", ct).ConfigureAwait(false);
-            }
+            var result = await ArchiveReplacement.WriteAsync(host, diagnostics, "tar", _archive, target, original,
+                _extraction.Backup, output => data.CopyToAsync(output, ct), ct).ConfigureAwait(false);
+            return result is { } problem ? await FileErrorAsync(problem).ConfigureAwait(false) : ExtractionResult.Processed;
         }
 
         FilePathLookup Lookup(ShellPath path, FileLinkFollowing follow)

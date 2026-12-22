@@ -12,7 +12,7 @@ internal enum TransferUpdate { All, Older, None, NoneFail }
 
 internal enum CopyLinks { Default, Physical, Roots, Logical }
 
-internal enum BackupMode { Simple, Existing, Numbered }
+internal enum BackupMode { Simple, Existing, Numbered, FirstFree }
 
 internal readonly record struct BackupOptions(BackupMode Mode, string Suffix);
 

@@ -4,6 +4,8 @@
 
 ### Upgrading from 0.2.0
 
+- `tar --backup[=CONTROL]` and `--suffix=TEXT` can now replace existing regular files during extraction, including with keep or skip flags. The default control is `existing`. An occupied recovery path blocks replacement.
+
 - `tar` accepts `--full-time`, `-m` / `--touch`, `--no-same-owner` and `--no-same-permissions`. `unzip` accepts `-D` / `-DD` and `-b`. File creation still uses host metadata defaults.
 
 - `rm` accepts `-i`, `-I` and `--interactive[=WHEN]`. `-I` removes up to three nonrecursive operands without asking. `--interactive=never` disables prompts.

@@ -34,6 +34,10 @@ public partial record TarArgs
     public string[] ModificationTimes { get; init; } = [];
     [Argument("Warn about inaccessible input files.", Long = "ignore-failed-read", AllowRepeated = true)]
     public bool IgnoreFailedRead { get; init; }
+    [Argument("Back up replaced regular files on extraction.", Long = "backup")]
+    public IReadOnlyList<OptionalValue<string>> Backups { get; init; } = [];
+    [Argument("Use this simple backup suffix.", Long = "suffix", ConsumeNextValueVerbatim = true)]
+    public string[] Suffixes { get; init; } = [];
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
     [Argument("Show seconds in detailed listings.", Long = "full-time", AllowRepeated = true)] public bool FullTime { get; init; }
@@ -146,6 +150,9 @@ public sealed partial class Tar : IShellTool
               --exclude-backups skip editor backups
               --exclude-vcs  skip version control files and directories
           -O, --to-stdout    write extracted file contents to stdout in archive order
+              --backup[=CONTROL]  back up existing regular files on extraction
+                             (existing, simple, numbered or none)
+              --suffix=TEXT  set the simple backup suffix and request backups
           -k, --keep-old-files
                             preserve existing files and report an error
               --skip-old-files
@@ -286,7 +293,7 @@ public sealed partial class Tar : IShellTool
                 textArguments = expanded;
             }
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
-                [('H', "format"), (null, "mtime"), ('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
+                [(null, "suffix"), ('H', "format"), (null, "mtime"), ('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
                  (null, "exclude-tag"), (null, "exclude-tag-all"), (null, "exclude-tag-under"),
                  (null, "exclude"), (null, "add-file"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
                 return new Error(decodeError, invocation, 2);
@@ -451,6 +458,22 @@ public sealed partial class Tar : IShellTool
             return Invalid(invocation, "tar: incompatible existing file options with '--keep-newer-files'\n");
         var existing = args.KeepOld ? ExistingFile.Keep : args.SkipOld ? ExistingFile.Skip :
             args.KeepNewer ? ExistingFile.KeepNewer : ExistingFile.Overwrite;
+        BackupOptions? backup = null;
+        if (args.Backups.Count > 0 || args.Suffixes.Length > 0)
+        {
+            if (mode != Mode.Extract)
+                return Invalid(invocation, "tar: backups are supported only on extraction\n");
+            string? control = null;
+            foreach (var requested in args.Backups)
+                if (requested.HasValue)
+                    control = requested.Value;
+            var suffix = args.Suffixes.LastOrDefault();
+            if (suffix is { Length: 0 } || suffix?.Contains('/') == true)
+                return Invalid(invocation, "tar: invalid backup suffix\n");
+            backup = TransferOptions.ReadBackup(invocation, control, suffix, out var error);
+            if (error.Length > 0)
+                return Invalid(invocation, $"tar: {error}\n");
+        }
         var top = string.Empty;
         if (mode == Mode.Extract && args.TopLevels.Count > 0)
         {
@@ -467,7 +490,7 @@ public sealed partial class Tar : IShellTool
                 return Invalid(invocation, "tar: invalid top-level directory\n");
             top = top.TrimEnd('/');
         }
-        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top);
+        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top, backup);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => args.FullTime ? Detail.FullTime : Detail.Verbose };
         var gzip = args.Gzip;
         if (mode == Mode.Create && autoCompress && args.ArchiveFile is { } fileName)
