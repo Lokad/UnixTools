@@ -26,6 +26,60 @@ public sealed class FileInspectionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task File_ListReadErrorPreservesCompleteNamesAndStopsBeforeLaterLists(bool stdin)
+    {
+        var files = new MockFileSystem();
+        files.AddDirectory("/ok");
+        var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = files };
+        if (!stdin)
+        {
+            host.EnqueueOpenFileDescriptor(3);
+            host.EnqueueCloseDescriptor();
+        }
+        host.EnqueueByteReadResult("ok\nbad"u8.ToArray(),
+            ByteReadResult.Failure(6, new OperationError("read failed\n"), true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var source = stdin ? "-" : "names";
+        var tool = ParseFile(["-f", source, "-f", "later", "unread"], FileDescriptor.StdErr);
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ok: directory\n", Utf8Text.Decode(host.Appends[0].Content));
+        Assert.Equal($"file: {source}: read failed\n", Utf8Text.Decode(host.Appends[1].Content));
+        Assert.Equal<FileDescriptor>(stdin ? [] : [new(3)], host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task File_ListMemoryRefusalClosesOwnedDescriptorAndReleasesReservations()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(128 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/list", new string('x', 8192) + "\n");
+        var tool = ParseFile(["-f", "list", "later"], FileDescriptor.StdErr);
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("shared memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task File_MissingListStopsBeforePositionalInputs()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/list", "a\n\n");
+        host.AddFile("/a", "abc\n");
+        var tool = ParseFile(["-N", "-f", "list", "-f", "missing", "a"], FileDescriptor.StdErr);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a: ASCII text\n: cannot open `' (No such file or directory)\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("file: Cannot open `missing' (No such file or directory)\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-b", 0, "cannot open `a/no' (Not a directory)\n")]
     [InlineData("-bE", 1, "ERROR: cannot stat `a/no' (Not a directory)\n")]
     public async Task File_NonDirectoryAncestorIsDescribedOnStandardOutput(string option, int status, string expected)

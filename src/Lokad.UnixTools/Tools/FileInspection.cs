@@ -33,6 +33,10 @@ public partial record FileInspectionArgs
     [Argument("Do not pad names.", Short = 'N', Long = "no-pad", AllowRepeated = true)]
     public bool NoPad { get; init; }
 
+    [Argument("Read one file name per line. Use - for stdin.",
+        Short = 'f', Long = "files-from", ConsumeNextValueVerbatim = true)]
+    public string[] Lists { get; init; } = [];
+
     [Argument("Fail for absent paths or non-directory ancestors.", Short = 'E', AllowRepeated = true)]
     public bool FailOnMissing { get; init; }
 
@@ -50,7 +54,7 @@ public partial record FileInspectionArgs
 }
 
 /// <summary>Identifies common text, archive, image, document, and table formats.</summary>
-public sealed class FileInspection : IShellTool
+public sealed partial class FileInspection : IShellTool
 {
     private const int SampleSize = 8192;
 
@@ -59,7 +63,11 @@ public sealed class FileInspection : IShellTool
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private static readonly ReadOnlyMemory<byte> StdinName = "/dev/stdin"u8.ToArray();
-    private readonly IReadOnlyList<TextInputOperand> _inputs;
+    private readonly record struct FileList(TextInputOperand Source, FileLinkFollowing Links, Presentation Format);
+
+    private readonly ShellPath _directory;
+    private readonly IReadOnlyList<FileList> _lists;
+    private readonly IReadOnlyList<TextInputOperand?> _inputs;
     private readonly FileDescriptor _stdIn;
     private readonly record struct Presentation(bool Brief, bool FailOnMissing, bool NoPad, string Separator, int Nuls)
     {
@@ -74,13 +82,16 @@ public sealed class FileInspection : IShellTool
     private readonly UnixToolOptions _options;
 
     private FileInspection(
-        IReadOnlyList<TextInputOperand> inputs,
+        IReadOnlyList<TextInputOperand?> inputs,
+        IReadOnlyList<FileList> lists,
         CommandInvocation invocation,
         Presentation presentation,
         UnixToolOptions options)
     {
         _options = options;
         _inputs = inputs;
+        _directory = invocation.CurrentDirectory;
+        _lists = lists;
         _presentation = presentation;
         _stdIn = invocation.StdIn;
         _stdOut = invocation.StdOut;
@@ -99,46 +110,56 @@ public sealed class FileInspection : IShellTool
 
         var policy = FileLinkFollowing.NoFollow;
         var briefCount = 0;
-        var nuls = 0;
+        var lists = new List<FileList>();
+        var format = new Presentation(false, false, false, ":", 0);
         FileInspectionArgs args;
         try
         {
-            if (!TextToolIO.TryTokenizeOptions<FileInspectionArgs>(invocation, "file", [('F', "separator")],
+            if (!TextToolIO.TryTokenizeOptions<FileInspectionArgs>(invocation, "file", [('F', "separator"), ('f', "files-from")],
                 out var arguments, out var error))
                 return new Error(error.Message, invocation, error.InvalidOption ? 1 : 2);
             foreach (var token in arguments)
             {
-                if (token is ShortArgSet flags)
+                switch (token)
                 {
-                    foreach (var flag in flags.Options)
-                    {
-                        if (flag == 'b') briefCount++;
-                        if (flag == '0') nuls = Math.Min(2, nuls + 1);
-                        if (flag == 'L') policy = FileLinkFollowing.Follow;
-                        if (flag == 'h') policy = FileLinkFollowing.NoFollow;
-                    }
-                }
-                else if (token is LongArg option)
-                {
-                    if (option.Name == "brief") briefCount++;
-                    if (option.Name == "print0") nuls = Math.Min(2, nuls + 1);
-                    if (option.Name == "dereference") policy = FileLinkFollowing.Follow;
-                    if (option.Name == "no-dereference") policy = FileLinkFollowing.NoFollow;
+                    case ShortArgSet flags:
+                        foreach (var flag in flags.Options)
+                            Apply(flag);
+                        break;
+                    case LongArg option:
+                        Apply(option.Name switch
+                        {
+                            "brief" => 'b', "print0" => '0', "dereference" => 'L',
+                            "no-dereference" => 'h', "no-pad" => 'N', _ => default
+                        });
+                        break;
+                    case ShortArgWithValue { Name: 'F' } separator:
+                        format = format with { Separator = separator.Value };
+                        break;
+                    case LongArgWithValue { Name: "separator" } separator:
+                        format = format with { Separator = separator.Value };
+                        break;
+                    case ShortArgWithValue { Name: 'f' } list:
+                        AddList(list.Value);
+                        break;
+                    case LongArgWithValue { Name: "files-from" } list:
+                        AddList(list.Value);
+                        break;
                 }
             }
             args = Parser.ParseTokenized<FileInspectionArgs>(new TokenizedArguments(arguments));
         }
-        catch (ParseException ex)
+        catch (Exception ex) when (ex is ParseException or ShellPathException)
         {
             return new Error(Utf8Text.Encode($"file: {ex.Message}\n"), invocation, 1);
         }
 
         if (args.ShowHelp)
             return TextToolHelp.FromArguments<FileInspectionArgs>("file", invocation.StdOut, failureExitCode: 1);
-        if (args.Files.Length == 0)
+        if (args.Files.Length == 0 && lists.Count == 0)
             return new Error(Utf8Text.Encode("file: missing operand\n"), invocation, 1);
 
-        var inputs = new List<TextInputOperand>(args.Files.Length);
+        var inputs = new List<TextInputOperand?>(args.Files.Length);
         try
         {
             foreach (var file in args.Files)
@@ -151,10 +172,34 @@ public sealed class FileInspection : IShellTool
             return new Error(Utf8Text.Encode($"file: {ex.Message}\n"), invocation, 1);
         }
 
-        var brief = briefCount == 2 ? inputs.Count == 1 : args.Brief;
-        var presentation = new Presentation(brief, args.FailOnMissing, args.NoPad,
-            args.Separators.Length == 0 ? ":" : args.Separators[^1], nuls);
-        return new FileInspection(inputs, invocation, presentation, options);
+        if (briefCount == 2)
+            format = format with { Brief = inputs.Count == 1 };
+        return new FileInspection(inputs, lists, invocation, format, options);
+
+        void Apply(char flag)
+        {
+            switch (flag)
+            {
+                case 'b':
+                    briefCount++;
+                    format = format with { Brief = true };
+                    break;
+                case '0': format = format with { Nuls = Math.Min(2, format.Nuls + 1) }; break;
+                case 'N': format = format with { NoPad = true }; break;
+                case 'E': format = format with { FailOnMissing = true }; break;
+                case 'L': policy = FileLinkFollowing.Follow; break;
+                case 'h': policy = FileLinkFollowing.NoFollow; break;
+            }
+        }
+
+        // file processes each list using options in force at -f, before
+        // applying the final options to the positional operands.
+        void AddList(string name)
+        {
+            var operand = name == "-" ? TextInputOperand.StandardInput
+                : new TextInputOperand(PathResolution.ResolveReadArgument(name, invocation.CurrentDirectory));
+            lists.Add(new FileList(operand, policy, format));
+        }
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -165,104 +210,144 @@ public sealed class FileInspection : IShellTool
         // An extra byte distinguishes a complete unknown-size file from a truncated sample.
         using var sampleMemory = host.MemoryBudget.Reserve(SampleSize + 1 + 32);
         var sample = new byte[SampleSize + 1];
-        var paths = new PathLookupBatch<FilePathLookup>();
         var format = _presentation;
         var width = 0;
-        foreach (var input in _inputs)
+        foreach (var list in _lists)
         {
-            if (input.Path is { } path)
-                paths.Add(path.Lookup);
-            if (format.Pad)
-                width = Math.Max(width, NameWidth(input.Path?.Display ?? StdinName));
-        }
-        IReadOnlyList<FilePathResolutionResult> infos = paths.Paths.Count == 0 ? []
-            : await host.ResolvePathsAsync(paths.Paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture,
-                cancellationToken).ConfigureAwait(false);
-        foreach (var input in _inputs)
-        {
-            if (!output.IsOpen || _stdErr == _stdOut && !diagnosticOutput.CanAcceptMore)
-                break;
             cancellationToken.ThrowIfCancellationRequested();
-            var display = StdinName;
-            var descriptor = _stdIn;
-            long? size = null;
-            if (input.Path is { } path)
+            using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+            format = list.Format;
+            var inputs = new List<TextInputOperand?>();
+            var error = await ReadListAsync(host, list, inputs, memory, cancellationToken).ConfigureAwait(false);
+            if (inputs.Count != 0)
+                await InspectAsync(inputs).ConfigureAwait(false);
+            if (_stdErr == _stdOut && !diagnosticOutput.CanAcceptMore)
+                return 1;
+            await output.FlushAsync().ConfigureAwait(false);
+            if (error is { } failure)
             {
-                display = path.Display;
-                var info = infos[paths[path.Lookup]];
-                if (info.Error?.Kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory ||
-                    (info.Error == null && info.Info.Kind == FilePathKind.Missing))
-                {
-                    // These lookup failures describe the operand. Preserve other
-                    // host errors, including errors opening a selected snapshot.
-                    var reason = info.Error?.Kind == OperationErrorKind.NotDirectory
-                        ? "' (Not a directory)" : "' (No such file or directory)";
-                    hadError |= format.FailOnMissing;
-                    await WriteLabelAsync(display).ConfigureAwait(false);
-                    await output.WriteUtf8Async((format.FailOnMissing ? "ERROR: cannot stat `" : "cannot open `").AsMemory())
-                        .ConfigureAwait(false);
-                    await output.WriteAsync(display).ConfigureAwait(false);
-                    await output.WriteUtf8Async(reason.AsMemory()).ConfigureAwait(false);
-                    await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
-                    await output.FlushIfFullAsync().ConfigureAwait(false);
-                    continue;
-                }
-                if (info.Error is { } error)
-                {
-                    await ReportErrorAsync(display, error).ConfigureAwait(false);
-                    continue;
-                }
-                if (info.Info.Kind != FilePathKind.File)
-                {
-                    await WriteDescriptionAsync(display, UnixMetadataFormatting.DescribeKind(info.Info.Kind)).ConfigureAwait(false);
-                    continue;
-                }
-
-                var opened = await host.OpenFileAsync(path.Lookup, info.File, cancellationToken).ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } owned)
-                {
-                    await ReportErrorAsync(display, opened.Error).ConfigureAwait(false);
-                    continue;
-                }
-                descriptor = owned;
-                size = opened.ReadSize;
+                if (diagnosticOutput.CanAcceptMore && (_stdErr != _stdOut || output.IsOpen))
+                    await host.WriteAsync(_stdErr, failure, cancellationToken).ConfigureAwait(false);
+                return 1;
             }
-
-            ByteReadResult sampled;
-            var readFailed = false;
-            OperationError? closeError = null;
-            try
-            {
-                sampled = await ReadSampleAsync(descriptor, size).ConfigureAwait(false);
-                readFailed = sampled.IsError;
-            }
-            catch
-            {
-                readFailed = true;
-                throw;
-            }
-            finally
-            {
-                if (!input.IsStandardInput)
-                    closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: readFailed).ConfigureAwait(false);
-            }
-            if ((sampled.Error ?? closeError) is { } failure)
-            {
-                await ReportErrorAsync(display, failure).ConfigureAwait(false);
-                continue;
-            }
-
-            var length = sampled.BytesRead;
-            var complete = (sampled.ReachedEoF || size <= length) && length <= SampleSize;
-            var description = Identify(input.Path?.Absolute.FileName ?? "", sample.AsSpan(0, Math.Min(length, SampleSize)), complete);
-            await WriteDescriptionAsync(display, description).ConfigureAwait(false);
+            if (!output.IsOpen)
+                return GetExitCode();
         }
 
+        format = _presentation;
+        if (_inputs.Count != 0)
+            await InspectAsync(_inputs).ConfigureAwait(false);
         if (_stdErr != _stdOut || diagnosticOutput.CanAcceptMore)
             await output.FlushAsync().ConfigureAwait(false);
         return GetExitCode();
 
         int GetExitCode() => hadError || output.Result.IsError ? 1 : 0;
+
+        async Task InspectAsync(IReadOnlyList<TextInputOperand?> inputs)
+        {
+            var paths = new PathLookupBatch<FilePathLookup>();
+            width = 0;
+            foreach (var input in inputs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (input?.Path is { } path)
+                    paths.Add(path.Lookup);
+                if (format.Pad)
+                    width = Math.Max(width, input.HasValue ? NameWidth(input.Value.Path?.Display ?? StdinName) : 0);
+            }
+            IReadOnlyList<FilePathResolutionResult> infos = paths.Paths.Count == 0 ? []
+                : await host.ResolvePathsAsync(paths.Paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture,
+                    cancellationToken).ConfigureAwait(false);
+            foreach (var operand in inputs)
+            {
+                if (!output.IsOpen || _stdErr == _stdOut && !diagnosticOutput.CanAcceptMore)
+                    break;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (operand is not { } input)
+                {
+                    await MissingAsync(ReadOnlyMemory<byte>.Empty, OperationErrorKind.NotFound).ConfigureAwait(false);
+                    continue;
+                }
+                var display = StdinName;
+                var descriptor = _stdIn;
+                long? size = null;
+                if (input.Path is { } path)
+                {
+                    display = path.Display;
+                    var info = infos[paths[path.Lookup]];
+                    if (info.Error?.Kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory ||
+                        (info.Error == null && info.Info.Kind == FilePathKind.Missing))
+                    {
+                        // These lookup failures describe the operand. Preserve other
+                        // host errors, including errors opening a selected snapshot.
+                        await MissingAsync(display, info.Error?.Kind).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (info.Error is { } error)
+                    {
+                        await ReportErrorAsync(display, error).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (info.Info.Kind != FilePathKind.File)
+                    {
+                        await WriteDescriptionAsync(display, UnixMetadataFormatting.DescribeKind(info.Info.Kind)).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var opened = await host.OpenFileAsync(path.Lookup, info.File, cancellationToken).ConfigureAwait(false);
+                    if (opened.FileDescriptor is not { } owned)
+                    {
+                        await ReportErrorAsync(display, opened.Error).ConfigureAwait(false);
+                        continue;
+                    }
+                    descriptor = owned;
+                    size = opened.ReadSize;
+                }
+
+                ByteReadResult sampled;
+                var readFailed = false;
+                OperationError? closeError = null;
+                try
+                {
+                    sampled = await ReadSampleAsync(descriptor, size).ConfigureAwait(false);
+                    readFailed = sampled.IsError;
+                }
+                catch
+                {
+                    readFailed = true;
+                    throw;
+                }
+                finally
+                {
+                    if (!input.IsStandardInput)
+                        closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: readFailed).ConfigureAwait(false);
+                }
+                if ((sampled.Error ?? closeError) is { } failure)
+                {
+                    await ReportErrorAsync(display, failure).ConfigureAwait(false);
+                    continue;
+                }
+
+                var length = sampled.BytesRead;
+                var complete = (sampled.ReachedEoF || size <= length) && length <= SampleSize;
+                var description = Identify(input.Path?.Absolute.FileName ?? "", sample.AsSpan(0, Math.Min(length, SampleSize)), complete);
+                await WriteDescriptionAsync(display, description).ConfigureAwait(false);
+            }
+        }
+
+        async ValueTask MissingAsync(ReadOnlyMemory<byte> display, OperationErrorKind? kind)
+        {
+            var reason = kind == OperationErrorKind.NotDirectory
+                ? "' (Not a directory)" : "' (No such file or directory)";
+            hadError |= format.FailOnMissing;
+            await WriteLabelAsync(display).ConfigureAwait(false);
+            await output.WriteUtf8Async((format.FailOnMissing ? "ERROR: cannot stat `" : "cannot open `").AsMemory())
+                .ConfigureAwait(false);
+            await output.WriteAsync(display).ConfigureAwait(false);
+            await output.WriteUtf8Async(reason.AsMemory()).ConfigureAwait(false);
+            await output.WriteByteAsync(format.Terminator).ConfigureAwait(false);
+            await output.FlushIfFullAsync().ConfigureAwait(false);
+        }
 
         async ValueTask<ByteReadResult> ReadSampleAsync(FileDescriptor descriptor, long? size)
         {

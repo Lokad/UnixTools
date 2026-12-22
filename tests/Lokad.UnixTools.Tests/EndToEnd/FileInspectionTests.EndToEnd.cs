@@ -38,6 +38,24 @@ public sealed class FileInspectionTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("-f l --files-from=l", "a:    ASCII text\nlong: ASCII text\na:    ASCII text\nlong: ASCII text\n")]
+    [InlineData("-f l -b a", "a:    ASCII text\nlong: ASCII text\nASCII text\n")]
+    [InlineData("-bb -f l a long", "ASCII text\nASCII text\na:    ASCII text\nlong: ASCII text\n")]
+    [InlineData("-f l -00 -fl", "a:    ASCII text\nlong: ASCII text\na\0ASCII text\0long\0ASCII text\0")]
+    [InlineData("a -F= -f one -F/ long", "a= ASCII text\na/    ASCII text\nlong/ ASCII text\n")]
+    [InlineData("-f empty", "")]
+    [InlineData("-f -", "a:    ASCII text\nlong: ASCII text\n")]
+    public async Task FileListsUseTheirOwnOptionsAndWidth(string args, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/a", "abc\n"), ("/long", "def\n"), ("/l", "a\nlong\n"),
+            ("/one", "a"), ("/empty", "")]);
+        await using var result = await EndToEndHarness.RunScriptAsync("file " + args, tree, "a\nlong\n"u8.ToArray());
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(expected, result.StdOut);
+    }
+
+    [Theory]
     [InlineData("-0 a", "a\0: ASCII text\n")]
     [InlineData("-00 a", "a\0ASCII text\0")]
     [InlineData("-0 --print0 -0 a", "a\0ASCII text\0")]

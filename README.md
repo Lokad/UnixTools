@@ -45,6 +45,8 @@ Extensions are case-insensitive and include the leading dot. During creation, `t
 
 `file` pads names to a common display width. `-N` disables padding. `-F` changes the separator. `-0` adds a NUL after the name and `-00` terminates both the name and description with NUL. `-b` omits the label.
 
+Use `file -f names` to read LF-separated paths. Each `-f` uses the options preceding it and has its own padding width. Positional files follow all lists. `-f -` borrows stdin.
+
 ## Directory listings
 
 Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identify children but cannot enumerate the whole directory. An overload accepts aligned metadata. `HasListing` indicates whether entries are available. `IsComplete` indicates whether the caller can rely on absent names. Both incomplete listings and failures carry a diagnostic in `Error`.
