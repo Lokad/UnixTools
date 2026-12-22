@@ -26,6 +26,20 @@ public sealed class FileInspectionTests
     }
 
     [Theory]
+    [InlineData("-b", 0, "cannot open `a/no' (Not a directory)\n")]
+    [InlineData("-bE", 1, "ERROR: cannot stat `a/no' (Not a directory)\n")]
+    public async Task File_NonDirectoryAncestorIsDescribedOnStandardOutput(string option, int status, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "abc\n");
+        var tool = ParseFile([option, "a/no", "a"], FileDescriptor.StdErr);
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "ASCII text\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 2)]
     public async Task AssignmentsAndUndecodableOperandsFailBeforeLookup(bool assignment, int status)

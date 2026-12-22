@@ -22,7 +22,7 @@ public partial record FileInspectionArgs
     [Argument("Omit file names. Twice selects brief output only for a single operand.", Short = 'b', Long = "brief", AllowRepeated = true)]
     public bool Brief { get; init; }
 
-    [Argument("Fail for missing paths.", Short = 'E', AllowRepeated = true)]
+    [Argument("Fail for absent paths or non-directory ancestors.", Short = 'E', AllowRepeated = true)]
     public bool FailOnMissing { get; init; }
 
     [Argument("Follow symbolic links.", Short = 'L', Long = "dereference", AllowRepeated = true)]
@@ -164,16 +164,19 @@ public sealed class FileInspection : IShellTool
             {
                 display = path.Display;
                 var info = infos[paths[path.Lookup]];
-                if (info.Error?.Kind == OperationErrorKind.NotFound ||
+                if (info.Error?.Kind is OperationErrorKind.NotFound or OperationErrorKind.NotDirectory ||
                     (info.Error == null && info.Info.Kind == FilePathKind.Missing))
                 {
-                    // A missing operand is a classification. Other host failures remain diagnostics.
+                    // These lookup failures describe the operand. Preserve other
+                    // host errors, including errors opening a selected snapshot.
+                    var reason = info.Error?.Kind == OperationErrorKind.NotDirectory
+                        ? "' (Not a directory)\n" : "' (No such file or directory)\n";
                     hadError |= _failOnMissing;
                     await WriteLabelAsync(display).ConfigureAwait(false);
                     await output.WriteUtf8Async((_failOnMissing ? "ERROR: cannot stat `" : "cannot open `").AsMemory())
                         .ConfigureAwait(false);
                     await output.WriteAsync(display).ConfigureAwait(false);
-                    await output.WriteUtf8Async("' (No such file or directory)\n".AsMemory()).ConfigureAwait(false);
+                    await output.WriteUtf8Async(reason.AsMemory()).ConfigureAwait(false);
                     await output.FlushIfFullAsync().ConfigureAwait(false);
                     continue;
                 }
