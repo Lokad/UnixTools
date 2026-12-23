@@ -36,6 +36,38 @@ public sealed partial class TarTests
     }
 
     [Theory]
+    [InlineData(".tar-tmp")]
+    [InlineData("~")]
+    public async Task BackupReservesItsSuffixAndSkipsOccupiedRecoveryNames(string suffix)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        host.AddFile("/a", "old");
+        host.AddFile("/a" + suffix, "prior");
+        host.AddFile("/a" + suffix + ".undo", "occupied");
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar", "-xf", "t", "--backup", "--suffix=" + suffix));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/a" + suffix));
+        Assert.Equal("occupied", host.ReadFile("/a" + suffix + ".undo"));
+        Assert.False(host.FileExists("/a" + suffix + ".undo.1"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task FreeBackupNameIsReservedBeforeStaging()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        host.AddFile("/a", "old");
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar", "-xf", "t", "--backup", "--suffix=.tar-tmp"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/a.tar-tmp"));
+        Assert.False(host.FileExists("/a.tar-tmp.1"));
+    }
+
+    [Theory]
     [InlineData("write")]
     [InlineData("close")]
     [InlineData("displace")]

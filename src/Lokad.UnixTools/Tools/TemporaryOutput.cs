@@ -9,8 +9,11 @@ namespace Lokad.UnixTools.Tools;
 /// successful descriptor and must remove the sibling if publication fails.</summary>
 internal readonly record struct TemporaryOutput(ResolvedPath Path, FileOpenResult Opened)
 {
+    internal static Task<TemporaryOutput> CreateAsync(IShellHost host, ResolvedPath target,
+        string suffix, CancellationToken token) => CreateAsync(host, target, suffix, static _ => false, token);
+
     internal static async Task<TemporaryOutput> CreateAsync(IShellHost host, ResolvedPath target,
-        string suffix, CancellationToken token)
+        string suffix, Func<ShellPath, bool> reserved, CancellationToken token)
     {
         if (target.Absolute.Parent is { } parent && !target.Lookup.Path.EndsWith('/') && !target.Lookup.HasFinalDotComponent)
         {
@@ -24,6 +27,8 @@ internal readonly record struct TemporaryOutput(ResolvedPath Path, FileOpenResul
                     !RawShellPath.TryParse(target.Lookup.Path + extension, out var raw) ||
                     !PathResolution.FitsPathLimits("/", raw.Raw))
                     break;
+                if (reserved(path))
+                    continue;
                 var lookup = new FilePathLookup(raw, ShellPath.Root, FileLinkFollowing.NoFollow);
                 var opened = await host.OpenWritableFileAsync(lookup,
                     WritableFileOpenMode.WriteTruncate, FileCreationMode.CreateNew, FileWriteRetention.ReleaseOnClose,

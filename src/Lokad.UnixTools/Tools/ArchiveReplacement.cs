@@ -15,7 +15,12 @@ internal static class ArchiveReplacement
     {
         if (target.Absolute.Equals(archive?.Absolute))
             return new OperationError("Refusing to overwrite the input archive\n");
-        var temporary = await TemporaryOutput.CreateAsync(host, target, "." + command + "-tmp", token).ConfigureAwait(false);
+        bool Reserved(ShellPath candidate) =>
+            backup is { Mode: BackupMode.Simple or BackupMode.Existing } options &&
+            candidate.FileName.AsSpan(target.Absolute.FileName.Length).SequenceEqual(options.Suffix);
+
+        var temporary = await TemporaryOutput.CreateAsync(host, target, "." + command + "-tmp", Reserved, token)
+            .ConfigureAwait(false);
         if (temporary.Opened.FileDescriptor is not { } descriptor)
             return temporary.Opened.Error ?? new OperationError("Cannot create temporary output\n");
 
@@ -117,11 +122,20 @@ internal static class ArchiveReplacement
 
                     // Keep the previous simple backup recoverable until both
                     // renames have succeeded. Never claim an occupied undo path.
-                    if (!TrySibling(sibling, ".undo", out var undo))
-                        return new OperationError(PathResolution.PathLimitMessage + "\n");
-                    if (await host.RenameEntryAsync(sibling.Lookup.EntryPath, undo.Lookup.EntryPath,
-                            FileOverwriteMode.RequireNewDestination, token).ConfigureAwait(false) is { } failed)
-                        return failed.Error;
+                    ResolvedPath undo;
+                    for (var attempt = 0; ; attempt++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!TrySibling(sibling, attempt == 0 ? ".undo" : $".undo.{attempt}", out undo))
+                            return new OperationError(PathResolution.PathLimitMessage + "\n");
+                        var displacedBackup = await host.RenameEntryAsync(sibling.Lookup.EntryPath, undo.Lookup.EntryPath,
+                            FileOverwriteMode.RequireNewDestination, token).ConfigureAwait(false);
+                        if (displacedBackup == null)
+                            break;
+                        if (attempt >= 31 || displacedBackup is not
+                            { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
+                            return displacedBackup.Value.Error;
+                    }
                     previous = sibling;
                     displaced = undo;
                 }

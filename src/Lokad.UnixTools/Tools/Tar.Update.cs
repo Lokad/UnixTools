@@ -61,7 +61,21 @@ public sealed partial class Tar
         if (_mode == Mode.Delete && selection.Requests.Count == 0)
             return 0;
 
-        var temporary = await TemporaryOutput.CreateAsync(host, path, ".tar-tmp", ct).ConfigureAwait(false);
+        // The walk happens after creation. An explicit missing input must still
+        // be reported, even if its name is a candidate for our staging file.
+        bool Reserved(ShellPath candidate)
+        {
+            foreach (var group in groups)
+                foreach (var source in group.Paths)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (candidate.IsEqualToOrParentOf(source.Absolute))
+                        return true;
+                }
+            return false;
+        }
+
+        var temporary = await TemporaryOutput.CreateAsync(host, path, ".tar-tmp", Reserved, ct).ConfigureAwait(false);
         if (temporary.Opened.FileDescriptor is not { } output)
             return await FileErrorAsync(temporary.Opened.Error ?? new OperationError("Cannot create temporary archive\n"))
                 .ConfigureAwait(false);

@@ -9,6 +9,47 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-rf", false, false)]
+    [InlineData("-uf", false, true)]
+    [InlineData("-rf", true, true)]
+    [InlineData("-uf", true, false)]
+    public async Task MissingExplicitStagingNameFailsRewrite(string operation, bool list, bool numbered)
+    {
+        var host = new MockFileSystem();
+        var original = await TimedArchiveAsync();
+        host.AddFile("/t", original);
+        host.AddFile("/extra", "next");
+        if (numbered)
+            host.AddFile("/t.tar-tmp", "reserved");
+        var name = numbered ? "t.tar-tmp.1" : "t.tar-tmp";
+        host.AddFile("/list", name + "\n");
+        string[] operands = list ? ["-T", "list"] : [name];
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", [operation, "t", "extra", ..operands]));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains(name, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(original, host.ReadFileBytes("/t"));
+        Assert.False(host.FileExists("/" + name));
+        Assert.False(host.FileExists("/t.tar-tmp.2"));
+        if (numbered)
+            Assert.Equal("reserved", host.ReadFile("/t.tar-tmp"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task ExistingInputWithStagingSuffixIsArchived()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        host.AddFile("/t.tar-tmp", "data");
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", "-rf", "t", "t.tar-tmp"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a=new,t.tar-tmp=data", ReadMembers(host.ReadFileBytes("/t")));
+        Assert.Equal("data", host.ReadFile("/t.tar-tmp"));
+        Assert.False(host.FileExists("/t.tar-tmp.1"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-rf t", 5, true)]
     [InlineData("rvf t", 10, true)]
     [InlineData("-rrf t --append", 11, true)]
