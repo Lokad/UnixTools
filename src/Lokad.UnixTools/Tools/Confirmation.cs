@@ -51,14 +51,9 @@ internal sealed class Confirmation(IShellHost host, FileDescriptor input, ShellD
     {
         var current = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.Metadata,
             FileSnapshotRequest.None, token).ConfigureAwait(false))[0];
-        if (current.Error == null && current.Info.Kind == expected.Kind && current.Info.HasMetadata && expected.HasMetadata)
-        {
-            var before = expected.Metadata;
-            var after = current.Info.Metadata;
-            if (before.Identity == after.Identity && before.ModifiedAt == after.ModifiedAt &&
-                before.StatusChangedAt == after.StatusChangedAt && before.Size == after.Size)
-                return true;
-        }
+        if (current.Error == null && expected.HasMetadata &&
+            FileChange.StillMatches(current.Info, expected.Kind, expected.Metadata, SizeComparison.Exact))
+            return true;
         Failed = true;
         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(command, path.Display,
             current.Error ?? new OperationError("File changed during confirmation\n")), token).ConfigureAwait(false);

@@ -50,14 +50,8 @@ internal readonly record struct TemporaryOutput(ResolvedPath Path, FileOpenResul
             token).ConfigureAwait(false))[0];
         if (current.Error is { } error)
             return error;
-        if (current.Info.Kind == FilePathKind.File && current.Info.HasMetadata)
-        {
-            var actual = current.Info.Metadata;
-            if (actual.Identity == expected.Identity && actual.ModifiedAt == expected.ModifiedAt &&
-                actual.StatusChangedAt == expected.StatusChangedAt &&
-                (expected.Size == null || actual.Size == expected.Size))
-                return null;
-        }
+        if (FileChange.StillMatches(current.Info, FilePathKind.File, expected, SizeComparison.WhenKnownAtLookup))
+            return null;
         return new OperationError("File changed before replacement\n");
     }
 
