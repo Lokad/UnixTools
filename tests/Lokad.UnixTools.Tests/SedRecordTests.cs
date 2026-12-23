@@ -8,6 +8,13 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SedRecordTests
 {
     [Theory]
+    [InlineData("/key/p", "key key\nkey")]
+    [InlineData("s/key/new/gp", "new new\nnew")]
+    [InlineData("s/key/new/gip", "new new\nnew\nnew")]
+    public Task LiteralFiltersRespectCaseAndFinalRecord(string script, string expected) =>
+        CheckAsync("key key\nKEY\nother\nkey", expected, "-n", script);
+
+    [Theory]
     [InlineData("y/a/b/;p", "abc", "bbc")]
     [InlineData("y/ab/ba/;p", "ab\n", "ba\n")]
     [InlineData("y;ab;xy;;p", "baa\n", "yxx\n")]

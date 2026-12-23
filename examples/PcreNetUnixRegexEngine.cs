@@ -68,7 +68,11 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             var regex = new PcreRegex8Bit(encoding.GetBytes(translated), encoding,
                 new PcreRegexSettings { NewLine = PcreNewLine.Lf, Options = options });
             cancellationToken.ThrowIfCancellationRequested();
-            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives, textMode, dialect.GnuEscapes && textMode == UnixRegexTextMode.Utf8);
+            var literal = !ignoreCase && pattern.Length is > 0 and <= 32 &&
+                pattern.IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ "u8) < 0
+                ? pattern.ToArray() : null;
+            compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives,
+                textMode, dialect.GnuEscapes && textMode == UnixRegexTextMode.Utf8, literal);
             transferred = true;
             return true;
         }
@@ -89,11 +93,13 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
         exception.ErrorCode is PcreErrorCode.MatchLimit or PcreErrorCode.DepthLimit or PcreErrorCode.HeapLimit;
 
     private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace,
-        bool alternatives, UnixRegexTextMode mode, bool sedUtf8) : IUnixCompiledRegex
+        bool alternatives, UnixRegexTextMode mode, bool sedUtf8, byte[]? literal) : IUnixCompiledRegex
     {
         public bool IsMatch(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (literal != null && subject.Length <= 65536)
+                return subject.IndexOf(literal) >= 0;
             try
             {
                 var matched = sedUtf8 ? FindMatch(subject, 0).Success : buffer.IsMatch(subject);
@@ -121,6 +127,8 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             UnixRegexMatchVisitor<TState> visitor, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (literal != null && subject.Length <= 65536 && subject.Span.IndexOf(literal) < 0)
+                return;
             Span<UnixRegexCapture> captures = stackalloc UnixRegexCapture[10];
             try
             {

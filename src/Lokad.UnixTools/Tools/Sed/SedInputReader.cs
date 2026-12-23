@@ -27,7 +27,10 @@ internal sealed class SedInputReader(
 
     internal bool CanAdvance => advanceInput != null && !_completed && hasMoreInputs();
 
-    internal async ValueTask<DelimitedRecord?> ReadNextAsync(SedReadScope scope)
+    internal ValueTask<DelimitedRecord?> ReadNextAsync(SedReadScope scope) =>
+        scope == SedReadScope.CurrentFile && !_completed ? _reader.ReadNextAsync() : AdvanceAsync(scope);
+
+    private async ValueTask<DelimitedRecord?> AdvanceAsync(SedReadScope scope)
     {
         if (_completed)
             return null;
