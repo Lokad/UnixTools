@@ -33,7 +33,7 @@ public sealed partial class Find
     {
         public ReferenceTerm[] References { get; } = tokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray();
         public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().DistinctBy(term => term.Text).ToArray();
-        public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<PrintfTerm>()
+        public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<ReportTerm>()
             .Select(print => print.Report).OfType<NamedOutput>().ToArray();
         public RegexTerm[] Patterns { get; } = tokens.Select(token => token.Term).OfType<RegexTerm>().Distinct().ToArray();
 

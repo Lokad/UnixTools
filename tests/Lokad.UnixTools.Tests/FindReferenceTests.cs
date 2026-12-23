@@ -48,6 +48,32 @@ public sealed class FindReferenceTests
     }
 
     [Theory]
+    [InlineData("-amin 1", "a\n")]
+    [InlineData("-cmin 1", "")]
+    [InlineData("-cmin +1", "a\n")]
+    [InlineData("-atime 0 -ctime 0", "a\n")]
+    [InlineData("-ctime 0 -daystart -ctime 1", "a\n")]
+    [InlineData("-daystart -atime 0", "a\n")]
+    [InlineData("-amin -1 -amin 1 -cmin +1 -mtime +1", "a\n")]
+    public async Task AgesUseSelectedTimestampsAndOneVisit(string predicates, string expected)
+    {
+        var clock = new DateTestClock { Now = DateTimeOffset.UnixEpoch.AddHours(12) };
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));
+        host.EnqueuePathInfo(Times(-172800, 43170, -60));
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", ["a", .. predicates.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, clock, CancellationToken.None));
+        Assert.Equal(expected, files.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(files.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(2, host.PathInfoRequests.Count);
+    }
+
+    [Theory]
+    [InlineData("!", "-amin", "1", "-delete")]
+    [InlineData("-cmin", "1", "-o", "-delete")]
+    [InlineData("!", "-atime", "0", "-delete")]
+    [InlineData("-ctime", "0", "-o", "-delete")]
     [InlineData("!", "-newerat", "@0", "-delete")]
     [InlineData("-newerct", "@0", "-o", "-delete")]
     [InlineData("!", "-anewer", "ref", "-delete")]

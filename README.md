@@ -180,6 +180,8 @@ existing directory. A lone `*` or a bare `-i` disables backups. The last `-i` wi
 
 In `find` expressions, `-a` (`-and`) and `-o` (`-or`) short-circuit. A comma evaluates both sides in order and uses the right-hand result. It has the lowest precedence. `-quit` stops evaluation immediately.
 
+Use `-atime`, `-ctime` or `-mtime` for age in days since access, status change or modification. The minute forms are `-amin`, `-cmin` and `-mmin`. A preceding `-daystart` uses the day boundary. If the host lacks a requested timestamp, `find` reports the error and skips the entry even under negation. `-fls FILE` writes the same details as `-ls` to a report opened before traversal, including when no entry matches.
+
 Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print entry and target kinds. `-fprintf` supports the same fields. Width and precision on string fields count bytes, so precision can split UTF-8. `%d` and `%m` use numeric padding. `%S` estimates block use from apparent size, with up to 99 significant digits. `%Y` prints `N` for a missing target and `?` for other lookup errors. The host cannot distinguish a link loop from an unclassified error, so it can produce `?` and a warning where GNU find prints `L`.
 
 `find -ignore_readdir_race` suppresses missing-entry errors after enumeration. If a visited entry disappears at deletion, `-delete` succeeds. Missing starting points and access failures still produce errors. Use `-noignore_readdir_race` to restore diagnostics.

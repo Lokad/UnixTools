@@ -8,6 +8,7 @@ public sealed class FindReportTests
 {
     [Theory]
     [InlineData("-false -fprint out", "", "")]
+    [InlineData("-false -fls out", "", "")]
     [InlineData("-fprint0 out", "a\0b\0", "")]
     [InlineData("-fprint out -quit", "a\n", "")]
     [InlineData("-fprint out -fprintf ./out %s,%p\\n", "a\n1,a\nb\n2,b\n", "")]
@@ -24,6 +25,34 @@ public sealed class FindReportTests
         Assert.Equal(expected, host.ReadFile("/out"));
         Assert.Equal(stdout, host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task ListingReportsShareFormattingAndDestination()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a b", "data");
+        host.AddFile("/out", "sentinel");
+        var tool = UnixToolRegistry.All.Factories["find"](
+            BuildInvocation("find", "a b", "-ls", "-fls", "out", "-fls", "./out"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var listing = host.GetOutput(FileDescriptor.StdOut);
+        Assert.NotEmpty(listing);
+        Assert.Equal(listing + listing, host.ReadFile("/out"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task ListingReportPropagatesCloseFailureWithoutMatches()
+    {
+        var host = new MockFileSystem { AfterDescriptorClose = _ => new OperationError("close failed\n") };
+        host.AddFile("/a", "data");
+        var tool = UnixToolRegistry.All.Factories["find"](BuildInvocation("find", "a", "-false", "-fls", "report"));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("close failed", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 

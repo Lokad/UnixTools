@@ -46,8 +46,10 @@ public sealed partial class Find : IShellTool
           -newerXt DATE             compare X with a UTC date expression or @seconds
           -daystart                 measure subsequent ages from the next UTC midnight
           -samefile FILE            same object as FILE, requires host identities
-          -mtime [+|-]N             age in complete 24-hour periods
-          -mmin [+|-]N              Nth minute of age (1 for the first minute)
+          -mtime, -atime, -ctime [+|-]N
+                                    modification, access or status age in days
+          -mmin, -amin, -cmin [+|-]N
+                                    Nth minute of age (1 for the first minute)
           -size [+|-]N[bcwkMG]      size rounded up in units of 512 bytes (b, default),
                                     bytes (c), two bytes (w), KiB (k), MiB (M), GiB (G)
           -empty                    empty files or directories
@@ -65,7 +67,7 @@ public sealed partial class Find : IShellTool
           -printf FORMAT           print formatted fields (see below)
           -fprint FILE, -fprint0 FILE, -fprintf FILE FORMAT
                                    truncate FILE before traversal and send output there
-          -ls                      print detailed file metadata
+          -ls, -fls FILE           list metadata on stdout or in a report
           -exec COMMAND ... \;      replace each {} with the path for this match
           -exec COMMAND ... {} +    run a command with batches of matching paths
           -execdir COMMAND ...     like -exec, using ./NAME in the containing directory
@@ -511,18 +513,6 @@ public sealed partial class Find : IShellTool
         return new EvaluationResult(context.Prune, context.Control);
     }
 
-    private static async Task<bool> MatchesTimeAsync(EvaluationContext context, TimeTerm term)
-    {
-        if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
-            return false;
-        var visit = context.VisitCache;
-        var start = visit.Facts.StartTime;
-        var age = start - visit.Metadata.ModifiedAt;
-        if (term.DayStart)
-            age += TimeSpan.FromDays(1) - start.TimeOfDay;
-        return term.Matches(age);
-    }
-
     private static readonly OperationError MissingEntry =
         new("No such file or directory\n") { Kind = OperationErrorKind.NotFound };
 
@@ -640,13 +630,18 @@ public sealed partial class Find : IShellTool
             return output;
         }
 
-        async Task ExecuteLsAsync()
+        async Task WriteReportAsync(ReportTerm action, ShellOutputBuffer output)
         {
+            if (action is PrintfTerm print)
+            {
+                await print.Format.WriteAsync(context, output).ConfigureAwait(false);
+                return;
+            }
             if (!await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false))
                 return;
-            var output = FormatLsOutput(context.Path, context.Kind, context.VisitCache.Metadata);
-            await context.Output.WriteAsync(output).ConfigureAwait(false);
-            await context.Output.FlushAsync().ConfigureAwait(false);
+            await output.WriteAsync(FormatLsOutput(context.Path, context.Kind, context.VisitCache.Metadata))
+                .ConfigureAwait(false);
+            await output.FlushAsync().ConfigureAwait(false);
         }
 
         switch (term)
@@ -659,16 +654,16 @@ public sealed partial class Find : IShellTool
                 await context.Output.WriteAsync(ByteLines.AppendTerminator(context.Path, 0)).ConfigureAwait(false);
                 await context.Output.FlushAsync().ConfigureAwait(false);
                 return true;
-            case PrintfTerm print:
+            case ReportTerm print:
                 if (print.Report is not { } report)
                 {
-                    await print.Format.WriteAsync(context, context.Output).ConfigureAwait(false);
+                    await WriteReportAsync(print, context.Output).ConfigureAwait(false);
                     return true;
                 }
                 var facts = context.VisitCache.Facts;
                 using (var named = facts.Reports.Borrow(report, context.CancellationToken))
                 {
-                    await print.Format.WriteAsync(context, named).ConfigureAwait(false);
+                    await WriteReportAsync(print, named).ConfigureAwait(false);
                     if (!named.IsOpen)
                     {
                         await ReportPathErrorAsync(context.Diagnostics, context.Output, report.Path.Display,
@@ -678,9 +673,6 @@ public sealed partial class Find : IShellTool
                         return false;
                     }
                 }
-                return true;
-            case SimpleTerm { Kind: SimpleKind.Ls }:
-                await ExecuteLsAsync().ConfigureAwait(false);
                 return true;
             case ExecTerm exec:
                 return await exec.Action.ExecuteAsync(this, context.Host, context.VisitCache.Path, context.CancellationToken)
@@ -833,7 +825,8 @@ public sealed partial class Find : IShellTool
                     RegexTerm regex => regex.Matches(context),
                     PatternTerm pattern => pattern.Pattern.IsMatch(
                         pattern.Subject == PatternSubject.Name ? context.Name.Span : context.Path.Span, context.CancellationToken),
-                    TimeTerm time => await MatchesTimeAsync(context, time).ConfigureAwait(false),
+                    TimeTerm time => await ReadTimeAsync(time.Field).ConfigureAwait(false) is { } timestamp
+                        && time.Matches(context.VisitCache.Facts.StartTime, timestamp),
                     SizeTerm size => await context.TryEnsureMetadataAsync(FileSizeRequest.Exact).ConfigureAwait(false)
                         && size.Size.Matches(context.VisitCache.Metadata.GetRequiredSize()),
                     SimpleTerm { Kind: SimpleKind.Empty } => await MatchesEmptyAsync().ConfigureAwait(false),
@@ -884,17 +877,20 @@ public sealed partial class Find : IShellTool
                 return (visit.Metadata.EffectiveAccess & required) != 0;
             }
 
-            async Task<bool> IsNewerAsync(FileTimeField field, DateTimeOffset baseline)
+            async Task<bool> IsNewerAsync(FileTimeField field, DateTimeOffset baseline) =>
+                await ReadTimeAsync(field).ConfigureAwait(false) is { } time && time > baseline;
+
+            async Task<DateTimeOffset?> ReadTimeAsync(FileTimeField field)
             {
                 var visit = context.VisitCache;
                 if (!await context.TryEnsureMetadataAsync(FileSizeRequest.KnownOnly).ConfigureAwait(false))
-                    return false;
+                    return null;
                 if (field.Select(visit.Metadata) is { } time)
-                    return time > baseline;
+                    return time;
                 // Negation or an OR branch must never authorize effects on an unknown time.
                 context.Control = await find.ReportPathErrorAsync(context.Diagnostics, context.Output,
                     visit.Path.Display, UnknownTime(field), context.CancellationToken).ConfigureAwait(false);
-                return false;
+                return null;
             }
 
             async Task<bool> MatchesReferenceAsync(ReferenceTerm reference)
@@ -1046,7 +1042,7 @@ public sealed partial class Find : IShellTool
 
     private sealed class FindRuntimeErrorException(string message) : Exception(message);
 
-    private enum SimpleKind { True, False, Empty, Prune, Quit, Print, Print0, Ls, Delete }
+    private enum SimpleKind { True, False, Empty, Prune, Quit, Print, Print0, Delete }
     private enum TimeUnit { Minutes, Days }
     private enum PatternSubject { Path, Name }
 
@@ -1108,10 +1104,10 @@ public sealed partial class Find : IShellTool
     /// <summary>A parsed term. Only output, dispatch and deletion suppress implicit printing.</summary>
     private abstract record Term
     {
-        public bool IsAction => this is SimpleTerm { Kind: SimpleKind.Print or SimpleKind.Print0 or SimpleKind.Ls
-            or SimpleKind.Delete } or PrintfTerm or ExecTerm;
+        public bool IsAction => this is SimpleTerm { Kind: SimpleKind.Print or SimpleKind.Print0
+            or SimpleKind.Delete } or ReportTerm or ExecTerm;
         public bool CanMutate => this is SimpleTerm { Kind: SimpleKind.Delete } or ExecTerm;
-        public bool NeedsSize => this is SimpleTerm { Kind: SimpleKind.Empty or SimpleKind.Ls }
+        public bool NeedsSize => this is SimpleTerm { Kind: SimpleKind.Empty } or ListingTerm
             or SizeTerm or PrintfTerm { Format.NeedsSize: true };
     }
 
@@ -1123,10 +1119,14 @@ public sealed partial class Find : IShellTool
     private sealed record NewerTerm(ResolvedPath Path, FileTimeField Field, FileTimeField Reference) : ReferenceTerm(Path);
     private sealed record TypeTerm(IReadOnlySet<FilePathKind> Kinds, bool Complementary) : Term;
     private sealed record TimestampTerm(FileTimeField Field, string Text) : Term;
-    private sealed record TimeTerm(TimeUnit Unit, NumericComparison Comparison, decimal Count, bool DayStart) : Term
+    private sealed record TimeTerm(FileTimeField Field, TimeUnit Unit, NumericComparison Comparison, decimal Count, bool DayStart) : Term
     {
-        public bool Matches(TimeSpan age)
+        public bool Matches(DateTimeOffset start, DateTimeOffset time)
         {
+            var age = start - time;
+            if (DayStart)
+                age += TimeSpan.FromDays(1) - start.TimeOfDay;
+
             // GNU find numbers the current day 0 and the current minute 1. Its
             // negative day comparison includes the second at the cutoff. Compare
             // ticks directly so neither rounding nor a large count moves a boundary.
@@ -1144,7 +1144,9 @@ public sealed partial class Find : IShellTool
     }
 
     private sealed record SizeTerm(SizePredicate Size) : Term;
-    private sealed record PrintfTerm(PrintFormat Format, NamedOutput? Report) : Term;
+    private abstract record ReportTerm(NamedOutput? Report) : Term;
+    private sealed record PrintfTerm(PrintFormat Format, NamedOutput? Report) : ReportTerm(Report);
+    private sealed record ListingTerm(NamedOutput? Report) : ReportTerm(Report);
     private sealed record ExecTerm(ExecAction Action) : Term;
 
     /// <summary> Parses find command-line arguments into paths and predicate terms. </summary>
@@ -1440,6 +1442,7 @@ public sealed partial class Find : IShellTool
                     return ParsePattern(parser, value, hasValue, PatternSubject.Path, name[0] == 'i');
                 case "printf":
                     return ParsePrintf(parser, value, hasValue, null);
+                case "fls":
                 case "fprint":
                 case "fprint0":
                 case "fprintf":
@@ -1452,11 +1455,12 @@ public sealed partial class Find : IShellTool
                     var report = new NamedOutput(destination);
                     if (name == "fprintf")
                         return ParsePrintf(parser, string.Empty, false, report);
-                    AddTerm(new PrintfTerm(new PrintFormat(name == "fprint" ? "%p\n" : "%p\0"), report));
+                    AddTerm(name == "fls" ? new ListingTerm(report) :
+                        new PrintfTerm(new PrintFormat(name == "fprint" ? "%p\n" : "%p\0"), report));
                     return true;
-                case "mtime":
-                case "mmin":
-                    return ParseNumeric(parser, value, hasValue, name == "mtime" ? TimeUnit.Days : TimeUnit.Minutes);
+                case "mtime" or "atime" or "ctime" or "mmin" or "amin" or "cmin":
+                    return ParseAge(parser, value, hasValue, FileTimeFields.FromLetter(name[0]),
+                        name[1] == 't' ? TimeUnit.Days : TimeUnit.Minutes);
                 case "size":
                     return ParseSize(parser, value, hasValue);
             }
@@ -1513,7 +1517,9 @@ public sealed partial class Find : IShellTool
                     return true;
                 case "print": return AddSimple(SimpleKind.Print);
                 case "print0": return AddSimple(SimpleKind.Print0);
-                case "ls": return AddSimple(SimpleKind.Ls);
+                case "ls":
+                    AddTerm(new ListingTerm(null));
+                    return true;
                 case "empty": return AddSimple(SimpleKind.Empty);
                 case "true": return AddSimple(SimpleKind.True);
                 case "false": return AddSimple(SimpleKind.False);
@@ -1639,10 +1645,7 @@ public sealed partial class Find : IShellTool
             return true;
         }
 
-        /// <summary>
-        /// Parses numeric time predicates such as -mtime/-mmin.
-        /// </summary>
-        private bool ParseNumeric(CommandLineOptionParser parser, string value, bool hasValue, TimeUnit unit)
+        private bool ParseAge(CommandLineOptionParser parser, string value, bool hasValue, FileTimeField field, TimeUnit unit)
         {
             if (!TryReadValue(parser, value, hasValue, out var text))
             {
@@ -1657,7 +1660,7 @@ public sealed partial class Find : IShellTool
                 return false;
             }
 
-            AddTerm(new TimeTerm(unit, comparison, numericValue, _dayStart));
+            AddTerm(new TimeTerm(field, unit, comparison, numericValue, _dayStart));
             return true;
         }
 
