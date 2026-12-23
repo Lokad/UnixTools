@@ -8,11 +8,36 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.ContentAddr.Memory;
+using Lokad.UnixTools.Hosting.Memory;
+using Lokad.UnixTools.Tree;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TailTests
 {
+    [Theory]
+    [InlineData("-n2", "\na\nb\n", "a\nb\n")]
+    [InlineData("-n2", "\na\nb", "a\nb")]
+    [InlineData("-zn2", "\0a\0\0", "a\0\0")]
+    [InlineData("-n3", "\na\nb", null)]
+    public async Task NamedFileUsesLastBlockOnlyWhenItContainsTheWholeSuffix(
+        string option, string ending, string? suffix)
+    {
+        var input = new string('x', 150_000) + ending;
+        var counters = new HostCounters();
+        await using var host = new BasicShellHost(TreeSource.Source(TreeSource.File("input", input)),
+            StandardShellTools.Registry, new MemoryStore(), ShellCaptureLimits.Standard,
+            new MemoryGovernor(TestMemoryBudget.DefaultBytes)) { Counters = counters };
+        var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", option, "/input")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(suffix ?? input, host.StandardOutput.TextContent);
+        if (suffix != null)
+            Assert.Equal(65_536, counters.OfferedBytes);
+    }
+
     [Fact]
     public async Task Tail_LimitsLines()
     {

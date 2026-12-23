@@ -32,6 +32,12 @@ internal sealed partial class TextSlice
         // mode and while skipping lines. Pack short reads into fixed-size blocks instead.
         using var memory = host.MemoryBudget.Reserve(BufferSize);
         var buffer = new byte[BufferSize];
+        // A named file can supply a small suffix in a single positional read.
+        // Leave the sequential cursor untouched if the block starts inside a needed record.
+        if (allowSeeking && _selection == Selection.Suffix && _unit == Unit.Lines && _count < BufferSize &&
+            await TryReadLastBlockAsync().ConfigureAwait(false) is { } suffix)
+            return new InputProcessingResult(suffix, MemoryLimitExceeded: false);
+
         var blocks = new LinkedList<byte[]>();
         // Keep at most one removed node and reuse it before allocating another.
         // Active blocks and the cached spare share the session allowance.
@@ -91,6 +97,39 @@ internal sealed partial class TextSlice
         {
             blocks.Clear();
             spareBlock = null;
+        }
+
+        async ValueTask<ByteReadResult?> TryReadLastBlockAsync()
+        {
+            var info = await host.GetReadInfoAsync(descriptor, cancellationToken).ConfigureAwait(false);
+            if (info.Error is { } error)
+                return ByteReadResult.Failure(0, error, reachedEoF: true);
+            if (!info.SupportsReadAt || info.Length is not { } length || length <= buffer.Length)
+                return null;
+
+            var result = await host.ReadAtAsync(descriptor, length - buffer.Length, buffer, cancellationToken)
+                .ConfigureAwait(false);
+            if (result.Read is not { } block || (!block.IsError && block.BytesRead != buffer.Length))
+                return null;
+
+            // Ignore a terminal delimiter. The preceding Nth delimiter proves the
+            // suffix is complete, including an unterminated final record.
+            var end = block.BytesRead;
+            if (end > 0 && buffer[end - 1] == _delimiter)
+                end--;
+            for (var remaining = _count; remaining > 0; remaining--)
+            {
+                end = buffer.AsSpan(0, end).LastIndexOf(_delimiter);
+                if (end < 0)
+                {
+                    if (!block.IsError)
+                        return null;
+                    break; // Preserve all available bytes on a partial failure.
+                }
+            }
+
+            await output.WriteAsync(buffer.AsMemory(end + 1, block.BytesRead - end - 1)).ConfigureAwait(false);
+            return block;
         }
 
         async ValueTask<bool> RetainAsync(ReadOnlyMemory<byte> content)
