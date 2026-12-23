@@ -29,6 +29,37 @@ public sealed class ColumnTableTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("-N x,x,y -O y,x", "c,a,b")]
+    [InlineData("-N x,1,z -O 1", "b,a,c")]
+    [InlineData("-N x,y,z -O 2,2", "b,a,c")]
+    [InlineData("-N x,y,z -O z -O y", "b,a,c")]
+    public async Task FirstHeadingPrecedesPositionAndDuplicateSelectorsRetainData(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a:b:c\n");
+        var tool = UnixToolRegistry.All.Factories["column"](BuildInvocation("column",
+            ["-ts:", "-d", "-o,", ..flags.Split(' ')]));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task WideNamedColumnOrderReleasesItsIndex()
+    {
+        var names = Enumerable.Range(0, 2048).Select(i => $"n{i:D4}").ToArray();
+        var budget = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.SetStandardInput(string.Join(':', names) + "\n");
+        var expected = string.Join(',', names.Reverse());
+        var tool = UnixToolRegistry.All.Factories["column"](BuildInvocation("column",
+            "-ts:", "-d", "-o,", "-N", string.Join(',', names), "-O", expected));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Fact]
     public async Task FinalWhitespaceColumnRetainsInnerAndTrailingSpaces()
     {

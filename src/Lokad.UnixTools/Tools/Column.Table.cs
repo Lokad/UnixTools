@@ -24,6 +24,7 @@ public sealed partial class Column
         if (rows.Count == 0)
             return true;
         string[] names;
+        Dictionary<string, int>? byName = null;
         Style[] styles;
         try
         {
@@ -63,6 +64,17 @@ public sealed partial class Column
                         case "noextreme" or "noextremes": styles[index] |= Style.NoExtreme; break;
                         case "trunc": styles[index] |= Style.Truncate; break;
                     }
+                }
+            }
+            if (names.Length > 0 && (_args.Order != null || _args.Hide != null || _args.Right != null ||
+                _args.NoExtreme != null || _args.Truncate != null || _args.Wrap != null || _args.Tree != null))
+            {
+                memory.Grow(128 + 48L * names.Length);
+                byName = new Dictionary<string, int>(names.Length, StringComparer.Ordinal);
+                for (var index = 0; index < names.Length; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    byName.TryAdd(names[index], index);
                 }
             }
         }
@@ -257,9 +269,9 @@ public sealed partial class Column
 
         bool TrySelector(ReadOnlySpan<char> item, out int index)
         {
-            for (index = 0; index < names.Length; index++)
-                if (item.SequenceEqual(names[index]))
-                    return true;
+            // The first matching heading wins, even when it looks numeric.
+            if (byName != null && byName.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(item, out index))
+                return true;
             return TryIndex(item, out index);
         }
 
