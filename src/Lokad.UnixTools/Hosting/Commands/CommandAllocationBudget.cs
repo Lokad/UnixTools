@@ -16,6 +16,11 @@ public sealed class AllocationAllowance(string limitMessage)
     private AllocationAllowance? _shared;
     private Action<long, long>? _admit;
 
+    /// <summary>Returns a view that shares this allowance and calls <paramref name="admit"/>
+    /// after each successful charge. A refused charge skips the callback. A callback exception
+    /// propagates to the caller and leaves the work charged.</summary>
+    /// <param name="admit">Receives the charged word and character counts. Concurrent callers may
+    /// enter it simultaneously, outside the allowance lock.</param>
     public AllocationAllowance WithMemory(Action<long, long> admit) =>
         new(LimitMessage) { _shared = this, _admit = admit };
     private readonly Lock _lock = new();
@@ -25,7 +30,7 @@ public sealed class AllocationAllowance(string limitMessage)
     /// <summary>The diagnostic associated with exhausting this allowance.</summary>
     public string LimitMessage => limitMessage;
 
-    /// <summary>Charges nonnegative counts atomically; rejection consumes neither count.</summary>
+    /// <summary>Charges both nonnegative counts atomically. Returning false consumes neither count.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Either count is negative.</exception>
     public bool TryCharge(long words, long characters)
     {

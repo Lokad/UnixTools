@@ -41,6 +41,12 @@ Register the selected `Factories` with the host under their bare command names. 
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
+### Host capabilities
+
+The host reports effective access and can supply special mode bits, ownership matches and file identities. These fields cannot reconstruct full POSIX mode and owner records. Commands cannot create links, query physical storage extents portably, or change terminal and process settings through this interface. Pipe creation returns `PipeCreationResult` with typed descriptors. Hosts control ownership and lifetime.
+
+The `find` regex dialects depend on the configured provider. In particular, `-regextype posix-basic` would require an explicit dialect contract. The library uses the built-in .NET gzip support. The test project also uses Lokad.GZip.
+
 ## Identifying files
 
 Use `file -ib report.txt` for `text/plain; charset=us-ascii` on ASCII text. `--mime-type` and `--mime-encoding` select either component or both. The first `-f` fixes the MIME settings for all input, even when that list is empty. The 8 KiB sample recognizes ASCII, UTF-8, BOM-marked UTF-16, common image and document signatures, gzip, bzip2, XZ, ZIP and ustar. Complete UTF-8 or ASCII samples containing JSON objects or arrays are validated up to 64 nesting levels, including on stdin. Larger files cannot be confirmed as JSON from this bounded sample. CSV detection compares field counts in complete rows. The TSV extension still requires tabular content. XML and HTML use opening markup and PNG needs the initial IHDR declaration. No system magic database is loaded. A short signature or a misleading extension can produce a different label from Linux `file`.

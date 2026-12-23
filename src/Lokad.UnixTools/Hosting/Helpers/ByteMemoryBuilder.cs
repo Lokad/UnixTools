@@ -21,12 +21,10 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     private int _length;
 
     /// <summary>
-    /// Creates a buffer whose allocations are accounted by its caller or await migration.
+    /// Creates a buffer without a reservation. The caller owns capacity accounting.
+    /// Use for prepaid record storage or bounded argument and diagnostic construction.
     /// </summary>
     /// <param name="capacity">Initial capacity for the backing buffer.</param>
-    // TODO: Give parser and word-expansion callers a memory budget for these buffers.
-    // DelimitedRecordReader already prepays its buffer; do not charge it twice.
-    // New execution buffers should use a budgeted constructor.
     public static ByteMemoryBuilder CreateUnaccounted(int capacity) => new(capacity);
 
     private ByteMemoryBuilder(int capacity)
@@ -90,8 +88,8 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         return this;
     }
 
-    // Display keeps its previous payload limit; ordinary appends may fill existing
-    // capacity. Parser/export writers apply their own smaller bounds.
+    // Public TryAppend overloads reserve one byte below the array limit.
+    // Bounded writers check their own payload limits before calling these overloads.
     public bool TryAppend(ReadOnlySpan<byte> bytes) => TryAppend(bytes, MaxMemoryBuilderBytes - 1);
 
     public bool TryAppend(byte value) => TryAppend(value, MaxMemoryBuilderBytes - 1);

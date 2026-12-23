@@ -9,8 +9,8 @@ public sealed class BoundedByteMemoryBuilder : IDisposable, IByteMemoryWriter
     private readonly ByteMemoryBuilder _builder;
     private int _maximumLength;
 
-    // TODO: Use the budgeted constructor for parser and diagnostic callers once
-    // they receive a memory budget. The length limit alone does not reserve memory.
+    /// <summary>Caps payload length without reserving memory. Used for bounded command
+    /// diagnostics. Use the budgeted constructor for host-governed execution buffers.</summary>
     public static BoundedByteMemoryBuilder CreateUnaccounted(int initialCapacity, int maximumLength) =>
         new(initialCapacity, maximumLength);
 

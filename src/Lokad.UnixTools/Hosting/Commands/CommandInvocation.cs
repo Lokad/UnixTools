@@ -10,7 +10,7 @@ public readonly record struct EnvironmentVariable(BindingName Name, ShellValue V
 /// <summary>
 /// Represents a single command invocation with resolved arguments and descriptors.
 /// </summary>
-/// <remarks>Callers must not mutate retained argument/environment/function lists or their byte storage.</remarks>
+/// <remarks>Keep the argument and environment lists and their byte storage immutable for the invocation lifetime.</remarks>
 public sealed class CommandInvocation
 {
     private readonly CommandContext _context;
@@ -108,8 +108,8 @@ public sealed class CommandInvocation
             CommandContext.CreateIndependent(stdIn, stdOut, stdErr, borrowedDescriptors));
 
     /// <summary>
-    /// Creates a command on the same host, borrowing parent handles and preserving its budget and interpreter inheritance.
-    /// The child receives its own argument-copy allowance and retains the parent's working directory and exported definitions.
+    /// Creates a child with the supplied environment and descriptors in the parent's working directory.
+    /// It borrows parent handles and shares the allocation budget, with separate argument-copy credit.
     /// </summary>
     public CommandInvocation CreateChild(
         string childCommandName,
