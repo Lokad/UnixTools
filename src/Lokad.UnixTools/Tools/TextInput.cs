@@ -102,18 +102,22 @@ internal sealed class TextInput : IDisposable
         return bytes.Span[..Math.Min(bytes.Length, 4096)].Contains((byte)0);
     }
 
-    public ValueTask<DelimitedRecord?> ReadRecordAsync()
+    public ValueTask<DelimitedRecord?> ReadRecordAsync() =>
+        GetRecordReader(DelimitedRecordStorage.Retained).ReadNextAsync();
+
+    /// <summary>Borrow the input's reader. Select the same storage for every use of a shared input.</summary>
+    internal DelimitedRecordReader GetRecordReader(DelimitedRecordStorage storage)
     {
         _recordReader ??= new DelimitedRecordReader(
             _host,
             Descriptor,
             _terminator,
-            DelimitedRecordStorage.Retained,
+            storage,
             _reserveRecordMemory,
             _keepBorrow,
             _cancellationToken) { InitialBorrow = _prefix };
         _prefix = null;
-        return _recordReader.ReadNextAsync();
+        return _recordReader;
     }
 
     public ValueTask<ByteReadResult> ReadBytesAsync(Memory<byte> buffer)

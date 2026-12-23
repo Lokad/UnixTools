@@ -242,14 +242,22 @@ public sealed class Paste : IShellTool
 
         async Task WriteParallelInputsAsync(IReadOnlyList<TextInput> openedInputs)
         {
-            var records = new DelimitedRecord?[openedInputs.Count];
+            // Files have independent readers and can reuse a row buffer. Repeated
+            // stdin operands share a reader and must preserve earlier columns.
+            var readers = new DelimitedRecordReader[openedInputs.Count];
+            for (var index = 0; index < readers.Length; index++)
+                readers[index] = openedInputs[index].GetRecordReader(openedInputs[index].OwnsDescriptor
+                    ? DelimitedRecordStorage.Reusable : DelimitedRecordStorage.Retained);
+            var records = new DelimitedRecord?[readers.Length];
             while (output.IsOpen)
             {
                 ResetMemoryBudget();
                 var hasRecord = false;
-                for (var inputIndex = 0; inputIndex < openedInputs.Count; inputIndex++)
+                for (var inputIndex = 0; inputIndex < readers.Length; inputIndex++)
                 {
-                    records[inputIndex] = await openedInputs[inputIndex].ReadRecordAsync().ConfigureAwait(false);
+                    var reader = readers[inputIndex];
+                    records[inputIndex] = reader.TryReadBufferedRecord(out var next)
+                        ? next : await reader.ReadNextAsync().ConfigureAwait(false);
                     hasRecord |= records[inputIndex].HasValue;
                 }
 
@@ -279,7 +287,8 @@ public sealed class Paste : IShellTool
             // buffer each. Charge new allocations (including split-record growth)
             // only until this row/serial record has been written and released.
             cancellationToken.ThrowIfCancellationRequested();
-            memory.Resize(fixedMemoryBytes);
+            if (memory.Bytes != fixedMemoryBytes)
+                memory.Resize(fixedMemoryBytes);
         }
 
         void ReserveMemory(long bytes)
@@ -288,16 +297,14 @@ public sealed class Paste : IShellTool
             memory.Grow(bytes);
         }
 
-        async ValueTask WriteDelimiterAsync(int delimiterIndex)
+        ValueTask WriteDelimiterAsync(int delimiterIndex)
         {
             if (_delimiters.IsEmpty)
-                return;
+                return ValueTask.CompletedTask;
 
             var delimiter = _delimiters.Span[delimiterIndex % _delimiters.Length];
-            if (!TextToolIO.IsEmptyDelimiter(delimiter))
-            {
-                await output.WriteByteAsync(delimiter).ConfigureAwait(false);
-            }
+            return TextToolIO.IsEmptyDelimiter(delimiter)
+                ? ValueTask.CompletedTask : output.WriteByteAsync(delimiter);
         }
     }
 

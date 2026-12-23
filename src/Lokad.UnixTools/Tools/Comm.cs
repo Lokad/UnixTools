@@ -235,13 +235,27 @@ public sealed class Comm : IShellTool
             return output.Result.IsError || readFailed || order.HasError || sharedInput ? 1 : 0;
         }
 
-        async ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
+        ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
+        {
+            var reader = inputs[index].GetRecordReader(DelimitedRecordStorage.Retained);
+            if (!reader.TryReadBufferedRecord(out var record))
+                return ReadNextAsync(index, reader);
+
+            // No new storage in this window. Only update the retained-size estimate
+            // for the next refill and check the incoming order transition.
+            retainedRecordBytes[index] = DelimitedRecordReader.GetRetainedMemoryBytes(record.Content);
+            return order.IsFirstDisorder(index, record.Content)
+                ? ReportDisorderAsync(index, record)
+                : ValueTask.FromResult<DelimitedRecord?>(record);
+        }
+
+        async ValueTask<DelimitedRecord?> ReadNextAsync(int index, DelimitedRecordReader reader)
         {
             // The two current records overlap the new read. Refund older records, but retain
             // both readers' raw buffers and the same backing-capacity estimate used by diff.
             memory.Resize((long)retainedRecordBytes.Length * DelimitedRecordReader.RawReadBufferMemoryBytes
                 + retainedRecordBytes[0] + retainedRecordBytes[1]);
-            var record = await inputs[index].ReadRecordAsync().ConfigureAwait(false);
+            var record = await reader.ReadNextAsync().ConfigureAwait(false);
             retainedRecordBytes[index] = record is { } value
                 ? DelimitedRecordReader.GetRetainedMemoryBytes(value.Content) : 0;
             // GNU checks when the input advances. If the first unmatched
@@ -250,20 +264,26 @@ public sealed class Comm : IShellTool
             if (record is { } current)
                 order.Observe(index, current.Content);
             if (order.TryReportDisorder(index))
-                await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
-                    output, cancellationToken).ConfigureAwait(false);
+                return await ReportDisorderAsync(index, record).ConfigureAwait(false);
             if (record == null)
                 order.Release(index);
             return record;
         }
 
-        async ValueTask WriteColumnAsync(DelimitedRecord record, CommColumn column)
+        async ValueTask<DelimitedRecord?> ReportDisorderAsync(int index, DelimitedRecord? record)
+        {
+            await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
+                output, cancellationToken).ConfigureAwait(false);
+            return record;
+        }
+
+        ValueTask WriteColumnAsync(DelimitedRecord record, CommColumn column)
         {
             if (column == CommColumn.First && _args.SuppressFirst
                 || column == CommColumn.Second && _args.SuppressSecond
                 || column == CommColumn.Common && _args.SuppressCommon)
             {
-                return;
+                return ValueTask.CompletedTask;
             }
 
             var separators = column switch
@@ -273,6 +293,12 @@ public sealed class Comm : IShellTool
                 CommColumn.Common => (_args.SuppressFirst ? 0 : 1) + (_args.SuppressSecond ? 0 : 1),
                 _ => throw new ArgumentOutOfRangeException(nameof(column))
             };
+            return separators == 0 && output.TryWriteRecord(record.Content.Span, _terminator)
+                ? ValueTask.CompletedTask : WriteDelimitedAsync(record, separators);
+        }
+
+        async ValueTask WriteDelimitedAsync(DelimitedRecord record, int separators)
+        {
             for (var index = 0; index < separators; index++)
                 await output.WriteAsync(_delimiter).ConfigureAwait(false);
             await output.WriteAsync(record.Content).ConfigureAwait(false);

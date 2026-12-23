@@ -14,6 +14,31 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class TextRelationToolsTests
 {
+    [Fact]
+    public async Task Paste_PreservesSharedStdinColumnsWhileReusingFileRows()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("one\ntwo\nthree\n");
+        host.AddFile("/a", "a\nb\nc");
+        var tool = Assert.IsType<Paste>(Paste.TryParse(BuildInvocation("paste", "-", "/a", "-")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("one\ta\ttwo\nthree\tb\t\n\tc\t\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task Comm_SuppressedEqualPairsCrossAReadWindowBeforeFinalDifference()
+    {
+        var host = new MockFileSystem();
+        var prefix = new string('\n', 65_540);
+        host.AddFile("/a", prefix + "a\nb\n");
+        host.AddFile("/b", prefix + "a\nc");
+        var tool = Assert.IsType<Comm>(Comm.TryParse(BuildInvocation("comm", "-13", "/a", "/b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("c\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData(true, "aa\tbbb\nc\td\n")]
     [InlineData(false, "")]
