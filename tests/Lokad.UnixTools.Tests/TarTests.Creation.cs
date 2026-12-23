@@ -7,6 +7,9 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--mtime=@2", TarEntryFormat.Ustar, 2)]
+    [InlineData("--mtime=@-1", TarEntryFormat.Pax, -1)]
+    [InlineData("--posix --mtime=@2", TarEntryFormat.Pax, 2)]
     [InlineData("--format=posix --format=ustar --mtime=@1 --mtime=@2", TarEntryFormat.Ustar, 2)]
     [InlineData("--format=ustar --format=posix --mtime=@0", TarEntryFormat.Pax, 0)]
     [InlineData("-Hustar --posix --mtime=@-1", TarEntryFormat.Pax, -1)]

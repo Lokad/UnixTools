@@ -533,7 +533,7 @@ public sealed partial class Tar : IShellTool
             if (format == TarEntryFormat.Ustar && mtime is { } time && !CreationSettings.FitsUstar(time))
                 return Invalid(invocation, "tar: modification time out of range for ustar\n");
         }
-        var creation = new CreationSettings(format, mtime, args.IgnoreFailedRead);
+        var creation = new CreationSettings(format, args.Posix || args.Formats.Length > 0, mtime, args.IgnoreFailedRead);
         return new Tar(mode, creation, detail, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
     }
 

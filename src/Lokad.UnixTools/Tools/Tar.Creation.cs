@@ -13,7 +13,7 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Tar
 {
-    private readonly record struct CreationSettings(TarEntryFormat Format, DateTimeOffset? ModificationTime, bool IgnoreFailedRead)
+    private readonly record struct CreationSettings(TarEntryFormat Format, bool ExplicitFormat, DateTimeOffset? ModificationTime, bool IgnoreFailedRead)
     {
         private const long MaximumOctal = (1L << 33) - 1; // 11 octal digits plus a terminator
 
@@ -30,7 +30,12 @@ public sealed partial class Tar
                 entry = null;
                 return false;
             }
-            entry = Format == TarEntryFormat.Ustar ? new UstarTarEntry(type, path) : new PaxTarEntry(type, path);
+            // POSIX pax uses ordinary ustar headers for members needing no extensions.
+            // Honor an explicit format even for short portable names and integral timestamps.
+            var basic = !ExplicitFormat && path.Length <= 100 && Ascii.IsValid(path) &&
+                time.Ticks % TimeSpan.TicksPerSecond == 0 && FitsUstar(time) &&
+                (source.IsDirectory || source.Metadata.GetRequiredSize() <= MaximumOctal);
+            entry = basic || Format == TarEntryFormat.Ustar ? new UstarTarEntry(type, path) : new PaxTarEntry(type, path);
             entry.ModificationTime = time;
             return true;
         }
