@@ -9,6 +9,16 @@ internal enum Output { Text, Files }
 
 internal abstract record Command
 {
+    internal string Display => this switch
+    {
+        Pipeline pipeline => pipeline.Script,
+        Tool tool => string.Join(' ', tool.Arguments.Prepend(tool.Name).Select(Quote)),
+        _ => throw new InvalidOperationException()
+    };
+
+    private static string Quote(string word) =>
+        word.Any(c => char.IsWhiteSpace(c) || "|*".Contains(c)) ? $"'{word}'" : word;
+
     internal sealed record Tool(string Name, params string[] Arguments) : Command;
     internal sealed record Pipeline(string Script) : Command;
 }

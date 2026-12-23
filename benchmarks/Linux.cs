@@ -50,6 +50,11 @@ internal static class Linux
         foreach (var argument in tool.Arguments)
             startInfo.ArgumentList.Add(argument);
 
+        return await CaptureAsync(startInfo, token);
+    }
+
+    internal static async Task<ProcessResult> CaptureAsync(ProcessStartInfo startInfo, CancellationToken token)
+    {
         using var process = new Process { StartInfo = startInfo };
         using var stdout = new MemoryStream();
         using var stderr = new MemoryStream();

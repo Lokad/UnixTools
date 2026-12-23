@@ -37,11 +37,13 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
         return new Measurement(result, native.Milliseconds, 0, 0);
     }
 
-    internal async Task<Measurement> ManagedAsync()
+    internal Task<Measurement> ManagedAsync() => ManagedAsync(null);
+
+    internal async Task<Measurement> ManagedAsync(HostCounters? counters)
     {
         var governor = new MemoryGovernor(6L << 30);
         var host = new BasicShellHost(fixture.Source, Tools, new MemoryStore(),
-            new ShellCaptureLimits(768 << 20, 1 << 20), governor);
+            new ShellCaptureLimits(768 << 20, 1 << 20), governor) { Counters = counters };
         Measurement measured;
         await using (host)
             measured = await ExecuteAsync(host, governor);

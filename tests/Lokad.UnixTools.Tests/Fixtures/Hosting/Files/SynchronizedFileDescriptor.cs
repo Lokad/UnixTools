@@ -17,6 +17,8 @@ internal sealed class SynchronizedFileDescriptor(
     FileTreeAccess? fileTreeAccess,
     IShellPipeMonitor? pipeReader) : IFileDescriptor
 {
+    internal bool IsPipe => inner is PipeReadDescriptor or PipeWriteDescriptor;
+
     private static readonly AsyncLocal<ReadCapture?> PendingCapture = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
 

@@ -119,6 +119,7 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
     /// <summary>Gets the immutable command selection, also used by child hosts.</summary>
     public ShellToolRegistry Tools { get; }
 
+    internal HostCounters? Counters { get; init; }
     internal IReadOnlyCollection<FileDescriptor> RegisteredDescriptors => _descriptors.Keys;
 
     /// <summary>Gets the output capture limits to pass to child hosts.</summary>
@@ -359,9 +360,11 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
             return fileDescriptor.IsReadOnlyDevNull
                 ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open;
 
-        return TryGetDescriptor(fileDescriptor, out var descriptor)
-            ? await descriptor.WriteAsync(content, cancellationToken).ConfigureAwait(false)
-            : DescriptorWriteResult.WriteFailure;
+        if (!TryGetDescriptor(fileDescriptor, out var descriptor))
+            return DescriptorWriteResult.WriteFailure;
+        var result = await descriptor.WriteAsync(content, cancellationToken).ConfigureAwait(false);
+        Counters?.OnWrite(result.CanAcceptMore ? content.Length : 0, descriptor is SynchronizedFileDescriptor { IsPipe: true });
+        return result;
     }
 
     /// <inheritdoc />
@@ -369,6 +372,7 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
         FilePathLookup path, WritableFileOpenMode mode, FileCreationMode creationMode, FileWriteRetention retention,
         CancellationToken cancellationToken)
     {
+        Counters?.Open();
         if (mode is not (WritableFileOpenMode.WriteTruncate or WritableFileOpenMode.WriteAppend or WritableFileOpenMode.ReadWrite))
             throw new ArgumentOutOfRangeException(nameof(mode));
         if (creationMode is not (FileCreationMode.OpenOrCreate or FileCreationMode.CreateNew or FileCreationMode.OpenExisting))
@@ -522,6 +526,7 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
         DirectoryAccessPattern accessPattern, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Counters?.List(paths.Count);
         if (metadata is not (DirectoryMetadataRequest.None or DirectoryMetadataRequest.Available))
             throw new ArgumentOutOfRangeException(nameof(metadata));
         if (snapshots is not (DirectorySnapshotRequest.None or DirectorySnapshotRequest.CaptureAvailable))
@@ -543,9 +548,10 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
         if (descriptor.IsDevNull)
             return ValueTask.FromResult(descriptor.IsWriteOnlyDevNull
                 ? DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure) : DescriptorReadBuffer.EndOfFile);
-        return TryGetDescriptor(descriptor, out var physical)
-            ? physical.ReadAsync(request, cancellationToken)
-            : ValueTask.FromResult(DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure));
+        if (!TryGetDescriptor(descriptor, out var physical))
+            return ValueTask.FromResult(DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure));
+        var read = physical.ReadAsync(request, cancellationToken);
+        return Counters?.ObserveAsync(read, physical is SynchronizedFileDescriptor { IsPipe: true }) ?? read;
     }
 
     /// <inheritdoc />
@@ -581,7 +587,9 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
             return DescriptorReadAtResult.Failure(OperationError.BadFileDescriptor);
         try
         {
-            return await physical.ReadAtAsync(offset, destination, cancellationToken).ConfigureAwait(false);
+            var result = await physical.ReadAtAsync(offset, destination, cancellationToken).ConfigureAwait(false);
+            Counters?.OnRead(result.Read?.BytesRead ?? 0, pipe: false);
+            return result;
         }
         catch (Exception exception) when (exception is IOException or PermissionDeniedException or UnauthorizedAccessException)
         {
@@ -668,6 +676,7 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
         IReadOnlyList<FilePathLookup> paths, FilePathInfoRequest request, FileSnapshotRequest snapshots, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Counters?.Resolve(paths.Count);
         if (request is not (FilePathInfoRequest.KindOnly or FilePathInfoRequest.Metadata or FilePathInfoRequest.MetadataWithExactSize))
             throw new ArgumentOutOfRangeException(nameof(request));
         if (snapshots is not (FileSnapshotRequest.None or FileSnapshotRequest.Capture))
@@ -766,16 +775,22 @@ public sealed partial class BasicShellHost : IShellHost, Examples.IBashHostStrea
         FilePathLookup sourcePath,
         FilePathLookup destinationPath,
         FileOverwriteMode mode,
-        CancellationToken cancellationToken) =>
-        TransferAsync(sourcePath, destinationPath, mode, FileTree.CopyFileAsync, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        Counters?.Copy();
+        return TransferAsync(sourcePath, destinationPath, mode, FileTree.CopyFileAsync, cancellationToken);
+    }
 
     /// <inheritdoc />
     public Task<FileTransferError?> RenameEntryAsync(
         FileEntryPath sourcePath,
         FileEntryPath destinationPath,
         FileOverwriteMode mode,
-        CancellationToken cancellationToken) =>
-        TransferAsync(sourcePath, destinationPath, mode, FileTree.RenameEntryAsync, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        Counters?.Rename();
+        return TransferAsync(sourcePath, destinationPath, mode, FileTree.RenameEntryAsync, cancellationToken);
+    }
 
     private async Task<FileTransferError?> TransferAsync<TPath>(
         TPath sourcePath, TPath destinationPath, FileOverwriteMode mode,

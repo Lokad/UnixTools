@@ -19,6 +19,7 @@ public sealed partial class BasicShellHost
     public async Task<FileOpenResult> OpenReadAsync(
         FileSnapshot file, FileReadOpenMode mode, CancellationToken cancellationToken)
     {
+        Counters?.Open();
         if (file is not HostFileSnapshot read || read.Owner != this)
             throw new ArgumentException("The snapshot belongs to another host.", nameof(file));
         if (mode is not (FileReadOpenMode.Deferred or FileReadOpenMode.Immediate))
