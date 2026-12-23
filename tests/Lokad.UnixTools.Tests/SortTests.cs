@@ -224,6 +224,18 @@ public sealed class SortTests
     }
 
     [Theory]
+    [InlineData("a\nb\nc\nb\n")]
+    [InlineData("a\nc\nb\nb\n")]
+    public async Task OrdinalGroupingChecksOrderOfDistinctKeys(string input)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a\nb\nb\nc\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-k2,2n", "z -1\na 1\nb 01\nc 2\n")]
     [InlineData("-k2,2nr", "c 2\na 1\nb 01\nz -1\n")]
     [InlineData("-k2,2", "z -1\na 1\nb 01\nc 2\n")]

@@ -553,7 +553,7 @@ public sealed partial class Sort : IShellTool
     {
         cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        List<KeyValuePair<ReadOnlyMemory<byte>, int>>? groups = null;
+        List<KeyValuePair<ReadOnlyMemory<byte>, long>>? groups = null;
         var lines = new List<LineEntry>();
         var integers = _mode == SortMode.Order && _keys.Count == 1 &&
             _keys[0].Comparison.Mode == ComparisonMode.Numeric ? new List<IntegerLine>() : null;
@@ -603,7 +603,7 @@ public sealed partial class Sort : IShellTool
 
         var ordinal = _mode == SortMode.Order && _keys.Count == 1 && _keys[0].Start.Field == 0 &&
             _keys[0].Comparison with { Reverse = false } == default;
-        var counts = ordinal ? new Dictionary<ReadOnlyMemory<byte>, int>(ByteMemoryComparer.Instance) : null;
+        var counts = ordinal ? new Dictionary<ReadOnlyMemory<byte>, long>(ByteMemoryComparer.Instance) : null;
         var disorder = false;
         var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
             "sort", checking ? CheckAsync : CollectAsync, cancellationToken).ConfigureAwait(false);
@@ -615,14 +615,19 @@ public sealed partial class Sort : IShellTool
         if (counts != null)
         {
             groups = new(counts.Count);
+            var ordered = true;
             foreach (var group in counts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (ordered && groups.Count > 0 && CompareGroups(groups[^1], group) > 0)
+                    ordered = false;
                 groups.Add(group);
             }
-            groups.SortWithCancellation((a, b) => _reverse
-                ? b.Key.Span.SequenceCompareTo(a.Key.Span)
-                : a.Key.Span.SequenceCompareTo(b.Key.Span), cancellationToken);
+            if (!ordered)
+                groups.SortWithCancellation(CompareGroups, cancellationToken);
+
+            int CompareGroups(KeyValuePair<ReadOnlyMemory<byte>, long> a, KeyValuePair<ReadOnlyMemory<byte>, long> b) =>
+                _reverse ? b.Key.Span.SequenceCompareTo(a.Key.Span) : a.Key.Span.SequenceCompareTo(b.Key.Span);
         }
         else if (integers != null)
             OrderIntegers(integers, cancellationToken);
