@@ -14,7 +14,8 @@ public sealed class ArchivePipelineTestsEndToEnd
     [InlineData("gzip -c /input.bin", "\u001f")]
     [InlineData("gzip -dc /input.gz", "x")]
     [InlineData("unzip -p /input.zip", "x")]
-    [InlineData("tar -cf - /input.bin", ".")]
+    [InlineData("tar -cf - /input.bin", "i")]
+    [InlineData("tar --posix -cf - /input.bin", ".")]
     [InlineData("zip - /input.bin", "P")]
     [InlineData("zip -j - /input.bin", "P")]
     public async Task Head_stops_archive_output_without_failing_the_pipeline(string command, string firstByte)
