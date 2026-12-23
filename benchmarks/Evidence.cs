@@ -17,13 +17,16 @@ internal sealed record Machine(string Os, string Cpu, string Affinity, string Sd
         {
             var path = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
                 .Select(p => Path.Combine(p, name)).FirstOrDefault(File.Exists);
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (path != null && home.Length != 0 && path.StartsWith(home + "/", StringComparison.Ordinal))
+                path = "$HOME" + path[home.Length..];
             tools[name] = path == null ? "missing" : path + " " + (await RunAsync(name, "--version")).Split('\n')[0];
         }
         var build = typeof(Machine).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         return new(RuntimeInformation.OSDescription,
-            File.ReadLines("/proc/cpuinfo").FirstOrDefault(s => s.StartsWith("model name", StringComparison.Ordinal))
+            File.ReadLines("/proc/cpuinfo").FirstOrDefault(s => s.StartsWith("model name", StringComparison.Ordinal))?.Split(':').Last().Trim()
                 ?? RuntimeInformation.ProcessArchitecture.ToString(),
-            File.ReadLines("/proc/self/status").First(s => s.StartsWith("Cpus_allowed_list", StringComparison.Ordinal)),
+            File.ReadLines("/proc/self/status").First(s => s.StartsWith("Cpus_allowed_list", StringComparison.Ordinal)).Split(':').Last().Trim(),
             await RunAsync("dotnet", "--version"), RuntimeInformation.FrameworkDescription,
             await RunAsync("git", "rev-parse", "HEAD"), (await RunAsync("git", "status", "--porcelain")).Length != 0,
             build?.InformationalVersion ?? "unknown", tools);
@@ -50,7 +53,7 @@ internal sealed record Machine(string Os, string Cpu, string Affinity, string Sd
 
 internal sealed record Evidence(int Protocol, DateTimeOffset Started, Machine Machine, string Policy, List<Trial> Trials)
 {
-    internal const int Version = 1;
+    internal const int Version = 2;
     internal const string Configuration = "Release, warm registry and Lokad.Bash, PCRE.NET examples, 6 GiB admission, " +
         "768 MiB stdout, Linux CLI on tmpfs, LC_ALL=C, TZ=UTC";
     internal static JsonSerializerOptions Json { get; } = new() { IncludeFields = true };

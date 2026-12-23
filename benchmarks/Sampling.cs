@@ -45,6 +45,8 @@ internal sealed record Trial(string Id, string Scale, string Command)
     public Volume? Input { get; set; }
     public Outcome? Reference { get; set; }
     public HostCounters? Operations { get; set; }
+    public int ManagedBatch { get; set; }
+    public int LinuxBatch { get; set; }
     public int Warmups { get; set; }
     public List<Pair> Pairs { get; init; } = [];
     public string? Failure { get; set; }
@@ -65,15 +67,25 @@ internal static class Sampling
             var expected = await execution.VerifyAsync();
             trial.Reference = expected;
             var timer = Stopwatch.StartNew();
+            Measurement managed;
             do
             {
-                Validate(expected, await execution.ManagedAsync(), "managed warmup");
+                managed = await execution.ManagedAsync();
+                Validate(expected, managed, "managed warmup");
                 trial.Warmups++;
             } while (trial.Warmups < 5 || timer.Elapsed < TimeSpan.FromSeconds(2) && trial.Warmups < 2048);
-            for (var i = 0; i < 2; i++)
-                Validate(expected, await execution.NativeAsync(inspectInputs: false), "Linux warmup");
+            Validate(expected, await execution.NativeAsync(inspectInputs: false), "Linux warmup");
+            var linux = await execution.NativeAsync(inspectInputs: false);
+            Validate(expected, linux, "Linux warmup");
 
-            await CollectAsync(expected, execution.ManagedAsync, () => execution.NativeAsync(inspectInputs: false), trial.Pairs);
+            // Avoid measuring process wakeup jitter on the first launch after a much longer managed job.
+            // Keep each batch length fixed during collection and include every invocation.
+            trial.ManagedBatch = BatchSize(managed);
+            trial.LinuxBatch = BatchSize(linux);
+            await CollectAsync(expected,
+                () => BatchAsync(expected, execution.ManagedAsync, trial.ManagedBatch),
+                () => BatchAsync(expected, () => execution.NativeAsync(inspectInputs: false), trial.LinuxBatch),
+                trial.Pairs);
 
             var counters = new HostCounters();
             Validate(expected, await execution.ManagedAsync(counters), "diagnostic pass");
@@ -85,6 +97,25 @@ internal static class Sampling
             trial.Failure = ex.ToString();
         }
         return trial;
+    }
+
+    private static int BatchSize(Measurement warmup) =>
+        (int)Math.Clamp(Math.Ceiling(8 / warmup.Milliseconds), 1, 8);
+
+    internal static async Task<Measurement> BatchAsync(Outcome expected, Func<Task<Measurement>> run, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        double ms = 0;
+        long allocated = 0, peak = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var sample = await run();
+            Validate(expected, sample, "sample");
+            ms += sample.Milliseconds;
+            allocated += sample.Allocated;
+            peak = Math.Max(peak, sample.Peak);
+        }
+        return new Measurement(expected, ms / count, allocated / count, peak);
     }
 
     internal static async Task CollectAsync(Outcome expected, Func<Task<Measurement>> managed,

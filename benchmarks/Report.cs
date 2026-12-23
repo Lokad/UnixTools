@@ -77,7 +77,7 @@ internal static class Report
         Line("");
         Line(FormattableString.Invariant($"Measured {run.Started:yyyy-MM-dd HH:mm} UTC at `{machine.Revision}`") +
             (machine.Dirty ? " with local edits." : "."));
-        Line($"{machine.Os}, SDK {machine.Sdk}, {machine.Cpu}, {machine.Affinity}.");
+        Line($"{machine.Os}, SDK {machine.Sdk}, {machine.Cpu}, CPUs {machine.Affinity}.");
         Line(run.Policy + ".");
         if (baseline != null)
             Line($"Change compares managed elapsed time with `{baseline.Machine.Revision}`. Positive values indicate more time.");

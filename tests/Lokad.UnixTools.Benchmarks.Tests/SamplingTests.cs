@@ -47,6 +47,20 @@ public sealed class SamplingTests
     }
 
     [Fact]
+    public async Task Batches_average_invocation_cost_retain_peak_and_validate_every_result()
+    {
+        var calls = 0;
+        Task<Measurement> Run() => Task.FromResult(new Measurement(Expected, ++calls, calls * 10, calls * 5));
+        var sample = await Sampling.BatchAsync(Expected, Run, 3);
+        Assert.Equal(2, sample.Milliseconds);
+        Assert.Equal(20, sample.Allocated);
+        Assert.Equal(15, sample.Peak);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Sampling.BatchAsync(Expected,
+            () => Task.FromResult(sample with { Result = ++calls == 5 ? Expected with { Exit = 2 } : Expected }), 3));
+        Assert.Equal(5, calls);
+    }
+
+    [Fact]
     public async Task Diagnostic_pass_counts_both_pipe_endpoints()
     {
         if (!OperatingSystem.IsLinux()) return;
