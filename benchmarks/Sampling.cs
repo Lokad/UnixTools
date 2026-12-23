@@ -61,7 +61,7 @@ internal static class Sampling
         var trial = new Trial(job.Id, scale.Name, job.Command.Display);
         try
         {
-            var fixture = new Fixtures(scale).Create(job.Input);
+            var fixture = await new Fixtures(scale).CreateAsync(job.Input);
             trial.Input = fixture.Volume;
             using var execution = new Execution(job, fixture);
             var expected = await execution.VerifyAsync();

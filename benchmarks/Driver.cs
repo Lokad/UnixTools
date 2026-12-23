@@ -57,7 +57,7 @@ internal static class Driver
             {
                 try
                 {
-                    var fixture = fixtures.Create(job.Input);
+                    var fixture = await fixtures.CreateAsync(job.Input);
                     using var execution = new Execution(job, fixture);
                     var result = await execution.VerifyAsync();
                     Console.WriteLine($"{scale.Name}/{job.Id} verified, {result.Stdout.Length} bytes on stdout, " +

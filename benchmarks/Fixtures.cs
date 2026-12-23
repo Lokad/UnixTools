@@ -63,9 +63,16 @@ internal sealed class Fixture
     }
 }
 
-internal sealed class Fixtures(Scale scale)
+internal sealed partial class Fixtures(Scale scale)
 {
     private readonly Lazy<byte[]> _events = new(() => Events(scale.Rows));
+
+    internal Task<Fixture> CreateAsync(Input input) => input switch
+    {
+        Input.Join or Input.Columns or Input.Services or Input.SortedServices or Input.Requests =>
+            ProjectionAsync(input),
+        _ => Task.FromResult(Create(input))
+    };
 
     internal Fixture Create(Input input)
     {
@@ -77,6 +84,11 @@ internal sealed class Fixtures(Scale scale)
                 scale.Rows, errors, events.Length),
             Input.Compressed => new Fixture(new Dictionary<string, byte[]> { ["events.tsv.gz"] = Compress(events) },
                 scale.Rows, errors, events.Length),
+            Input.Pending => Data(new() { ["pending.tsv"] = events }, scale.Rows),
+            Input.Parts => Parts(events),
+            Input.Equal => Data(new() { ["old.tsv"] = events, ["same.tsv"] = events }, scale.Rows * 2),
+            Input.LastEdit or Input.SparseEdits => Edited(input, events),
+            Input.Keys => Keys(),
             _ => throw new ArgumentOutOfRangeException(nameof(input))
         };
     }

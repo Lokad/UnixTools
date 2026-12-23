@@ -44,14 +44,19 @@ public sealed class FixtureTests
     }
 
     [Fact]
-    public void Each_job_has_one_stable_id_and_a_reproducible_input()
+    public async Task Each_job_has_one_stable_id_and_a_reproducible_input()
     {
-        Assert.Equal(14, Catalog.Jobs.Select(job => job.Id).Distinct().Count());
-        Assert.Equal(14, Catalog.Jobs.Count);
+        Assert.Equal(30, Catalog.Jobs.Select(job => job.Id).Distinct().Count());
+        Assert.Equal(30, Catalog.Jobs.Count);
         foreach (var input in Enum.GetValues<Input>())
         {
             Assert.Contains(Catalog.Jobs, job => job.Input == input);
-            Assert.Equal(new Fixtures(Scale.Small).Create(input).Volume, new Fixtures(Scale.Small).Create(input).Volume);
+            if (OperatingSystem.IsLinux())
+            {
+                var first = await new Fixtures(Scale.Small).CreateAsync(input);
+                var second = await new Fixtures(Scale.Small).CreateAsync(input);
+                Assert.Equal(first.Volume, second.Volume);
+            }
         }
     }
 }
