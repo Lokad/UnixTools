@@ -3,8 +3,8 @@
 // - For a bounded middle, compute a longest common subsequence using equality classes built from
 //   hash groups, a rolling row sized to the shorter sequence, and a pooled two-bit traceback table.
 // - Resolve ties deterministically in favor of deletions, then trace the table into edit operations.
-// - Above the matrix-size bound, preserve the common ends and replace the entire unmatched middle,
-//   trading edit minimality for predictable time and memory. Group the resulting operations into
+// - Above the matrix limit, search for a sparse edit script with bounded Myers traceback.
+//   On exhaustion replace the unmatched middle. Group the resulting operations into
 //   context hunks with a final linear pass.
 
 using System;
@@ -61,11 +61,87 @@ public static class SequenceDiff
     public static long EstimateTextWorkspaceBytes(long recordCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(recordCount);
-        // At most 1 MiB of traceback plus fixed scratch. Per record, include growing
+        // The matrix and sparse tracebacks each fit in 2 MiB and never coexist. Per record, include growing
         // input/context collections, operations, hunks, equality classes and pooled rows.
         const long FixedWorkspaceBytes = 2L * 1024 * 1024;
         const int RecordWorkspaceBytes = 384;
         return checked(FixedWorkspaceBytes + RecordWorkspaceBytes * recordCount);
+    }
+
+    // Row d holds the furthest original offset reached with d edits on diagonals -d, -d+2, ..., d.
+    // Common ends have already been trimmed, so the zero-edit path starts at (0,0).
+    private static bool TrySparseEdits<T>(IReadOnlyList<T> original, IReadOnlyList<T> current,
+        IEqualityComparer<T> comparer, int start, int n, int m, List<SequenceDiffOperation<T>> output,
+        CancellationToken token)
+    {
+        const int maxEdits = 1000;
+        if (Math.Abs(n - m) > maxEdits)
+            return false;
+
+        static int Row(int d) => d * (d + 1) / 2;
+
+        var trace = ArrayPool<int>.Shared.Rent(Row(maxEdits + 1));
+        try
+        {
+            trace[0] = 0;
+            long comparisons = (long)n + m + MaxCells;
+            for (var d = 1; d <= maxEdits; d++)
+            {
+                token.ThrowIfCancellationRequested();
+                for (var i = 0; i <= d; i++)
+                {
+                    var previous = Row(d - 1) + i;
+                    var x = Insert(d, i) ? trace[previous] : trace[previous - 1] + 1;
+                    var y = x - (2 * i - d);
+                    while (x < n && y < m)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (--comparisons < 0)
+                            return false;
+                        if (!comparer.Equals(original[start + x], current[start + y]))
+                            break;
+                        x++;
+                        y++;
+                    }
+                    trace[Row(d) + i] = x;
+                    if (x != n || y != m)
+                        continue;
+
+                    var first = output.Count;
+                    while (d > 0)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var insert = Insert(d, i);
+                        if (!insert) i--;
+                        var end = trace[Row(--d) + i] + (insert ? 0 : 1);
+                        while (x > end)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            x--;
+                            y--;
+                            output.Add(new(SequenceDiffKind.Equal, original[start + x], start + x, start + y));
+                        }
+                        if (insert)
+                        {
+                            y--;
+                            output.Add(new(SequenceDiffKind.Insert, current[start + y], start + x, start + y));
+                        }
+                        else
+                        {
+                            x--;
+                            output.Add(new(SequenceDiffKind.Delete, original[start + x], start + x, start + y));
+                        }
+                    }
+                    output.Reverse(first, output.Count - first);
+                    return true;
+                }
+            }
+            return false;
+        }
+        finally { ArrayPool<int>.Shared.Return(trace); }
+
+        bool Insert(int d, int i) =>
+            i == 0 || i != d && trace[Row(d - 1) + i - 1] < trace[Row(d - 1) + i];
     }
 
     private const int MaxCells = 4_000_000;
@@ -76,8 +152,8 @@ public static class SequenceDiff
     /// Builds a deterministic insert/delete script based on the longest common subsequence.
     /// </summary>
     /// <remarks>
-    /// Comparisons above the bounded backtrace size retain their common prefix and suffix, then
-    /// replace only the unmatched middle. This keeps memory use deterministic for shell inputs.
+    /// Comparisons above the bounded backtrace size use a bounded sparse edit search. If the search
+    /// exhausts its budget, only the unmatched middle is replaced.
     /// </remarks>
     public static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
         IReadOnlyList<T> original,
@@ -89,8 +165,8 @@ public static class SequenceDiff
     /// Builds a deterministic insert/delete script based on the longest common subsequence.
     /// </summary>
     /// <remarks>
-    /// Comparisons above the bounded backtrace size retain their common prefix and suffix, then
-    /// replace only the unmatched middle. This keeps memory use deterministic for shell inputs.
+    /// Comparisons above the bounded backtrace size use a bounded sparse edit search. If the search
+    /// exhausts its budget, only the unmatched middle is replaced.
     /// </remarks>
     public static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
         IReadOnlyList<T> original,
@@ -151,24 +227,29 @@ public static class SequenceDiff
             || currentMiddleCount == 0
             || matrixCellCount > MaxCells)
         {
-            for (var originalIndex = commonPrefixCount; originalIndex < originalMiddleEnd; originalIndex++)
+            if (originalMiddleCount == 0 || currentMiddleCount == 0 ||
+                !TrySparseEdits(original, current, comparer, commonPrefixCount, originalMiddleCount, currentMiddleCount,
+                    operations, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                operations.Add(new SequenceDiffOperation<T>(
-                    SequenceDiffKind.Delete,
-                    original[originalIndex],
-                    originalIndex,
-                    commonPrefixCount));
-            }
+                for (var originalIndex = commonPrefixCount; originalIndex < originalMiddleEnd; originalIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    operations.Add(new SequenceDiffOperation<T>(
+                        SequenceDiffKind.Delete,
+                        original[originalIndex],
+                        originalIndex,
+                        commonPrefixCount));
+                }
 
-            for (var currentIndex = commonPrefixCount; currentIndex < currentMiddleEnd; currentIndex++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                operations.Add(new SequenceDiffOperation<T>(
-                    SequenceDiffKind.Insert,
-                    current[currentIndex],
-                    originalMiddleEnd,
-                    currentIndex));
+                for (var currentIndex = commonPrefixCount; currentIndex < currentMiddleEnd; currentIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    operations.Add(new SequenceDiffOperation<T>(
+                        SequenceDiffKind.Insert,
+                        current[currentIndex],
+                        originalMiddleEnd,
+                        currentIndex));
+                }
             }
         }
         else

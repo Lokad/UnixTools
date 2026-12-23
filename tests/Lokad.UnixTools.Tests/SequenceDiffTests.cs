@@ -90,6 +90,22 @@ public sealed class SequenceDiffTests
         }
     }
 
+    [Theory]
+    [InlineData(1900)]
+    [InlineData(2100)]
+    [InlineData(30000)]
+    public void SparseChangesRetainUnchangedRunsAndShiftedIndexes(int length)
+    {
+        var before = Enumerable.Range(0, length).ToArray();
+        var after = before.Take(2).Concat([-1, -2]).Concat(before.Skip(2).Take(length - 6))
+            .Concat(before.TakeLast(3)).ToArray();
+        var edits = SequenceDiff.BuildOperations(before, after, EqualityComparer<int>.Default);
+        Assert.Equal(3, edits.Count(e => e.Kind != SequenceDiffKind.Equal));
+        Assert.Equal(before, edits.Where(e => e.Kind != SequenceDiffKind.Insert).Select(e => e.Value));
+        Assert.Equal(after, edits.Where(e => e.Kind != SequenceDiffKind.Delete).Select(e => e.Value));
+        Assert.Contains(new SequenceDiffOperation<int>(SequenceDiffKind.Delete, length - 4, length - 4, length - 2), edits);
+    }
+
     [Fact]
     public void BuildOperations_ReplacesOnlyTheUnmatchedMiddleAboveTheMatrixLimit()
     {
