@@ -68,6 +68,21 @@ public sealed partial class SplitTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Fact]
+    public async Task LargeLineBatchSpansBuffersAndLeavesAnUnterminatedRecord()
+    {
+        var host = new MockFileSystem();
+        var batch = string.Concat(Enumerable.Repeat("123456789=", 10000));
+        host.AddFile("/input", batch + batch + "last");
+        var tool = CreateSplit("-t=", "-l10000", "input");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(batch, host.ReadFile("/xaa"));
+        Assert.Equal(batch, host.ReadFile("/xab"));
+        Assert.Equal("last", host.ReadFile("/xac"));
+        Assert.False(host.FileExists("/xad"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("-t=")]
     [InlineData("-t =")]

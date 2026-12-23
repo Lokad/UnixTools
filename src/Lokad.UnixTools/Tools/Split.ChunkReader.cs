@@ -92,6 +92,12 @@ public sealed partial class Split
 
             static int GetWriteLength(ReadOnlySpan<byte> content, long linesRemaining, byte separator, out int newlineCount)
             {
+                // Count a block at once when many records remain. Near a boundary,
+                // avoid repeatedly counting the unread part for small chunks.
+                if (linesRemaining >= content.Length / 16 &&
+                    (newlineCount = content.Count(separator)) < linesRemaining)
+                    return content.Length;
+
                 newlineCount = 0;
                 var offset = 0;
                 while (offset < content.Length)
