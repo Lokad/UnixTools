@@ -10,7 +10,7 @@ namespace Lokad.UnixTools.Tools;
 
 internal sealed partial class CopyOperations
 {
-    private async Task<ResolvedPath?> BackupAsync(BackupOptions backup, ResolvedPath source, FilePathInfo incoming,
+    private async Task<ResolvedPath?> BackupAsync(BackupNames backup, ResolvedPath source, FilePathInfo incoming,
         ResolvedPath destination, FilePathInfo existing, CancellationToken token)
     {
         if (destination.Absolute.IsRoot || destination.Lookup.HasFinalDotComponent ||
@@ -28,25 +28,17 @@ internal sealed partial class CopyOperations
             return null;
         }
 
-        string? version = null;
         var path = destination.Lookup.Path.TrimEnd('/');
-        if (backup.Mode != BackupMode.Simple)
+        for (var attempt = 0; ; attempt++)
         {
-            var result = await BackupNames.FindVersionAsync(host, destination, backup.Mode, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var result = await backup.FindSeriesAsync(host, destination, attempt > 0, token).ConfigureAwait(false);
             if (result.Error is { } error)
             {
                 await ReportPathErrorAsync(result.Parent, error, token).ConfigureAwait(false);
                 return null;
             }
-            version = result.Version;
-        }
-
-        // A losing exclusive rename can retry the next number. Bound retries in a busy directory.
-        for (var attempt = 0; ; attempt++)
-        {
-            token.ThrowIfCancellationRequested();
-            if (version != null)
-                version = BackupNames.Increment(version);
+            var version = result.Series?.Next;
             var suffix = version == null ? backup.Suffix : ".~" + version + "~";
             if (suffix.Length > PathResolution.MaximumPathCharacters - path.Length ||
                 !PathResolution.TryResolveArgument(path + suffix, ShellPath.Root, out var sibling))
@@ -60,16 +52,19 @@ internal sealed partial class CopyOperations
                 if (source.Absolute.Equals(sibling.Absolute) || SameIdentity(incoming, previous) ||
                     SameIdentity(existing, previous) || _written?.Contains(sibling.Absolute) == true)
                     return await RejectAsync(sibling, "backup would overwrite an input or output\n").ConfigureAwait(false);
-                foreach (var operand in operands.Sources)
-                    if (sibling.Absolute.IsEqualToOrParentOf(operand.Absolute))
-                        return await RejectAsync(sibling, "backup would overwrite a source\n").ConfigureAwait(false);
+                if (ContainsSource(sibling.Absolute, token))
+                    return await RejectAsync(sibling, "backup would overwrite a source\n").ConfigureAwait(false);
             }
 
             var mode = version == null ? FileOverwriteMode.ReplaceExisting : FileOverwriteMode.RequireNewDestination;
             var failure = await host.RenameEntryAsync(destination.Lookup.EntryPath, sibling.Lookup.EntryPath, mode, token)
                 .ConfigureAwait(false);
             if (failure == null)
+            {
+                if (result.Series is { } series && version != null)
+                    series.Largest = version;
                 return sibling;
+            }
             if (version != null && attempt < 63 && failure is
                 { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
                 continue;
@@ -89,10 +84,41 @@ internal sealed partial class CopyOperations
             left.Metadata.Identity is { } id && id == right.Metadata.Identity;
     }
 
+    private string[]? _sourcePaths;
+
+    private bool ContainsSource(ShellPath sibling, CancellationToken token)
+    {
+        if (operands.Sources.Count == 1)
+            return sibling.IsEqualToOrParentOf(operands.Sources[0].Absolute);
+
+        if (_sourcePaths == null)
+        {
+            // Borrow the invocation's strings and admit only the sorted reference array.
+            var bytes = 64L + IntPtr.Size * (long)operands.Sources.Count;
+            _memory.Grow(bytes);
+            _trackedBytes += bytes;
+            var paths = new string[operands.Sources.Count];
+            for (var index = 0; index < paths.Length; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                paths[index] = operands.Sources[index].Absolute.Path;
+            }
+            Array.Sort(paths, StringComparer.Ordinal);
+            _sourcePaths = paths;
+        }
+
+        if (Array.BinarySearch(_sourcePaths, sibling.Path, StringComparer.Ordinal) >= 0)
+            return true;
+        var prefix = sibling.Path + "/";
+        var lower = Array.BinarySearch(_sourcePaths, prefix, StringComparer.Ordinal);
+        return lower >= 0 || ~lower < _sourcePaths.Length && _sourcePaths[~lower].StartsWith(prefix, StringComparison.Ordinal);
+    }
+
     // Undo the first rename only while the original slot remains free. A partial
     // write or a competing creator must leave the backup available for recovery.
     private async Task RestoreAsync(ResolvedPath backup, ResolvedPath destination)
     {
+        _backups?.Invalidate();
         var failure = await host.RenameEntryAsync(backup.Lookup.EntryPath, destination.Lookup.EntryPath,
             FileOverwriteMode.RequireNewDestination, CancellationToken.None).ConfigureAwait(false);
         if (failure is { } error)

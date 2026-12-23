@@ -6,6 +6,34 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TransferOperandTests
 {
+    [Fact]
+    public async Task ForceWithBackupStillRefusesSameFile()
+    {
+        var host = new MockFileSystem { BeforeFileTransfer = _ => Assert.Fail("Unexpected file transfer") };
+        host.AddFile("/a", "old");
+        Assert.Equal(1, await RunAsync(host, "cp", "-bf", "a", "a"));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal("old", host.ReadFile("/a"));
+        Assert.False(host.FileExists("/a~"));
+    }
+
+    [Theory]
+    [InlineData("cp")]
+    [InlineData("mv")]
+    public async Task SimpleBackupProtectsParentsOfOtherSources(string command)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        host.AddFile("/out/a", "old");
+        host.AddFile("/out/a~!", "before separator");
+        host.AddFile("/out/a~/b", "second");
+        Assert.Equal(1, await RunAsync(host, command, "--backup=simple", "a", "out/a~!", "out/a~/b", "out"));
+        Assert.Contains("backup would overwrite a source", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("old", host.ReadFile("/out/a"));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal("second", host.ReadFile("/out/b"));
+    }
+
     [Theory]
     [InlineData("-b", "~", true)]
     [InlineData("-b -b", "~", false)]

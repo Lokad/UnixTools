@@ -198,6 +198,10 @@ Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print e
 
 Both commands accept unique prefixes for backup and update values. `cp --backup=nu a b` creates a numbered backup when replacing `b`. `mv --no-copy --update=old a b` uses host rename when `b` is missing or older, with no copy fallback. `--backup=n` and `--update=no` are ambiguous. Spell `--backup=none` carefully, as `--backup=no` also disables backups.
 
+`cp` refuses to copy a file onto itself even with `-bf`. This differs from GNU's same-file backup shortcut. Host file identities are optional, and the command keeps its source protection in force for all backup modes.
+
+`cp`, `mv` and `tar` share a complete directory listing across numbered backup decisions within a command. They update the highest version after each successful rename and refresh the listing on a collision. Unrelated concurrent additions may only be visible on a later listing.
+
 Backup and replacement are separate host operations. The tool renames the old entry, requires a free destination and attempts to restore the saved entry on failure or cancellation. A competing arrival or partial write can leave both entries in place. There is no atomic multi-entry transaction. Use distinct sources and backup names, as the host may lack identity information for aliases.
 
 `--strip-trailing-slashes` removes trailing slashes on explicit sources copied or moved into a directory. For a direct transfer, GNU `cp` keeps the directory requirement. `mv` strips when replacing an existing entry or using `-T`.

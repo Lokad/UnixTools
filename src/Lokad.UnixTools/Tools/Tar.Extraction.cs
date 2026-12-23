@@ -86,7 +86,8 @@ public sealed partial class Tar
     }
 
     private async Task<ExtractionResult> ExtractEntryAsync(
-        IShellHost host, TarEntry entry, ResolvedPath baseDirectory, ShellDiagnosticWriter diagnostics, CancellationToken ct)
+        IShellHost host, TarEntry entry, ResolvedPath baseDirectory, ShellDiagnosticWriter diagnostics,
+        BackupNames? backups, CancellationToken ct)
     {
         // Check the original name even when stripping would discard an unsafe prefix.
         var prefix = _extraction.ToStdout ? "/" : baseDirectory.Lookup.Path;
@@ -199,7 +200,7 @@ public sealed partial class Tar
             }
 
             var result = await ArchiveReplacement.WriteAsync(host, diagnostics, "tar", _archive, target, original,
-                _extraction.Backup, output => data.CopyToAsync(output, ct), ct).ConfigureAwait(false);
+                backups, output => data.CopyToAsync(output, ct), ct).ConfigureAwait(false);
             return result is { } problem ? await FileErrorAsync(problem).ConfigureAwait(false) : ExtractionResult.Processed;
         }
 

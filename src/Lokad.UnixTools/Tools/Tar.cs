@@ -645,6 +645,7 @@ public sealed partial class Tar : IShellTool
     {
         using var matchMemory = new MemoryCapacity(host.MemoryBudget, 0);
         var matcher = new MemberMatcher(selection, _occurrence, matchMemory, ct);
+        using var backups = _extraction.Backup is { } options ? new BackupNames(options, host.MemoryBudget) : null;
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {
@@ -656,7 +657,7 @@ public sealed partial class Tar : IShellTool
                 continue;
             if (_mode == Mode.Extract)
             {
-                switch (await ExtractEntryAsync(host, entry, directory, diagnostics, ct).ConfigureAwait(false))
+                switch (await ExtractEntryAsync(host, entry, directory, diagnostics, backups, ct).ConfigureAwait(false))
                 {
                     case ExtractionResult.Omitted: continue;
                     case ExtractionResult.Kept: failed = true; break;

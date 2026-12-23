@@ -131,7 +131,7 @@ public sealed class Unzip : IShellTool
     private enum Selection { All, Update, Freshen }
     private readonly Selection _selection;
     private readonly Replacement _replacement;
-    private readonly BackupOptions? _backup;
+    private readonly bool _backup;
     private readonly int _quiet;
     private readonly UnzipConversion _lowercase;
     private readonly UnzipConversion _text;
@@ -165,8 +165,7 @@ public sealed class Unzip : IShellTool
             (false, true) => Replacement.Overwrite,
             (false, false) => Replacement.WarnOnCollision
         };
-        _backup = args.Backup
-            ? new BackupOptions(_replacement == Replacement.Overwrite ? BackupMode.Simple : BackupMode.FirstFree, "~") : null;
+        _backup = args.Backup;
         _quiet = quiet;
         _lowercase = lowercase;
         _text = text;
@@ -309,7 +308,9 @@ public sealed class Unzip : IShellTool
         var extract = _mode == Mode.Extract;
         if (_replacement == Replacement.IgnoreOverwriteFlag)
             await diagnostics.WriteAsync("unzip: both -n and -o specified, ignoring -o\n", ct).ConfigureAwait(false);
-        var skip = _backup == null && _replacement != Replacement.Overwrite;
+        using var backups = extract && _backup
+            ? BackupNames.ForZip(_replacement == Replacement.Overwrite, host.MemoryBudget) : null;
+        var skip = !_backup && _replacement != Replacement.Overwrite;
         if (extract && !PathResolution.FitsPathLimits(_destination.Lookup.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
@@ -378,7 +379,7 @@ public sealed class Unzip : IShellTool
             }
             var creation = skip ? FileCreationMode.CreateNew : FileCreationMode.OpenOrCreate;
             FileMetadata? existing = null;
-            if (extract && (_selection != Selection.All || _backup != null))
+            if (extract && (_selection != Selection.All || _backup))
             {
                 if (directory && _selection == Selection.Freshen)
                     continue;
@@ -454,12 +455,12 @@ public sealed class Unzip : IShellTool
                     continue;
                 }
 
-                if (_backup != null)
+                if (_backup)
                 {
                     var path = new ResolvedPath(Utf8Text.Encode(name), destination,
                         ArchiveMemberPath.Lookup(_destination, destination, FileLinkFollowing.NoFollow));
                     var problem = await ArchiveReplacement.WriteAsync(host, diagnostics, "unzip", archivePath,
-                        path, existing, _backup, CopyAsync, ct).ConfigureAwait(false);
+                        path, existing, backups, CopyAsync, ct).ConfigureAwait(false);
                     if (problem is { } error)
                         return await ReportMemberErrorAsync(entry, error).ConfigureAwait(false);
                     continue;

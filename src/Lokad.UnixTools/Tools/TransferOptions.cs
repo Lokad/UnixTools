@@ -12,10 +12,6 @@ internal enum TransferUpdate { All, Older, None, NoneFail }
 
 internal enum CopyLinks { Default, Physical, Roots, Logical }
 
-internal enum BackupMode { Simple, Existing, Numbered, FirstFree }
-
-internal readonly record struct BackupOptions(BackupMode Mode, string Suffix);
-
 internal readonly record struct TransferPolicy(TransferUpdate Update, CopyLinks Links, BackupOptions? Backup, bool Interactive);
 
 internal static class TransferOptions
@@ -142,16 +138,15 @@ internal static class TransferOptions
             else
                 suffix = text;
         }
-        if (string.IsNullOrEmpty(suffix) || suffix.Contains('/'))
-            suffix = "~";
+        var validated = BackupSuffix.FromOption(suffix);
         var choice = ResolveValue(string.IsNullOrEmpty(control) ? "existing" : control,
             ["none", "off", "simple", "never", "numbered", "t", "existing", "nil"], out var problem);
         switch (choice)
         {
             case "none" or "off": break;
-            case "simple" or "never": options = new(BackupMode.Simple, suffix); break;
-            case "numbered" or "t": options = new(BackupMode.Numbered, suffix); break;
-            case "existing" or "nil": options = new(BackupMode.Existing, suffix); break;
+            case "simple" or "never": options = new(BackupMode.Simple, validated); break;
+            case "numbered" or "t": options = new(BackupMode.Numbered, validated); break;
+            case "existing" or "nil": options = new(BackupMode.Existing, validated); break;
             default: error = $"{problem} argument '{control}' for '--backup'"; break;
         }
         return options;

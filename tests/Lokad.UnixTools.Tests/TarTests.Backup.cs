@@ -1,3 +1,5 @@
+using System.Formats.Tar;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Tools;
@@ -6,6 +8,77 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TarTests
 {
+    [Theory]
+    [InlineData("cp", "existing", 1)]
+    [InlineData("mv", "existing", 1)]
+    [InlineData("tar", "existing", 1)]
+    [InlineData("cp", "simple", 0)]
+    [InlineData("tar", "simple", 0)]
+    [InlineData("cp", "numbered", 1)]
+    [InlineData("tar", "numbered", 1)]
+    public async Task BackupDiscoveryListsSiblingsOnce(string command, string mode, int listings)
+    {
+        var budget = new MemoryGovernor(8 * 1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        var names = Enumerable.Range(0, 256).Select(i => "file" + i).ToArray();
+        foreach (var name in names)
+        {
+            host.AddFile("/out/" + name, "old");
+            if (command != "tar")
+                host.AddFile("/" + name, "new");
+        }
+        var nines = new string('9', 32);
+        host.AddFile("/out/file1.~" + nines + "~", "previous");
+        if (command == "tar")
+            host.AddFile("/t", await CreateArchiveAsync(names.Select(name =>
+                new UstarTarEntry(TarEntryType.RegularFile, "out/" + name)
+                {
+                    DataStream = new MemoryStream("new"u8.ToArray())
+                }).ToArray()));
+
+        string[] args = command == "tar" ? ["-xf", "t", "--backup=" + mode] : ["--backup=" + mode, .. names, "out"];
+        var tool = UnixToolRegistry.All.Factories[command](BuildInvocation(command, args));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(listings, host.DirectoryListingBatches.SelectMany(batch => batch).Count());
+        Assert.Equal("new", host.ReadFile("/out/file1"));
+        Assert.Equal("previous", host.ReadFile("/out/file1.~" + nines + "~"));
+        Assert.Equal("old", host.ReadFile("/out/file1" + (mode == "simple" ? "~" : ".~1" + new string('0', 32) + "~")));
+        Assert.Equal("old", host.ReadFile("/out/file255" + (mode == "numbered" ? ".~1~" : "~")));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("tar")]
+    [InlineData("cp")]
+    [InlineData("mv")]
+    public async Task NumberedBackupRefreshesLargestVersionAfterCollision(string command)
+    {
+        var host = new MockFileSystem();
+        if (command == "tar")
+            host.AddFile("/t", await TimedArchiveAsync());
+        else
+            host.AddFile("/input", "new");
+        host.AddFile("/a", "old");
+        host.BeforeFileTransfer = path =>
+        {
+            if (path.Path == "/a.~1~")
+            {
+                host.AddFile(path.Path, "competitor");
+                host.AddFile("/a.~7~", "latest");
+            }
+        };
+        string[] args = command == "tar" ? ["-xf", "t", "--backup=numbered"] : ["--backup=numbered", "input", "a"];
+        var tool = UnixToolRegistry.All.Factories[command](BuildInvocation(command, args));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("competitor", host.ReadFile("/a.~1~"));
+        Assert.Equal("latest", host.ReadFile("/a.~7~"));
+        Assert.Equal("old", host.ReadFile("/a.~8~"));
+        Assert.Equal("new", host.ReadFile("/a"));
+        Assert.Equal(2, host.DirectoryListingBatches.Count);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("--backup", "/a~")]
     [InlineData("--backup --backup", "/a~")]

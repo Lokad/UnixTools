@@ -39,7 +39,13 @@ internal sealed partial class CopyOperations(
 
     internal static OperationError UnsupportedLink => new("cannot preserve symbolic links\n");
 
-    public void Dispose() => _memory.Dispose();
+    private readonly BackupNames? _backups = policy.Backup is { } backup ? new(backup, host.MemoryBudget) : null;
+
+    public void Dispose()
+    {
+        _backups?.Dispose();
+        _memory.Dispose();
+    }
 
     /// <summary>Resolves implicit targets and checks required directories before any transfer.</summary>
     public async Task<TargetMode?> ResolveTargetAsync(CancellationToken cancellationToken)
@@ -216,8 +222,8 @@ internal sealed partial class CopyOperations(
 
         // Account for the retained target, hash sets and resize overlap.
         // Source paths are already retained by the invocation.
-        var nextBytes = _trackedBytes + (sources == null ? 256L : 384L) + 2L * destination.Absolute.Path.Length;
-        if (written != null && !_memory.TryResize(nextBytes))
+        var addedBytes = (sources == null ? 256L : 384L) + 2L * destination.Absolute.Path.Length;
+        if (written != null && !_memory.TryResize(_trackedBytes + addedBytes))
         {
             await diagnostics.WriteAsync($"{_commandName}: shared memory budget exhausted\n", cancellationToken)
                 .ConfigureAwait(false);
@@ -225,12 +231,21 @@ internal sealed partial class CopyOperations(
         }
 
         ResolvedPath? saved = null;
-        if (policy.Backup is { } backup && cached is { } existingTarget)
+        if (_backups is { } backup && cached is { } existingTarget)
         {
             if (existingTarget.Kind != FilePathKind.Missing)
             {
-                saved = await BackupAsync(backup, source, sourceInfo, destination, existingTarget, cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    saved = await BackupAsync(backup, source, sourceInfo, destination, existingTarget, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (MemoryBudgetExceededException)
+                {
+                    await diagnostics.WriteAsync($"{_commandName}: shared memory budget exhausted\n", cancellationToken)
+                        .ConfigureAwait(false);
+                    return false;
+                }
                 if (saved == null)
                     return false;
             }
@@ -266,7 +281,7 @@ internal sealed partial class CopyOperations(
         {
             written.Add(destination.Absolute);
             sources?.Add(SourceName(source));
-            _trackedBytes = nextBytes;
+            _trackedBytes += addedBytes;
         }
         if (verbose.Enabled)
             await ReportTransferAsync(source, destination, saved, cancellationToken).ConfigureAwait(false);

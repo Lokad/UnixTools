@@ -10,7 +10,7 @@ namespace Lokad.UnixTools.Tools;
 internal static class ArchiveReplacement
 {
     internal static async Task<OperationError?> WriteAsync(IShellHost host, ShellDiagnosticWriter diagnostics,
-        string command, ResolvedPath? archive, ResolvedPath target, FileMetadata? original, BackupOptions? backup,
+        string command, ResolvedPath? archive, ResolvedPath target, FileMetadata? original, BackupNames? backup,
         Func<Stream, Task> write, CancellationToken token)
     {
         if (target.Absolute.Equals(archive?.Absolute))
@@ -71,24 +71,18 @@ internal static class ArchiveReplacement
                 // Do not replace a competing arrival during rollback. If a
                 // restore fails the retained sibling is the recovery copy.
                 if (saved is { } copy)
+                {
+                    backup?.Invalidate();
                     await RestoreAsync(copy, target, original?.Identity).ConfigureAwait(false);
+                }
                 if (previous is { } old && displaced is { } undo)
                     await RestoreAsync(undo, old, displacedIdentity).ConfigureAwait(false);
                 await temporary.DiscardAsync(host, diagnostics, command, token).ConfigureAwait(false);
             }
         }
 
-        async Task<OperationError?> SaveAsync(BackupOptions options, FileMetadata expected)
+        async Task<OperationError?> SaveAsync(BackupNames options, FileMetadata expected)
         {
-            string? version = null;
-            if (options.Mode is BackupMode.Numbered or BackupMode.Existing)
-            {
-                var next = await BackupNames.FindVersionAsync(host, target, options.Mode, token).ConfigureAwait(false);
-                if (next.Error != null)
-                    return next.Error;
-                version = next.Version;
-            }
-
             FileIdentity? input = null;
             if (archive is { } path)
             {
@@ -103,13 +97,15 @@ internal static class ArchiveReplacement
 
             // Info-ZIP uses the first free suffix. GNU numbered backups
             // continue the largest decimal version in the directory.
-            for (var index = 0; index <= 99999; index++)
+            for (var index = 0; index <= (options.FirstFree ? 99999 : 63); index++)
             {
                 token.ThrowIfCancellationRequested();
-                if (version != null)
-                    version = BackupNames.Increment(version);
+                var next = await options.FindSeriesAsync(host, target, index > 0, token).ConfigureAwait(false);
+                if (next.Error != null)
+                    return next.Error;
+                var version = next.Series?.Next;
                 var suffix = version != null ? ".~" + version + "~" :
-                    index == 0 ? options.Suffix : options.Suffix + index;
+                    index == 0 || !options.FirstFree ? options.Suffix : options.Suffix + index;
                 if (!TrySibling(target, suffix, out var sibling))
                     return new OperationError(PathResolution.PathLimitMessage + "\n");
                 var occupied = await LookupAsync(sibling).ConfigureAwait(false);
@@ -117,7 +113,7 @@ internal static class ArchiveReplacement
                     return occupied.Error;
                 if (occupied.Info.Kind != FilePathKind.Missing)
                 {
-                    if (options.Mode == BackupMode.FirstFree || version != null)
+                    if (options.FirstFree || version != null)
                         continue;
                     if (sibling.Absolute.Equals(temporary.Path.Absolute) || sibling.Absolute.Equals(archive?.Absolute) ||
                         occupied.Info.Kind != FilePathKind.File || !occupied.Info.HasMetadata ||
@@ -151,10 +147,12 @@ internal static class ArchiveReplacement
                     FileOverwriteMode.RequireNewDestination, token).ConfigureAwait(false);
                 if (move == null)
                 {
+                    if (next.Series is { } series && version != null)
+                        series.Largest = version;
                     saved = sibling;
                     return null;
                 }
-                if ((options.Mode != BackupMode.FirstFree && version == null) ||
+                if ((!options.FirstFree && version == null) ||
                     move is not { Operand: FileTransferOperand.Destination, Error.Kind: OperationErrorKind.AlreadyExists })
                     return move.Value.Error;
             }
