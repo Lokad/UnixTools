@@ -13,6 +13,17 @@ namespace Lokad.UnixTools.Tests;
 public partial class GrepTests
 {
     [Fact]
+    public async Task FixedLiteralSkipsPreserveContextAndOffsetsAcrossWindows()
+    {
+        var host = new MockFileSystem();
+        var prefix = string.Concat(Enumerable.Repeat("x\n", 32766));
+        host.SetStandardInput(prefix + "a\nhit here\nz\n");
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "-Fnb", "-C1", "hit")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("32767-65532-a\n32768:65534:hit here\n32769-65543-z\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
     public async Task Grep_SkipsSpecialDirectoryEntriesAndSearchesRegularFiles()
     {
         var files = new MockFileSystem();

@@ -1597,8 +1597,30 @@ public sealed partial class Grep : IShellTool
             return progress.AtLimit(_maxMatches) && afterRemaining == 0;
         }
 
-        while (_maxMatches != 0 && await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
+        var literal = !_args.InvertMatch && beforeContext <= 32 ? patternSet.Literal : default;
+        while (_maxMatches != 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!literal.IsEmpty && afterRemaining == 0)
+            {
+                // Skip only complete nonmatching records. Keep the requested context before
+                // the first possible hit, including a hit spanning the next window.
+                var bytes = reader.BufferedBytes;
+                var hit = bytes.IndexOf(literal.Span);
+                var end = hit < 0 ? bytes.Length : hit;
+                for (var i = 0; i <= beforeContext && end >= 0; i++)
+                    end = bytes[..end].LastIndexOf(_recordEnd.Span[0]);
+                if (end >= 0)
+                {
+                    progress.Advance(bytes[..(end + 1)].Count(_recordEnd.Span[0]), end + 1);
+                    reader.SkipBufferedRecords(end + 1);
+                }
+            }
+            if (!reader.TryReadBufferedRecord(out var record))
+            {
+                if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next) break;
+                record = next;
+            }
             if (_args.IgnoreBinary && reader.HasNul)
                 break;
             if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
@@ -1770,6 +1792,12 @@ public sealed partial class Grep : IShellTool
                 return false;
             MatchCount++;
             return true;
+        }
+
+        public void Advance(int records, int bytes)
+        {
+            LineNumber += records;
+            ByteOffset += bytes;
         }
 
         public void Advance(DelimitedRecord record)

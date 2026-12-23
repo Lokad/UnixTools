@@ -258,6 +258,20 @@ public sealed class DelimitedRecordReader : IDisposable
         return end;
     }
 
+    // A caller can inspect complete records within the current borrow until its next read,
+    // advance or release. Never expose a suffix of a split record as a new record.
+    internal ReadOnlySpan<byte> BufferedBytes => _hasBorrow && _splitRecord == null && !_oversized &&
+        !(SplitAtNul && HasNul) ? _borrow.Content.Span[_borrowOffset..] : default;
+
+    internal void SkipBufferedRecords(int bytes)
+    {
+        if (bytes <= 0 || bytes > BufferedBytes.Length || BufferedBytes[bytes - 1] != _terminator)
+            throw new ArgumentOutOfRangeException(nameof(bytes));
+        if (bytes == BufferedBytes.Length)
+            _reachedEnd = _borrow.Result.IsError || _borrow.Result.ReachedEoF;
+        Advance(bytes);
+    }
+
     // Hot loops can consume the rest of the current window without building a nullable ValueTask.
     internal bool TryReadBufferedRecord(out DelimitedRecord record) =>
         TryReadBufferedRecord(int.MaxValue, out record);
