@@ -7,6 +7,9 @@ public sealed partial class Rg
     private static readonly ReadOnlyMemory<byte> LineNumberColor = "\e[0m\e[32m"u8.ToArray();
     private static readonly ReadOnlyMemory<byte> MatchColor = "\e[0m\e[1m\e[31m"u8.ToArray();
 
+    internal static (int First, int Count) HighlightRange(int first, int count, int? selected) =>
+        selected is { } index ? (index, 1) : (first, count);
+
     // All coordinates refer to undecorated output bytes. Apply escapes only
     // after computing offsets, preview boundaries and any replacement lengths.
     private async ValueTask WriteColoredAsync(ShellOutputBuffer output, LineInfo line,
@@ -24,12 +27,11 @@ public sealed partial class Rg
         if (line.Counts is { } ranges)
         {
             var start = ranges.Offset + trimmed;
-            for (var index = ranges.First; index < ranges.First + ranges.Count && output.IsOpen; index++)
+            var (first, count) = HighlightRange(ranges.First, ranges.Count, line.HighlightIndex);
+            for (var index = first; index < first + count && output.IsOpen; index++)
             {
                 token.ThrowIfCancellationRequested();
                 var span = ranges.Spans[index];
-                if (PrintEachMatch && span.Start - ranges.Offset + 1 != line.Column)
-                    continue;
                 var left = Math.Max(written, span.Start - start);
                 if (left >= length)
                     break;

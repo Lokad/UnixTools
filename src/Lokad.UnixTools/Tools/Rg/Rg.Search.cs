@@ -41,6 +41,7 @@ public sealed partial class Rg
         int LineNumber, ReadOnlyMemory<byte> Content, LineKind Kind, long ByteOffset, int? Column)
     {
         public MatchCounts? Counts { get; init; }
+        public int? HighlightIndex { get; init; }
     }
 
     private readonly record struct SearchOutcome(bool Matched, bool HadError, DescriptorWriteResult Output);

@@ -175,6 +175,7 @@ public sealed partial class Rg
         var first = 0;
         var end = 0;
         var printed = false;
+        var index = 0;
         var result = DescriptorWriteResult.Open;
         foreach (var start in starts)
         {
@@ -193,12 +194,14 @@ public sealed partial class Rg
                 LineNumber = number,
                 Content = line.Content[first..end],
                 Column = start - first + 1,
+                HighlightIndex = Color ? index : null,
                 ByteOffset = line.ByteOffset + (multilineOffsets ? first : start)
             };
             result = await WriteOutputLineAsync(host, path, part, groups, budget, token).ConfigureAwait(false);
             if (!result.CanAcceptMore)
                 return result;
             printed = true;
+            index++;
         }
         // A sole zero-width match at EOF has no byte column.
         return printed ? result : await WriteOutputLineAsync(host, path, line with { Column = null },

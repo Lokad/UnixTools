@@ -39,11 +39,46 @@ public sealed partial class RgTests
     [InlineData("--trim", "a+", "   aa a\n", AA + " " + A + "\n")]
     [InlineData("--vimgrep", "a", "aa\n", PathF + ":" + FirstLine + ":" + FirstColumn + ":" + A + "a\n" +
         PathF + ":" + FirstLine + ":" + AnsiReset + "2" + AnsiReset + ":a" + A + "\n")]
+    [InlineData("--vimgrep -I -N --no-column -M1 --max-columns-preview", "a", "aaa\n",
+        A + " [... 0 more matches]\na [... 1 more match]\na [... 1 more match]\n")]
+    [InlineData("--vimgrep -I -N --no-column -M2 --max-columns-preview", "a", "éaa\n",
+        "é" + A + " [... 0 more matches]\néa [... 1 more match]\n")]
+    [InlineData("--vimgrep -I -N --no-column -rZZ", "a", "aa\n",
+        AnsiRed + "ZZ" + AnsiReset + "ZZ\nZZ" + AnsiRed + "ZZ" + AnsiReset + "\n")]
+    [InlineData("--vimgrep -I -N --no-column -U", "a", "a\naa\n", A + "\n" + A + "a\na" + A + "\n")]
+    [InlineData("--vimgrep -I -N --no-column", "^", "aa\n", "aa\n")]
     [InlineData("-F -o -r xx", "a", "a\n", AnsiRed + "xx" + AnsiReset + "\n")]
     [InlineData("-n", "^", "aa\n", FirstLine + ":aa\n")]
     [InlineData("-F", "a", "a", A + "\n")]
     public Task HighlightOnlyTheSelectedByteRanges(string flags, string pattern, string data, string expected) =>
         CheckColorsAsync("--color=always " + flags, pattern, data, expected);
+
+    [Fact]
+    public void VimHighlightingVisitsExactlyOneSpanPerRow()
+    {
+        const int count = 8192;
+        var visited = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var range = Rg.HighlightRange(0, count, i);
+            Assert.Equal(i, range.First);
+            visited += range.Count;
+        }
+        Assert.Equal(count, visited);
+        Assert.Equal((42, count), Rg.HighlightRange(42, count, null));
+    }
+
+    [Fact]
+    public async Task VimColorStopsWhenTheOutputCloses()
+    {
+        var host = new MockFileSystem { AppendRemainsOpen = false };
+        host.AddFile("/f", new string('a', 8192) + "\n");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg",
+            "--color=always", "--vimgrep", "-M1", "--max-columns-preview", "a", "f")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(1, host.AppendCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+    }
 
     private static async Task CheckColorsAsync(string flags, string pattern, string data, string expected)
     {

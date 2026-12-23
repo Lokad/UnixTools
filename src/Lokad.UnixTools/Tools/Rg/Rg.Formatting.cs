@@ -175,7 +175,11 @@ public sealed partial class Rg
                 content = body[..PreviewLength(body.Span, (int)limit.Bytes)];
                 if (line.Counts is { } preview)
                 {
-                    var hidden = preview.Hidden(trimmed + content.Length);
+                    // Colored --vimgrep previews count the selected match alone.
+                    // Plain previews and omitted lines use the full line count.
+                    var hidden = line.HighlightIndex is { } index
+                        ? (preview.Spans[index].Start - preview.Offset < trimmed + content.Length ? 0 : 1)
+                        : preview.Hidden(trimmed + content.Length);
                     suffix = Utf8Text.Encode(FormattableString.Invariant(
                         $" [... {hidden} more {(hidden == 1 ? "match" : "matches")}]"));
                 }
