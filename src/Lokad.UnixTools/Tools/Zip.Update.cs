@@ -72,7 +72,12 @@ public sealed partial class Zip
                     .ConfigureAwait(false);
                 return 1;
             }
-            ct.ThrowIfCancellationRequested();
+            if (await staged.VerifyAsync(host, ct).ConfigureAwait(false) is { } stageError)
+            {
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("zip", archivePath.Display, stageError), ct)
+                    .ConfigureAwait(false);
+                return 1;
+            }
             var rename = await host.RenameEntryAsync(staged.Path.Lookup.EntryPath, existing.Lookup.EntryPath,
                 FileOverwriteMode.ReplaceExisting, ct).ConfigureAwait(false);
             if (rename is { } failure)

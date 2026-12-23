@@ -146,6 +146,44 @@ public sealed partial class TarTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task RewriteRespectsTheStagingIdentityThroughClose(bool changed, bool failedClose)
+    {
+        var host = new MockFileSystem { SupplyFileIdentities = true };
+        var original = await TimedArchiveAsync();
+        host.AddFile("/t", original);
+        host.AddFile("/b", "next");
+        FileDescriptor? output = null;
+        host.BeforeAppend = (descriptor, _, _) => output = descriptor;
+        host.AfterDescriptorClose = descriptor =>
+        {
+            if (descriptor != output)
+                return null;
+            if (changed)
+                host.AddFile("/t.tar-tmp", "other");
+            return failedClose ? new OperationError("close failed\n") : null;
+        };
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", "-rf", "t", "b"));
+        var result = await tool.ExecuteAsync(host, CancellationToken.None);
+        if (changed)
+        {
+            Assert.NotEqual(0, result);
+            Assert.Equal(original, host.ReadFileBytes("/t"));
+            Assert.Equal("other", host.ReadFile("/t.tar-tmp"));
+            Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        }
+        else
+        {
+            Assert.Equal(0, result);
+            Assert.Equal("a=new,b=next", ReadMembers(host.ReadFileBytes("/t")));
+            Assert.False(host.FileExists("/t.tar-tmp"));
+        }
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task FailedArchiveReadDoesNotPublishNewMembers()
     {

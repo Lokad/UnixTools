@@ -547,16 +547,18 @@ public sealed class MockFileSystem : IShellHost, Examples.IBashHostStreams
         }
     }
 
-    private static FileMetadata GetMetadata(Node node)
+    public bool SupplyFileIdentities { get; init; }
+
+    private FileMetadata GetMetadata(Node node)
     {
         var access = node.Permission == FileTreePermission.ReadOnly
             ? FileAccessRights.Read | FileAccessRights.Execute : FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute;
         return node switch
         {
             FileNode file => new FileMetadata(file.Content.Length, file.ModifiedAt, access, file.StatusChangedAt,
-                accessedAt: null, specialModeBits: FileSpecialModeBits.None, ownershipMatch: null, identity: null),
+                accessedAt: null, specialModeBits: FileSpecialModeBits.None, ownershipMatch: null, identity: SupplyFileIdentities ? new FileIdentity(this, node) : null),
             DirectoryNode directory => new FileMetadata(0, directory.ModifiedAt, access, directory.StatusChangedAt,
-                accessedAt: null, specialModeBits: FileSpecialModeBits.None, ownershipMatch: null, identity: null),
+                accessedAt: null, specialModeBits: FileSpecialModeBits.None, ownershipMatch: null, identity: SupplyFileIdentities ? new FileIdentity(this, node) : null),
             _ => default
         };
     }

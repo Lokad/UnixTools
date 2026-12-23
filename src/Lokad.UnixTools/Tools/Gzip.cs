@@ -476,8 +476,12 @@ public sealed partial class Gzip : IShellTool
                 }
                 if (completed && replacement?.Temporary is { } temporary && destination is { } target)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var renameError = await host.RenameEntryAsync(temporary.Lookup.EntryPath, target.Lookup.EntryPath,
+                    if (await temporary.VerifyAsync(host, cancellationToken).ConfigureAwait(false) is { } stageError)
+                    {
+                        await ReportAsync(target.Display, stageError).ConfigureAwait(false);
+                        return false;
+                    }
+                    var renameError = await host.RenameEntryAsync(temporary.Path.Lookup.EntryPath, target.Lookup.EntryPath,
                         FileOverwriteMode.ReplaceExisting, cancellationToken).ConfigureAwait(false);
                     if (renameError is { } rename)
                     {
@@ -490,7 +494,7 @@ public sealed partial class Gzip : IShellTool
             finally
             {
                 if (replacement?.Temporary is { } pending)
-                    await RemovePartialAsync(pending).ConfigureAwait(false);
+                    await pending.DiscardAsync(host, diagnostics, "gzip", cancellationToken).ConfigureAwait(false);
             }
             if (completed && replacement?.Progress is { } message)
                 await diagnostics.WriteAsync(message, cancellationToken).ConfigureAwait(false);
@@ -752,7 +756,7 @@ public sealed partial class Gzip : IShellTool
     // replacement until both the output and the original have closed cleanly.
     private sealed class ForcedOutput(FilePathInfo source)
     {
-        public ResolvedPath? Temporary { get; set; }
+        public TemporaryOutput? Temporary { get; set; }
         public string? Progress { get; set; }
 
         public async Task<FileOpenResult> OpenAsync(IShellHost host, ResolvedPath destination, CancellationToken token)
@@ -770,7 +774,7 @@ public sealed partial class Gzip : IShellTool
             var result = await TemporaryOutput.CreateAsync(host, destination, ".gzip-tmp", token)
                 .ConfigureAwait(false);
             if (result.Opened.FileDescriptor.HasValue)
-                Temporary = result.Path;
+                Temporary = result;
             return result.Opened;
         }
     }

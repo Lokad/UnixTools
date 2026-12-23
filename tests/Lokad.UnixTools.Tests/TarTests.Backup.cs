@@ -115,6 +115,32 @@ public sealed partial class TarTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecoveryPreservesChangedBackupEntries(bool publish)
+    {
+        var host = new MockFileSystem { SupplyFileIdentities = true };
+        host.AddFile("/t", await TimedArchiveAsync());
+        host.AddFile("/a", "old");
+        host.AddFile("/a~", "previous");
+        host.RenameEntryError = (from, _, _) =>
+        {
+            if (from.Path != "/a.tar-tmp")
+                return null;
+            host.AddFile("/a~.undo", "other");
+            return publish ? null : new FileTransferError(new OperationError("denied\n"), FileTransferOperand.Source);
+        };
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar", "-xf", "t", "--backup"));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(publish ? "new" : "old", host.ReadFile("/a"));
+        Assert.Equal("other", host.ReadFile("/a~.undo"));
+        Assert.Equal(publish, host.FileExists("/a~"));
+        Assert.False(host.FileExists("/a.tar-tmp"));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("a")]
     [InlineData("a~")]
     public async Task BackupNeverReplacesInputArchive(string path)

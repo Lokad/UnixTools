@@ -27,6 +27,7 @@ internal static class ArchiveReplacement
         ResolvedPath? saved = null;
         ResolvedPath? previous = null;
         ResolvedPath? displaced = null;
+        FileIdentity? displacedIdentity = null;
         var published = false;
         try
         {
@@ -50,14 +51,17 @@ internal static class ArchiveReplacement
                 }
             }
 
-            token.ThrowIfCancellationRequested();
+            if (await temporary.VerifyAsync(host, token).ConfigureAwait(false) is { } stageError)
+                return stageError;
             var rename = await host.RenameEntryAsync(temporary.Path.Lookup.EntryPath, target.Lookup.EntryPath, mode, token)
                 .ConfigureAwait(false);
             if (rename is { } failed)
                 return failed.Error;
             published = true;
             if (displaced is { } stale)
-                return await host.DeleteFileAsync(stale.Lookup.EntryPath, CancellationToken.None).ConfigureAwait(false);
+                return await FileChange.VerifyIdentityAsync(host, stale.Lookup, displacedIdentity, CancellationToken.None)
+                    .ConfigureAwait(false) ?? await host.DeleteFileAsync(stale.Lookup.EntryPath, CancellationToken.None)
+                    .ConfigureAwait(false);
             return null;
         }
         finally
@@ -67,9 +71,9 @@ internal static class ArchiveReplacement
                 // Do not replace a competing arrival during rollback. If a
                 // restore fails the retained sibling is the recovery copy.
                 if (saved is { } copy)
-                    await RestoreAsync(copy, target).ConfigureAwait(false);
+                    await RestoreAsync(copy, target, original?.Identity).ConfigureAwait(false);
                 if (previous is { } old && displaced is { } undo)
-                    await RestoreAsync(undo, old).ConfigureAwait(false);
+                    await RestoreAsync(undo, old, displacedIdentity).ConfigureAwait(false);
                 await temporary.DiscardAsync(host, diagnostics, command, token).ConfigureAwait(false);
             }
         }
@@ -138,6 +142,7 @@ internal static class ArchiveReplacement
                     }
                     previous = sibling;
                     displaced = undo;
+                    displacedIdentity = occupied.Info.Metadata.Identity;
                 }
                 if (await TemporaryOutput.ValidateReplacementAsync(host, target.Lookup, expected, token)
                         .ConfigureAwait(false) is { } changed)
@@ -160,10 +165,17 @@ internal static class ArchiveReplacement
             (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.Metadata,
                 FileSnapshotRequest.None, token).ConfigureAwait(false))[0];
 
-        async Task RestoreAsync(ResolvedPath source, ResolvedPath destination)
+        async Task RestoreAsync(ResolvedPath source, ResolvedPath destination, FileIdentity? identity)
         {
             try
             {
+                if (await FileChange.VerifyIdentityAsync(host, source.Lookup, identity, CancellationToken.None)
+                        .ConfigureAwait(false) is { } changed)
+                {
+                    await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(command, source.Display, changed),
+                        CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
                 if (await host.RenameEntryAsync(source.Lookup.EntryPath, destination.Lookup.EntryPath,
                         FileOverwriteMode.RequireNewDestination, CancellationToken.None).ConfigureAwait(false) is { } failure)
                     await diagnostics.WriteAsync(ShellToolErrors.FormatTransferError(command, source.Display,

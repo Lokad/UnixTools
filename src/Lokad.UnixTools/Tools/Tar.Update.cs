@@ -94,6 +94,8 @@ public sealed partial class Tar
             if (exists && await TemporaryOutput.ValidateReplacementAsync(host, path.Lookup, resolved.Info.Metadata, ct)
                     .ConfigureAwait(false) is { } changed)
                 return await FileErrorAsync(changed).ConfigureAwait(false);
+            if (await temporary.VerifyAsync(host, ct).ConfigureAwait(false) is { } stageError)
+                return await FileErrorAsync(stageError).ConfigureAwait(false);
             var rename = await host.RenameEntryAsync(temporary.Path.Lookup.EntryPath, path.Lookup.EntryPath,
                 exists ? FileOverwriteMode.ReplaceExisting : FileOverwriteMode.RequireNewDestination, ct).ConfigureAwait(false);
             if (rename is { } error)
