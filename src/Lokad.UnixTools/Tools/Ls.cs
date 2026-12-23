@@ -22,6 +22,9 @@ public partial record LsArgs
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
+    [Argument("Long format without owner.", Short = 'g', AllowRepeated = true)] public bool OmitOwner { get; init; }
+    [Argument("Long format without group.", Short = 'o', AllowRepeated = true)] public bool OmitGroup { get; init; }
+    [Argument("Include all entries in directory order.", Short = 'f', AllowRepeated = true)] public bool AllUnsorted { get; init; }
     [Argument("Long format.", Short = 'l', AllowRepeated = true)] public bool LongFormat { get; init; }
     [Argument("List directories themselves, not their contents.", Short = 'd', Long = "directory", AllowRepeated = true)] public bool DirectoryAsEntry { get; init; }
     [Argument("Include hidden entries.", Short = 'a', Long = "all", AllowRepeated = true)] public bool IncludeDot { get; init; }
@@ -179,7 +182,9 @@ public sealed partial class Ls : IShellTool
                         {
                             switch (flag)
                             {
-                                case 'l': layout = Layout.Long; break;
+                                // The host's compact long layout already omits both identity columns.
+                                case 'g' or 'o' or 'l': layout = Layout.Long; break;
+                                case 'f': includeDot = true; order = Order.None; break;
                                 case '1' when layout != Layout.Long: layout = Layout.Single; break;
                                 case 'm': layout = Layout.Commas; break;
                                 case 'x': layout = Layout.Across; break;

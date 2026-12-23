@@ -1,4 +1,5 @@
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Tools;
 
@@ -7,8 +8,55 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class LsTests
 {
     [Theory]
+    [InlineData("-f", ".\n..\nz\n.x\na\n")]
+    [InlineData("-ff --hide=z", ".\n..\nz\n.x\na\n")]
+    [InlineData("-fA", "z\n.x\na\n")]
+    [InlineData("-Af", ".\n..\nz\n.x\na\n")]
+    [InlineData("-SfA", "z\n.x\na\n")]
+    [InlineData("-fAS", "a\n.x\nz\n")]
+    [InlineData("-f --sort=name", ".\n..\n.x\na\nz\n")]
+    [InlineData("--sort=name -f", ".\n..\nz\n.x\na\n")]
+    [InlineData("--color=always -fA", "z\n.x\na\n")]
+    [InlineData("-fA --color=always", "z\n.x\na\n")]
+    public async Task UnsortedAllRespectsLaterSortAndVisibility(string options, string expected)
+    {
+        var host = new MockFileSystem
+        {
+            ListingOverride = _ => DirectoryListingResult.Success(
+                [new("z", FilePathKind.File), new(".x", FilePathKind.File), new("a", FilePathKind.File)])
+        };
+        host.AddFile("/z", "z");
+        host.AddFile("/.x", "xx");
+        host.AddFile("/a", "aaa");
+        var tool = UnixToolRegistry.All.Factories["ls"](BuildInvocation("ls", options.Split(' ')));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("-fl")]
+    [InlineData("-lf")]
+    [InlineData("-g")]
+    [InlineData("-o")]
+    [InlineData("-oggo")]
+    [InlineData("-g1")]
+    [InlineData("-mo")]
+    [InlineData("-gml")]
+    public async Task CompactLongListingOmitsBothIdentityColumns(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "aaa");
+        var tool = UnixToolRegistry.All.Factories["ls"](BuildInvocation("ls", flags, "a"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("-rwxrwxrwx 3 a\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-m1", "A.cs\nB.txt\nc.log\nm\n")]
     [InlineData("-1m", "A.cs, B.txt, c.log, m\n")]
+    [InlineData("-gom", "A.cs, B.txt, c.log, m\n")]
     [InlineData("-lm", "A.cs, B.txt, c.log, m\n")]
     [InlineData("-l --format=single-column", "A.cs\nB.txt\nc.log\nm\n")]
     [InlineData("--width 40 -w12 --format=commas", "A.cs, B.txt,\nc.log, m\n")]
