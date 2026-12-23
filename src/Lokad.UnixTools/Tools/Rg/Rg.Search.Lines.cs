@@ -17,7 +17,12 @@ public sealed partial class Rg
         Rg owner, IShellHost host, InputName path,
         PatternSet patterns, SearchBudget budget, SearchOutput groups, bool knownBinary, EncodingLineReader input) : IDisposable
     {
-        private readonly Queue<LineInfo> _before = new();
+        private readonly record struct BufferedLine(int Number, long Offset, byte[] Content, MatchCounts? Counts)
+        {
+            public LineInfo Line => new(Number, Content, LineKind.Context, Offset, null) { Counts = Counts };
+        }
+
+        private readonly Queue<BufferedLine> _before = new();
         private readonly bool _onlyMatching = owner._args.OnlyMatching && !owner._args.InvertMatch && !owner._args.JsonOutput;
         private readonly int _beforeLimit = knownBinary ? 0 : owner._beforeContext;
         private int _after;
@@ -84,7 +89,7 @@ public sealed partial class Rg
                     groups.Stats?.Add(1, 0);
                     while (Output.CanAcceptMore && _before.TryDequeue(out var before))
                     {
-                        await WriteAsync(before, null).ConfigureAwait(false);
+                        await WriteAsync(before.Line, null).ConfigureAwait(false);
                         Release(before);
                     }
                     if (Output.CanAcceptMore && _onlyMatching && occurrences != null && owner._replacement == null)
@@ -122,8 +127,13 @@ public sealed partial class Rg
                 }
                 else if (_beforeLimit > 0)
                 {
+                    byte[]? reuse = null;
                     if (_before.Count == _beforeLimit)
-                        Release(_before.Dequeue());
+                    {
+                        var evicted = _before.Dequeue();
+                        Release(evicted);
+                        reuse = evicted.Content;
+                    }
                     if (_before.Count == _before.EnsureCapacity(0))
                     {
                         // Include both arrays while Queue grows; keep this charge until disposal.
@@ -137,7 +147,7 @@ public sealed partial class Rg
                     _retainedMemory += retained;
                     var counts = positioned == null ? null : MatchCounts.Capture(positioned, budget, line.Length, cancellationToken);
                     _retainedMemory += counts?.ReservedBytes ?? 0;
-                    _before.Enqueue(new LineInfo(_lineNumber, line.ToArray(), LineKind.Context, offset, null) { Counts = counts });
+                    _before.Enqueue(new BufferedLine(_lineNumber, offset, ContextBuffer.Copy(line.Span, reuse), counts));
                 }
                 Completed = !Output.CanAcceptMore
                     || stop
@@ -188,7 +198,7 @@ public sealed partial class Rg
                     _separateBinaryGroup, budget, cancellationToken).ConfigureAwait(false);
         }
 
-        private void Release(LineInfo line)
+        private void Release(BufferedLine line)
         {
             var bytes = 2L * line.Content.Length + (line.Counts?.ReservedBytes ?? 0);
             _retainedMemory -= bytes;

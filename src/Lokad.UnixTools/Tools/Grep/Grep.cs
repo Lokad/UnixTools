@@ -1299,8 +1299,8 @@ public sealed partial class Grep : IShellTool
             && !_args.CountOnly
             && !_args.ListFilesOnly
             && !_args.Quiet;
-        Queue<LineInfo>? beforeLines = beforeContext > 0 && emitContextLines
-            ? new Queue<LineInfo>()
+        Queue<BufferedLine>? beforeLines = beforeContext > 0 && emitContextLines
+            ? new Queue<BufferedLine>()
             : null;
         var contextQueueCapacity = 0;
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
@@ -1361,13 +1361,14 @@ public sealed partial class Grep : IShellTool
             contextReadBytes += bytes;
         }
 
-        void RetainContextLine(Queue<LineInfo> lines, ReadOnlyMemory<byte> content)
+        void RetainContextLine(Queue<BufferedLine> lines, ReadOnlyMemory<byte> content)
         {
             // The current match has already consumed its full before-context window.
+            byte[]? reuse = null;
             if (lines.Count == beforeContext)
             {
-                var evicted = lines.Dequeue();
-                contextPayloadBytes -= evicted.Content.Length + ContextArrayOverhead;
+                reuse = lines.Dequeue().Content;
+                contextPayloadBytes -= reuse.Length + ContextArrayOverhead;
             }
 
             if (lines.Count == contextQueueCapacity)
@@ -1383,7 +1384,7 @@ public sealed partial class Grep : IShellTool
             var payloadBytes = (long)content.Length + ContextArrayOverhead;
             CheckContextMemory(payloadBytes);
             // Exact copies cannot pin a host batch or be overwritten by the reusable reader.
-            lines.Enqueue(new LineInfo(progress.LineNumber, progress.ByteOffset, content.ToArray()));
+            lines.Enqueue(new BufferedLine(progress.LineNumber, progress.ByteOffset, ContextBuffer.Copy(content.Span, reuse)));
             contextPayloadBytes += payloadBytes;
         }
 
@@ -1545,7 +1546,7 @@ public sealed partial class Grep : IShellTool
                         {
                             if (beforeLine.LineNumber > lastOutputLine)
                             {
-                                if (!await WriteContextLineAsync(beforeLine, isMatch: false).ConfigureAwait(false))
+                                if (!await WriteContextLineAsync(beforeLine.Line, isMatch: false).ConfigureAwait(false))
                                     return true;
                             }
                         }
@@ -1776,6 +1777,11 @@ public sealed partial class Grep : IShellTool
             LineNumber++;
             ByteOffset += (long)record.Content.Length + (record.HasTerminator ? 1 : 0);
         }
+    }
+
+    private readonly record struct BufferedLine(long LineNumber, long ByteOffset, byte[] Content)
+    {
+        public LineInfo Line => new(LineNumber, ByteOffset, Content);
     }
 
     private readonly record struct LineInfo(long LineNumber, long ByteOffset, ReadOnlyMemory<byte> Content);
