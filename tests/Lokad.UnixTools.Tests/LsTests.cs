@@ -8,11 +8,30 @@ using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Tree;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed partial class LsTests
 {
+    [Theory]
+    [InlineData("-1", "\n")]
+    [InlineData("--zero", "\0")]
+    public async Task SingleColumnOutputSpansBuffersAndOrdersLateEntries(string option, string end)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        var names = Enumerable.Range(0, 5000).Select(i => $"report {i:D5}.txt").ToArray();
+        host.EnqueueDirectoryEntries(names.Skip(1).Append(names[0])
+            .Select(name => new DirectoryEntry(name, FilePathKind.File)).ToArray());
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", option, "reports")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.All(host.Appends, item => Assert.Equal(FileDescriptor.StdOut, item.Descriptor));
+        Assert.Equal(string.Join(end, names) + end, string.Concat(host.Appends.Select(item => Utf8Text.Decode(item.Content))));
+    }
+
     [Fact]
     public async Task Ls_DisappearingListedEntryKeepsZeroSizeForSortingAndOutput()
     {

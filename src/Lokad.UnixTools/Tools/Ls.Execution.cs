@@ -293,7 +293,16 @@ public sealed partial class Ls
                         listed[index] = entry with { Label = Measure(entry.DisplayName, labels) };
                     }
                 }
-                listed.SortWithCancellation(CompareEntries, cancellationToken);
+                // Listings can already be in the requested order. Check after metadata
+                // resolution, since delayed entries may have moved relative to their peers.
+                for (var index = 1; index < listed.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (CompareEntries(listed[index - 1], listed[index]) <= 0)
+                        continue;
+                    listed.SortWithCancellation(CompareEntries, cancellationToken);
+                    break;
+                }
 
                 if (MultiEntry)
                 {
@@ -310,8 +319,11 @@ public sealed partial class Ls
                         cancellationToken.ThrowIfCancellationRequested();
                         if (!output.IsOpen)
                             break;
-                        await output.WriteAsync(FormatEntry(NeedsWidths ? entry.Label.Bytes : Display(entry.DisplayName), entry.Kind, entry.Metadata, now))
-                            .ConfigureAwait(false);
+                        var display = NeedsWidths ? entry.Label.Bytes : Display(entry.DisplayName);
+                        if (!_args.LongFormat && _indicators == Indicators.None &&
+                            output.TryWriteRecord(display.Span, _args.Zero ? (byte)0 : (byte)'\n'))
+                            continue;
+                        await output.WriteAsync(FormatEntry(display, entry.Kind, entry.Metadata, now)).ConfigureAwait(false);
                     }
                 }
                 // Publish this directory before loading any descendants.
