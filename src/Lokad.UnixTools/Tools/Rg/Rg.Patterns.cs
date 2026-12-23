@@ -170,7 +170,7 @@ public sealed partial class Rg
 
             var line = TrimRecord(content);
             if (_fixedString && _boundary is LiteralBoundary.None or LiteralBoundary.Word && !NeedsUnicodeFixedMatcher(line))
-                return GetFixedMatcher(cancellationToken).IsMatch(line, _boundary == LiteralBoundary.Word, out _, cancellationToken);
+                return GetFixedMatcher(cancellationToken).IsMatch(line, _boundary == LiteralBoundary.Word, cancellationToken);
             var matched = false;
             VisitMatches(line, MatchTraversal.Occurrences, cancellationToken, MatchStartLimit.Unbounded, _ =>
             {

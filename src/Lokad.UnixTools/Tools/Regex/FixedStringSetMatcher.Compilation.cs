@@ -8,21 +8,13 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 {
     private const int CompilationCancellationPollingInterval = 4_096;
 
-    // Value-type generic instantiations receive separate JIT bodies, so this test and the
-    // guarded fallback work disappear from the byte-only automaton loops.
-    private static bool DetectsUnicodeFallback<TSearchMode>()
-        where TSearchMode : struct =>
-        typeof(TSearchMode) == typeof(UnicodeFallbackSearchMode);
-
     public FixedStringSetMatcher(
         IReadOnlyList<ReadOnlyMemory<byte>> patterns,
         bool ignoreCase,
-        bool detectUnicodeFallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         _ignoreCase = ignoreCase;
-        _detectUnicodeFallback = detectUnicodeFallback;
         var firstEmptyPatternIndex = -1;
         using var compilation = new AhoCorasickCompilation<byte>(
             AhoCorasickEdgeIndexing.Linear,

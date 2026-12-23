@@ -19,7 +19,7 @@ public sealed partial class Rg
                 && (_hasNonAsciiPattern || !System.Text.Ascii.IsValid(content.Span));
 
         private FixedStringSetMatcher GetFixedMatcher(CancellationToken cancellationToken) =>
-            _fixedMatcher ??= new FixedStringSetMatcher(_patterns, _ignoreCase, detectUnicodeFallback: false, cancellationToken);
+            _fixedMatcher ??= new FixedStringSetMatcher(_patterns, _ignoreCase, cancellationToken);
 
         public void VisitMatches(
             ReadOnlyMemory<byte> content,

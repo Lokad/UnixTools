@@ -13,7 +13,6 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             ["c"u8.ToArray(), "abcde"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         matcher.BeginSearch(Encoding.UTF8.GetBytes(content), wordMatch ? LiteralBoundary.Word : LiteralBoundary.None,
             includeTerminalEmpty: false, CancellationToken.None);
@@ -33,7 +32,6 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             ["c"u8.ToArray(), "abcde"u8.ToArray(), "de"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         matcher.BeginSearch(
             "abcde--de"u8.ToArray(),
@@ -56,7 +54,6 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             ["ab"u8.ToArray(), "abc"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         matcher.BeginSearch(
             "abc"u8.ToArray(),
@@ -80,7 +77,6 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             [longPattern, "a"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
 
         var firstSearchAllocations = MeasureSearchAllocations();
@@ -113,7 +109,6 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             ["absent"u8.ToArray(), "later"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         using var cts = new CancellationTokenSource();
         matcher.BeginSearch(
@@ -136,7 +131,6 @@ public sealed class FixedStringSetMatcherTests
         Assert.Throws<OperationCanceledException>(() => new FixedStringSetMatcher(
             ["absent"u8.ToArray(), "later"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             cts.Token));
     }
 
@@ -159,10 +153,9 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             patterns,
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
 
-        Assert.True(matcher.IsMatch(patterns[^1], wordMatch: false, out _, CancellationToken.None));
+        Assert.True(matcher.IsMatch(patterns[^1], wordMatch: false, CancellationToken.None));
     }
 
     [Fact]
@@ -177,20 +170,14 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             [longPattern, "needle"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
 
-        Assert.True(matcher.IsMatch(content, wordMatch: false, out _, CancellationToken.None));
+        Assert.True(matcher.IsMatch(content, wordMatch: false, CancellationToken.None));
 
-        // Check unused occurrence storage directly: runtime allocations can upset a zero-byte
-        // budget, while pooled or warmed-up storage can hide an occurrence-search regression.
-        var pendingStorage = typeof(FixedStringSetMatcher).GetField(
-            "_pendingStorage",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        Assert.NotNull(pendingStorage);
-        Assert.Equal(
-            Activator.CreateInstance(pendingStorage.FieldType),
-            pendingStorage.GetValue(matcher));
+        Assert.False(matcher.HasOccurrenceStorage);
+        matcher.BeginSearch(content, LiteralBoundary.None, false, CancellationToken.None);
+        Assert.True(matcher.TryFindNext(MatchStartLimit.Unbounded, out _, out _));
+        Assert.True(matcher.HasOccurrenceStorage);
     }
 
     [Fact]
@@ -200,10 +187,9 @@ public sealed class FixedStringSetMatcherTests
         using (var warmup = new FixedStringSetMatcher(
                    [ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty],
                    ignoreCase: false,
-                   detectUnicodeFallback: false,
                    CancellationToken.None))
         {
-            Assert.True(warmup.IsMatch("x"u8.ToArray(), wordMatch: false, out _, CancellationToken.None));
+            Assert.True(warmup.IsMatch("x"u8.ToArray(), wordMatch: false, CancellationToken.None));
         }
 
         var patterns = new ReadOnlyMemory<byte>[PatternCount];
@@ -214,11 +200,10 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             patterns,
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         var allocations = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.True(matcher.IsMatch("x"u8.ToArray(), wordMatch: false, out _, CancellationToken.None));
+        Assert.True(matcher.IsMatch("x"u8.ToArray(), wordMatch: false, CancellationToken.None));
         Assert.True(
             allocations < 50_000,
             $"Expected compilation to stop at the first empty pattern, allocated {allocations:N0} bytes.");
@@ -231,13 +216,11 @@ public sealed class FixedStringSetMatcherTests
         using (var warmup = new FixedStringSetMatcher(
                    ["A"u8.ToArray(), "a"u8.ToArray()],
                    ignoreCase: true,
-                   detectUnicodeFallback: false,
                    CancellationToken.None))
         {
             Assert.True(warmup.IsMatch(
                 "a"u8.ToArray(),
                 wordMatch: false,
-                out _,
                 CancellationToken.None));
         }
 
@@ -251,14 +234,12 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             patterns,
             ignoreCase: true,
-            detectUnicodeFallback: false,
             CancellationToken.None);
         var allocations = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.True(matcher.IsMatch(
             "a"u8.ToArray(),
             wordMatch: false,
-            out _,
             CancellationToken.None));
         Assert.True(
             allocations < 50_000,
@@ -271,69 +252,15 @@ public sealed class FixedStringSetMatcherTests
         using var matcher = new FixedStringSetMatcher(
             ["first"u8.ToArray(), "second"u8.ToArray()],
             ignoreCase: false,
-            detectUnicodeFallback: false,
             CancellationToken.None);
 
         Assert.False(matcher.IsMatch(
             "firstx xsecond"u8.ToArray(),
             wordMatch: true,
-            out _,
             CancellationToken.None));
         Assert.True(matcher.IsMatch(
             "firstx second"u8.ToArray(),
             wordMatch: true,
-            out _,
             CancellationToken.None));
-    }
-
-    [Fact]
-    public void BooleanSearchDetectsUnicodeDuringPrimaryScan()
-    {
-        using var matcher = new FixedStringSetMatcher(
-            ["needle"u8.ToArray()],
-            ignoreCase: false,
-            detectUnicodeFallback: true,
-            CancellationToken.None);
-
-        Assert.False(matcher.IsMatch(
-            "plain text"u8.ToArray(),
-            wordMatch: true,
-            out var asciiFallbackStart,
-            CancellationToken.None));
-        Assert.Equal(-1, asciiFallbackStart);
-
-        Assert.False(matcher.IsMatch(
-            Encoding.UTF8.GetBytes("é plain text"),
-            wordMatch: true,
-            out var unrelatedUnicodeFallbackStart,
-            CancellationToken.None));
-        Assert.Equal(-1, unrelatedUnicodeFallbackStart);
-
-        Assert.False(matcher.IsMatch(
-            Encoding.UTF8.GetBytes("éneedle"),
-            wordMatch: true,
-            out var unicodeFallbackStart,
-            CancellationToken.None));
-        Assert.Equal(2, unicodeFallbackStart);
-
-        using var insensitiveMatcher = new FixedStringSetMatcher(
-            ["needle"u8.ToArray()],
-            ignoreCase: true,
-            detectUnicodeFallback: true,
-            CancellationToken.None);
-        Assert.False(insensitiveMatcher.IsMatch(
-            Encoding.UTF8.GetBytes("é plain text"),
-            wordMatch: false,
-            out var insensitiveFallbackStart,
-            CancellationToken.None));
-        Assert.Equal(0, insensitiveFallbackStart);
-
-        var lateUnicode = Encoding.UTF8.GetBytes($"{new string('x', 1_000)}K");
-        Assert.False(insensitiveMatcher.IsMatch(
-            lateUnicode,
-            wordMatch: false,
-            out var lateUnicodeFallbackStart,
-            CancellationToken.None));
-        Assert.Equal(995, lateUnicodeFallbackStart);
     }
 }

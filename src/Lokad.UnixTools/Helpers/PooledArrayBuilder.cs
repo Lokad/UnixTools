@@ -53,18 +53,6 @@ internal struct PooledArrayBuilder<T> : IDisposable
         Count += items.Length;
     }
 
-    public void AddRepeated(T item, int count)
-    {
-        if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count));
-        if (count == 0)
-            return;
-
-        EnsureCapacity(checked(Count + count));
-        GetItems().AsSpan(Count, count).Fill(item);
-        Count += count;
-    }
-
     public void Dispose()
     {
         if (_items is not { } items)

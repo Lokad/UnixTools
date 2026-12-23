@@ -36,6 +36,8 @@ internal struct AhoCorasickPendingStorage<TValue> : IDisposable
     private bool _sparseWasOversized;
     private CancellationToken _cancellationToken;
 
+    internal readonly bool HasStorage => _denseEntries != null || _sparseStorage != null;
+
     public void Reset(
         int maximumCapacity,
         AhoCorasickTerminalPattern[] terminalPatterns,

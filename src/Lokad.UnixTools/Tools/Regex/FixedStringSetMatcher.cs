@@ -18,7 +18,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
     private readonly int _emptyTerminalIndex;
     private readonly int _maximumPatternLength;
     private readonly bool _ignoreCase;
-    private readonly bool _detectUnicodeFallback;
     private AhoCorasickPendingStorage<PendingValue> _pendingStorage;
     private ReadOnlyMemory<byte> _searchContent;
     private int _scanIndex;
@@ -27,21 +26,10 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
     private LiteralBoundary _boundary;
     private bool _includeTerminalEmpty;
     private bool _terminalEmptyAdded;
-    private int _unicodeFallbackStart;
     private CancellationToken _cancellationToken;
     private int _bytesBeforeCancellationCheck;
 
-    private readonly struct ByteOnlySearchMode
-    {
-    }
-
-    private readonly struct UnicodeFallbackSearchMode
-    {
-    }
-
-    public bool RequiresUnicodeFallback => _unicodeFallbackStart >= 0;
-
-    public int UnicodeFallbackStart => _unicodeFallbackStart;
+    internal bool HasOccurrenceStorage => _pendingStorage.HasStorage;
 
     public void BeginSearch(
         ReadOnlyMemory<byte> content,
@@ -64,7 +52,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
         _boundary = boundary;
         _includeTerminalEmpty = includeTerminalEmpty;
         _terminalEmptyAdded = false;
-        _unicodeFallbackStart = -1;
         _scanIndex = -1;
         _nextAllowedStart = 0;
         _nodeIndex = 0;
@@ -78,36 +65,11 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
     public bool IsMatch(
         ReadOnlyMemory<byte> content,
         bool wordMatch,
-        out int unicodeFallbackStart,
         CancellationToken cancellationToken)
-    {
-        return _detectUnicodeFallback
-            ? IsMatch<UnicodeFallbackSearchMode>(
-                content,
-                wordMatch,
-                out unicodeFallbackStart,
-                cancellationToken)
-            : IsMatch<ByteOnlySearchMode>(
-                content,
-                wordMatch,
-                out unicodeFallbackStart,
-                cancellationToken);
-    }
-
-    private bool IsMatch<TSearchMode>(
-        ReadOnlyMemory<byte> content,
-        bool wordMatch,
-        out int unicodeFallbackStart,
-        CancellationToken cancellationToken)
-        where TSearchMode : struct
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _unicodeFallbackStart = -1;
         if (_emptyTerminalIndex >= 0)
-        {
-            unicodeFallbackStart = -1;
             return true;
-        }
 
         var input = content.Span;
         var nodeIndex = 0;
@@ -120,22 +82,11 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                 bytesBeforeCancellationCheck = 4_096;
             }
 
-            var value = input[scanIndex];
-            if (DetectsUnicodeFallback<TSearchMode>() && _ignoreCase && value >= 0x80)
-            {
-                _unicodeFallbackStart = Math.Max(0, scanIndex - _maximumPatternLength + 1);
-                unicodeFallbackStart = _unicodeFallbackStart;
-                return false;
-            }
-
-            nodeIndex = GetNextNode(nodeIndex, Normalize(value));
+            nodeIndex = GetNextNode(nodeIndex, Normalize(input[scanIndex]));
             var terminalIndex = _nodes[nodeIndex].TerminalIndex;
             if (terminalIndex >= 0
                 && TerminalMatches(terminalIndex, scanIndex, input, wordMatch))
-            {
-                unicodeFallbackStart = -1;
                 return true;
-            }
 
             for (var outputNode = _nodes[nodeIndex].OutputLink;
                  outputNode >= 0;
@@ -143,20 +94,10 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
             {
                 terminalIndex = _nodes[outputNode].TerminalIndex;
                 if (TerminalMatches(terminalIndex, scanIndex, input, wordMatch))
-                {
-                    unicodeFallbackStart = -1;
                     return true;
-                }
-            }
-
-            if (DetectsUnicodeFallback<TSearchMode>() && _unicodeFallbackStart >= 0)
-            {
-                unicodeFallbackStart = _unicodeFallbackStart;
-                return false;
             }
         }
 
-        unicodeFallbackStart = -1;
         return false;
 
         bool TerminalMatches(
@@ -165,22 +106,10 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
             ReadOnlySpan<byte> searchInput,
             bool requireWordMatch)
         {
-            var pattern = _terminalPatterns[terminalIndex];
-            var start = matchEndIndex - pattern.Length + 1;
-            var end = start + pattern.Length;
             if (!requireWordMatch)
                 return true;
-
-            if (DetectsUnicodeFallback<TSearchMode>()
-                && ((start > 0 && searchInput[start - 1] >= 0x80)
-                    || (end < searchInput.Length && searchInput[end] >= 0x80)))
-            {
-                _unicodeFallbackStart = _unicodeFallbackStart < 0
-                    ? start
-                    : Math.Min(_unicodeFallbackStart, start);
-                return false;
-            }
-
+            var end = matchEndIndex + 1;
+            var start = end - _terminalPatterns[terminalIndex].Length;
             return (start == 0 || !FixedStringMatcher.IsWordByte(searchInput[start - 1]))
                    && (end == searchInput.Length || !FixedStringMatcher.IsWordByte(searchInput[end]));
         }
@@ -188,22 +117,7 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
     public bool TryFindNext(MatchStartLimit limit, out int matchStart, out int matchLength)
     {
-        return _detectUnicodeFallback
-            ? TryFindNext<UnicodeFallbackSearchMode>(limit, out matchStart, out matchLength)
-            : TryFindNext<ByteOnlySearchMode>(limit, out matchStart, out matchLength);
-    }
-
-    private bool TryFindNext<TSearchMode>(MatchStartLimit limit, out int matchStart, out int matchLength)
-        where TSearchMode : struct
-    {
         _cancellationToken.ThrowIfCancellationRequested();
-        if (DetectsUnicodeFallback<TSearchMode>() && _unicodeFallbackStart >= 0)
-        {
-            matchStart = 0;
-            matchLength = 0;
-            return false;
-        }
-
         var lastStart = Math.Min(_searchContent.Length, limit.InclusiveOffset);
         // Finish any literal starting within the limit without truncating word checks.
         // Keep candidates from lookahead: the caller can extend the next search's limit.
@@ -217,17 +131,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                 if (candidate.Start > lastStart)
                     break;
                 var candidateLength = _terminalPatterns[candidate.TerminalIndex].Length;
-                if (DetectsUnicodeFallback<TSearchMode>()
-                    && candidateLength == 0
-                    && candidate.Start < _searchContent.Length
-                    && _searchContent.Span[candidate.Start] >= 0x80)
-                {
-                    _unicodeFallbackStart = candidate.Start;
-                    matchStart = 0;
-                    matchLength = 0;
-                    return false;
-                }
-
                 matchStart = candidate.Start;
                 matchLength = candidateLength;
                 RemoveCandidate(candidate.Start);
@@ -240,12 +143,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
             if (_scanIndex < lastScan)
             {
                 ScanNextByte();
-                if (DetectsUnicodeFallback<TSearchMode>() && _unicodeFallbackStart >= 0)
-                {
-                    matchStart = 0;
-                    matchLength = 0;
-                    return false;
-                }
                 continue;
             }
 
@@ -277,14 +174,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
             _scanIndex++;
             var value = _searchContent.Span[_scanIndex];
-            if (DetectsUnicodeFallback<TSearchMode>() && _ignoreCase && value >= 0x80)
-            {
-                _unicodeFallbackStart = Math.Max(
-                    _nextAllowedStart,
-                    _scanIndex - _maximumPatternLength + 1);
-                return;
-            }
-
             if (_emptyTerminalIndex >= 0)
                 AddCandidate(_scanIndex, _emptyTerminalIndex);
 
@@ -292,19 +181,11 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
             var terminalIndex = _nodes[_nodeIndex].TerminalIndex;
             if (terminalIndex >= 0)
-            {
                 EvaluateTerminal(terminalIndex);
-                if (DetectsUnicodeFallback<TSearchMode>() && _unicodeFallbackStart >= 0)
-                    return;
-            }
             for (var outputNode = _nodes[_nodeIndex].OutputLink;
                  outputNode >= 0;
                  outputNode = _nodes[outputNode].OutputLink)
-            {
                 EvaluateTerminal(_nodes[outputNode].TerminalIndex);
-                if (DetectsUnicodeFallback<TSearchMode>() && _unicodeFallbackStart >= 0)
-                    return;
-            }
 
             void EvaluateTerminal(int matchedTerminalIndex)
             {
@@ -316,14 +197,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                     return;
                 if (_boundary == LiteralBoundary.Word)
                 {
-                    if (DetectsUnicodeFallback<TSearchMode>()
-                        && ((start > 0 && input[start - 1] >= 0x80)
-                            || (end < input.Length && input[end] >= 0x80)))
-                    {
-                        _unicodeFallbackStart = Math.Max(_nextAllowedStart, start);
-                        return;
-                    }
-
                     if ((start > 0 && FixedStringMatcher.IsWordByte(input[start - 1]))
                         || (end < input.Length && FixedStringMatcher.IsWordByte(input[end])))
                     {
@@ -333,7 +206,6 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
 
                 AddCandidate(start, matchedTerminalIndex);
             }
-
         }
 
         bool IsResolved(PendingCandidate pendingMatch)
