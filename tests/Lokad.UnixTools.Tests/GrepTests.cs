@@ -297,6 +297,20 @@ public partial class GrepTests
         Assert.Equal("/file.txt\n", fileSystem.GetOutput(FileDescriptor.StdOut));
     }
 
+    [Theory]
+    [InlineData("-Ec", "3\n")]
+    [InlineData("-Evc", "2\n")]
+    public async Task RegexCountCombinesBufferedAndSplitRecords(string option, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 20 };
+        host.AddFile("/input", "a\nred red\nblue\n---red\nblue");
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", option,
+            "^red|blue$", "/input")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task Grep_CountOutputsSelectedLineCount()
     {

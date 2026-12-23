@@ -1606,7 +1606,7 @@ public sealed partial class Grep : IShellTool
             {
                 // Skip only complete nonmatching records. Keep the requested context before
                 // the first possible hit, including a hit spanning the next window.
-                var bytes = reader.BufferedBytes;
+                var bytes = reader.BufferedBytes.Span;
                 var hit = bytes.IndexOf(literal.Span);
                 var end = hit < 0 ? bytes.Length : hit;
                 for (var i = 0; i <= beforeContext && end >= 0; i++)
@@ -1616,6 +1616,36 @@ public sealed partial class Grep : IShellTool
                     progress.Advance(bytes[..(end + 1)].Count(_recordEnd.Span[0]), end + 1);
                     reader.SkipBufferedRecords(end + 1);
                 }
+            }
+            else if (counting && !_maxMatches.HasValue && !_args.IgnoreBinary)
+            {
+                // A count retains no subjects. Match complete records directly in the
+                // current borrow, leaving split records and terminal errors to the reader.
+                var batch = reader.BufferedBytes;
+                var consumed = 0;
+                var lines = 0;
+                try
+                {
+                    while (consumed < batch.Length)
+                    {
+                        var end = batch.Span[consumed..].IndexOf(_recordEnd.Span[0]);
+                        if (end < 0)
+                            break;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var subject = batch.Slice(consumed, end);
+                        consumed += end + 1;
+                        lines++;
+                        if (patternSet.IsMatch(subject, cancellationToken) != _args.InvertMatch)
+                            progress.TrySelect(null);
+                    }
+                }
+                finally
+                {
+                    // A provider error still consumes its subject on a shared descriptor.
+                    if (consumed > 0)
+                        reader.SkipBufferedRecords(consumed);
+                }
+                progress.Advance(lines, consumed);
             }
             if (!reader.TryReadBufferedRecord(out var record))
             {
