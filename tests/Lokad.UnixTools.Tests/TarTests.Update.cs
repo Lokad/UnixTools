@@ -9,6 +9,62 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("-uf t a", 0)]
+    [InlineData("--delete -f t a missing", 2)]
+    public async Task RewriteWithoutChangesNeverOpensStaging(string flags, int expected)
+    {
+        var host = new MockFileSystem
+        {
+            SupplyFileIdentities = true,
+            BeforeWritableOpen = _ => Assert.Fail("Unexpected staging file"),
+            BeforeFileTransfer = _ => Assert.Fail("Unexpected replacement"),
+            FailOpenFileAppends = true
+        };
+        var original = await TimedArchiveAsync();
+        host.AddFile("/t", original);
+        host.AddFile("/a", "ignored", DateTimeOffset.FromUnixTimeSeconds(10));
+        var lookup = new FilePathLookup(new ShellPath("/t"), FileLinkFollowing.NoFollow);
+        var before = await host.GetPathInfoAsync(lookup, FilePathInfoRequest.Metadata, CancellationToken.None);
+        long written = 0;
+        host.BeforeAppend = (fd, bytes, _) =>
+        {
+            if (fd != FileDescriptor.StdErr)
+                written += bytes.Length;
+        };
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", flags.Split(' ')));
+        Assert.Equal(expected, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, written);
+        Assert.Equal(original, host.ReadFileBytes("/t"));
+        var after = await host.GetPathInfoAsync(lookup, FilePathInfoRequest.Metadata, CancellationToken.None);
+        Assert.Equal(before.Metadata.Identity, after.Metadata.Identity);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateOnlyReplaysTheCapturedPrefixWhenNeeded(bool changed)
+    {
+        var host = new MockFileSystem();
+        const int length = 1024 * 1024;
+        using var content = new MemoryStream(new byte[length]);
+        var time = DateTimeOffset.FromUnixTimeSeconds(10);
+        var original = await CreateArchiveAsync(new UstarTarEntry(TarEntryType.RegularFile, "a")
+            { DataStream = content, ModificationTime = time });
+        host.AddFile("/t", original);
+        host.AddFile("/a", "new", time.AddSeconds(changed ? 1 : 0));
+        var command = UnixToolRegistry.All.Factories["tar"](Invocation("tar", "-uf", "t", "a"));
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(original.Length + (changed ? 512 + length + 3 : 0), host.ReadBytesConsumed);
+        var bytes = host.ReadFileBytes("/t");
+        Assert.True(bytes.AsSpan().StartsWith(original.AsSpan(0, length + 512)));
+        using var reader = new TarReader(new MemoryStream(bytes));
+        Assert.Equal(length, reader.GetNextEntry()?.Length);
+        Assert.Equal(changed ? "a" : null, reader.GetNextEntry()?.Name);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-rf", false, false)]
     [InlineData("-uf", false, true)]
     [InlineData("-rf", true, true)]
@@ -262,6 +318,7 @@ public sealed partial class TarTests
     [InlineData("missing")]
     [InlineData("member")]
     [InlineData("close-input")]
+    [InlineData("close-replay")]
     [InlineData("close-output")]
     [InlineData("write")]
     [InlineData("admission")]
@@ -296,7 +353,7 @@ public sealed partial class TarTests
                 host.AddFile("/t", "other");
             if (fault == "cancel" && closes == 1)
                 cancel.Cancel();
-            return (fault, closes) is ("close-input", 1) or ("close-output", 2)
+            return (fault, closes) is ("close-input", 1) or ("close-replay", 2) or ("close-output", 3)
                 ? new OperationError("close rejected\n") : null;
         };
         if (fault == "rename")

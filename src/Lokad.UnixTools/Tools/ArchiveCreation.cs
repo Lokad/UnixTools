@@ -24,14 +24,39 @@ internal sealed class ArchiveCreation(
     /// <summary>Set by a writer that can finish a valid archive after skipping inaccessible inputs.</summary>
     public bool Incomplete { get; set; }
 
-    public async Task<int> WriteAsync(FileDescriptor descriptor, Func<Stream, Task<bool>> generate)
+    private FileDescriptor? _descriptor;
+    private Stream? _output;
+
+    public Task<int> WriteAsync(FileDescriptor descriptor, Func<Stream, Task<bool>> generate) =>
+        WriteAsync(() => generate(BeginOutput(descriptor)));
+
+    // A rewrite may determine that no output is needed. Once attached, the
+    // stream and its owned descriptor are retired by WriteAsync on all paths.
+    internal Stream BeginOutput(FileDescriptor descriptor)
+    {
+        if (_descriptor != null)
+            throw new InvalidOperationException("Archive output is already open.");
+        _descriptor = descriptor;
+        return _output = diagnostics.CreateOutputStream(descriptor, token);
+    }
+
+    internal async Task<int> WriteAsync(Func<Task<bool>> generate)
     {
         var completed = false;
         OperationError? closeError;
         try
         {
-            await using var output = diagnostics.CreateOutputStream(descriptor, token);
-            if (!await generate(output).ConfigureAwait(false))
+            bool success;
+            try
+            {
+                success = await generate().ConfigureAwait(false);
+            }
+            finally
+            {
+                if (_output != null)
+                    await _output.DisposeAsync().ConfigureAwait(false);
+            }
+            if (!success)
                 return 1;
             token.ThrowIfCancellationRequested();
             completed = true;
@@ -50,8 +75,8 @@ internal sealed class ArchiveCreation(
         catch (ShellDescriptorWriteException error)
         {
             token.ThrowIfCancellationRequested();
-            if (archive == null)
-                diagnostics.Observe(descriptor, DescriptorWriteResult.Failure(error.Error));
+            if (archive == null && _descriptor is { } output)
+                diagnostics.Observe(output, DescriptorWriteResult.Failure(error.Error));
             if (!_inputFailed)
                 await ReportAsync(error.Error).ConfigureAwait(false);
             return 1;
@@ -63,7 +88,7 @@ internal sealed class ArchiveCreation(
         }
         finally
         {
-            closeError = archive == null ? null :
+            closeError = archive == null || _descriptor is not { } descriptor ? null :
                 await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !completed).ConfigureAwait(false);
         }
 

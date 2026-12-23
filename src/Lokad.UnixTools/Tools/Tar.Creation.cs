@@ -96,7 +96,7 @@ public sealed partial class Tar
                 {
                     Stream target = compressed ?? output;
 
-                    completed = await WriteSourcesAsync(host, groups, diagnostics, creation, target, null, ct).ConfigureAwait(false);
+                    completed = await WriteSourcesAsync(host, groups, diagnostics, creation, () => ValueTask.FromResult<Stream?>(target), null, ct).ConfigureAwait(false);
                     return completed;
                 }
                 finally
@@ -120,13 +120,22 @@ public sealed partial class Tar
     }
 
     private async Task<bool> WriteSourcesAsync(IShellHost host, IReadOnlyList<InputGroup> groups,
-        ShellDiagnosticWriter diagnostics, ArchiveCreation creation, Stream target, RewriteState? rewrite, CancellationToken ct)
+        ShellDiagnosticWriter diagnostics, ArchiveCreation creation, Func<ValueTask<Stream?>> start, RewriteState? rewrite, CancellationToken ct)
     {
-        var writer = new TarWriter(target, _creation.Format, leaveOpen: true);
+        Stream? target = null;
+        TarWriter? writer = null;
         var wroteEntry = false;
         var entriesCompleted = false;
         try
         {
+            // Appends validate and copy the original in one pass, before
+            // opening any sources. Updates can wait for the first new member.
+            if (_mode == Mode.Append)
+            {
+                target = await start().ConfigureAwait(false);
+                if (target == null)
+                    return false;
+            }
             foreach (var group in groups)
             {
                 var members = new ArchiveMemberSelector(group.Paths, group.Directory.Absolute, group.Recursive,
@@ -210,13 +219,19 @@ public sealed partial class Tar
 
             // TarWriter emits nothing without entries, including when '.' is empty.
             // An empty TAR needs two 512-byte zero records.
-            if (!wroteEntry)
+            if (!wroteEntry && (rewrite == null || rewrite.NeedsOutput))
+            {
+                target ??= await start().ConfigureAwait(false);
+                if (target == null)
+                    return false;
                 await target.WriteAsync(new byte[2 * 512], ct).ConfigureAwait(false);
+            }
             entriesCompleted = true;
         }
         finally
         {
-            ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
+            if (writer != null)
+                ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
         }
         return true;
 
@@ -245,6 +260,13 @@ public sealed partial class Tar
                     .ConfigureAwait(false);
                 return true;
             }
+            if (target == null)
+            {
+                target = await start().ConfigureAwait(false);
+                if (target == null)
+                    return false;
+            }
+            writer ??= new TarWriter(target, _creation.Format, leaveOpen: true);
             if (entry.IsDirectory)
                 await writer.WriteEntryAsync(written, ct).ConfigureAwait(false);
             else

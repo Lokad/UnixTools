@@ -11,10 +11,12 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Tar
 {
-    private sealed class RewriteState(ShellPath temporary, bool update, MemoryCapacity memory)
+    private sealed class RewriteState(bool update, MemoryCapacity memory, bool exists)
     {
         private readonly Dictionary<string, Queue<DateTimeOffset>>? _times = update ? new(StringComparer.Ordinal) : null;
         internal bool Changed { get; set; }
+        internal bool NeedsOutput => !exists || Changed;
+        internal TemporaryOutput? Stage { get; set; }
 
         internal void Remember(TarEntry entry)
         {
@@ -32,7 +34,7 @@ public sealed partial class Tar
 
         internal bool Skip(FileTreeEntry entry, ReadOnlySpan<char> name, CancellationToken token)
         {
-            if (entry.Path.Equals(temporary))
+            if (Stage is { } stage && entry.Path.Equals(stage.Path.Absolute))
                 return true;
             if (_times == null || !_times.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var times))
                 return false;
@@ -101,19 +103,22 @@ public sealed partial class Tar
             return false;
         }
 
-        var temporary = await TemporaryOutput.CreateAsync(host, path, ".tar-tmp", Reserved, ct).ConfigureAwait(false);
-        if (temporary.Opened.FileDescriptor is not { } output)
-            return await FileErrorAsync(temporary.Opened.Error ?? new OperationError("Cannot create temporary archive\n"))
-                .ConfigureAwait(false);
         var published = false;
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
-        var rewrite = new RewriteState(temporary.Path.Absolute, _mode == Mode.Update, memory);
         var creation = new ArchiveCreation(host, "tar", path, diagnostics, ct);
+        var rewrite = new RewriteState(_mode == Mode.Update, memory, exists);
+        const int bufferSize = 32768;
+        var hasContent = exists && resolved.Info.Metadata.Size != 0;
+        var inspectFirst = hasContent && _mode is Mode.Update or Mode.Delete;
+        byte[] buffer = [];
+        var originalLength = 0L;
+        var removed = new List<(long Start, long End)>();
         try
         {
-            // ArchiveCreation owns output from this call, including failure paths.
-            var result = await creation.WriteAsync(output, BuildAsync).ConfigureAwait(false);
-            if (result != 0 || exists && !rewrite.Changed)
+            memory.Grow(bufferSize + 512 + sizeof(long) * (long)selection.Requests.Count);
+            buffer = new byte[bufferSize];
+            var result = await creation.WriteAsync(BuildAsync).ConfigureAwait(false);
+            if (result != 0 || exists && !rewrite.Changed || rewrite.Stage is not { } temporary)
                 return result;
 
             ct.ThrowIfCancellationRequested();
@@ -135,48 +140,98 @@ public sealed partial class Tar
         }
         finally
         {
-            if (!published)
-                await temporary.DiscardAsync(host, diagnostics, "tar", ct).ConfigureAwait(false);
+            if (!published && rewrite.Stage is { } pending)
+                await pending.DiscardAsync(host, diagnostics, "tar", ct).ConfigureAwait(false);
         }
 
-        async Task<bool> BuildAsync(Stream target)
+        async Task<bool> BuildAsync()
         {
-            if (exists && resolved.Info.Metadata.Size != 0)
+            // Validate the captured archive before any staging for update and
+            // delete. A failed selection and an unchanged update need no writes.
+            if (inspectFirst)
             {
-                var opened = await host.OpenInputAsync(path.Lookup, resolved.File, allowFifo: false, ct).ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } descriptor)
-                {
-                    await FileErrorAsync(opened.Error ?? new OperationError("Cannot open archive\n")).ConfigureAwait(false);
+                if (!await ReadOriginalAsync(null).ConfigureAwait(false))
                     return false;
-                }
-                var complete = false;
-                OperationError? close;
-                try
+                if (creation.Incomplete)
+                    return true; // ArchiveCreation reports the missing requests with status 2.
+            }
+            return await WriteSourcesAsync(host, groups, diagnostics, creation, StartAsync, rewrite, ct).ConfigureAwait(false);
+        }
+
+        async ValueTask<Stream?> StartAsync()
+        {
+            var stage = await TemporaryOutput.CreateAsync(host, path, ".tar-tmp", Reserved, ct).ConfigureAwait(false);
+            if (stage.Opened.FileDescriptor is not { } descriptor)
+            {
+                await FileErrorAsync(stage.Opened.Error ?? new OperationError("Cannot create temporary archive\n"))
+                    .ConfigureAwait(false);
+                return null;
+            }
+            rewrite.Stage = stage;
+            var target = creation.BeginOutput(descriptor);
+            if (hasContent && !await ReadOriginalAsync(target).ConfigureAwait(false))
+                return null;
+            return target;
+        }
+
+        async Task<bool> ReadOriginalAsync(Stream? target)
+        {
+            var opened = await host.OpenInputAsync(path.Lookup, resolved.File, allowFifo: false, ct).ConfigureAwait(false);
+            if (opened.FileDescriptor is not { } descriptor)
+            {
+                await FileErrorAsync(opened.Error ?? new OperationError("Cannot open archive\n")).ConfigureAwait(false);
+                return false;
+            }
+            var complete = false;
+            OperationError? close;
+            try
+            {
+                using var input = new HostDescriptorReadStream(host, descriptor, ct);
+                if (inspectFirst && target != null)
+                    await ReplayAsync(input, target).ConfigureAwait(false);
+                else
+                    await ScanAsync(input, target).ConfigureAwait(false);
+                input.ReadFailure.ThrowIfError();
+                complete = true;
+            }
+            finally
+            {
+                close = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !complete).ConfigureAwait(false);
+            }
+            if (close is not { } failure)
+                return true;
+            await FileErrorAsync(failure).ConfigureAwait(false);
+            return false;
+        }
+
+        // Reopen the same immutable snapshot. Copy the original bytes, including
+        // extension headers, without parsing or running member selection twice.
+        async Task ReplayAsync(Stream input, Stream target)
+        {
+            long position = 0;
+            foreach (var range in removed)
+            {
+                await AdvanceAsync(range.Start, copy: true).ConfigureAwait(false);
+                await AdvanceAsync(range.End, copy: false).ConfigureAwait(false);
+            }
+            await AdvanceAsync(originalLength, copy: true).ConfigureAwait(false);
+
+            async Task AdvanceAsync(long end, bool copy)
+            {
+                while (position < end)
                 {
-                    using var input = new HostDescriptorReadStream(host, descriptor, ct);
-                    await CopyOriginalAsync(input, target).ConfigureAwait(false);
-                    input.ReadFailure.ThrowIfError();
-                    complete = true;
-                }
-                finally
-                {
-                    close = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: !complete).ConfigureAwait(false);
-                }
-                if (close is { } failure)
-                {
-                    await FileErrorAsync(failure).ConfigureAwait(false);
-                    return false;
+                    ct.ThrowIfCancellationRequested();
+                    var chunk = buffer.AsMemory(0, (int)Math.Min(end - position, buffer.Length));
+                    await input.ReadExactlyAsync(chunk, ct).ConfigureAwait(false);
+                    if (copy)
+                        await target.WriteAsync(chunk, ct).ConfigureAwait(false);
+                    position += chunk.Length;
                 }
             }
-
-            return await WriteSourcesAsync(host, groups, diagnostics, creation, target, rewrite, ct).ConfigureAwait(false);
         }
 
-        async Task CopyOriginalAsync(Stream input, Stream target)
+        async Task ScanAsync(Stream input, Stream? target)
         {
-            const int bufferSize = 32768;
-            memory.Grow(bufferSize + 512 + sizeof(long) * (long)selection.Requests.Count);
-            var buffer = new byte[bufferSize];
             var zeros = new byte[512];
             using var headers = new ByteMemoryBuilder(512, host.MemoryBudget);
             using var reader = new TarMetadataReader(input, host.MemoryBudget);
@@ -186,12 +241,13 @@ public sealed partial class Tar
                 ct.ThrowIfCancellationRequested();
                 var remove = matcher != null && entry.EntryType != TarEntryType.GlobalExtendedAttributes &&
                     matcher.Selected(entry.Name, out _);
-                if (remove)
-                    rewrite.Changed = true;
-                else
+                var start = originalLength;
+                originalLength = checked(start + headers.Length);
+                if (!remove)
                 {
                     rewrite.Remember(entry);
-                    await target.WriteAsync(headers.ToMemory(), ct).ConfigureAwait(false);
+                    if (target != null)
+                        await target.WriteAsync(headers.ToMemory(), ct).ConfigureAwait(false);
                 }
 
                 // TarReader exposes an unpadded member. Recreate only the padding.
@@ -205,13 +261,20 @@ public sealed partial class Tar
                     {
                         var count = (int)Math.Min(remaining, buffer.Length);
                         await data.ReadExactlyAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
-                        if (!remove)
+                        if (target != null)
                             await target.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
                         remaining -= count;
                     }
                     var padding = (int)((512 - entry.Length % 512) % 512);
-                    if (!remove && padding > 0)
+                    originalLength = checked(originalLength + entry.Length + padding);
+                    if (target != null && padding > 0)
                         await target.WriteAsync(zeros.AsMemory(0, padding), ct).ConfigureAwait(false);
+                }
+                if (remove)
+                {
+                    rewrite.Changed = true;
+                    memory.Grow(64);
+                    removed.Add((start, originalLength));
                 }
             }
 
