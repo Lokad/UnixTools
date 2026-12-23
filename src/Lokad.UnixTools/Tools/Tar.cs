@@ -643,8 +643,8 @@ public sealed partial class Tar : IShellTool
         IShellHost host, TarMetadataReader reader, ReadSelection selection,
         ShellDiagnosticWriter diagnostics, GzipReadStream? decompressed, CancellationToken ct)
     {
-        using var reservation = host.MemoryBudget.Reserve(sizeof(long) * (long)selection.Requests.Count);
-        var matcher = new MemberMatcher(selection, _occurrence, ct);
+        using var matchMemory = new MemoryCapacity(host.MemoryBudget, 0);
+        var matcher = new MemberMatcher(selection, _occurrence, matchMemory, ct);
         var failed = false;
         while (await reader.GetNextEntryAsync(ct).ConfigureAwait(false) is { } entry)
         {

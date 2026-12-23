@@ -471,6 +471,43 @@ public sealed partial class TarTests
     public void TraditionalKey_RejectsMalformedRequests(params string[] args) =>
         Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", args)));
 
+    [Fact]
+    public void LiteralMemberSelectionOnlyNeedsOneCandidatePerHit()
+    {
+        using var capacity = new Hosting.Memory.MemoryCapacity(new Hosting.Memory.MemoryGovernor(1024 * 1024), 0);
+        var index = new Tar.MemberIndex(capacity);
+        const int count = 4096;
+        for (var i = 0; i < count; i++)
+            index.AddLiteral($"n{i}", i);
+        index.AddLiteral("n0/", count);
+        var candidates = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var first = index.FirstLiteral($"n{i}");
+            Assert.Equal(i, first);
+            candidates += index.Fallback.Length + (first >= 0 ? 1 : 0);
+        }
+        Assert.Equal(count, candidates);
+        Assert.Equal(-1, index.FirstLiteral("absent"));
+    }
+
+    [Theory]
+    [InlineData("--wildcards d/? --no-wildcards d/b", "d/b")]
+    [InlineData("d/b --wildcards d/?", "d/?")]
+    [InlineData("d/b d/b", "d/b")]
+    [InlineData("--ignore-case D/B --no-ignore-case d/b", "d/b")]
+    public async Task IndexedSelectionCreditsOnlyTheEarliestMatchingRequest(string flags, string missing)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await SelectionArchiveAsync());
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar",
+            ["-tf", "t", "--no-recursion", "--occurrence=1", ..flags.Split(' ')]));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("d/b\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains($"tar: {missing}: Not found in archive", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("-tf", "a", "missing", "a\n")]
     [InlineData("-xf", "a", "missing", "")]

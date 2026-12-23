@@ -115,7 +115,7 @@ public sealed partial class Tar
         var removed = new List<(long Start, long End)>();
         try
         {
-            memory.Grow(bufferSize + 512 + sizeof(long) * (long)selection.Requests.Count);
+            memory.Grow(bufferSize + 512);
             buffer = new byte[bufferSize];
             var result = await creation.WriteAsync(BuildAsync).ConfigureAwait(false);
             if (result != 0 || exists && !rewrite.Changed || rewrite.Stage is not { } temporary)
@@ -235,7 +235,7 @@ public sealed partial class Tar
             var zeros = new byte[512];
             using var headers = new ByteMemoryBuilder(512, host.MemoryBudget);
             using var reader = new TarMetadataReader(input, host.MemoryBudget);
-            var matcher = _mode == Mode.Delete ? new MemberMatcher(selection, _occurrence, ct) : null;
+            var matcher = _mode == Mode.Delete ? new MemberMatcher(selection, _occurrence, memory, ct) : null;
             while (await reader.CaptureNextAsync(headers, ct).ConfigureAwait(false) is { } entry)
             {
                 ct.ThrowIfCancellationRequested();
