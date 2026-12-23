@@ -65,16 +65,26 @@ internal sealed class ShellOutputBuffer : IDisposable
         return true;
     }
 
-    public async ValueTask WriteAsync(ReadOnlyMemory<byte> content)
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> content)
     {
         if (!_isOpen || content.IsEmpty)
+            return ValueTask.CompletedTask;
+        if (content.Length >= TargetBufferSize || content.Length > TargetBufferSize - _bufferLength)
+            return FlushAndWriteAsync(content);
+
+        content.Span.CopyTo(_buffer.AsSpan(_bufferLength));
+        _bufferLength += content.Length;
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask FlushAndWriteAsync(ReadOnlyMemory<byte> content)
+    {
+        await FlushAsync().ConfigureAwait(false);
+        if (!_isOpen)
             return;
 
         if (content.Length >= TargetBufferSize)
         {
-            await FlushAsync().ConfigureAwait(false);
-            if (!_isOpen)
-                return;
 
             var result = await _host.WriteAsync(_descriptor, content, _cancellationToken)
                 .ConfigureAwait(false);
@@ -84,14 +94,8 @@ internal sealed class ShellOutputBuffer : IDisposable
             return;
         }
 
-        if (_bufferLength + content.Length > TargetBufferSize)
-            await FlushAsync().ConfigureAwait(false);
-
-        if (_isOpen)
-        {
-            content.Span.CopyTo(_buffer.AsSpan(_bufferLength));
-            _bufferLength += content.Length;
-        }
+        content.Span.CopyTo(_buffer);
+        _bufferLength = content.Length;
     }
 
     /// <summary>Encodes text incrementally without allocating an array for the complete value.</summary>
@@ -142,14 +146,20 @@ internal sealed class ShellOutputBuffer : IDisposable
         }
     }
 
-    public async ValueTask WriteByteAsync(byte value)
+    public ValueTask WriteByteAsync(byte value)
     {
         if (!_isOpen)
-            return;
-
+            return ValueTask.CompletedTask;
         if (_bufferLength == TargetBufferSize)
-            await FlushAsync().ConfigureAwait(false);
+            return FlushAndWriteByteAsync(value);
 
+        _buffer[_bufferLength++] = value;
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask FlushAndWriteByteAsync(byte value)
+    {
+        await FlushAsync().ConfigureAwait(false);
         if (_isOpen)
             _buffer[_bufferLength++] = value;
     }

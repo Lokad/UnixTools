@@ -20,16 +20,13 @@ public sealed partial class Cut
 
         private CutRangeList(IReadOnlyList<CutRange> ranges) => _ranges = ranges;
 
-        public IEnumerable<CutSpan> GetSpans(int length, bool complement)
+        public IEnumerable<CutSpan> GetSpans(bool complement)
         {
             var next = 0;
             foreach (var range in _ranges)
             {
-                if (range.First > length)
-                    break;
-
                 var start = range.First - 1;
-                var end = Math.Min(range.Last, length);
+                var end = range.Last;
                 if (complement)
                 {
                     if (start > next)
@@ -39,12 +36,10 @@ public sealed partial class Cut
                     yield return new CutSpan(start, end - start);
 
                 next = end;
-                if (next == length)
-                    yield break;
             }
 
-            if (complement && next < length)
-                yield return new CutSpan(next, length - next);
+            if (complement && next < int.MaxValue)
+                yield return new CutSpan(next, int.MaxValue - next);
         }
 
         public static bool TryParse(string text, out CutRangeList ranges)

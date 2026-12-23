@@ -12,6 +12,19 @@ namespace Lokad.UnixTools.Tests;
 public sealed class CutTests
 {
     [Theory]
+    [InlineData("-f2,3,5-", "b|c|e|\n\n|\n")]
+    [InlineData("-f2,3,5- --complement", "a|d\nx\n1|4\n")]
+    [InlineData("-f1- --complement", "\n\n\n")]
+    public async Task FieldRangesResetForDifferentRowWidths(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a,b,c,d,e,\nx,\n1,,,4");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", [.. options.Split(' '), "-d,", "-O|"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-nb1", "0A")]
     [InlineData("--no-partial -b2", "C3A90A")]
     [InlineData("-nn -b1,3 -O_", "780A")]

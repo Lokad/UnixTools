@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -74,12 +75,11 @@ public sealed partial class Cut : IShellTool
     private readonly FileDescriptor _stdOut;
     private readonly FileDescriptor _stdErr;
     private readonly CutMode _mode;
-    private readonly CutRangeList _ranges;
+    private readonly CutSpan[] _spans;
     private readonly FieldSyntax _fieldSyntax;
     private readonly ReadOnlyMemory<byte> _fieldDelimiter;
     private readonly ReadOnlyMemory<byte>? _outputDelimiter;
     private readonly bool _onlyDelimited;
-    private readonly bool _complement;
     private readonly byte _recordTerminator;
 
     private Cut(
@@ -101,12 +101,12 @@ public sealed partial class Cut : IShellTool
         _stdOut = stdOut;
         _stdErr = stdErr;
         _mode = mode;
-        _ranges = ranges;
+        // Merge and complement once. Each record only needs to clip the selected spans.
+        _spans = ranges.GetSpans(complement).ToArray();
         _fieldSyntax = fieldSyntax;
         _fieldDelimiter = fieldDelimiter;
         _outputDelimiter = outputDelimiter;
         _onlyDelimited = onlyDelimited;
-        _complement = complement;
         _recordTerminator = recordTerminator;
     }
 
@@ -331,36 +331,39 @@ public sealed partial class Cut : IShellTool
                 // The previous record has been released. Keep the raw reader and
                 // output buffers charged, and reserve split-record growth before allocation.
                 cancellationToken.ThrowIfCancellationRequested();
-                memory.Resize(fixedMemoryBytes);
-                var record = await reader.ReadNextAsync().ConfigureAwait(false);
-                if (!record.HasValue)
-                    break;
+                if (memory.Bytes != fixedMemoryBytes)
+                    memory.Resize(fixedMemoryBytes);
+                if (!reader.TryReadBufferedRecord(out var record))
+                {
+                    if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next)
+                        break;
+                    record = next;
+                }
 
                 var emitRecord = true;
                 if (_mode == CutMode.Fields)
-                    emitRecord = await WriteFieldRecordAsync(record.Value.Content).ConfigureAwait(false);
+                    emitRecord = await WriteFieldRecordAsync(record.Content).ConfigureAwait(false);
                 else
                 {
                     var wroteSpan = false;
                     foreach (var span in _mode is CutMode.Characters or CutMode.CompleteBytes
-                                 ? GetCharacterSpans(record.Value.Content)
-                                 : _ranges.GetSpans(record.Value.Content.Length, _complement))
+                                 ? GetCharacterSpans(record.Content)
+                                 : _spans)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (!output.IsOpen)
+                        if (!output.IsOpen || span.Start >= record.Content.Length)
                             break;
                         if (wroteSpan && _outputDelimiter is { } delimiter)
                             await output.WriteAsync(delimiter).ConfigureAwait(false);
-                        await output.WriteAsync(record.Value.Content.Slice(span.Start, span.Length)).ConfigureAwait(false);
+                        await output.WriteAsync(record.Content[span.Start..Math.Min(span.EndExclusive, record.Content.Length)]).ConfigureAwait(false);
                         wroteSpan = true;
                     }
                 }
 
                 // Normal EOF completes a final unterminated record. A failed
                 // read preserves only the data and terminators actually received.
-                if (emitRecord && (record.Value.HasTerminator || !reader.ReadFailure.IsError))
+                if (emitRecord && (record.HasTerminator || !reader.ReadFailure.IsError))
                     await output.WriteByteAsync(_recordTerminator).ConfigureAwait(false);
-                record = null;
             }
 
             return reader.ReadFailure;
@@ -370,8 +373,7 @@ public sealed partial class Cut : IShellTool
                 var offset = 0;
                 var characters = 0;
                 var countBytes = _mode == CutMode.CompleteBytes;
-                // The byte length bounds the character count, avoiding a counting pass.
-                foreach (var span in _ranges.GetSpans(content.Length, _complement))
+                foreach (var span in _spans)
                 {
                     if (!output.IsOpen)
                         yield break;
@@ -428,9 +430,8 @@ public sealed partial class Cut : IShellTool
                     return !_onlyDelimited;
                 }
 
-                // A record has at most one more field than bytes (all fields empty).
-                using var selected = _ranges.GetSpans(content.Length + 1, _complement).GetEnumerator();
-                if (!selected.MoveNext())
+                var selected = 0;
+                if (_spans.Length == 0)
                     return true;
 
                 var delimiter = _outputDelimiter ?? _fieldDelimiter;
@@ -440,11 +441,11 @@ public sealed partial class Cut : IShellTool
                 {
                     if (fieldIndex % CancellationCheckInterval == 0)
                         cancellationToken.ThrowIfCancellationRequested();
-                    if (fieldIndex >= selected.Current.EndExclusive && !selected.MoveNext())
+                    if (fieldIndex >= _spans[selected].EndExclusive && ++selected == _spans.Length)
                         break;
 
                     var end = nextDelimiter < 0 ? content.Length : nextDelimiter;
-                    if (fieldIndex >= selected.Current.Start)
+                    if (fieldIndex >= _spans[selected].Start)
                     {
                         if (wroteField)
                             await output.WriteAsync(delimiter).ConfigureAwait(false);
@@ -466,7 +467,9 @@ public sealed partial class Cut : IShellTool
             {
                 if (_fieldSyntax == FieldSyntax.Literal)
                 {
-                    var relative = content[start..].IndexOf(_fieldDelimiter.Span);
+                    var relative = _fieldDelimiter.Length == 1
+                        ? content[start..].IndexOf(_fieldDelimiter.Span[0])
+                        : content[start..].IndexOf(_fieldDelimiter.Span);
                     return relative < 0 ? -1 : start + relative;
                 }
                 var end = Scan(content, start, blanks: false);
