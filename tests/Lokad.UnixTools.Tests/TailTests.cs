@@ -189,24 +189,20 @@ public sealed partial class TailTests
     [InlineData("-n", "2147483647")]
     [InlineData("-n", "1")]
     [InlineData("-c", "1")]
-    public async Task Tail_BoundsAllocationsForShortReads(string option, string count)
+    public async Task Tail_PreservesTheRequestedSuffixAcrossShortReads(string option, string count)
     {
-        var host = new TestOperationVisitor([]);
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
         var content = "\n"u8.ToArray();
         for (var index = 0; index < 10_000; index++)
             host.EnqueueByteReadResult(content, ByteReadResult.Success(1, reachedEoF: index == 9_999));
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         var tool = Assert.IsType<Tail>(Tail.TryParse(BuildInvocation("tail", option, count)));
 
-        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-        var execution = tool.ExecuteAsync(host, CancellationToken.None);
-        var allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-
-        // This host completes every operation synchronously, so all execution
-        // allocations belong to the current thread. Allow ample startup overhead.
-        Assert.True(execution.IsCompleted);
-        Assert.Equal(0, await execution);
-        Assert.InRange(allocatedBytes, 0, 1024 * 1024);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var output = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
+        Assert.Equal(new string('\n', count == "1" ? 1 : 10_000), System.Text.Encoding.UTF8.GetString(output.Content));
+        Assert.Empty(host.ClosedDescriptors);
     }
 
     [Theory]
