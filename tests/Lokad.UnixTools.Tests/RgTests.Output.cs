@@ -277,6 +277,19 @@ public sealed partial class RgTests
         Assert.Equal("/input:x\n", Utf8Text.Decode(host.Appends[1].Content));
     }
 
+    [Fact]
+    public async Task FileListingPublishesDiscoveredNamesBeforeTheNextOperand()
+    {
+        var host = OutputHost(new MockFileSystem(), appendFailed: true);
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
+        host.EnqueueDirectoryEntries([new DirectoryEntry("one", FilePathKind.File), new DirectoryEntry("two", FilePathKind.File)]);
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "--files", "-0", "/dir", "/later")));
+
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        AssertOutput(host, "/dir/one\0/dir/two\0");
+    }
+
     private static TestOperationVisitor OutputHost(IShellHost fileHost, bool appendFailed)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true, FileHost = fileHost };

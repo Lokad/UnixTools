@@ -271,8 +271,8 @@ public sealed partial class RgTests
         Assert.Equal(expectedDirectories.Select(path => new FilePathLookup(path, FileLinkFollowing.Follow)), host.DirectoryListingRequests);
         Assert.All(host.Appends, append => Assert.Equal(FileDescriptor.StdOut, append.Descriptor));
         Assert.Equal(
-            expectedPaths.Select(path => path + (listFiles ? "\n" : ":match\n")),
-            host.Appends.Select(append => Utf8Text.Decode(append.Content)));
+            string.Concat(expectedPaths.Select(path => path + (listFiles ? "\n" : ":match\n"))),
+            string.Concat(host.Appends.Select(append => Utf8Text.Decode(append.Content))));
     }
 
     [Fact]

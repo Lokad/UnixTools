@@ -124,22 +124,45 @@ public sealed partial class Rg
 
             async Task<bool> WriteFilesAsync(IReadOnlyList<DiscoveredFile> files)
             {
+                ShellOutputBuffer? batch = null;
                 foreach (var file in files)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (file.Resolution?.Error is { } error)
                     {
-                        if (!await ReportInputErrorAsync(file.Path, error).ConfigureAwait(false))
+                        if (!await FlushBatchAsync().ConfigureAwait(false) ||
+                            !await ReportInputErrorAsync(file.Path, error).ConfigureAwait(false))
                             return false;
                         continue;
                     }
                     listed = true;
                     if (QuietSearch)
                         return false;
+                    // Group already discovered names. Explicit operands, diagnostics
+                    // and the next host lookup must see the previous write outcome.
+                    if (file.OperandKind == null && !Color && _separators.Path is null or (byte)'/')
+                    {
+                        batch ??= budget.GetOutput(host, _stdOut, cancellationToken);
+                        if (batch.TryWriteRecord(file.Path.Display.Span, _args.Null ? (byte)0 : (byte)'\n'))
+                            continue;
+                    }
+                    if (!await FlushBatchAsync().ConfigureAwait(false))
+                        return false;
                     output = await WriteFileNameAsync(host, file.Path.Display, budget, cancellationToken).ConfigureAwait(false);
                     if (!output.CanAcceptMore)
                         return false;
                 }
-                return true;
+                return await FlushBatchAsync().ConfigureAwait(false);
+
+                async ValueTask<bool> FlushBatchAsync()
+                {
+                    if (batch != null)
+                    {
+                        await batch.FlushAsync().ConfigureAwait(false);
+                        output = batch.Result;
+                    }
+                    return output.CanAcceptMore;
+                }
             }
         }
 
