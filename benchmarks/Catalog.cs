@@ -7,9 +7,9 @@ namespace Lokad.UnixTools.Benchmarks;
 internal enum Input
 {
     Events, Compressed, Join, Columns, Services, SortedServices, Requests, Equal, LastEdit, SparseEdits,
-    Keys, Parts, Pending
+    Keys, Parts, Pending, SourceTree, Wide, Usage, Reports, Archive, Selection
 }
-internal enum Output { Text, Files }
+internal enum Output { Text, Files, Gzip, Tar }
 
 internal abstract record Command
 {
@@ -58,15 +58,25 @@ internal static class Catalog
         new("error-summary", new Command.Pipeline(
             "grep -F ERROR events.tsv | cut -f3 | sort | uniq -c | sort -nr | head -10")),
         new("top-services", new Command.Pipeline("cut -f3 events.tsv | sort | uniq -c | sort -nr | head -10")),
+        new("discover", Input.SourceTree, new Command.Pipeline("find src -type f -name '*.cs' -print0 | sort -z")),
+        new("search-tree", Input.SourceTree, new Command.Tool("rg", "-n", "-F", "--sort=path", "-g", "*.cs", "TODO", "src")),
+        new("list-tree", Input.SourceTree, new Command.Pipeline("rg --files src | sort")),
+        new("list-wide", Input.Wide, new Command.Tool("ls", "-1", "exports")),
+        new("usage", Input.Usage, new Command.Tool("du", "-bc", "--files0-from=paths.nul")),
         new("equal", Input.Equal, new Command.Tool("cmp", "-s", "old.tsv", "same.tsv")),
         new("late-change", Input.LastEdit, new Command.Tool("cmp", "-s", "old.tsv", "last-edit.tsv"), Output.Text, 1),
         new("patch", Input.SparseEdits, new Command.Tool("diff", "-u", "-L", "old", "-L", "new", "old.tsv", "new.tsv"), Output.Text, 1),
         new("added", Input.Keys, new Command.Tool("comm", "-13", "old.keys", "new.keys")),
+        new("compress", Input.Events, new Command.Tool("gzip", "-c", "events.tsv"), Output.Gzip, 0),
+        new("archive", Input.Reports, new Command.Tool("tar", "--sort=name", "-cf", "bundle.tar", "reports"), Output.Tar, 0),
+        new("members", Input.Archive, new Command.Tool("tar", "-tf", "input.tar")),
+        new("extract-selected", Input.Selection, new Command.Tool("tar", "-xf", "input.tar", "--no-recursion", "-T", "selected.txt"), Output.Files, 0),
         new("compressed", Input.Compressed, new Command.Pipeline("gzip -dc events.tsv.gz | wc -l"), Output.Text, 0),
         new("transfer-count", new Command.Pipeline("cat events.tsv | wc -l")),
         new("concatenate", Input.Parts, new Command.Tool("cat", "part-1.tsv", "part-2.tsv", "part-3.tsv")),
         new("split", Input.Events, new Command.Tool("split", "-l", "10000", "events.tsv", "batch-"), Output.Files, 0),
         new("move", Input.Pending, new Command.Tool("mv", "pending.tsv", "complete.tsv"), Output.Files, 0),
+        new("copy-tree", Input.Reports, new Command.Tool("cp", "-R", "reports", "snapshot"), Output.Files, 0),
         new("copy", Input.Events, new Command.Tool("cp", "events.tsv", "copy.tsv"), Output.Files, 0)
     ];
 }

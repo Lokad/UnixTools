@@ -71,6 +71,8 @@ internal sealed partial class Fixtures(Scale scale)
     {
         Input.Join or Input.Columns or Input.Services or Input.SortedServices or Input.Requests =>
             ProjectionAsync(input),
+        Input.SourceTree or Input.Wide or Input.Usage => Task.FromResult(Tree(input)),
+        Input.Archive or Input.Selection or Input.Reports => Task.FromResult(Reports(input)),
         _ => Task.FromResult(Create(input))
     };
 

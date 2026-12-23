@@ -47,6 +47,8 @@ internal sealed record Trial(string Id, string Scale, string Command)
     public HostCounters? Operations { get; set; }
     public int ManagedBatch { get; set; }
     public int LinuxBatch { get; set; }
+    public long LinuxEncoded { get; set; }
+    public long ManagedEncoded { get; set; }
     public int Warmups { get; set; }
     public List<Pair> Pairs { get; init; } = [];
     public string? Failure { get; set; }
@@ -66,6 +68,8 @@ internal static class Sampling
             using var execution = new Execution(job, fixture);
             var expected = await execution.VerifyAsync();
             trial.Reference = expected;
+            trial.LinuxEncoded = execution.LinuxEncoded;
+            trial.ManagedEncoded = execution.ManagedEncoded;
             var timer = Stopwatch.StartNew();
             Measurement managed;
             do

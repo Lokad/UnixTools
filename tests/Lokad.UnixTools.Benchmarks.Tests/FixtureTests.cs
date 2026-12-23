@@ -46,8 +46,8 @@ public sealed class FixtureTests
     [Fact]
     public async Task Each_job_has_one_stable_id_and_a_reproducible_input()
     {
-        Assert.Equal(30, Catalog.Jobs.Select(job => job.Id).Distinct().Count());
-        Assert.Equal(30, Catalog.Jobs.Count);
+        Assert.Equal(40, Catalog.Jobs.Select(job => job.Id).Distinct().Count());
+        Assert.Equal(40, Catalog.Jobs.Count);
         foreach (var input in Enum.GetValues<Input>())
         {
             Assert.Contains(Catalog.Jobs, job => job.Input == input);

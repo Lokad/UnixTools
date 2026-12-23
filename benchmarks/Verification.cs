@@ -10,8 +10,19 @@ internal sealed record Digest(long Length, string Sha256)
     internal static Digest Of(ReadOnlySpan<byte> bytes) => new(bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
 }
 
+internal sealed record OutputCheck(Outcome Result, long EncodedBytes);
+
 internal sealed record Outcome(int Exit, Digest Stdout, Digest Stderr, Digest Effects)
 {
+    internal static OutputCheck Verify(Output kind, int status, ReadOnlyMemory<byte> stdout,
+        ReadOnlyMemory<byte> stderr, bool truncated, Digest effects, long tarBytes)
+    {
+        var result = Capture(status, stdout.Span, stderr.Span, truncated, effects);
+        if (kind == Output.Gzip)
+            return new(result with { Stdout = ArchiveContent.Gzip(stdout) }, stdout.Length);
+        return new(result, tarBytes);
+    }
+
     internal static Outcome Capture(int status, ReadOnlySpan<byte> stdout, ReadOnlySpan<byte> stderr,
         bool truncated, Digest effects)
     {
@@ -54,7 +65,8 @@ internal static class Effects
             if ((attributes & FileAttributes.Directory) == 0)
             {
                 using var stream = File.OpenRead(path);
-                content = new Digest(stream.Length, Convert.ToHexString(SHA256.HashData(stream)));
+                content = relative == "bundle.tar" ? ArchiveContent.Tar(stream) :
+                    new Digest(stream.Length, Convert.ToHexString(SHA256.HashData(stream)));
             }
             if (fixture.Entries.TryGetValue(relative, out var initial) && initial == content)
                 continue;
@@ -66,10 +78,11 @@ internal static class Effects
         return Summarize(changes, written);
     }
 
-    internal static async Task<Digest> ManagedAsync(BasicShellHost host, Fixture fixture)
+    internal static async Task<(Digest Digest, long TarBytes)> ManagedAsync(BasicShellHost host, Fixture fixture)
     {
         var diff = host.FileTree.GetDiff();
-        if (diff.Changes.Count == 0) return None;
+        if (diff.Changes.Count == 0) return (None, 0);
+        long tarBytes = 0;
 
         var changes = new SortedDictionary<string, string>(StringComparer.Ordinal);
         long written = 0;
@@ -89,11 +102,21 @@ internal static class Effects
                 case TreeChangeKind.FileCreated:
                 case TreeChangeKind.FileModified:
                     var source = change.ContentSource;
-                    var digest = source.HasInlineContent ? Digest.Of(source.InlineContent.Span)
-                        : source.Kind == DiffContentSourceKind.InitialPath &&
-                            fixture.Entries.TryGetValue(source.InitialPath[1..], out var original) && original != null
-                            ? original
-                            : Digest.Of(await EndToEndHarness.ReadFileBytesAsync(host, change.Path.Path));
+                    Digest digest;
+                    if (name == "bundle.tar")
+                    {
+                        ReadOnlyMemory<byte> archive = source.HasInlineContent ? source.InlineContent :
+                            await EndToEndHarness.ReadFileBytesAsync(host, change.Path.Path);
+                        tarBytes = archive.Length;
+                        digest = ArchiveContent.Tar(archive);
+                    }
+                    else if (source.HasInlineContent)
+                        digest = Digest.Of(source.InlineContent.Span);
+                    else if (source.Kind == DiffContentSourceKind.InitialPath &&
+                        fixture.Entries.TryGetValue(source.InitialPath[1..], out var original) && original != null)
+                        digest = original;
+                    else
+                        digest = Digest.Of(await EndToEndHarness.ReadFileBytesAsync(host, change.Path.Path));
                     changes.Add(name, digest.Sha256);
                     written += digest.Length;
                     break;
@@ -101,7 +124,7 @@ internal static class Effects
                     throw new InvalidDataException($"Unrecognized change to {name}");
             }
         }
-        return Summarize(changes, written);
+        return (Summarize(changes, written), tarBytes);
     }
 
     private static Digest Summarize(SortedDictionary<string, string> changes, long written)

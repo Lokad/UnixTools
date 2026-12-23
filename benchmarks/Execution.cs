@@ -9,7 +9,10 @@ using Lokad.UnixTools.Tools;
 
 namespace Lokad.UnixTools.Benchmarks;
 
-internal sealed record Measurement(Outcome Result, double Milliseconds, long Allocated, long Peak);
+internal sealed record Measurement(Outcome Result, double Milliseconds, long Allocated, long Peak)
+{
+    internal long EncodedBytes { get; init; }
+}
 
 /// <summary>One read-only native workspace per case. Writes always get a new workspace on both sides.</summary>
 internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
@@ -20,7 +23,7 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
     private static readonly ShellToolRegistry Tools = ShellToolRegistry.Empty.WithCustomTools(
         Registry.Factories.ToDictionary(pair => pair.Key,
             pair => new Func<BasicShellHost, CommandInvocation, IShellTool>((_, command) => pair.Value(command))));
-    private readonly Workspace? _shared = job.Output == Output.Files ? null : new Workspace(fixture);
+    private readonly Workspace? _shared = job.Output is Output.Files or Output.Tar ? null : new Workspace(fixture);
     private readonly ShellValue[] _arguments = job.Command is Command.Tool tool
         ? Array.ConvertAll(tool.Arguments, ShellValue.FromText) : [];
 
@@ -33,8 +36,9 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var native = await Linux.RunAsync(job.Command, root, deadline.Token);
         var effects = workspace != null || inspectInputs ? Effects.Native(root, fixture) : Effects.None;
-        var result = Outcome.Capture(native.Status, native.Stdout.Span, native.Stderr.Span, false, effects);
-        return new Measurement(result, native.Milliseconds, 0, 0);
+        var result = Outcome.Verify(job.Output, native.Status, native.Stdout, native.Stderr, false, effects,
+            job.Output == Output.Tar ? new FileInfo(Path.Combine(root, "bundle.tar")).Length : 0);
+        return new Measurement(result.Result, native.Milliseconds, 0, 0) { EncodedBytes = result.EncodedBytes };
     }
 
     internal Task<Measurement> ManagedAsync() => ManagedAsync(null);
@@ -76,17 +80,26 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
         if (host.RegisteredDescriptors.Count != 3 || host.RegisteredDescriptors.Any(d => d.Id is < 0 or > 2))
             throw new InvalidDataException("Command left unexpected descriptors registered.");
         var effects = await Effects.ManagedAsync(host, fixture);
-        var result = Outcome.Capture(status, host.StandardOutput.Content.Span, host.StandardError.Content.Span,
-            host.StandardOutput.IsTruncated || host.StandardError.IsTruncated, effects);
-        return new Measurement(result, ms, allocated, peak);
+        var result = Outcome.Verify(job.Output, status, host.StandardOutput.Content, host.StandardError.Content,
+            host.StandardOutput.IsTruncated || host.StandardError.IsTruncated, effects.Digest, effects.TarBytes);
+        return new Measurement(result.Result, ms, allocated, peak) { EncodedBytes = result.EncodedBytes };
     }
+
+    internal long LinuxEncoded { get; private set; }
+    internal long ManagedEncoded { get; private set; }
 
     internal async Task<Outcome> VerifyAsync()
     {
-        var expected = (await NativeAsync(inspectInputs: true)).Result;
-        if (expected.Exit != job.ExitCode || job.Output == Output.Text && expected.Effects != Effects.None)
+        var linux = await NativeAsync(inspectInputs: true);
+        var expected = linux.Result;
+        LinuxEncoded = linux.EncodedBytes;
+        if (expected.Exit != job.ExitCode || job.Output is Output.Text or Output.Gzip && expected.Effects != Effects.None)
             throw new InvalidDataException($"Unexpected Linux outcome {expected}");
-        var actual = (await ManagedAsync()).Result;
+        if (job.Output == Output.Gzip && expected.Stdout != fixture.Entries["events.tsv"])
+            throw new InvalidDataException("Gzip output did not decode to the source file.");
+        var managed = await ManagedAsync();
+        ManagedEncoded = managed.EncodedBytes;
+        var actual = managed.Result;
         if (expected.Difference(actual) is { } problem)
             throw new InvalidDataException(problem);
         return expected;
