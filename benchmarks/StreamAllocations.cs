@@ -4,6 +4,13 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Tests;
+using Lokad.UnixTools.Benchmarks;
+
+if (args.Length != 0)
+{
+    Environment.ExitCode = await Driver.RunAsync(args);
+    return;
+}
 
 // Run separately from the test runner so process-wide allocation counts include
 // continuations on any thread and exclude other tests. Prepare the host before

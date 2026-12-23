@@ -23,6 +23,7 @@ internal sealed class Fixture
 {
     private static readonly DateTimeOffset Stamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
     private readonly IReadOnlyDictionary<string, byte[]> _files;
+    internal IReadOnlyDictionary<string, Digest?> Entries { get; }
     internal Volume Volume { get; }
     internal IFileTreeSource Source { get; }
 
@@ -31,13 +32,19 @@ internal sealed class Fixture
         _files = files;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var tree = new TreeSourceBuilder();
+        var entries = new Dictionary<string, Digest?>(StringComparer.Ordinal);
+        Entries = entries;
         long bytes = 0;
         foreach (var (name, data) in files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             tree.AddFile("/" + name, data, Stamp);
             bytes += data.Length;
             hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
-            hash.AppendData(SHA256.HashData(data));
+            var digest = SHA256.HashData(data);
+            hash.AppendData(digest);
+            entries.Add(name, new Digest(data.Length, Convert.ToHexString(digest)));
+            for (var dir = Path.GetDirectoryName(name); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+                if (!entries.TryAdd(dir, null)) break;
         }
         Source = tree.BuildSource();
         Volume = new Volume(bytes, expandedBytes, files.Count, rows, matches, Convert.ToHexString(hash.GetHashAndReset()));
