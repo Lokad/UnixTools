@@ -247,9 +247,15 @@ public sealed class Uniq : IShellTool
             using var reader = new DelimitedRecordReader(host, input.Descriptor, _terminator,
                 DelimitedRecordStorage.Reusable, inputMemory.Grow,
                 keepBorrow: input.Descriptor != destination && input.Descriptor != _invocation.StdErr, cancellationToken);
-            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } line)
+            while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!reader.TryReadBufferedRecord(out var line))
+                {
+                    if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next)
+                        break;
+                    line = next;
+                }
                 var key = Key(line.Content.Span);
                 var same = count != 0 && Matches(previousKey, line.Content[key]);
                 if (count != 0 && (!same || emitAll))
@@ -267,7 +273,8 @@ public sealed class Uniq : IShellTool
                     previousKey = previous.ToMemory()[key];
                 }
                 count = same ? count + 1 : 1;
-                inputMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
+                if (inputMemory.Bytes != DelimitedRecordReader.RawReadBufferMemoryBytes)
+                    inputMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
             }
             // Completed groups remain useful even when the next input read failed.
             var finalOutput = count == 0 ? DescriptorWriteResult.Open

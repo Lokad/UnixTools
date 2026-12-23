@@ -11,6 +11,16 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class UniqTests
 {
+    [Fact]
+    public async Task CountGroupsAcrossWindowsAndFinishAnUnterminatedGroup()
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(new string('\n', 65_538) + "last\nlast");
+        var factory = UnixToolRegistry.CreateAll(UnixToolOptions.Default).Factories["uniq"];
+        Assert.Equal(0, await factory(BuildInvocation("uniq", "-c")).ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("  65538 \n      2 last\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Theory]
     [InlineData("+1 a", "01\n02\n")]
     [InlineData("a +1", "01\n02\n")]
