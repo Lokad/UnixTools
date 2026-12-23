@@ -74,7 +74,10 @@ public sealed class FindQuitTests
             ("/later/last", "")
         ]);
 
-        await using var result = await EndToEndHarness.RunScriptAsync("find /tree /later " + expression, tree);
+        // The sibling may be enumerated first. Only the nested branch is
+        // eligible for the actions, independently of host directory order.
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "find /tree /later ! -name sibling \\( " + expression + " \\)", tree);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);

@@ -1,10 +1,33 @@
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Tools;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RmTests
 {
+    [Theory]
+    [InlineData("z", "a")]
+    [InlineData("a", "z")]
+    public async Task RecursiveRepliesFollowHostListingOrder(string first, string second)
+    {
+        var host = new MockFileSystem
+        {
+            ListingOverride = _ => DirectoryListingResult.Success(
+                [new(first, FilePathKind.File), new(second, FilePathKind.File)])
+        };
+        host.AddFile("/d/a", "a");
+        host.AddFile("/d/z", "z");
+        host.SetStandardInput("y\ny\nn\nn\n");
+        var command = UnixToolRegistry.All.Factories["rm"](BuildInvocation("rm", "-ir", "d"));
+
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.False(host.FileExists("/d/" + first));
+        Assert.True(host.FileExists("/d/" + second));
+        Assert.Contains($"remove regular file 'd/{first}'? rm: remove regular file 'd/{second}'?",
+            host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Theory]
     [InlineData("-i", "no\n", true, true)]
     [InlineData("-ii", "", true, true)]
