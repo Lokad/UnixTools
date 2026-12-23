@@ -34,8 +34,10 @@ public sealed partial class TarTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task DirectoryChanges_RouteSelectedMembersThroughTheirOriginalLookups()
+    [Theory]
+    [InlineData("--recursion", "d")]
+    [InlineData("--no-recursion", "d/b")]
+    public async Task DirectoryChanges_RouteSelectedMembersThroughTheirOriginalLookups(string recursion, string second)
     {
         var files = new MockFileSystem();
         files.AddFile("/t", await SelectionArchiveAsync());
@@ -45,7 +47,7 @@ public sealed partial class TarTests
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
         var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar",
-            "-xf", "t", "-Cleft", "a", "-C", "../right///", "d")));
+            "-xf", "t", recursion, "-Cleft", "a", "-C", "../right///", second)));
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(new[] { "/left/a", "/left/../right/d/b" }, host.WritableOpenRequests.Select(w => w.Path.Path));
         Assert.Equal("A", files.ReadFile("/left/a"));

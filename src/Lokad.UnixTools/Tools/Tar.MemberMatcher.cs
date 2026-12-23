@@ -10,23 +10,24 @@ public sealed partial class Tar
     // must still be tried in order, until we reach an earlier literal hit.
     internal sealed class MemberIndex(MemoryCapacity memory)
     {
-        private readonly Dictionary<string, int> _literal = new(StringComparer.Ordinal);
-        private readonly List<int> _fallback = [];
+        private Dictionary<string, int>? _literal;
+        private List<int>? _fallback;
 
         internal void AddLiteral(string name, int index)
         {
             memory.Grow(128L + (name.EndsWith('/') ? name.Length * 2L : 0));
-            _literal.TryAdd(name.TrimEnd('/'), index);
+            (_literal ??= new(StringComparer.Ordinal)).TryAdd(name.TrimEnd('/'), index);
         }
 
         internal void AddFallback(int index)
         {
             memory.Grow(16);
-            _fallback.Add(index);
+            (_fallback ??= []).Add(index);
         }
 
         internal int FirstLiteral(ReadOnlySpan<char> name) =>
-            _literal.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var index) ? index : -1;
+            _literal != null && _literal.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var index)
+                ? index : -1;
 
         internal ReadOnlySpan<int> Fallback => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_fallback);
     }
