@@ -117,14 +117,16 @@ public sealed class Uniq : IShellTool
                     separation = Separation.Separate;
                 else if (token is LongArgWithValue { Name: "group" or "all-repeated" } option)
                 {
-                    switch (option.Value)
+                    ReadOnlySpan<string> choices = option.Name == "all-repeated"
+                        ? ["none", "prepend", "separate"] : ["prepend", "append", "separate", "both"];
+                    switch (OptionValue.Resolve(option.Value, choices, out var issue))
                     {
-                        case "none" when option.Name == "all-repeated": separation = Separation.None; break;
+                        case "none": separation = Separation.None; break;
                         case "prepend": separation = Separation.Prepend; break;
                         case "separate": separation = Separation.Separate; break;
-                        case "append" when option.Name == "group": separation = Separation.Append; break;
-                        case "both" when option.Name == "group": separation = Separation.Both; break;
-                        default: return Invalid($"invalid argument '{option.Value}' for '--{option.Name}'");
+                        case "append": separation = Separation.Append; break;
+                        case "both": separation = Separation.Both; break;
+                        default: return Invalid($"{issue} argument '{option.Value}' for '--{option.Name}'");
                     }
                 }
                 arguments.Add(token);
