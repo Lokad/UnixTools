@@ -99,6 +99,33 @@ public sealed partial class TransferOperandTests
     }
 
     [Theory]
+    [InlineData("-n", "a/", "d", 0)]
+    [InlineData("--update=none", "a/", "d", 0)]
+    [InlineData("-n", "a/", "b", 0)]
+    [InlineData("-n", "a/", "b/", 0)]
+    [InlineData("-n", "a", "b/", 0)]
+    [InlineData("-n", "a/", "empty", 1)]
+    [InlineData("-n", "absent/", "b", 1)]
+    [InlineData("-n", "missing/a/", "d", 1)]
+    [InlineData("-n", "b/a/", "d", 1)]
+    [InlineData("--update=none-fail", "a/", "b", 1)]
+    public async Task MoveSkipsTrailingSlashChecksOnlyForOccupiedNoClobberTargets(
+        string mode, string source, string destination, int status)
+    {
+        var host = new MockFileSystem { BeforeFileTransfer = _ => Assert.Fail("Unexpected rename") };
+        host.AddFile("/a", "source");
+        host.AddFile("/d/a", "old");
+        host.AddFile("/b", "old");
+        host.AddDirectory("/empty");
+        Assert.Equal(status, await RunAsync(host, "mv", mode, source, destination));
+        Assert.Equal(status == 0, host.GetOutputBytes(FileDescriptor.StdErr).Length == 0);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("source", host.ReadFile("/a"));
+        Assert.Equal("old", host.ReadFile("/d/a"));
+        Assert.Equal("old", host.ReadFile("/b"));
+    }
+
+    [Theory]
     [InlineData("cp")]
     [InlineData("mv")]
     public async Task NoClobberChecksTheSourceEvenForAnOccupiedTarget(string name)

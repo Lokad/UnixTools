@@ -118,6 +118,12 @@ public sealed class Mv : IShellTool
         var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _args.Verbose);
         var hadError = false;
         using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _policy, _operands, _stdIn);
+        // GNU -n can skip an occupied regular file before enforcing a trailing
+        // slash. Never use the shortened spelling for an actual rename.
+        if (_policy.Update == TransferUpdate.None && _operands.Mode != TargetMode.Directory &&
+            _operands.Target.Lookup.Path.EndsWith('/') &&
+            await SkipOccupiedAsync(_operands.Sources[0], _operands.Target).ConfigureAwait(false))
+            return 0;
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
         if (mode == null)
             return 1;
@@ -133,6 +139,9 @@ public sealed class Mv : IShellTool
             var target = destinationIsDirectory && !source.Absolute.IsRoot
                 ? _operands.Target.Child(source.Absolute.FileName, FileLinkFollowing.NoFollow)
                 : _operands.Target.WithLinkFollowing(FileLinkFollowing.NoFollow);
+            if (_policy.Update == TransferUpdate.None && source.Lookup.Path.EndsWith('/') &&
+                await SkipOccupiedAsync(source, target).ConfigureAwait(false))
+                continue;
             // Even -n must report an inaccessible or missing source.
             if (await transfers.TryGetSourceInfoAsync(source, cancellationToken).ConfigureAwait(false) is not { } info
                 || !await transfers.TransferOperandAsync(source, info, target, cancellationToken).ConfigureAwait(false))
@@ -140,6 +149,16 @@ public sealed class Mv : IShellTool
         }
 
         return hadError || verbose.Failed ? 1 : 0;
+
+        async Task<bool> SkipOccupiedAsync(ResolvedPath source, ResolvedPath target)
+        {
+            var destination = TransferOperands.StripTrailingSlashes(target).WithLinkFollowing(FileLinkFollowing.NoFollow);
+            var incoming = TransferOperands.StripTrailingSlashes(source).WithLinkFollowing(FileLinkFollowing.NoFollow);
+            var results = await host.ResolvePathsAsync([destination.Lookup, incoming.Lookup],
+                FilePathInfoRequest.KindOnly, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+            return results[0] is { Error: null, Info.Kind: FilePathKind.File } &&
+                results[1] is { Error: null, Info.Kind: FilePathKind.File };
+        }
     }
 
     /// <summary>
