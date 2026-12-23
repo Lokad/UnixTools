@@ -6,6 +6,7 @@
     <Project Path="src/Lokad.UnixTools/Lokad.UnixTools.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Lokad.UnixTools.Benchmarks.Tests/Lokad.UnixTools.Benchmarks.Tests.csproj" />
     <Project Path="tests/Lokad.UnixTools.Tests/Lokad.UnixTools.Tests.csproj" />
   </Folder>
 </Solution>
