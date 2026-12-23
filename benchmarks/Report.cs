@@ -40,7 +40,8 @@ internal static class Report
         {
             if (trial.Failure != null)
                 continue;
-            if (trial.Input == null || trial.Operations == null || trial.Reference == null || trial.Warmups < 5)
+            if (trial.Input == null || trial.Operations == null || trial.Reference == null || trial.Managed != trial.Reference || trial.Warmups < 5 ||
+                trial.ManagedBatch is < 1 or > 8 || trial.LinuxBatch is < 1 or > 8)
                 throw new InvalidDataException($"Missing verification or measurements for {trial.Id}");
             var key = (trial.Scale, trial.Id);
             var row = new Row(trial, Statistics.From(trial.Pairs));
@@ -110,10 +111,12 @@ internal static class Report
                         "change " + Percent(stats.Managed.Median / before.Managed.Median - 1));
                 }
                 var perSecond = 1000 / stats.Managed.Median;
+                var items = volume.Members > 0 ? volume.Members : volume.Files;
+                var unit = volume.Members > 0 ? "member" : "file";
                 var rate = volume.Rows > 0 ? Number(volume.ExpandedBytes / MiB * perSecond) + " MiB/s"
-                    : Number(volume.Files * perSecond) + " files/s";
+                    : Number(items * perSecond) + $" {unit}s/s";
                 var allocation = volume.Rows > 0 ? Number(stats.Allocated / volume.Rows) + " B/row"
-                    : Number(stats.Allocated / volume.Files) + " B/file";
+                    : Number(stats.Allocated / items) + $" B/{unit}";
                 var gap = stats.Noisy ? "— | —" : $"{Number(stats.Gap)} | {Number(stats.Ratio)}×";
                 Line($"| {trial.Id} | {Number(volume.Bytes / MiB)} | {Number(stats.Managed.Median)} | " +
                     $"{Number(stats.Linux.Median)} | {gap} | {Number(stats.Allocated / MiB)} | {Number(stats.Peak / MiB)} | " +

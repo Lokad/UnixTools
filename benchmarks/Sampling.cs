@@ -43,6 +43,7 @@ internal sealed record Statistics(Distribution Managed, Distribution Linux, doub
 internal sealed record Trial(string Id, string Scale, string Command)
 {
     public Volume? Input { get; set; }
+    public Outcome? Managed { get; set; }
     public Outcome? Reference { get; set; }
     public HostCounters? Operations { get; set; }
     public int ManagedBatch { get; set; }
@@ -63,11 +64,11 @@ internal static class Sampling
         var trial = new Trial(job.Id, scale.Name, job.Command.Display);
         try
         {
-            var fixture = await new Fixtures(scale).CreateAsync(job.Input);
-            trial.Input = fixture.Volume;
+            var fixtures = new Fixtures(scale);
+            var fixture = await fixtures.CreateAsync(job.Input);
+            trial.Input = fixtures.Describe(job, fixture);
             using var execution = new Execution(job, fixture);
-            var expected = await execution.VerifyAsync();
-            trial.Reference = expected;
+            var expected = await execution.VerifyAsync(trial);
             trial.LinuxEncoded = execution.LinuxEncoded;
             trial.ManagedEncoded = execution.ManagedEncoded;
             var timer = Stopwatch.StartNew();
@@ -77,7 +78,7 @@ internal static class Sampling
                 managed = await execution.ManagedAsync();
                 Validate(expected, managed, "managed warmup");
                 trial.Warmups++;
-            } while (trial.Warmups < 5 || timer.Elapsed < TimeSpan.FromSeconds(2) && trial.Warmups < 2048);
+            } while (trial.Warmups < 5 || (timer.Elapsed < TimeSpan.FromSeconds(2) && trial.Warmups < 2048));
             Validate(expected, await execution.NativeAsync(inspectInputs: false), "Linux warmup");
             var linux = await execution.NativeAsync(inspectInputs: false);
             Validate(expected, linux, "Linux warmup");

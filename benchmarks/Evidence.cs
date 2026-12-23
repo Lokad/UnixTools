@@ -53,7 +53,7 @@ internal sealed record Machine(string Os, string Cpu, string Affinity, string Sd
 
 internal sealed record Evidence(int Protocol, DateTimeOffset Started, Machine Machine, string Policy, List<Trial> Trials)
 {
-    internal const int Version = 2;
+    internal const int Version = 3;
     internal const string Configuration = "Release, warm registry and Lokad.Bash, PCRE.NET examples, 6 GiB admission, " +
         "768 MiB stdout, Linux CLI on tmpfs, LC_ALL=C, TZ=UTC";
     internal static JsonSerializerOptions Json { get; } = new() { IncludeFields = true };

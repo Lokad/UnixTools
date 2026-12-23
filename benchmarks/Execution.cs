@@ -88,10 +88,13 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
     internal long LinuxEncoded { get; private set; }
     internal long ManagedEncoded { get; private set; }
 
-    internal async Task<Outcome> VerifyAsync()
+    internal Task<Outcome> VerifyAsync() => VerifyAsync(null);
+
+    internal async Task<Outcome> VerifyAsync(Trial? evidence)
     {
         var linux = await NativeAsync(inspectInputs: true);
         var expected = linux.Result;
+        if (evidence != null) evidence.Reference = expected;
         LinuxEncoded = linux.EncodedBytes;
         if (expected.Exit != job.ExitCode || job.Output is Output.Text or Output.Gzip && expected.Effects != Effects.None)
             throw new InvalidDataException($"Unexpected Linux outcome {expected}");
@@ -100,6 +103,7 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
         var managed = await ManagedAsync();
         ManagedEncoded = managed.EncodedBytes;
         var actual = managed.Result;
+        if (evidence != null) evidence.Managed = actual;
         if (expected.Difference(actual) is { } problem)
             throw new InvalidDataException(problem);
         return expected;

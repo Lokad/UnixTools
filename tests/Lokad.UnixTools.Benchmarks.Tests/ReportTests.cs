@@ -48,6 +48,9 @@ public sealed class ReportTests
         {
             Input = new Volume(1048576, 1048576, 1, 100, 1, "fixture"),
             Reference = Outcome.Capture(0, [], [], false, Effects.None),
+            Managed = Outcome.Capture(0, [], [], false, Effects.None),
+            ManagedBatch = 1,
+            LinuxBatch = 1,
             Operations = new HostCounters(),
             Warmups = 5,
             Pairs = Enumerable.Range(0, Sampling.Count).Select(i => new Pair(i % 2 == 0, managed, linux, 1000, 100)).ToList()

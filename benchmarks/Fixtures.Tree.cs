@@ -12,16 +12,17 @@ internal sealed partial class Fixtures
         if (input == Input.SourceTree)
             files.Add("src/.ignore", "generated/\n"u8.ToArray());
         var manifest = new StringBuilder();
+        var nested = string.Concat(Enumerable.Repeat("/nested", scale.ExtraDepth));
         for (var i = 0; i < scale.Files; i++)
         {
             var name = FormattableString.Invariant($"record {i:00000}");
             if (input == Input.SourceTree)
             {
-                var folder = i % 20 == 19 ? "generated" :
-                    FormattableString.Invariant($"area{i % 10}/part{i / 10 % 50}");
+                var folder = i % 20 == 18 ? "generated" :
+                    FormattableString.Invariant($"area{i % scale.Branches}{nested}/part{i / scale.Branches % 50}");
                 var ext = i % 5 == 4 ? ".txt" : ".cs";
                 var marker = i % 101 == 0;
-                if (marker && ext == ".cs") matches++;
+                if (marker && ext == ".cs" && folder != "generated") matches++;
                 var comment = marker ? "TODO review" : "reviewed";
                 files.Add($"src/{folder}/{name}{ext}",
                     Encoding.UTF8.GetBytes(FormattableString.Invariant($"// {comment}\ninternal class Item{i} {{ }}\n")));

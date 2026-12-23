@@ -21,6 +21,17 @@ public sealed class FixtureTests
     }
 
     [Fact]
+    public void Density_presets_count_overlapping_severities_once()
+    {
+        var fixtures = new Fixtures(Scale.Small with { ErrorInterval = 5 });
+        var log = fixtures.Create(Input.Events);
+        var literal = fixtures.Describe(Catalog.Jobs.Single(job => job.Id == "error-count"), log);
+        var regex = fixtures.Describe(Catalog.Jobs.Single(job => job.Id == "regexp"), log);
+        Assert.Equal(150, literal.Matches);
+        Assert.Equal(185, regex.Matches);
+    }
+
+    [Fact]
     public void Independent_resets_restore_the_original_files_and_timestamp()
     {
         var fixture = new Fixtures(Scale.Small).Create(Input.Events);
@@ -48,6 +59,7 @@ public sealed class FixtureTests
     {
         Assert.Equal(40, Catalog.Jobs.Select(job => job.Id).Distinct().Count());
         Assert.Equal(40, Catalog.Jobs.Count);
+        Assert.Equal(13, Catalog.Jobs.Count(Catalog.IsPilot));
         foreach (var input in Enum.GetValues<Input>())
         {
             Assert.Contains(Catalog.Jobs, job => job.Input == input);

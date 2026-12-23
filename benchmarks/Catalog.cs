@@ -35,6 +35,10 @@ internal sealed record Workload(string Id, Input Input, Command Command, Output 
 
 internal static class Catalog
 {
+    internal static bool IsPilot(Workload job) => job.Id is
+        "rows" or "recent" or "error-count" or "error-rows" or "error-sed" or "regexp" or "rg-count" or
+        "project" or "project-count" or "transfer-count" or "error-summary" or "top-services" or "compressed";
+
     internal static IReadOnlyList<Workload> Jobs { get; } =
     [
         new("rows", new Command.Tool("wc", "-l", "events.tsv")),

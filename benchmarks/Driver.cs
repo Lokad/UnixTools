@@ -9,7 +9,7 @@ internal static class Driver
         if (args is ["worker", var workerId, var workerScale])
         {
             var work = Catalog.Jobs.Single(j => j.Id == workerId);
-            var scale = Scale.Standard.Append(Scale.Pilot).Single(s => s.Name == workerScale);
+            var scale = Scale.All.Single(s => s.Name == workerScale);
             Console.WriteLine(JsonSerializer.Serialize(await Sampling.RunAsync(work, scale), Evidence.Json));
             return 0;
         }
@@ -33,8 +33,9 @@ internal static class Driver
             return 2;
         }
         var size = options.GetValueOrDefault("--scale", "small");
-        var scales = size == "all" ? Scale.Standard : Scale.Standard.Append(Scale.Pilot).Where(s => s.Name == size).ToArray();
-        var jobs = Catalog.Jobs.Where(j => !options.TryGetValue("--case", out var id) || j.Id == id).ToArray();
+        var scales = size == "all" ? Scale.Standard : Scale.All.Where(s => s.Name == size).ToArray();
+        var jobs = Catalog.Jobs.Where(j => options.TryGetValue("--case", out var id)
+            ? j.Id == id : size != "pilot" || Catalog.IsPilot(j)).ToArray();
         if (scales.Count == 0 || jobs.Length == 0)
             return Usage();
 
@@ -102,8 +103,8 @@ internal static class Driver
 
     private static int Usage()
     {
-        Console.Error.WriteLine("verify [--scale small|medium|large|pilot|all] [--case ID]");
-        Console.Error.WriteLine("compare [--scale small|medium|large|pilot|all] [--case ID] --out FILE");
+        Console.Error.WriteLine("verify [--scale small|medium|large|pilot|all|intermediate|dense|wide|deep] [--case ID]");
+        Console.Error.WriteLine("compare [--scale small|medium|large|pilot|all|intermediate|dense|wide|deep] [--case ID] --out FILE");
         Console.Error.WriteLine("report --input FILE --out FILE [--baseline FILE]");
         return 2;
     }
