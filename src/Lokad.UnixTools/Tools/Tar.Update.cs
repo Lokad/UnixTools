@@ -13,7 +13,7 @@ public sealed partial class Tar
 {
     private sealed class RewriteState(ShellPath temporary, bool update, MemoryCapacity memory)
     {
-        private readonly Dictionary<string, DateTimeOffset>? _times = update ? new(StringComparer.Ordinal) : null;
+        private readonly Dictionary<string, Queue<DateTimeOffset>>? _times = update ? new(StringComparer.Ordinal) : null;
         internal bool Changed { get; set; }
 
         internal void Remember(TarEntry entry)
@@ -21,20 +21,46 @@ public sealed partial class Tar
             if (_times == null)
                 return;
             var name = entry.Name.TrimEnd('/');
-            if (_times.TryGetValue(name, out var previous))
+            if (!_times.TryGetValue(name, out var times))
             {
-                if (previous >= entry.ModificationTime)
-                    return;
-            }
-            else
                 memory.Grow(256L + 2L * name.Length);
-            _times[name] = entry.ModificationTime;
+                _times.Add(name, times = new());
+            }
+            memory.Grow(64);
+            times.Enqueue(entry.ModificationTime);
         }
 
-        internal bool Skip(FileTreeEntry entry, ReadOnlySpan<char> name) =>
-            entry.Path.Equals(temporary) ||
-            _times != null && _times.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name.TrimEnd('/'), out var previous)
-                && entry.Metadata.ModifiedAt <= previous;
+        internal bool Skip(FileTreeEntry entry, ReadOnlySpan<char> name, CancellationToken token)
+        {
+            if (entry.Path.Equals(temporary))
+                return true;
+            if (_times == null || !_times.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var times))
+                return false;
+            // Each archived version compares against the first outstanding
+            // operand of that spelling. Older versions do not satisfy it.
+            while (times.TryDequeue(out var previous))
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.Metadata.ModifiedAt <= previous)
+                    return true;
+            }
+            return false;
+        }
+
+        internal static ReadOnlyMemory<char> StoredName(ResolvedPath root, FileTreeEntry entry,
+            ResolvedPath directory, ReadOnlyMemory<char> canonical)
+        {
+            if (root.Display.Span.StartsWith("/"u8) || canonical.IsEmpty)
+                return canonical;
+            // Relative lookups are rooted at the -C traversal. Preserve harmless
+            // dot prefixes, while keeping parent operands root-relative.
+            var offset = directory.Lookup.Path.AsSpan().TrimEnd('/').Length + 1;
+            var relative = entry.Lookup.Path.AsMemory(offset);
+            foreach (var range in relative.Span.Split('/'))
+                if (relative.Span[range] is "..")
+                    return canonical;
+            return relative[..relative.Span.TrimEnd('/').Length];
+        }
     }
 
     private async Task<int> RewriteAsync(IShellHost host, IReadOnlyList<InputGroup> groups,

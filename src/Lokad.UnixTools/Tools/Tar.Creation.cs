@@ -138,7 +138,8 @@ public sealed partial class Tar
                 async Task<FileTreeVisit> VisitAsync(ResolvedPath root, ResolvedPath path, FileTreeEntry entry)
                 {
                     var name = ArchiveMemberPath.GetArchiveName(root, entry.Path, group.Directory.Absolute);
-                    if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, name.Span))
+                    var stored = rewrite == null ? name : RewriteState.StoredName(root, entry, group.Directory, name);
+                    if (!PathResolution.FitsPathLimits(ReadOnlySpan<char>.Empty, stored.Span))
                     {
                         await ReportAsync($"tar: member {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
                         return FileTreeVisit.Stop;
@@ -156,7 +157,9 @@ public sealed partial class Tar
                             return FileTreeVisit.SkipChildren;
                         children = selection;
                     }
-                    if (!await AddEntryAsync(root, entry, members, name).ConfigureAwait(false))
+                    if (rewrite != null && rewrite.Skip(entry, stored.Span, ct))
+                        return children;
+                    if (!await AddEntryAsync(root, entry, members, name, stored).ConfigureAwait(false))
                         return FileTreeVisit.Stop;
                     return children;
                 }
@@ -218,11 +221,9 @@ public sealed partial class Tar
         return true;
 
         async Task<bool> AddEntryAsync(ResolvedPath root, FileTreeEntry entry,
-            ArchiveMemberSelector members, ReadOnlyMemory<char> name)
+            ArchiveMemberSelector members, ReadOnlyMemory<char> canonical, ReadOnlyMemory<char> name)
         {
-            if (rewrite != null && rewrite.Skip(entry, name.Span))
-                return true;
-            var selection = await members.SelectAsync(host, root, entry, name, ct).ConfigureAwait(false);
+            var selection = await members.SelectAsync(host, root, entry, canonical, ct).ConfigureAwait(false);
             if (selection == ArchiveMemberSelection.Skip)
                 return true;
             if (selection == ArchiveMemberSelection.Conflict)

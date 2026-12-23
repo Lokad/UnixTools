@@ -81,6 +81,54 @@ public sealed partial class TarTests
     }
 
     [Theory]
+    [InlineData("a a", "a=new,a=next")]
+    [InlineData("-T list", "a=new,a=next")]
+    [InlineData("./a", "a=new,./a=next")]
+    [InlineData("-C d ./a", "a=new,./a=other")]
+    [InlineData("-C d a", "a=new")]
+    public async Task UpdateCreditsEachStoredSpellingOnce(string arguments, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await TimedArchiveAsync());
+        var time = DateTimeOffset.FromUnixTimeSeconds(10);
+        host.AddFile("/a", "next", time);
+        host.AddFile("/d/a", "other", time);
+        host.AddFile("/list", "a\na\n");
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", ["-uf", "t", ..arguments.Split(' ')]));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, ReadMembers(host.ReadFileBytes("/t")));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(5, 15, "a=,a=")]
+    [InlineData(15, 5, "a=,a=,a=second")]
+    [InlineData(10, 10, "a=,a=,a=second")]
+    public async Task UpdateComparesDuplicateVersionsInArchiveOrder(int first, int second, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await CreateArchiveAsync(
+            new UstarTarEntry(TarEntryType.RegularFile, "a") { ModificationTime = DateTimeOffset.FromUnixTimeSeconds(first) },
+            new UstarTarEntry(TarEntryType.RegularFile, "a") { ModificationTime = DateTimeOffset.FromUnixTimeSeconds(second) }));
+        host.AddFile("/a", "first", DateTimeOffset.FromUnixTimeSeconds(3));
+        host.AddFile("/d/a", "second", DateTimeOffset.FromUnixTimeSeconds(12));
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", "-uf", "t", "a", "-C", "d", "a"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, ReadMembers(host.ReadFileBytes("/t")));
+    }
+
+    [Fact]
+    public async Task DeleteDistinguishesDotPrefixFromBareMember()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", await CreateArchiveAsync(new UstarTarEntry(TarEntryType.RegularFile, "a"),
+            new UstarTarEntry(TarEntryType.RegularFile, "./a")));
+        var tool = UnixToolRegistry.All.Factories["tar"](Invocation("tar", "--delete", "-f", "t", "./a"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("a=", ReadMembers(host.ReadFileBytes("/t")));
+    }
+
+    [Theory]
     [InlineData("--delete a", "b=B")]
     [InlineData("--delete --delete --occurrence=1 a", "b=B,a=C")]
     [InlineData("--delete --occurrence=2 a", "a=A,b=B")]
