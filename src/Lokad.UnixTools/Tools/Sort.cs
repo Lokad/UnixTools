@@ -553,6 +553,7 @@ public sealed partial class Sort : IShellTool
     {
         cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        List<KeyValuePair<ReadOnlyMemory<byte>, int>>? groups = null;
         var lines = new List<LineEntry>();
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var checking = _mode is SortMode.Check or SortMode.CheckQuiet;
@@ -598,6 +599,9 @@ public sealed partial class Sort : IShellTool
             return await WriteFileAsync(target).ConfigureAwait(false);
         }
 
+        var ordinal = _mode == SortMode.Order && _keys.Count == 1 && _keys[0].Start.Field == 0 &&
+            _keys[0].Comparison with { Reverse = false } == default;
+        var counts = ordinal ? new Dictionary<ReadOnlyMemory<byte>, int>(ByteMemoryComparer.Instance) : null;
         var disorder = false;
         var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
             "sort", checking ? CheckAsync : CollectAsync, cancellationToken).ConfigureAwait(false);
@@ -606,7 +610,20 @@ public sealed partial class Sort : IShellTool
         if (checking)
             return disorder ? 1 : 0;
 
-        lines.SortWithCancellation(CompareEntries, cancellationToken);
+        if (counts != null)
+        {
+            groups = new(counts.Count);
+            foreach (var group in counts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                groups.Add(group);
+            }
+            groups.SortWithCancellation((a, b) => _reverse
+                ? b.Key.Span.SequenceCompareTo(a.Key.Span)
+                : a.Key.Span.SequenceCompareTo(b.Key.Span), cancellationToken);
+        }
+        else
+            lines.SortWithCancellation(CompareEntries, cancellationToken);
         if (_output is { } path)
             return await WriteFileAsync(path).ConfigureAwait(false);
 
@@ -616,6 +633,22 @@ public sealed partial class Sort : IShellTool
 
         async Task EmitAsync(ShellOutputBuffer buffer)
         {
+            if (groups != null)
+            {
+                foreach (var group in groups)
+                {
+                    for (var remaining = _unique ? 1 : group.Value; remaining > 0 && buffer.IsOpen; remaining--)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!buffer.TryWriteRecord(group.Key.Span, terminator))
+                        {
+                            await buffer.WriteAsync(group.Key).ConfigureAwait(false);
+                            await buffer.WriteByteAsync(terminator).ConfigureAwait(false);
+                        }
+                    }
+                    if (!buffer.IsOpen) break;
+                }
+            }
             for (var index = 0; index < lines.Count && buffer.IsOpen; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -671,8 +704,25 @@ public sealed partial class Sort : IShellTool
             // The entries retain their backing buffers across files until output.
             using var reader = new DelimitedRecordReader(host, input.Descriptor, terminator,
                 DelimitedRecordStorage.Retained, memory.Grow, keepBorrow: true, cancellationToken);
-            while (await reader.ReadNextAsync().ConfigureAwait(false) is { } record)
-                lines.Add(keyReader.Create(record.Content, lines.Count, memory));
+            while (true)
+            {
+                if (!reader.TryReadBufferedRecord(out var record))
+                {
+                    if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next) break;
+                    record = next;
+                }
+                if (counts == null)
+                {
+                    lines.Add(keyReader.Create(record.Content, lines.Count, memory));
+                    continue;
+                }
+                // Whole-line ordinal equality makes all copies interchangeable. Keep the existing
+                // per-record allowance for dictionary growth and the sorted group list.
+                cancellationToken.ThrowIfCancellationRequested();
+                memory.Grow(256);
+                System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
+                    counts, record.Content, out _)++;
+            }
             return new TextInputProcessingResult(reader.ReadFailure, DescriptorWriteResult.Open);
         }
 

@@ -16,8 +16,7 @@ public sealed class ByteMemoryComparer :
     public int GetHashCode(ReadOnlyMemory<byte> value)
     {
         var hash = new HashCode();
-        foreach (var b in value.Span)
-            hash.Add(b);
+        hash.AddBytes(value.Span);
 
         return hash.ToHashCode();
     }

@@ -209,6 +209,20 @@ public sealed class SortTests
         Assert.Equal(string.Empty, fileSystem.GetOutput(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("-r", "b\nb\na\na\n\n")]
+    [InlineData("-ru", "b\na\n\n")]
+    public async Task OrdinalGroupsSpanFilesAndIncludeFinalUnterminatedRecords(string option, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/first", "a\nb\n\n");
+        host.AddFile("/second", "b\na");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", option, "first", "second")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Sort_KeySelection()
     {

@@ -54,6 +54,17 @@ internal sealed class ShellOutputBuffer : IDisposable
     /// <summary>Last write outcome, retaining the failure diagnostic for the command to interpret.</summary>
     public DescriptorWriteResult Result { get; private set; } = DescriptorWriteResult.Open;
 
+    // A false result leaves both the buffer and the record untouched.
+    internal bool TryWriteRecord(ReadOnlySpan<byte> content, byte terminator)
+    {
+        if (!_isOpen || content.Length >= _buffer.Length - _bufferLength)
+            return false;
+        content.CopyTo(_buffer.AsSpan(_bufferLength));
+        _bufferLength += content.Length;
+        _buffer[_bufferLength++] = terminator;
+        return true;
+    }
+
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> content)
     {
         if (!_isOpen || content.IsEmpty)

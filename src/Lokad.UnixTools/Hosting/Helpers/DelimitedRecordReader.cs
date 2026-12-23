@@ -117,9 +117,9 @@ public sealed class DelimitedRecordReader : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(maximumContentBytes);
         if (_keepBorrow && TryReadBufferedRecord(maximumContentBytes, out var record))
             return ValueTask.FromResult<DelimitedRecord?>(record);
-        return ReadNextCoreAsync(maximumContentBytes);
+        return ReadNextCoreAsync(maximumContentBytes, overflow);
 
-        async ValueTask<DelimitedRecord?> ReadNextCoreAsync(int maximumContentBytes)
+        async ValueTask<DelimitedRecord?> ReadNextCoreAsync(int maximumContentBytes, DelimitedRecordOverflow overflow)
         {
             try
             {
@@ -257,6 +257,10 @@ public sealed class DelimitedRecordReader : IDisposable
             HasNul = true;
         return end;
     }
+
+    // Hot loops can consume the rest of the current window without building a nullable ValueTask.
+    internal bool TryReadBufferedRecord(out DelimitedRecord record) =>
+        TryReadBufferedRecord(int.MaxValue, out record);
 
     private bool TryReadBufferedRecord(int maximumContentBytes, out DelimitedRecord record)
     {
