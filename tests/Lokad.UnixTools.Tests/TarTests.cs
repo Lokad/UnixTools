@@ -330,8 +330,7 @@ public sealed partial class TarTests
     [Theory]
     [InlineData("../outside.txt")]
     [InlineData("/absolute.txt")]
-    [InlineData("folder/./file.txt")]
-    [InlineData("folder//file.txt")]
+    [InlineData("folder/../file.txt")]
     public async Task Tar_ExtractRejectsUnsafeMember(string memberName)
     {
         var fs = new MockFileSystem();

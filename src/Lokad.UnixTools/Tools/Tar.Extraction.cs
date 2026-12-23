@@ -35,53 +35,96 @@ public sealed partial class Tar
 
     private enum ExtractionResult { Processed, Omitted, Kept, Closed, Failed }
 
+    // Selection keeps the stored spelling. Count dots for --strip-components
+    // before omitting them from the path passed to the filesystem.
+    private static string? ExtractionName(string stored, int strip, out bool omitted)
+    {
+        omitted = false;
+        if (stored.Length == 0 || stored[0] == '/')
+            return null;
+        var path = stored.AsSpan().TrimEnd('/');
+        var start = 0;
+        var normalize = false;
+        foreach (var range in path.Split('/'))
+        {
+            var part = path[range];
+            if (part is not ("" or ".") && !ShellPath.IsValidChildName(part))
+                return null;
+            if (strip > 0)
+            {
+                if (!part.IsEmpty)
+                    strip--;
+                start = range.End.Value + 1;
+            }
+            else if (part is "" or ".")
+                normalize = true;
+        }
+        if (start >= path.Length)
+        {
+            omitted = true;
+            return string.Empty;
+        }
+        if (path[start] == '/')
+            return null;
+        if (!normalize)
+            return start == 0 && path.Length == stored.Length ? stored : path[start..].ToString();
+        // The raw member has already passed the path length limit.
+        var suffix = path[start..];
+        Span<char> canonical = suffix.Length <= 512 ? stackalloc char[suffix.Length] : new char[suffix.Length];
+        var length = 0;
+        foreach (var range in suffix.Split('/'))
+        {
+            var part = suffix[range];
+            if (part is "" or ".")
+                continue;
+            if (length != 0)
+                canonical[length++] = '/';
+            part.CopyTo(canonical[length..]);
+            length += part.Length;
+        }
+        return canonical[..length].ToString();
+    }
+
     private async Task<ExtractionResult> ExtractEntryAsync(
         IShellHost host, TarEntry entry, ResolvedPath baseDirectory, ShellDiagnosticWriter diagnostics, CancellationToken ct)
     {
         // Check the original name even when stripping would discard an unsafe prefix.
-        var root = _extraction.ToStdout ? ShellPath.Root : baseDirectory.Absolute;
-        if (!PathResolution.FitsPathLimits(root.Path, entry.Name))
+        var prefix = _extraction.ToStdout ? "/" : baseDirectory.Lookup.Path;
+        if (!PathResolution.FitsPathLimits(prefix, entry.Name))
             return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
-        var destination = ArchiveMemberPath.TryResolveMember(entry.Name, root);
-        if (destination == null)
-            return await FailAsync($"tar: removing leading or embedded '..' from member name {entry.Name}\n").ConfigureAwait(false);
-        var name = entry.Name.AsSpan().TrimEnd('/');
-        if (_extraction.Strip > 0)
-        {
-            for (var i = 0; i < _extraction.Strip; i++)
-            {
-                var slash = name.IndexOf('/');
-                if (slash < 0)
-                    return ExtractionResult.Omitted;
-                name = name[(slash + 1)..];
-            }
-            destination = root.TryDescendant(name.ToString());
-        }
-        if (destination == null || destination.Equals(root))
+        var name = ExtractionName(entry.Name, _extraction.Strip, out var omitted);
+        if (name == null)
             return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
-
-        // The extra directory is part of the destination suffix. The -C traversal
-        // remains the validated base and is never recreated during extraction.
-        if (!_extraction.ToStdout && _extraction.Top.Length > 0)
-        {
-            if (!PathResolution.FitsPathLimits(root.Path, _extraction.Top))
-                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
-            var top = root.TryDescendant(_extraction.Top);
-            if (top == null || !PathResolution.FitsPathLimits(top.Path, name))
-                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
-            destination = top.TryDescendant(ArchiveMemberPath.NormalizeMemberName(name.ToString()));
-            if (destination == null)
-                return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
-        }
+        if (omitted)
+            return ExtractionResult.Omitted;
 
         var directory = entry.EntryType == TarEntryType.Directory;
+        if (name.Length == 0)
+            return directory ? ExtractionResult.Processed
+                : await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
+
+        var root = _extraction.ToStdout ? ShellPath.Root : baseDirectory.Absolute;
+        if (!_extraction.ToStdout && _extraction.Top.Length > 0)
+        {
+            if (!PathResolution.FitsPathLimits(prefix, _extraction.Top))
+                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
+            name = _extraction.Top + "/" + name;
+            if (!PathResolution.FitsPathLimits(prefix, name))
+                return await FailAsync($"tar: member {PathResolution.PathLimitMessage}\n").ConfigureAwait(false);
+        }
+        if (root.TryDescendant(name) is not { } destination)
+            return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
+
         if (!directory && entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
             return await FailAsync($"tar: unsupported member type for {entry.Name}\n").ConfigureAwait(false);
         if (!_extraction.ToStdout)
         {
             if ((directory ? destination : destination.Parent) is not { } parent)
                 return await FailAsync($"tar: invalid member name {entry.Name}\n").ConfigureAwait(false);
-            if (await EnsureParentAsync(parent).ConfigureAwait(false) is { } parentError)
+            var ensure = baseDirectory.Lookup.Path == _currentDirectory.Path
+                ? host.EnsureDirectoryAsync(new FilePathLookup(parent, FileLinkFollowing.Follow), ct)
+                : ArchiveMemberPath.EnsureDirectoriesAsync(host, baseDirectory, parent, ct);
+            if (await ensure.ConfigureAwait(false) is { } parentError)
                 return await FileErrorAsync(parentError).ConfigureAwait(false);
         }
         if (directory)
@@ -101,7 +144,7 @@ public sealed partial class Tar
             }
 
             var exclusive = _extraction.Existing != ExistingFile.Overwrite || _extraction.Backup != null;
-            var lookup = Lookup(destination, exclusive ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+            var lookup = ArchiveMemberPath.Lookup(baseDirectory, destination, exclusive ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
             if (_extraction.Existing == ExistingFile.KeepNewer || _extraction.Backup != null)
                 return await ExtractStagedAsync(new ResolvedPath(Utf8Text.Encode(entry.Name), destination, lookup))
                     .ConfigureAwait(false);
@@ -158,32 +201,6 @@ public sealed partial class Tar
             var result = await ArchiveReplacement.WriteAsync(host, diagnostics, "tar", _archive, target, original,
                 _extraction.Backup, output => data.CopyToAsync(output, ct), ct).ConfigureAwait(false);
             return result is { } problem ? await FileErrorAsync(problem).ConfigureAwait(false) : ExtractionResult.Processed;
-        }
-
-        FilePathLookup Lookup(ShellPath path, FileLinkFollowing follow)
-        {
-            if (baseDirectory.Lookup.Path == root.Path)
-                return new FilePathLookup(path, follow);
-            var suffix = path.Path[(root.IsRoot ? 1 : root.Path.Length + 1)..];
-            return baseDirectory.Descendant(suffix).WithLinkFollowing(follow).Lookup;
-        }
-
-        async Task<OperationError?> EnsureParentAsync(ShellPath path)
-        {
-            if (baseDirectory.Lookup.Path == _currentDirectory.Path)
-                return await host.EnsureDirectoryAsync(new FilePathLookup(path, FileLinkFollowing.Follow), ct)
-                    .ConfigureAwait(false);
-            if (path.Equals(root))
-                return null;
-            // A validated -C directory already exists. Never create its traversal prefixes.
-            foreach (var step in Lookup(path, FileLinkFollowing.Follow).CreationSteps())
-            {
-                if (step.Path.Length <= baseDirectory.Lookup.Path.AsSpan().TrimEnd('/').Length)
-                    continue;
-                if (await host.CreateDirectoryAsync(step, ct).ConfigureAwait(false) is DirectoryCreationResult.Failed error)
-                    return error.Error;
-            }
-            return null;
         }
 
         async Task<ExtractionResult> FileErrorAsync(OperationError error)

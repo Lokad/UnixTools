@@ -8,6 +8,49 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("./sub/a", 0, "/sub/a")]
+    [InlineData("./sub/a", 1, "/sub/a")]
+    [InlineData("./sub/a", 2, "/a")]
+    [InlineData("./sub/a", 3, null)]
+    [InlineData("sub/./a", 0, "/sub/a")]
+    [InlineData("sub/./a", 1, "/a")]
+    [InlineData("sub//a", 0, "/sub/a")]
+    [InlineData("././a", 1, "/a")]
+    public async Task ExtractCountsStoredComponentsAndResolvesDotDirectories(string name, int strip, string? expected)
+    {
+        var host = new MockFileSystem();
+        using var content = new MemoryStream("A"u8.ToArray());
+        host.AddFile("/t", await CreateArchiveAsync(
+            new PaxTarEntry(TarEntryType.Directory, "./"),
+            new PaxTarEntry(TarEntryType.RegularFile, name) { DataStream = content }));
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar", "-xf", "t", $"--strip-components={strip}"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected == "/sub/a", host.FileExists("/sub/a"));
+        Assert.Equal(expected == "/a", host.FileExists("/a"));
+        if (expected != null)
+            Assert.Equal("A", host.ReadFile(expected));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-xOf", "A")]
+    [InlineData("-tf", "./a\n")]
+    public async Task DotDirectoryPreservesStoredSelectionAndStdout(string mode, string expected)
+    {
+        var host = new MockFileSystem { CreateDirectoryOverride = _ => throw new InvalidOperationException() };
+        using var content = new MemoryStream("A"u8.ToArray());
+        host.AddFile("/t", await CreateArchiveAsync(
+            new PaxTarEntry(TarEntryType.Directory, "./"),
+            new PaxTarEntry(TarEntryType.RegularFile, "./a") { DataStream = content }));
+        var tool = UnixToolRegistry.All.Factories["tar"](BuildInvocation("tar", mode, "t", "./a"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("--one-top-level=out", "/out/d/b")]
     [InlineData("--one-top-level=first --one-top-level=next/out", "/next/out/d/b")]
     [InlineData("--one-top-level=first --one-top-level", "/data/d/b")]
