@@ -1597,6 +1597,7 @@ public sealed partial class Grep : IShellTool
             return progress.AtLimit(_maxMatches) && afterRemaining == 0;
         }
 
+        var counting = _args.CountOnly && !_args.ListFilesOnly && !_args.Quiet;
         var literal = !_args.InvertMatch && beforeContext <= 32 ? patternSet.Literal : default;
         while (_maxMatches != 0)
         {
@@ -1623,7 +1624,13 @@ public sealed partial class Grep : IShellTool
             }
             if (_args.IgnoreBinary && reader.HasNul)
                 break;
-            if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
+            if (counting)
+            {
+                if (patternSet.IsMatch(record.Content, cancellationToken) != _args.InvertMatch)
+                    progress.TrySelect(_maxMatches);
+                if (progress.AtLimit(_maxMatches)) break;
+            }
+            else if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
                 break;
 
             progress.Advance(record);

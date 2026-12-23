@@ -12,6 +12,19 @@ namespace Lokad.UnixTools.Tests;
 
 public partial class GrepTests
 {
+    [Theory]
+    [InlineData("red|blue", "2\n")]
+    [InlineData("red|", "4\n")]
+    [InlineData("red|b.ue", "3\n")]
+    public async Task ExtendedCountDistinguishesLiteralAlternativesAndExpressions(string expression, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("red blue\nblue\nbXue\nother");
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "-Ec", expression)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task FixedLiteralSkipsPreserveContextAndOffsetsAcrossWindows()
     {

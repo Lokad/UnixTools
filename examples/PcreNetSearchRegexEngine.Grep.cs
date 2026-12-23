@@ -54,6 +54,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
         private readonly IReadOnlyList<PosixRegexMatcher> _compiledRegexes;
         private readonly IReadOnlyList<PcreRegexMatcher> _compiledPcreRegexes;
         private OnlyMatchCursor? _cursor;
+        private byte[][]? _literalAlternatives;
         private readonly MemoryCapacity _decodedMemory;
         private readonly ByteMemoryBuilder _normalizedOutput;
         private bool _disposed;
@@ -307,7 +308,21 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                     pcreOptions,
                     needsOnlyMatchExtraction,
                     memoryBudget));
-            return new PatternSet(regexes, [], memoryBudget);
+            var result = new PatternSet(regexes, [], memoryBudget);
+            // After normal validation, short ASCII literal alternatives need no native call
+            // for a boolean match. Keep the compiled matcher for captures and long subjects.
+            if (args.Syntax == GrepRegexSyntax.Extended && !args.IgnoreCase && !args.WordMatch &&
+                !args.WholeLine && !args.ExtractMatches && patterns.Count == 1 && patterns[0].Length <= 64)
+            {
+                var pattern = patterns[0].Span;
+                if (pattern.Count((byte)'|') < 4 &&
+                    pattern.IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_| "u8) < 0)
+                {
+                    var words = Encoding.ASCII.GetString(pattern).Split('|');
+                    result._literalAlternatives = Array.ConvertAll(words, Encoding.ASCII.GetBytes);
+                }
+            }
+            return result;
         }
 
         public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
@@ -340,6 +355,14 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
         private bool Matches(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
         {
             var line = content.Span;
+            if (_literalAlternatives != null && line.Length <= 65536)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var literal in _literalAlternatives)
+                    if (line.IndexOf(literal) >= 0)
+                        return true;
+                return false;
+            }
             if (_compiledPcreRegexes.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
