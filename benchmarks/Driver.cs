@@ -6,11 +6,6 @@ internal static class Driver
 {
     internal static async Task<int> RunAsync(string[] args)
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            Console.Error.WriteLine("The reference comparison requires Linux.");
-            return 2;
-        }
         if (args is ["worker", var workerId, var workerScale])
         {
             var work = Catalog.Jobs.Single(j => j.Id == workerId);
@@ -18,12 +13,25 @@ internal static class Driver
             Console.WriteLine(JsonSerializer.Serialize(await Sampling.RunAsync(work, scale), Evidence.Json));
             return 0;
         }
-        if (args.Length % 2 == 0 || args[0] is not ("verify" or "compare"))
+        if (args.Length % 2 == 0 || args[0] is not ("verify" or "compare" or "report"))
             return Usage();
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
-            if (args[i] is not ("--scale" or "--case" or "--out") || !options.TryAdd(args[i], args[i + 1]))
+            if (args[i] is not ("--scale" or "--case" or "--out" or "--input" or "--baseline") || !options.TryAdd(args[i], args[i + 1]))
                 return Usage();
+        if (args[0] == "report")
+        {
+            if (!options.TryGetValue("--input", out var input) || !options.TryGetValue("--out", out var output) ||
+                options.ContainsKey("--scale") || options.ContainsKey("--case"))
+                return Usage();
+            return Report.Write(input, output, options.GetValueOrDefault("--baseline"));
+        }
+        if (options.ContainsKey("--input") || options.ContainsKey("--baseline")) return Usage();
+        if (!OperatingSystem.IsLinux())
+        {
+            Console.Error.WriteLine("The reference comparison requires Linux.");
+            return 2;
+        }
         var size = options.GetValueOrDefault("--scale", "small");
         var scales = size == "all" ? Scale.Standard : Scale.Standard.Append(Scale.Pilot).Where(s => s.Name == size).ToArray();
         var jobs = Catalog.Jobs.Where(j => !options.TryGetValue("--case", out var id) || j.Id == id).ToArray();
@@ -96,6 +104,7 @@ internal static class Driver
     {
         Console.Error.WriteLine("verify [--scale small|medium|large|pilot|all] [--case ID]");
         Console.Error.WriteLine("compare [--scale small|medium|large|pilot|all] [--case ID] --out FILE");
+        Console.Error.WriteLine("report --input FILE --out FILE [--baseline FILE]");
         return 2;
     }
 }
