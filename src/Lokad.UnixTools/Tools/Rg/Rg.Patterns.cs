@@ -161,6 +161,11 @@ public sealed partial class Rg
             }
         }
 
+        public ReadOnlyMemory<byte> CountLiteral => _fixedString && !_ignoreCase &&
+            _boundary == LiteralBoundary.None && !Crlf && Terminator == (byte)'\n' &&
+            _patterns.Count == 1 && _patterns[0].Length is > 0 and <= 32 &&
+            !_patterns[0].Span.Contains(Terminator) ? _patterns[0] : default;
+
         private IRgRegex Regex => _regex ?? throw new InvalidOperationException("Expected a compiled regex.");
 
         public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)

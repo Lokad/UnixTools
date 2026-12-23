@@ -406,6 +406,23 @@ public sealed class TextRelationToolsTests
             host.ClosedDescriptors);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(int.MaxValue)]
+    public void CompleteLineOffsetsAcrossScratchBoundary(int limit)
+    {
+        var input = Utf8Text.Encode(string.Concat(Enumerable.Repeat("x\n", 300)) + "last");
+        var length = ByteLines.FindCompleteLines(input.Span, limit, new MockFileSystem().MemoryBudget,
+            out var offsets, out var reservation);
+        using (reservation)
+        {
+            Assert.Equal(2 * Math.Min(limit, 300), length);
+            Assert.Equal(Enumerable.Range(1, length / 2 - 1).Select(i => 2 * i), offsets);
+        }
+    }
+
     [Fact]
     public async Task DelimitedRecordReader_StreamsNulRecordsAcrossRawReadBatches()
     {

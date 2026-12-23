@@ -96,6 +96,15 @@ public sealed partial class Rg
             return !_pending.HasValue;
         }
 
+        internal ReadOnlyMemory<byte> TakeTextBatch()
+        {
+            if (_lines == null || _pending.HasValue || _input.NulOffset.HasValue)
+                return default;
+            var bytes = _lines.TakeBufferedLines();
+            BytesSearched += bytes.Length;
+            return bytes;
+        }
+
         public ReadOnlyMemory<byte> ReadRecord()
         {
             var raw = _pending ?? _lines?.ReadLine().Raw ?? throw new InvalidOperationException("No buffered record.");

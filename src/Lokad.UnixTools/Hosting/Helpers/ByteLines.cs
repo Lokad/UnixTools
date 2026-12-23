@@ -22,6 +22,9 @@ public static class ByteLines
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         reservation = null;
 
+        // Preserve the offsets already found in an ordinary batch. Keep stack use bounded
+        // for callers asking for a large or unlimited number of lines.
+        Span<int> starts = stackalloc int[Math.Min(limit - 1, 256)];
         var lineCount = 0;
         var consumed = 0;
         while (lineCount < limit)
@@ -31,6 +34,8 @@ public static class ByteLines
                 break;
             lineCount++;
             consumed += newlineOffset + 1;
+            if (lineCount <= starts.Length)
+                starts[lineCount - 1] = consumed;
         }
         if (lineCount <= 1)
         {
@@ -45,8 +50,10 @@ public static class ByteLines
         try
         {
             lineStartOffsets = new int[lineCount - 1];
-            var position = 0;
-            for (var index = 0; index < lineStartOffsets.Length; index++)
+            var copied = Math.Min(lineStartOffsets.Length, starts.Length);
+            starts[..copied].CopyTo(lineStartOffsets);
+            var position = copied == 0 ? 0 : starts[copied - 1];
+            for (var index = copied; index < lineStartOffsets.Length; index++)
             {
                 position += content[position..].IndexOf((byte)'\n') + 1;
                 lineStartOffsets[index] = position;

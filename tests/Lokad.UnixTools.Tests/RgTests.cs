@@ -11,6 +11,17 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RgTests
 {
+    [Fact]
+    public async Task FixedCountUsesOneHitPerRecordAcrossBatchesIncludingUnterminatedEnd()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", string.Concat(Enumerable.Repeat("xxy\nxyxy\nx\ny\n", 300)) + "xy");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Fc", "xy", "/input")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("601\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("-A")]
     [InlineData("-B")]

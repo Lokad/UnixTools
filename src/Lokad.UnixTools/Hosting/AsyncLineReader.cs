@@ -260,6 +260,17 @@ public sealed class AsyncLineReader : IDisposable
         }
     }
 
+    // Shares ReadLine's borrow lifetime. The next refill may release this batch.
+    internal ReadOnlyMemory<byte> TakeBufferedLines()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ReleasePreviousBatch();
+        var remaining = _content[_lineStart..];
+        _lineStart = _content.Length;
+        _lineIndex = BufferedLineCount;
+        return remaining;
+    }
+
     /// <summary>
     /// Returns the next buffered line. Call only after <see cref="ReachedEof()"/> returned false.
     /// </summary>

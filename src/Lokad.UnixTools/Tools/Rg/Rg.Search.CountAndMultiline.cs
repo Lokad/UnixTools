@@ -49,6 +49,9 @@ public sealed partial class Rg
             return await SearchMultilineAsync(content).ConfigureAwait(false);
         }
 
+        var literal = _args.Count && !_args.OnlyMatching && !_args.InvertMatch && !QuietSearch &&
+            !ListsFilesByMatch && !_args.StopOnNonmatch && _maxMatches == 0 && groups.Stats == null
+            ? patterns.CountLiteral : default;
         var stop = StopState.Waiting;
         var matchingLines = 0;
         var count = 0;
@@ -57,6 +60,25 @@ public sealed partial class Rg
             cancellationToken.ThrowIfCancellationRequested();
             if (SkipBinary(path, input.NulOffset))
                 break;
+            if (!literal.IsEmpty && reader.TakeTextBatch() is { IsEmpty: false } batch)
+            {
+                // LF cannot occur in this needle. Count each matching record once,
+                // using only the already admitted decoded bytes.
+                var remaining = batch.Span;
+                while (!remaining.IsEmpty)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var hit = remaining.IndexOf(literal.Span);
+                    if (hit < 0) break;
+                    matchingLines++;
+                    count++;
+                    remaining = remaining[(hit + literal.Length)..];
+                    var end = remaining.IndexOf((byte)'\n');
+                    if (end < 0) break;
+                    remaining = remaining[(end + 1)..];
+                }
+                continue;
+            }
             using var lineMemory = budget.BeginTemporaryAllocation();
             var line = reader.ReadRecord();
             budget.AddLine(line.Length);
