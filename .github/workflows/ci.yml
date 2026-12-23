@@ -42,6 +42,17 @@ jobs:
         run: >-
           dotnet test Lokad.UnixTools.slnx -c Release --no-build --no-restore -p:TestTfmsInParallel=false
           --blame-hang-timeout 2min --blame-hang-dump-type none --logger trx --results-directory TestResults
+      - name: Verify the small benchmark catalog against Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+          for framework in net10.0 net11.0; do
+            dotnet run --project benchmarks -c Release -f "$framework" --no-build --no-restore -- verify --scale small
+          done
       - name: Pack Release
         run: dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-build --no-restore --output artifacts/nuget/package-feed
       - name: Restore packed consumer

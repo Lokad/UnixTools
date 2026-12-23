@@ -398,6 +398,8 @@ dotnet test Lokad.UnixTools.slnx -c Release --no-restore
 dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-restore
 ```
 
+See the [Linux comparison guide](docs/BENCHMARKS.md) for the 40 command and pipeline workloads, verification, timings and host diagnostics.
+
 Run `dotnet run --project benchmarks -c Release -f net11.0` or substitute `net10.0` to measure managed allocation for long `cut` records and short `tail` reads. The benchmark runs separately from the tests and prepares each host outside the measurement. The process reports the median of five runs after a warmup.
 
 CI runs Bash pipelines for `head`, `grep` and `rg` on each target framework using the packed library and an isolated NuGet cache.
