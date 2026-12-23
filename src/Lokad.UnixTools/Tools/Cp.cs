@@ -59,12 +59,14 @@ public sealed class Cp : IShellTool
     private readonly TransferPolicy _policy;
     /// <summary>Working directory used to resolve source traversal requirements.</summary>
     private readonly ShellPath _currentDirectory;
-    /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
-    /// <summary> Gets the parsed arguments. </summary>
-    private readonly CpArgs _args;
+    private readonly bool _verbose;
+    private readonly bool _stripTrailingSlashes;
+    private readonly bool _recursive;
+    private readonly bool _parents;
+    private readonly IReadOnlyList<RawShellPath> _paths;
 
     private Cp(
         TransferOperands operands,
@@ -78,7 +80,11 @@ public sealed class Cp : IShellTool
         _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
-        _args = args;
+        _verbose = args.Verbose;
+        _stripTrailingSlashes = args.StripTrailingSlashes;
+        _recursive = args.Recursive;
+        _parents = args.Parents;
+        _paths = args.Paths;
     }
 
     /// <summary>
@@ -87,7 +93,7 @@ public sealed class Cp : IShellTool
     /// </summary>
     /// <remarks>
     ///     If the invocation is a 'cp' call but the arguments are invalid or the
-    ///     parsing fails, returns a tool that emits its errors on stderr and exits 2.
+    ///     parsing fails, returns a tool that emits its errors on stderr and exits with a nonzero status.
     /// </remarks>
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
@@ -127,7 +133,7 @@ public sealed class Cp : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _args.Verbose);
+        var verbose = new VerboseOutput(host, "cp", _stdOut, diagnostics, _verbose);
         var hadError = false;
         using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Copy, _policy, _operands, _stdIn);
         var mode = await transfers.ResolveTargetAsync(cancellationToken).ConfigureAwait(false);
@@ -137,12 +143,12 @@ public sealed class Cp : IShellTool
 
         for (var index = 0; index < _operands.Sources.Count && transfers.CanContinue; index++)
         {
-            var source = _policy.Links == CopyLinks.Physical || _args.Recursive && _policy.Links == CopyLinks.Default
+            var source = _policy.Links == CopyLinks.Physical || _recursive && _policy.Links == CopyLinks.Default
                 ? _operands.Sources[index].WithLinkFollowing(FileLinkFollowing.NoFollow)
                 : _operands.Sources[index];
             // GNU cp applies this normalization when building a child of a target directory.
-            var argument = _args.Paths[index];
-            if (_args.StripTrailingSlashes && destinationIsDirectory)
+            var argument = _paths[index];
+            if (_stripTrailingSlashes && destinationIsDirectory)
             {
                 source = TransferOperands.StripTrailingSlashes(source);
                 if (argument.Raw.EndsWith('/') && argument.Raw.AsSpan().TrimEnd('/').Length != 0)
@@ -168,7 +174,7 @@ public sealed class Cp : IShellTool
         async Task<bool> CopyPathAsync(ResolvedPath source, RawShellPath sourceArgument)
         {
             var destination = _operands.Target;
-            if (_args.Parents)
+            if (_parents)
             {
                 var sourcePrefix = sourceArgument.Raw.StartsWith('/') ? "" : _currentDirectory.Path;
                 if (!PathResolution.FitsPathLimits(destination.Lookup.Path, sourceArgument.Raw)
@@ -192,7 +198,7 @@ public sealed class Cp : IShellTool
 
             var target = destination;
             FilePathLookup? parentDirectory = null;
-            if (_args.Parents)
+            if (_parents)
             {
                 // Use the operand as written: the resolved source would add the working
                 // directory to relative paths. A leading slash must not replace the destination.
@@ -223,7 +229,7 @@ public sealed class Cp : IShellTool
 
             if (kind == FilePathKind.Directory)
             {
-                if (!_args.Recursive)
+                if (!_recursive)
                 {
                     await diagnostics.WriteAsync(FormatOmitDirectory(source.Display), cancellationToken)
                         .ConfigureAwait(false);
@@ -240,12 +246,12 @@ public sealed class Cp : IShellTool
                 }
                 if (!await transfers.CheckMutationDirectoryAsync(source, cancellationToken).ConfigureAwait(false))
                     return false;
-                if (destinationIsDirectory && !_args.Parents
+                if (destinationIsDirectory && !_parents
                     && !await transfers.CheckMutationDirectoryAsync(destination, cancellationToken).ConfigureAwait(false))
                     return false;
             }
 
-            if (_args.Parents && !await CheckParentTraversalsAsync(target).ConfigureAwait(false))
+            if (_parents && !await CheckParentTraversalsAsync(target).ConfigureAwait(false))
                 return false;
 
             if (parentDirectory is { } directory)
@@ -262,7 +268,7 @@ public sealed class Cp : IShellTool
                             cancellationToken).ConfigureAwait(false);
                         return false;
                     }
-                    if (_args.Verbose && result is DirectoryCreationResult.Created)
+                    if (_verbose && result is DirectoryCreationResult.Created)
                     {
                         // GNU --parents reports each new prefix without quoting.
                         var remaining = target.Lookup.Path.Length - step.Path.Length;

@@ -374,6 +374,29 @@ internal static class TextToolIO
         }
     }
 
+    // Ordered policies consume their own flags. Send only the remainder of
+    // mixed groups to generated binding, preserving unknown-option diagnostics.
+    internal static void ReduceFlags(ShortArgSet flags, List<ITokenizedArguments> remaining, Predicate<char> consume)
+    {
+        var text = flags.Options;
+        var start = 0;
+        StringBuilder? kept = null;
+        for (var index = 0; index < text.Length; index++)
+        {
+            if (!consume(text[index]))
+                continue;
+            if (index > start)
+                (kept ??= new StringBuilder()).Append(text, start, index - start);
+            start = index + 1;
+        }
+        if (start == 0)
+            remaining.Add(flags);
+        else if (kept != null)
+            remaining.Add(new ShortArgSet(kept.Append(text, start, text.Length - start).ToString()));
+        else if (start < text.Length)
+            remaining.Add(new ShortArgSet(text[start..]));
+    }
+
     /// <summary>Retains the raw argument being classified without copying or replaying the input.</summary>
     private sealed class TokenizerArguments(IReadOnlyList<string> arguments) : IReadOnlyList<string>
     {

@@ -48,12 +48,11 @@ public sealed class Mv : IShellTool
 {
     private readonly TransferOperands _operands;
     private readonly TransferPolicy _policy;
-    /// <summary> Gets the stderr descriptor used to report errors. </summary>
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
-    /// <summary> Gets the parsed arguments. </summary>
-    private readonly MvArgs _args;
+    private readonly bool _verbose;
+    private readonly bool _stripTrailingSlashes;
 
     private Mv(
         TransferOperands operands,
@@ -66,7 +65,8 @@ public sealed class Mv : IShellTool
         _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
-        _args = args;
+        _verbose = args.Verbose;
+        _stripTrailingSlashes = args.StripTrailingSlashes;
     }
 
     /// <summary>
@@ -75,7 +75,7 @@ public sealed class Mv : IShellTool
     /// </summary>
     /// <remarks>
     ///     If the invocation is a 'mv' call but the arguments are invalid or the
-    ///     parsing fails, returns a tool that emits its errors on stderr and exits 2.
+    ///     parsing fails, returns a tool that emits its errors on stderr and exits with a nonzero status.
     /// </remarks>
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
@@ -115,7 +115,7 @@ public sealed class Mv : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _args.Verbose);
+        var verbose = new VerboseOutput(host, "mv", _stdOut, diagnostics, _verbose);
         var hadError = false;
         using var transfers = new CopyOperations(host, diagnostics, verbose, TransferKind.Move, _policy, _operands, _stdIn);
         // GNU -n can skip an occupied regular file before enforcing a trailing
@@ -134,7 +134,7 @@ public sealed class Mv : IShellTool
             if (!transfers.CanContinue)
                 break;
             var source = operand.WithLinkFollowing(FileLinkFollowing.NoFollow);
-            if (_args.StripTrailingSlashes && !transfers.InferredMissingTarget)
+            if (_stripTrailingSlashes && !transfers.InferredMissingTarget)
                 source = TransferOperands.StripTrailingSlashes(source);
             var target = destinationIsDirectory && !source.Absolute.IsRoot
                 ? _operands.Target.Child(source.Absolute.FileName, FileLinkFollowing.NoFollow)

@@ -8,6 +8,43 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TransferOperandTests
 {
     [Theory]
+    [InlineData("cp", "-vniT", true)]
+    [InlineData("cp", "-vnfiT", true)]
+    [InlineData("mv", "-vniT", true)]
+    [InlineData("mv", "-vinfT", false)]
+    public async Task MixedFlagGroupsRetainTargetAndVerboseOptions(string command, string flags, bool prompt)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "new");
+        host.AddFile("/out", "old");
+        host.SetStandardInput("y\n");
+        Assert.Equal(0, await RunAsync(host, command, flags, "a", "out"));
+        Assert.Equal("new", host.ReadFile("/out"));
+        Assert.Equal(prompt ? 2 : 0, host.ReadBytesConsumed);
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(prompt, host.GetOutput(FileDescriptor.StdErr).Contains("overwrite"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("mv", "-nLP")]
+    [InlineData("mv", "--dereference")]
+    [InlineData("cp", "-inZ")]
+    [InlineData("rm", "-ivrZ")]
+    public async Task MixedInvalidOptionsFailBeforeMutation(string command, string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "source");
+        host.AddFile("/out", "target");
+        var tool = UnixToolRegistry.All.Factories[command](BuildInvocation(command, flags, "a", "out"));
+        Assert.NotEqual(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal("source", host.ReadFile("/a"));
+        Assert.Equal("target", host.ReadFile("/out"));
+        Assert.Equal(0, host.ReadBytesConsumed);
+    }
+
+    [Theory]
     [InlineData("cp", "target", "target/a")]
     [InlineData("cp", "-t target", "target/a")]
     [InlineData("mv", "target", "target/a")]

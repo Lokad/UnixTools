@@ -40,24 +40,23 @@ public partial record RmArgs
 public sealed class Rm : IShellTool
 {
     private readonly IReadOnlyList<ResolvedPath> _paths;
-    private enum PromptMode { Never, Once, Always }
-    private readonly PromptMode _mode;
+    private enum RemovalMode { Default, Force, Once, Always }
+    private readonly record struct Policy(RemovalMode Mode, bool Recursive, bool Directory, bool Verbose);
+    private readonly Policy _policy;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdErr;
     private readonly FileDescriptor _stdOut;
-    private readonly RmArgs _args;
 
     private Rm(
         IReadOnlyList<ResolvedPath> paths,
         CommandInvocation invocation,
-        RmArgs args, PromptMode mode)
+        Policy policy)
     {
         _paths = paths;
-        _mode = mode;
+        _policy = policy;
         _stdIn = invocation.StdIn;
         _stdErr = invocation.StdErr;
         _stdOut = invocation.StdOut;
-        _args = args;
     }
 
     /// <summary>Parses rm invocations; returns null for other commands.</summary>
@@ -70,8 +69,7 @@ public sealed class Rm : IShellTool
         }
 
         RmArgs args;
-        var mode = PromptMode.Never;
-        var force = false;
+        var mode = RemovalMode.Default;
         try
         {
             if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
@@ -80,41 +78,42 @@ public sealed class Rm : IShellTool
             if (Parser.IsHelpRequested<RmArgs>(tokens))
                 return TextToolHelp.FromArguments<RmArgs>("rm", invocation.StdOut, failureExitCode: 1);
             var parsed = new List<ITokenizedArguments>();
+            Predicate<char> consume = flag =>
+            {
+                switch (flag)
+                {
+                    case 'f': mode = RemovalMode.Force; break;
+                    case 'i': mode = RemovalMode.Always; break;
+                    case 'I': mode = RemovalMode.Once; break;
+                    default: return false;
+                }
+                return true;
+            };
             while (tokens.Shift() is { } token)
             {
-                parsed.Add(token);
                 switch (token)
                 {
-                    case ShortArgSet flags:
-                        foreach (var flag in flags.Options)
-                        {
-                            if (flag == 'f')
-                                (mode, force) = (PromptMode.Never, true);
-                            else if (flag == 'i')
-                                (mode, force) = (PromptMode.Always, false);
-                            else if (flag == 'I')
-                                (mode, force) = (PromptMode.Once, false);
-                        }
-                        break;
-                    case LongArg { Name: "force" }: (mode, force) = (PromptMode.Never, true); break;
-                    case LongArg { Name: "interactive" }: (mode, force) = (PromptMode.Always, false); break;
+                    case ShortArgSet flags: TextToolIO.ReduceFlags(flags, parsed, consume); break;
+                    case LongArg { Name: "force" }: mode = RemovalMode.Force; break;
+                    case LongArg { Name: "interactive" }: mode = RemovalMode.Always; break;
                     case LongArgWithValue { Name: "interactive", Value: var valueText }:
                         if (valueText.Length == 0)
                             return Invalid(valueText);
                         if ("always".StartsWith(valueText, StringComparison.Ordinal) || "yes".StartsWith(valueText, StringComparison.Ordinal))
-                            (mode, force) = (PromptMode.Always, false);
+                            mode = RemovalMode.Always;
                         else if ("once".StartsWith(valueText, StringComparison.Ordinal))
-                            (mode, force) = (PromptMode.Once, false);
+                            mode = RemovalMode.Once;
                         else if ("never".StartsWith(valueText, StringComparison.Ordinal) || "none".StartsWith(valueText, StringComparison.Ordinal))
-                            mode = PromptMode.Never; // Unlike -f, never does not change missing-file handling.
+                            mode = mode == RemovalMode.Force ? mode : RemovalMode.Default;
                         else
                             return Invalid(valueText);
                         break;
                     case LongArgWithValue option:
                         return new Error(Utf8Text.Encode($"rm: option '--{option.Name}' does not accept a value\n"), invocation, 1);
+                    default: parsed.Add(token); break;
                 }
             }
-            args = Parser.ParseTokenized<RmArgs>(new TokenizedArguments(parsed)) with { Force = force };
+            args = Parser.ParseTokenized<RmArgs>(new TokenizedArguments(parsed));
 
             Error Invalid(string value) =>
                 new(Utf8Text.Encode($"rm: invalid argument '{value}' for '--interactive'\n"), invocation, 1);
@@ -124,7 +123,7 @@ public sealed class Rm : IShellTool
             return new Error(Utf8Text.Encode($"rm: {ex.Message}\n"), invocation, 1);
         }
 
-        if (args.Paths.Length == 0 && !args.Force)
+        if (args.Paths.Length == 0 && mode != RemovalMode.Force)
         {
             return new Error(Utf8Text.Encode("rm: missing operand\n"), invocation, 1);
         }
@@ -134,7 +133,7 @@ public sealed class Rm : IShellTool
             .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
 
-        return new Rm(paths, invocation, args, mode);
+        return new Rm(paths, invocation, new Policy(mode, args.Recursive, args.Directory, args.Verbose));
     }
 
     /// <summary>
@@ -143,16 +142,16 @@ public sealed class Rm : IShellTool
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
-        var verbose = new VerboseOutput(host, "rm", _stdOut, diagnostics, _args.Verbose);
-        var prompt = _mode == PromptMode.Never ? null : new Confirmation(host, _stdIn, diagnostics, "rm");
-        if (prompt != null && _mode == PromptMode.Once && (_args.Recursive || _paths.Count > 3))
+        var verbose = new VerboseOutput(host, "rm", _stdOut, diagnostics, _policy.Verbose);
+        var prompt = _policy.Mode is RemovalMode.Default or RemovalMode.Force ? null : new Confirmation(host, _stdIn, diagnostics, "rm");
+        if (prompt != null && _policy.Mode == RemovalMode.Once && (_policy.Recursive || _paths.Count > 3))
         {
             var plural = _paths.Count == 1 ? "" : "s";
-            var recursive = _args.Recursive ? " recursively" : "";
+            var recursive = _policy.Recursive ? " recursively" : "";
             if (!await prompt.AskAsync($"remove {_paths.Count} argument{plural}{recursive}", cancellationToken).ConfigureAwait(false))
                 return prompt.Failed ? 1 : 0;
         }
-        var each = _mode == PromptMode.Always;
+        var each = _policy.Mode == RemovalMode.Always;
         var hadError = false;
         for (var index = 0; index < _paths.Count && verbose.CanContinue && prompt?.Failed != true; index++)
         {
@@ -166,7 +165,7 @@ public sealed class Rm : IShellTool
         async Task<bool> RemovePathAsync(ResolvedPath path)
         {
             var lookup = new FilePathLookup(path.Lookup.EntryPath, FileLinkFollowing.NoFollow);
-            if (each || _args.Recursive || _args.Directory)
+            if (each || _policy.Recursive || _policy.Directory)
             {
                 var detail = each ? FilePathInfoRequest.Metadata : FilePathInfoRequest.KindOnly;
                 var infos = await host.ResolvePathsAsync([lookup], detail, FileSnapshotRequest.None, cancellationToken)
@@ -175,7 +174,7 @@ public sealed class Rm : IShellTool
                     return await ReportFailureAsync(path, lookupError, directOperand: true).ConfigureAwait(false);
                 if (infos[0].Info.Kind == FilePathKind.Directory)
                 {
-                    if (!_args.Recursive && !_args.Directory)
+                    if (!_policy.Recursive && !_policy.Directory)
                         return await RefuseDirectoryAsync(path).ConfigureAwait(false);
                     // Normalization discards terminal dots; inspect the operand as written.
                     var refusal = path.Absolute.IsRoot ? "refusing to remove root directory\n"
@@ -187,7 +186,7 @@ public sealed class Rm : IShellTool
                             .ConfigureAwait(false);
                         return false;
                     }
-                    if (!_args.Recursive)
+                    if (!_policy.Recursive)
                     {
                         if (each)
                         {
@@ -328,7 +327,7 @@ public sealed class Rm : IShellTool
         {
             if (result is { } failure)
                 return await ReportFailureAsync(path, failure, directOperand).ConfigureAwait(false);
-            if (_args.Verbose)
+            if (_policy.Verbose)
             {
                 var action = directory ? "removed directory" : "removed";
                 await verbose.WriteLineAsync($"{action} {UnixPathFormatting.Quote(path.Display)}", cancellationToken)
@@ -339,7 +338,7 @@ public sealed class Rm : IShellTool
 
         async Task<bool> ReportFailureAsync(ResolvedPath failedPath, OperationError failure, bool directOperand)
         {
-            if (_args.Force && (failure.Kind == OperationErrorKind.NotFound
+            if (_policy.Mode == RemovalMode.Force && (failure.Kind == OperationErrorKind.NotFound
                 || directOperand && failure.Kind == OperationErrorKind.NotDirectory))
                 return true;
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("rm", failedPath.Display, failure), cancellationToken)

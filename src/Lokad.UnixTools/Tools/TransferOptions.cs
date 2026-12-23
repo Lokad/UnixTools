@@ -30,43 +30,42 @@ internal static class TransferOptions
         string? control = null;
         string? suffix = null;
         error = string.Empty;
+        Predicate<char> consume = flag =>
+        {
+            switch (flag)
+            {
+                case 'P' when kind == TransferKind.Copy: links = CopyLinks.Physical; break;
+                case 'H' when kind == TransferKind.Copy: links = CopyLinks.Roots; break;
+                case 'L' when kind == TransferKind.Copy: links = CopyLinks.Logical; break;
+                case 'b': backup = true; break;
+                case 'i': overwrite = Overwrite.Prompt; break;
+                case 'n': overwrite = Overwrite.Skip; break;
+                case 'f':
+                    if (kind == TransferKind.Move)
+                        overwrite = Overwrite.Replace;
+                    break;
+                case 'u': update = TransferUpdate.Older; break;
+                default: return false;
+            }
+            return true;
+        };
         while (tokens.Shift() is { } token)
         {
-            parsed.Add(token);
             switch (token)
             {
-                case ShortArgSet flags:
-                    foreach (var flag in flags.Options)
-                    {
-                        if (kind == TransferKind.Copy)
-                            links = flag switch
-                            {
-                                'P' => CopyLinks.Physical,
-                                'H' => CopyLinks.Roots,
-                                'L' => CopyLinks.Logical,
-                                _ => links
-                            };
-                        if (flag == 'b')
-                            backup = true;
-                        else if (flag == 'i')
-                            overwrite = Overwrite.Prompt;
-                        else if (flag == 'n')
-                            overwrite = Overwrite.Skip;
-                        else if (flag == 'f' && kind == TransferKind.Move)
-                            overwrite = Overwrite.Replace;
-                        else if (flag == 'u')
-                            update = TransferUpdate.Older;
-                    }
-                    break;
+                case ShortArgSet flags: TextToolIO.ReduceFlags(flags, parsed, consume); break;
                 case LongArg { Name: "backup" }: backup = true; break;
                 case LongArgWithValue { Name: "backup" } value: backup = true; control = value.Value; break;
                 case ShortArgWithValue { Name: 'S' } value: backup = true; suffix = value.Value; break;
                 case LongArgWithValue { Name: "suffix" } value: backup = true; suffix = value.Value; break;
-                case LongArg { Name: "dereference" }: links = CopyLinks.Logical; break;
-                case LongArg { Name: "no-dereference" }: links = CopyLinks.Physical; break;
+                case LongArg { Name: "dereference" } when kind == TransferKind.Copy: links = CopyLinks.Logical; break;
+                case LongArg { Name: "no-dereference" } when kind == TransferKind.Copy: links = CopyLinks.Physical; break;
                 case LongArg { Name: "interactive" }: overwrite = Overwrite.Prompt; break;
                 case LongArg { Name: "no-clobber" }: overwrite = Overwrite.Skip; break;
-                case LongArg { Name: "force" } when kind == TransferKind.Move: overwrite = Overwrite.Replace; break;
+                case LongArg { Name: "force" }:
+                    if (kind == TransferKind.Move)
+                        overwrite = Overwrite.Replace;
+                    break;
                 case LongArg { Name: "update" }: update = TransferUpdate.Older; break;
                 case LongArgWithValue { Name: "update" } option:
                     switch (OptionValue.Resolve(option.Value, ["all", "older", "none", "none-fail"], out var issue))
@@ -81,6 +80,7 @@ internal static class TransferOptions
                 case LongArgWithValue { Name: not "target-directory" } option:
                     error = $"option '--{option.Name}' does not accept a value";
                     break;
+                default: parsed.Add(token); break;
             }
             if (error.Length != 0)
                 break;
