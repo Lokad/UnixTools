@@ -135,6 +135,47 @@ public sealed class UnzipTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-qo")]
+    [InlineData("-qBo")]
+    [InlineData("-quo")]
+    [InlineData("-qfo")]
+    public async Task DestinationRequiresDirectoryTraversalBeforeWriting(string flags)
+    {
+        var host = ZipTestHelpers.Archive("a", "new"u8, 3, false);
+        host.AddFile("/file", "regular");
+        byte[] previous = [0xff, 0, 10];
+        host.AddFile("/out/a", previous, DateTimeOffset.UnixEpoch);
+        host.BeforeWritableOpen = _ => Assert.Fail("Unexpected file creation");
+        host.BeforeFileTransfer = _ => Assert.Fail("Unexpected rename");
+        host.BeforeDeleteFile = _ => Assert.Fail("Unexpected deletion");
+        var command = UnixToolRegistry.All.Factories["unzip"](
+            ZipTestHelpers.Invocation("unzip", flags, "t.zip", "-d", "file/../out"));
+
+        Assert.NotEqual(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("file/../out", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(previous, host.ReadFileBytes("/out/a"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("-quo")]
+    [InlineData("-qBo")]
+    public async Task ValidDestinationPreservesTraversalForNestedMembers(string flags)
+    {
+        var host = ZipTestHelpers.Archive("d/a", "new"u8, 3, false);
+        host.AddDirectory("/base");
+        var command = UnixToolRegistry.All.Factories["unzip"](
+            ZipTestHelpers.Invocation("unzip", flags, "t.zip", "-d", "base/../out"));
+
+        Assert.Equal(0, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("new", host.ReadFile("/out/d/a"));
+        Assert.Contains(host.PathInfoBatches.SelectMany(batch => batch.Paths), p => p.Path == "/base/../out/d/a");
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task ZipAndUnzip_UseStandardStreams()
     {

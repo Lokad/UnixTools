@@ -99,6 +99,7 @@ public sealed class UnzipPathLimitTests
     {
         var name = string.Concat(Enumerable.Repeat("a/", memberDepth));
         var host = new MockFileSystem();
+        host.AddDirectory("/work");
         host.AddFile("/archive.zip", CreateArchive(name));
         var invocation = new CommandInvocation("unzip",
             ((string[])(explicitDestination ? ["-d", "out", "/archive.zip"] : ["/archive.zip"])).Select(ShellValue.FromText).ToArray(),

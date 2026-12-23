@@ -310,7 +310,7 @@ public sealed class Unzip : IShellTool
         if (_replacement == Replacement.IgnoreOverwriteFlag)
             await diagnostics.WriteAsync("unzip: both -n and -o specified, ignoring -o\n", ct).ConfigureAwait(false);
         var skip = _backup == null && _replacement != Replacement.Overwrite;
-        if (extract && !PathResolution.FitsPathLimits(_destination.Absolute.Path, ReadOnlySpan<char>.Empty))
+        if (extract && !PathResolution.FitsPathLimits(_destination.Lookup.Path, ReadOnlySpan<char>.Empty))
             return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: destination {PathResolution.PathLimitMessage}\n", ct).ConfigureAwait(false);
 
         // Conservative allowances for string headers, hash slots/buckets and resize overlap.
@@ -318,7 +318,7 @@ public sealed class Unzip : IShellTool
         const int DirectoryCacheFixedOverheadBytes = 256;
         var ensuredDirectories = new HashSet<string>(StringComparer.Ordinal);
         using var memory = new MemoryCapacity(host.MemoryBudget, extract ? DirectoryCacheFixedOverheadBytes : 0);
-        if (extract && _selection != Selection.Freshen && await EnsureDirectoryCachedAsync(_destination.Absolute).ConfigureAwait(false) is { } destinationFailure)
+        if (extract && await PrepareDestinationAsync().ConfigureAwait(false) is { } destinationFailure)
         {
             await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "unzip", _destination.Display, destinationFailure, ct)
                 .ConfigureAwait(false);
@@ -337,6 +337,7 @@ public sealed class Unzip : IShellTool
         var buffer = new byte[64 * 1024];
         var selection = new ZipMemberSelection(_memberFilters, _exclusions, _ignoreCase, ct);
         var root = extract ? _destination.Absolute : ShellPath.Root;
+        var prefix = extract ? _destination.Lookup.Path : "/";
         var status = 0;
         var skippedExisting = false;
         var selected = 0;
@@ -349,7 +350,7 @@ public sealed class Unzip : IShellTool
             if (!selection.Select(name, ct))
                 continue;
             selected++;
-            if (!PathResolution.FitsPathLimits(root.Path, entry.FullName))
+            if (!PathResolution.FitsPathLimits(prefix, entry.FullName))
                 throw new InvalidDataException($"member {PathResolution.PathLimitMessage}");
             var destination = ArchiveMemberPath.TryResolveMember(entry.FullName, root);
             if (destination is null)
@@ -357,7 +358,7 @@ public sealed class Unzip : IShellTool
 
             if (name != entry.FullName)
             {
-                if (!PathResolution.FitsPathLimits(root.Path, name) ||
+                if (!PathResolution.FitsPathLimits(prefix, name) ||
                     ArchiveMemberPath.TryResolveMember(name, root) is not { } mapped)
                     return await ZipArchiveOperations.ErrorAsync(diagnostics, $"unzip: unsafe member name {name}\n", ct).ConfigureAwait(false);
                 destination = mapped;
@@ -383,7 +384,7 @@ public sealed class Unzip : IShellTool
                     continue;
                 if (!directory)
                 {
-                    var path = new FilePathLookup(destination, FileLinkFollowing.NoFollow);
+                    var path = ArchiveMemberPath.Lookup(_destination, destination, FileLinkFollowing.NoFollow);
                     var current = (await host.ResolvePathsAsync([path], FilePathInfoRequest.Metadata,
                         FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
                     if (current.Error is { Kind: not OperationErrorKind.NotFound } issue)
@@ -456,7 +457,7 @@ public sealed class Unzip : IShellTool
                 if (_backup != null)
                 {
                     var path = new ResolvedPath(Utf8Text.Encode(name), destination,
-                        new FilePathLookup(destination, FileLinkFollowing.NoFollow));
+                        ArchiveMemberPath.Lookup(_destination, destination, FileLinkFollowing.NoFollow));
                     var problem = await ArchiveReplacement.WriteAsync(host, diagnostics, "unzip", archivePath,
                         path, existing, _backup, CopyAsync, ct).ConfigureAwait(false);
                     if (problem is { } error)
@@ -464,7 +465,7 @@ public sealed class Unzip : IShellTool
                     continue;
                 }
 
-                var lookup = new FilePathLookup(destination, skip || _selection != Selection.All
+                var lookup = ArchiveMemberPath.Lookup(_destination, destination, skip || _selection != Selection.All
                     ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
                 var writeError = await host.WriteFileContentAsync(lookup, CopyAsync, creation, ct).ConfigureAwait(false);
                 if (skip && writeError is { AlreadyExists: true })
@@ -534,12 +535,30 @@ public sealed class Unzip : IShellTool
             return 1;
         }
 
+        async Task<OperationError?> PrepareDestinationAsync()
+        {
+            if (_selection != Selection.Freshen)
+            {
+                // Only the final directory may be created by -d. The host checks
+                // all preceding components before making any change.
+                var result = await host.CreateDirectoryAsync(_destination.Lookup, ct).ConfigureAwait(false);
+                return (result as DirectoryCreationResult.Failed)?.Error;
+            }
+
+            var current = (await host.ResolvePathsAsync([_destination.Lookup], FilePathInfoRequest.KindOnly,
+                FileSnapshotRequest.None, ct).ConfigureAwait(false))[0];
+            if (current.Error is { } error)
+                return error.Kind == OperationErrorKind.NotFound ? null : error;
+            return current.Info.Kind is FilePathKind.Missing or FilePathKind.Directory
+                ? null : new OperationError("Not a directory\n") { Kind = OperationErrorKind.NotDirectory };
+        }
+
         async Task<OperationError?> EnsureDirectoryCachedAsync(ShellPath path)
         {
-            if (ensuredDirectories.Contains(path.Path))
+            if (path.Equals(root) || ensuredDirectories.Contains(path.Path))
                 return null;
 
-            var error = await host.EnsureDirectoryAsync(new FilePathLookup(path, FileLinkFollowing.Follow), ct).ConfigureAwait(false);
+            var error = await ArchiveMemberPath.EnsureDirectoriesAsync(host, _destination, path, ct).ConfigureAwait(false);
             if (error is { } failure)
                 return failure;
 

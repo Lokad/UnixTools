@@ -1,6 +1,7 @@
 using System;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Files;
 
 namespace Lokad.UnixTools.Helpers;
 
@@ -25,6 +26,36 @@ internal static class ArchiveMemberPath
         root.Display.Span.StartsWith("/"u8) || !currentDirectory.IsEqualToOrParentOf(root.Absolute)
             ? ShellPath.Root
             : currentDirectory;
+
+    // A validated member is a lexical descendant. Keep the extraction operand's
+    // original traversal for every operation on that descendant.
+    public static FilePathLookup Lookup(ResolvedPath root, ShellPath member, FileLinkFollowing follow)
+    {
+        if (root.Lookup.Path == root.Absolute.Path)
+            return new FilePathLookup(member, follow);
+        if (root.Absolute.Equals(member))
+            return root.WithLinkFollowing(follow).Lookup;
+        var suffix = member.Path[(root.Absolute.IsRoot ? 1 : root.Absolute.Path.Length + 1)..];
+        return new FilePathLookup(root.Lookup.EntryPath.Resolve(RawShellPath.Parse(suffix)), follow);
+    }
+
+    // The host has already resolved the extraction root. Only create directories beneath it.
+    public static async Task<OperationError?> EnsureDirectoriesAsync(
+        IShellHost host, ResolvedPath root, ShellPath directory, CancellationToken token)
+    {
+        if (directory.Equals(root.Absolute))
+            return null;
+        var prefix = root.Lookup.Path.AsSpan().TrimEnd('/').Length;
+        foreach (var step in Lookup(root, directory, FileLinkFollowing.Follow).CreationSteps())
+        {
+            if (step.Path.Length <= prefix)
+                continue;
+            token.ThrowIfCancellationRequested();
+            if (await host.CreateDirectoryAsync(step, token).ConfigureAwait(false) is DirectoryCreationResult.Failed error)
+                return error.Error;
+        }
+        return null;
+    }
 
     public static string NormalizeMemberName(string name) => name.Trim('/');
 
