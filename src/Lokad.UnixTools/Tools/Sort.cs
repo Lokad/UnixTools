@@ -555,6 +555,8 @@ public sealed partial class Sort : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         List<KeyValuePair<ReadOnlyMemory<byte>, int>>? groups = null;
         var lines = new List<LineEntry>();
+        var integers = _mode == SortMode.Order && _keys.Count == 1 &&
+            _keys[0].Comparison.Mode == ComparisonMode.Numeric ? new List<IntegerLine>() : null;
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var checking = _mode is SortMode.Check or SortMode.CheckQuiet;
         var paths = _paths;
@@ -622,6 +624,8 @@ public sealed partial class Sort : IShellTool
                 ? b.Key.Span.SequenceCompareTo(a.Key.Span)
                 : a.Key.Span.SequenceCompareTo(b.Key.Span), cancellationToken);
         }
+        else if (integers != null)
+            OrderIntegers(integers, cancellationToken);
         else
             lines.SortWithCancellation(CompareEntries, cancellationToken);
         if (_output is { } path)
@@ -647,6 +651,21 @@ public sealed partial class Sort : IShellTool
                         }
                     }
                     if (!buffer.IsOpen) break;
+                }
+            }
+            if (integers != null)
+            {
+                for (var i = 0; i < integers.Count && buffer.IsOpen; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var item = integers[i];
+                    if (_unique && i > 0 && integers[i - 1].Key == item.Key)
+                        continue;
+                    if (!buffer.TryWriteRecord(item.Line.Span, terminator))
+                    {
+                        await buffer.WriteAsync(item.Line).ConfigureAwait(false);
+                        await buffer.WriteByteAsync(terminator).ConfigureAwait(false);
+                    }
                 }
             }
             for (var index = 0; index < lines.Count && buffer.IsOpen; index++)
@@ -710,6 +729,21 @@ public sealed partial class Sort : IShellTool
                 {
                     if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next) break;
                     record = next;
+                }
+                if (integers != null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (keyReader.TryInteger(record.Content.Span, out var value))
+                    {
+                        // Includes geometric list growth, counting offsets and a scatter buffer.
+                        memory.Grow(128);
+                        integers.Add(new IntegerLine(record.Content, value, integers.Count));
+                        continue;
+                    }
+                    foreach (var item in integers)
+                        lines.Add(keyReader.Create(item.Line, item.Index, memory));
+                    memory.Resize(memory.Bytes - 128L * integers.Count);
+                    integers = null;
                 }
                 if (counts == null)
                 {

@@ -223,6 +223,31 @@ public sealed class SortTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-k2,2n", "z -1\na 1\nb 01\nc 2\n")]
+    [InlineData("-k2,2nr", "c 2\na 1\nb 01\nz -1\n")]
+    [InlineData("-k2,2", "z -1\na 1\nb 01\nc 2\n")]
+    public async Task DenseIntegerKeysPreserveWholeLineTies(string key, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("b 01\nz -1\na 1\nc 2\n");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-n", key)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("1000000000")]
+    public async Task LateExtendedNumericKeyRetainsEarlierInputOrder(string last)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput($"01 first\n1 second\n{last}\n");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", "-nu")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal($"01 first\n{last}\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task Sort_KeySelection()
     {

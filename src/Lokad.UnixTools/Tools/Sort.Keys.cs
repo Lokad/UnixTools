@@ -104,6 +104,26 @@ public sealed partial class Sort
             Array.Sort(_boundaries, static (a, b) => a.Position.Field.CompareTo(b.Position.Field));
         }
 
+        // A single integral key fits directly in the ordering record. Fractional or
+        // arbitrary precision keys require the general representation for the entire sort.
+        public bool TryInteger(ReadOnlySpan<byte> line, out int value)
+        {
+            value = 0;
+            if (!_wholeLine)
+            {
+                LocateFields(line);
+                var end = _keys[0].End.HasValue ? _offsets[1] : line.Length;
+                line = line.Slice(_offsets[0], Math.Max(0, end - _offsets[0]));
+            }
+            var number = DecimalPrefix.Parse(line, DecimalPrefixSyntax.Numeric);
+            if (!number.Fraction.IsEmpty || number.Whole.Length > 9)
+                return false;
+            foreach (var digit in number.Whole)
+                value = value * 10 + digit - '0';
+            value *= number.Sign;
+            return true;
+        }
+
         public LineEntry Create(ReadOnlyMemory<byte> line, long inputIndex, MemoryCapacity retained)
         {
             _cancellationToken.ThrowIfCancellationRequested();
