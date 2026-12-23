@@ -29,27 +29,36 @@ internal static class Report
         }
     }
 
-    private sealed record Row(Trial Trial, Statistics Stats);
+    private sealed record Row(Trial Trial, Statistics Stats, Volume Input, Outcome Result, HostCounters Operations);
 
     private static Dictionary<(string Scale, string Id), Row> Validate(Evidence run)
     {
         if (run.Protocol != Evidence.Version || run.Trials.Count == 0)
             throw new InvalidDataException("Unknown protocol or empty run.");
         var rows = new Dictionary<(string, string), Row>();
-        foreach (var trial in run.Trials)
+        foreach (var attempts in run.Trials.GroupBy(t => (t.Scale, t.Id)))
         {
-            if (trial.Failure != null)
-                continue;
-            if (trial.Input == null || trial.Operations == null || trial.Reference == null || trial.Managed != trial.Reference || trial.Warmups < 5 ||
-                trial.ManagedBatch is < 1 or > 8 || trial.LinuxBatch is < 1 or > 8)
-                throw new InvalidDataException($"Missing verification or measurements for {trial.Id}");
-            var key = (trial.Scale, trial.Id);
-            var row = new Row(trial, Statistics.From(trial.Pairs));
-            if (rows.TryGetValue(key, out var first) && (!first.Stats.Noisy || !SameJob(first.Trial, trial)))
-                throw new InvalidDataException($"Incompatible repeat for {trial.Id}");
-            rows[key] = row;
+            var last = attempts.Last();
+            if (attempts.Count() > 1)
+            {
+                var first = attempts.First();
+                if (attempts.Count() != 2 || first.Failure != null || !Read(first).Stats.Noisy ||
+                    first.Command != last.Command || (last.Failure == null && !SameJob(first, last)))
+                    throw new InvalidDataException($"Incompatible repeat for {first.Id}");
+            }
+            if (last.Failure == null)
+                rows.Add(attempts.Key, Read(last));
         }
         return rows;
+
+        static Row Read(Trial trial)
+        {
+            if (trial.Input is not { Files: > 0, Rows: >= 0, Members: >= 0, ExpandedBytes: > 0 } ||
+                trial.Operations == null || trial.Reference == null || trial.Managed != trial.Reference || trial.Warmups < 5 ||
+                trial.ManagedBatch is < 1 or > 8 || trial.LinuxBatch is < 1 or > 8)
+                throw new InvalidDataException($"Missing verification or measurements for {trial.Id}");
+            return new(trial, Statistics.From(trial.Pairs), trial.Input, trial.Reference, trial.Operations);
+        }
     }
 
     private static bool SameJob(Trial one, Trial two) =>
@@ -67,9 +76,14 @@ internal static class Report
                 machine.Runtime != old.Runtime || machine.Sdk != old.Sdk || machine.Affinity != old.Affinity ||
                 !machine.References.OrderBy(p => p.Key, StringComparer.Ordinal)
                     .SequenceEqual(old.References.OrderBy(p => p.Key, StringComparer.Ordinal)) ||
+                !Failures(run).SetEquals(Failures(baseline)) ||
                 rows.Count != previous.Count || rows.Any(p => !previous.TryGetValue(p.Key, out var other) ||
                     !SameJob(p.Value.Trial, other.Trial)))
                 throw new InvalidDataException("Workloads, fixtures, output, environment or timing policy differ.");
+
+            static HashSet<(string, string, string, Volume?, Outcome?)> Failures(Evidence evidence) =>
+                evidence.Trials.Where(t => t.Failure != null)
+                    .Select(t => (t.Scale, t.Id, t.Command, t.Input, t.Reference)).ToHashSet();
         }
 
         var text = new StringBuilder();
@@ -87,9 +101,9 @@ internal static class Report
             "Spread shows the interquartile range divided by the median for UnixTools and Linux. " +
             "An inconclusive row exceeded 15% spread on at least one side. Raw observations retain both attempts.");
         Line("");
-        Line("Allocation includes the host. Peak measures admitted memory. Throughput uses expanded input bytes or file count. " +
-            "Each job has 15 alternating pairs. Native timings include process startup. " +
-            "Flags identify ratios over 3× and allocations over the input size.");
+        Line("Allocation includes the host. Peak measures admitted memory. Rates use expanded input bytes, files or archive members. " +
+            "Each timed job has 15 alternating pairs. Native timings include process startup. " +
+            "Flags identify ratios over 3× and allocations over the expanded input size.");
         foreach (var group in rows.Values.GroupBy(r => r.Trial.Scale))
         {
             Line("");
@@ -97,9 +111,8 @@ internal static class Report
             Line("");
             Line("| Job | Input MiB | UnixTools ms | Linux ms | Extra ms | Ratio | Alloc MiB | Peak MiB | Rate | Alloc per unit | Spread | Notes |");
             Line("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
-            foreach (var (trial, stats) in group.OrderBy(row => row.Stats.Noisy).ThenByDescending(row => row.Stats.Gap))
+            foreach (var (trial, stats, volume, _, _) in group.OrderBy(row => row.Stats.Noisy).ThenByDescending(row => row.Stats.Gap))
             {
-                var volume = trial.Input ?? throw new InvalidDataException();
                 var notes = new List<string>();
                 if (stats.Noisy) notes.Add("inconclusive");
                 else if (stats.Ratio > 3) notes.Add("slow");
@@ -122,13 +135,44 @@ internal static class Report
                     $"{Number(stats.Linux.Median)} | {gap} | {Number(stats.Allocated / MiB)} | {Number(stats.Peak / MiB)} | " +
                     $"{rate} | {allocation} | {Percent(stats.Managed.Spread)} / {Percent(stats.Linux.Spread)} | {string.Join(", ", notes)} |");
             }
+
+            Line("");
+            Line("<details><summary>Workload sizes and host operations</summary>");
+            Line("");
+            Line("Sizes are bytes. Output counts decoded content for gzip and member content for tar. " +
+                "Encoded sizes show UnixTools / Linux. The untimed host pass counts calls and bytes written to pipes.");
+            Line("");
+            Line("| Job | Input | Expanded | Rows | Files | Members | Matches | Stdout | File changes | Encoded | Reads | Writes | Pipe bytes | Opens | Metadata | Listings |");
+            Line("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var (trial, _, input, result, ops) in group.OrderBy(row => row.Trial.Id, StringComparer.Ordinal))
+            {
+                var encoded = trial.LinuxEncoded == 0 && trial.ManagedEncoded == 0 ? "—"
+                    : $"{trial.ManagedEncoded} / {trial.LinuxEncoded}";
+                Line($"| {trial.Id} | {input.Bytes} | {input.ExpandedBytes} | {input.Rows} | {input.Files} | {input.Members} | " +
+                    $"{input.Matches} | {result.Stdout.Length} | {result.Effects.Length} | {encoded} | {ops.Reads} | {ops.Writes} | " +
+                    $"{ops.PipeWriteBytes} | {ops.Opens} | {ops.MetadataCalls} | {ops.ListingCalls} |");
+            }
+            Line("");
+            Line("</details>");
         }
 
-        foreach (var trial in run.Trials.Where(t => t.Failure != null))
+        if (run.Trials.Any(t => t.Failure != null))
         {
             Line("");
-            Line($"Failed {trial.Scale}/{trial.Id} after {trial.Pairs.Count} pairs. {trial.Failure?.Split('\n')[0]}");
+            Line("## Failed jobs");
+            foreach (var trial in run.Trials.Where(t => t.Failure != null))
+            {
+                Line("");
+                Line($"Failed {trial.Scale}/{trial.Id} after {trial.Pairs.Count} pairs. {trial.Failure?.Split('\n')[0]}");
+            }
         }
+        Line("");
+        Line("## Commands");
+        Line("");
+        Line("| Job | Invocation |");
+        Line("| --- | --- |");
+        foreach (var (id, command) in run.Trials.Select(t => (t.Id, t.Command)).Distinct().OrderBy(j => j.Id, StringComparer.Ordinal))
+            Line($"| {id} | `{command.Replace("|", "\\|")}` |");
         return text.ToString();
     }
 }

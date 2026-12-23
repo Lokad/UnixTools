@@ -25,6 +25,37 @@ public sealed class ReportTests
     }
 
     [Fact]
+    public void Reports_command_text_expanded_bytes_and_encoding_sizes_with_host_counts()
+    {
+        var job = Job("pipeline", 2, 1) with
+        {
+            Command = "cat data | gzip",
+            Input = new Volume(100, 500, 1, 25, 3, "fixture"),
+            ManagedEncoded = 75,
+            LinuxEncoded = 68,
+            Operations = new HostCounters { Reads = 3, Writes = 4, PipeWriteBytes = 500 }
+        };
+        var report = Report.Render(Run(job), null);
+        Assert.Contains("`cat data \\| gzip`", report);
+        Assert.Contains("| pipeline | 100 | 500 | 25 | 1 | 0 | 3 | 0 | 0 | 75 / 68 | 3 | 4 | 500 |", report);
+    }
+
+    [Fact]
+    public void Failed_repeat_excludes_the_original_timing_and_preserves_the_failure()
+    {
+        var noisy = Job("example", 2, 1);
+        for (var i = 0; i < 6; i++)
+            noisy.Pairs[i] = noisy.Pairs[i] with { ManagedMs = 5 };
+        var failure = new Trial("example", "small", "tool") { Failure = "timed out" };
+        var run = Run(noisy, failure);
+        var report = Report.Render(run, null);
+        Assert.Contains("Failed small/example after 0 pairs. timed out", report);
+        Assert.DoesNotContain("MiB/s", report);
+        Assert.Throws<InvalidDataException>(() => Report.Render(Run(noisy, failure, noisy), null));
+        Assert.Throws<InvalidDataException>(() => Report.Render(run, Run(failure with { Id = "other" })));
+    }
+
+    [Fact]
     public void Missing_data_or_incompatible_runs_cannot_produce_a_comparison()
     {
         var old = Run(Job("job", 1, 1));
