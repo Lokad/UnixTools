@@ -336,6 +336,23 @@ public sealed class FindTests
     }
 
     [Fact]
+    public async Task Find_FlushesSelectedSiblingsBeforeListingAnotherDirectory()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, default));
+        host.EnqueueDirectoryEntries([
+            new DirectoryEntry("a.cs", FilePathKind.File),
+            new DirectoryEntry("b.txt", FilePathKind.File),
+            new DirectoryEntry("é.cs", FilePathKind.File),
+            new DirectoryEntry("nested", FilePathKind.Directory)]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Closed);
+        var tool = Assert.IsType<Find>(Find.TryParse(BuildInvocation("find", "src", "-type", "f", "-name", "*.cs", "-print0")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("src/a.cs\0src/é.cs\0", Utf8Text.Decode(Assert.Single(host.Appends).Content));
+        Assert.Single(host.DirectoryListingRequests);
+    }
+
+    [Fact]
     public async Task Find_NameMatchesPattern()
     {
         var fileSystem = new MockFileSystem();

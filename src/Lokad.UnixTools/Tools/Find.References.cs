@@ -31,6 +31,11 @@ public sealed partial class Find
 
     private sealed class SearchSetup(IReadOnlyList<ExpressionToken> tokens, IUnixRegexEngine? engine, UnixRegexTextMode mode)
     {
+        // These predicates and actions need no host operation between sibling files.
+        public bool CanBatchNames { get; } = tokens.All(token => token.Term is null or PatternTerm
+            or TypeTerm { Complementary: false }
+            or SimpleTerm { Kind: SimpleKind.True or SimpleKind.False or SimpleKind.Print or SimpleKind.Print0 });
+
         public ReferenceTerm[] References { get; } = tokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray();
         public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().DistinctBy(term => term.Text).ToArray();
         public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<ReportTerm>()

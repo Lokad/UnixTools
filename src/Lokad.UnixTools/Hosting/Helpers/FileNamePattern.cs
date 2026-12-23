@@ -9,6 +9,7 @@ internal sealed class FileNamePattern
     private readonly ReadOnlyMemory<byte> _mask;
     private readonly bool _ignoreCase;
     private readonly bool _danglingEscape;
+    private readonly bool _literalSuffix;
 
     internal FileNamePattern(string pattern, bool ignoreCase) : this(Encoding.UTF8.GetBytes(pattern), ignoreCase) { }
 
@@ -31,6 +32,8 @@ internal sealed class FileNamePattern
         if (!bytes.AsSpan().Contains((byte)'\\'))
         {
             _pattern = bytes;
+            _literalSuffix = !ignoreCase && bytes.Length > 0 && bytes[0] == '*' &&
+                Ascii.IsValid(bytes) && bytes.AsSpan(1).IndexOfAny("*?["u8) < 0;
             return;
         }
 
@@ -73,7 +76,14 @@ internal sealed class FileNamePattern
         return false;
     }
 
-    internal bool IsMatch(ReadOnlySpan<byte> name, CancellationToken token) =>
-        !_danglingEscape && TextGlobMatcher.MatchFileName(_pattern.Span, new GlobMaskSpan(_mask.Span),
+    internal bool IsMatch(ReadOnlySpan<byte> name, CancellationToken token)
+    {
+        if (_literalSuffix && MatchSlash)
+        {
+            token.ThrowIfCancellationRequested();
+            return name.EndsWith(_pattern.Span[1..]);
+        }
+        return !_danglingEscape && TextGlobMatcher.MatchFileName(_pattern.Span, new GlobMaskSpan(_mask.Span),
             name, _ignoreCase, MatchSlash, token);
+    }
 }

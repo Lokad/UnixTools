@@ -428,6 +428,14 @@ public sealed partial class Find : IShellTool
                 var entry = listing.Entries[index];
                 if (entry.IsDot)
                     continue;
+                // Flush pending file names before descending, resolving links or
+                // diagnosing malformed entries. Other expressions already flush each action.
+                if (_setup.CanBatchNames && (entry.Kind != FilePathKind.File || !entry.HasValidName))
+                {
+                    await output.FlushAsync().ConfigureAwait(false);
+                    if (!output.IsOpen)
+                        return TraversalControl.Quit;
+                }
                 if (!path.TryChild(entry.Name, logical ? FileLinkFollowing.Follow : FileLinkFollowing.NoFollow, out var childPath))
                 {
                     if (await ReportPathErrorAsync(diagnostics, output, path.Display,
@@ -449,6 +457,12 @@ public sealed partial class Find : IShellTool
                 }
                 descendantListingFailed |= control == TraversalControl.SkipPath;
             }
+            if (_setup.CanBatchNames)
+            {
+                await output.FlushAsync().ConfigureAwait(false);
+                if (!output.IsOpen)
+                    return TraversalControl.Quit;
+            }
         }
 
         if (_traversalOrder != TraversalOrder.PreOrder)
@@ -462,7 +476,7 @@ public sealed partial class Find : IShellTool
         return descendantListingFailed ? TraversalControl.SkipPath : TraversalControl.Continue;
     }
 
-    private async Task<EvaluationResult> EvaluateTermsAsync(
+    private async ValueTask<EvaluationResult> EvaluateTermsAsync(
         IShellHost host,
         ShellOutputBuffer output,
         ShellDiagnosticWriter diagnostics,
@@ -504,13 +518,21 @@ public sealed partial class Find : IShellTool
 
         if (!_hasExplicitAction && match && context.Control == TraversalControl.Continue)
         {
-            await output.WriteAsync(ByteLines.AppendNewline(path.Display)).ConfigureAwait(false);
-            await output.FlushAsync().ConfigureAwait(false);
+            await PrintPathAsync(context, (byte)'\n').ConfigureAwait(false);
             if (!output.IsOpen)
                 return new EvaluationResult(context.Prune, TraversalControl.Quit);
         }
 
         return new EvaluationResult(context.Prune, context.Control);
+    }
+
+    private async ValueTask PrintPathAsync(EvaluationContext context, byte terminator)
+    {
+        var output = context.Output;
+        if (!output.TryWriteRecord(context.Path.Span, terminator))
+            await output.WriteAsync(ByteLines.AppendTerminator(context.Path, terminator)).ConfigureAwait(false);
+        if (!_setup.CanBatchNames || context.Depth == 0 || context.Kind != FilePathKind.File)
+            await output.FlushAsync().ConfigureAwait(false);
     }
 
     private static readonly OperationError MissingEntry =
@@ -647,12 +669,10 @@ public sealed partial class Find : IShellTool
         switch (term)
         {
             case SimpleTerm { Kind: SimpleKind.Print }:
-                await context.Output.WriteAsync(ByteLines.AppendNewline(context.Path)).ConfigureAwait(false);
-                await context.Output.FlushAsync().ConfigureAwait(false);
+                await PrintPathAsync(context, (byte)'\n').ConfigureAwait(false);
                 return true;
             case SimpleTerm { Kind: SimpleKind.Print0 }:
-                await context.Output.WriteAsync(ByteLines.AppendTerminator(context.Path, 0)).ConfigureAwait(false);
-                await context.Output.FlushAsync().ConfigureAwait(false);
+                await PrintPathAsync(context, 0).ConfigureAwait(false);
                 return true;
             case ReportTerm print:
                 if (print.Report is not { } report)
