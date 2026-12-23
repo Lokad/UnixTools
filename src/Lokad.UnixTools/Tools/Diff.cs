@@ -117,6 +117,23 @@ public partial record DiffArgs : ISideBySideOptions
     [Argument("Treat one absent file as empty.", Short = 'N', Long = "new-file", AllowRepeated = true)]
     public bool NewFile { get; init; }
 
+    [Argument("Treat an absent first file as empty.", Long = "unidirectional-new-file", AllowRepeated = true)]
+    public bool UnidirectionalNewFile { get; init; }
+
+    [Argument("Begin at NAME in the top-level directories.", Short = 'S', Long = "starting-file", ConsumeNextValueVerbatim = true)]
+    public string[] StartingFiles { get; init; } = [];
+
+    [Argument("Pair names without regard to case.", Long = "ignore-file-name-case", AllowRepeated = true)]
+    public bool IgnoreFileNameCase { get; init; }
+
+    [Argument("Pair names case sensitively.", Long = "no-ignore-file-name-case", AllowRepeated = true)]
+    public bool NoIgnoreFileNameCase { get; init; }
+
+    internal TextInputErrorMode InputMode(IReadOnlyList<TextInputOperand> operands) =>
+        NewFile || UnidirectionalNewFile && operands[0].Resolution is
+            { Error.Kind: OperationErrorKind.NotFound } or { Error: null, Info.Kind: FilePathKind.Missing }
+            ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report;
+
     [Argument("Compare subdirectories recursively.", Short = 'r', Long = "recursive", AllowRepeated = true)]
     public bool Recursive { get; init; }
 
@@ -213,6 +230,10 @@ public sealed partial class Diff : IShellTool
               --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs           expand tabs to spaces
           -N, --new-file             treat one missing file as empty
+              --unidirectional-new-file  treat an absent first file as empty
+          -S, --starting-file=NAME   start the top-level directory comparison at NAME
+              --ignore-file-name-case  pair directory names ignoring case
+              --no-ignore-file-name-case  restore case-sensitive pairing
               --from-file=FILE        compare FILE to each operand
               --to-file=FILE          compare each operand to FILE
               --line-format=FMT       format each line (%L with LF if present, %l without,
@@ -291,6 +312,7 @@ public sealed partial class Diff : IShellTool
         int? requestedContext = null;
         int? requestedTraditional = null;
         var fileIndices = new List<int>();
+        var ignoreFileNameCase = false;
         DiffArgs args;
         try
         {
@@ -325,6 +347,8 @@ public sealed partial class Diff : IShellTool
         if (!DiffLayout.TryParse(args.Widths, args.TabSizes, out var layout, out var error))
             return new Error(Utf8Text.Encode($"diff: {error}\n"), invocation, 2);
 
+        if (args.StartingFiles.Any(name => name != args.StartingFiles[0]))
+            return new Error("diff: conflicting -S option values\n"u8.ToArray(), invocation, 2);
         if (args.Labels.Length > 2)
             return new Error(Utf8Text.Encode("diff: too many file label options\n"), invocation, 2);
 
@@ -350,6 +374,7 @@ public sealed partial class Diff : IShellTool
             invocation.StdErr,
             args with
             {
+                IgnoreFileNameCase = ignoreFileNameCase,
                 Unified = requestedContext.HasValue,
                 ContextFormat = requestedTraditional.HasValue,
                 Context = requestedContext ?? requestedTraditional
@@ -366,7 +391,7 @@ public sealed partial class Diff : IShellTool
             var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
             var shortOptions = new StringBuilder();
             static bool NeedsValue(byte name) => name is (byte)'L' or (byte)'U' or (byte)'C'
-                or (byte)'I' or (byte)'F' or (byte)'W' or (byte)'D' or (byte)'x' or (byte)'X';
+                or (byte)'I' or (byte)'F' or (byte)'W' or (byte)'D' or (byte)'x' or (byte)'X' or (byte)'S';
 
             while (parser.TryRead(LongOptions, out var item))
             {
@@ -416,6 +441,7 @@ public sealed partial class Diff : IShellTool
                     || item.LongName.Bytes.Span.SequenceEqual("ignore-matching-lines"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("show-function-line"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("tabsize"u8)
+                    || item.LongName.Bytes.Span.SequenceEqual("starting-file"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude"u8)
                     || item.LongName.Bytes.Span.SequenceEqual("exclude-from"u8)
                     || item.LongName.Bytes.Span.EndsWith("line-format"u8)
@@ -438,6 +464,16 @@ public sealed partial class Diff : IShellTool
                 {
                     if (!invocation.TryDecodeArgument(item.LongName, out var name, out error))
                         return false;
+                    if (name is "ignore-file-name-case" or "no-ignore-file-name-case")
+                    {
+                        if (hasValue)
+                        {
+                            error = Utf8Text.Encode($"diff: option '--{name}' does not accept a value\n");
+                            return false;
+                        }
+                        ignoreFileNameCase = name == "ignore-file-name-case";
+                        continue;
+                    }
                     if (hasValue && name is "unified" or "context")
                         tokens.Add(new ShortArgWithValue(name == "unified" ? 'U' : 'C', value));
                     else
@@ -557,7 +593,7 @@ public sealed partial class Diff : IShellTool
                 _stdOut,
                 _stdErr,
                 "diff",
-                _args.NewFile ? TextInputErrorMode.EmptyMissing : TextInputErrorMode.Report,
+                _args.InputMode(operands),
                 budget.Reserve,
                 cancellationToken)
             .ConfigureAwait(false);

@@ -34,6 +34,11 @@ public sealed class DiffNewFileTests
     }
 
     [Theory]
+    [InlineData("--unidirectional-new-file missing a", 1, "0a1\n> a\n")]
+    [InlineData("--unidirectional-new-file missing empty", 0, "")]
+    [InlineData("-y --unidirectional-new-file missing empty", 0, "")]
+    [InlineData("--unidirectional-new-file -N a missing", 1, "1d0\n< a\n")]
+    [InlineData("-N --unidirectional-new-file a missing", 1, "1d0\n< a\n")]
     [InlineData("-NN missing a", 1, "0a1\n> a\n")]
     [InlineData("--new-file a missing", 1, "1d0\n< a\n")]
     [InlineData("-N - missing", 1, "1d0\n< stdin\n")]
@@ -55,6 +60,23 @@ public sealed class DiffNewFileTests
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
         Assert.False(host.FileExists("/missing"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("a missing")]
+    [InlineData("-y a missing")]
+    [InlineData("missing absent")]
+    [InlineData("--to-file=missing a")]
+    public async Task OneSidedModeReportsMissingRightOperand(string arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        var tool = UnixToolRegistry.All.Factories["diff"](
+            BuildInvocation("diff", ["--unidirectional-new-file", .. arguments.Split(' ')]));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);
     }
 

@@ -13,9 +13,11 @@ public sealed partial class Diff
 {
     private sealed record DirectorySide(ResolvedPath Path, DirectoryAncestor Ancestors, bool Missing);
     private sealed record Child(DirectoryEntry Entry, FileMetadata? Metadata);
-    private sealed class Pair(string segment, ReadOnlyMemory<byte> name)
+    private sealed class Pair(string segment, ReadOnlyMemory<byte> name, ReadOnlyMemory<byte> key)
     {
-        public string Segment { get; } = segment;
+        public string LeftName => Left?.Entry.Name ?? segment;
+        public string RightName => Right?.Entry.Name ?? segment;
+        public ReadOnlyMemory<byte> Key { get; } = key;
         public ReadOnlyMemory<byte> Name { get; } = name;
         public Child? Left { get; set; }
         public Child? Right { get; set; }
@@ -32,6 +34,40 @@ public sealed partial class Diff
         public bool RightComplete { get; set; }
     }
 
+    // Keep every spelling in a folded group. Exact pairs precede the remaining
+    // left and right entries, which are paired once each in byte order.
+    private static void PairCaseVariants(List<Pair> entries, CancellationToken token)
+    {
+        entries.SortWithCancellation(static (a, b) =>
+        {
+            var order = a.Key.Span.SequenceCompareTo(b.Key.Span);
+            if (order != 0)
+                return order;
+            static int Rank(Pair pair) => pair.Left == null ? 2 : pair.Right == null ? 1 : 0;
+            order = Rank(a).CompareTo(Rank(b));
+            return order != 0 ? order : a.Name.Span.SequenceCompareTo(b.Name.Span);
+        }, token);
+
+        var write = 0;
+        var left = 0;
+        for (var index = 0; index < entries.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var pair = entries[index];
+            if (index == 0 || !pair.Key.Span.SequenceEqual(entries[write - 1].Key.Span))
+                left = write;
+            if (pair.Left == null && left < write && entries[left].Right == null)
+            {
+                entries[left++].Right = pair.Right;
+                continue;
+            }
+            entries[write++] = pair;
+            if (pair.Right != null)
+                left = write;
+        }
+        entries.RemoveRange(write, entries.Count - write);
+    }
+
     private async Task<int> CompareAsync(IShellHost host, DiffComparison rules, CancellationToken token)
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
@@ -40,7 +76,7 @@ public sealed partial class Diff
         {
             token.ThrowIfCancellationRequested();
             memory.Grow(128L + 6L * pattern.Length);
-            patterns.Add(new FileNamePattern(pattern, false));
+            patterns.Add(new FileNamePattern(pattern, _args.IgnoreFileNameCase));
         }
         foreach (var source in _excludeFiles)
         {
@@ -127,7 +163,7 @@ public sealed partial class Diff
         var result = inputs[1 - dir].Resolution.GetValueOrDefault();
         var absent = result.Error?.Kind == OperationErrorKind.NotFound ||
             result.Error == null && result.Info.Kind == FilePathKind.Missing;
-        if (absent && _args.NewFile && dir == 1)
+        if (absent && (_args.NewFile || _args.UnidirectionalNewFile) && dir == 1)
         {
             await ReportAsync(directory, new OperationError("Is a directory\n")).ConfigureAwait(false);
             return 2;
@@ -182,17 +218,19 @@ public sealed partial class Diff
             if (pair.Left == null && !frame.LeftComplete || pair.Right == null && !frame.RightComplete)
                 continue;
             var mark = memory.Bytes;
-            if (!_args.NewFile && (pair.Left == null || pair.Right == null))
+            if (!_args.NewFile && (pair.Right == null || pair.Left == null && !_args.UnidirectionalNewFile))
             {
                 var parent = pair.Left == null ? frame.Right.Path : frame.Left.Path;
                 await PrintAsync($"Only in {Name(parent)}: {Utf8Text.Decode(UnixPathFormatting.ListingName(pair.Name, ListingStyle.Shell, false))}\n", 1).ConfigureAwait(false);
                 continue;
             }
 
-            memory.Grow(1024 + frame.Left.Path.EstimateMemoryBytes(pair.Name.Length + 1)
-                + frame.Right.Path.EstimateMemoryBytes(pair.Name.Length + 1));
-            var a = frame.Left.Path.Child(pair.Segment);
-            var b = frame.Right.Path.Child(pair.Segment);
+            var nameA = pair.LeftName;
+            var nameB = pair.RightName;
+            memory.Grow(1024 + frame.Left.Path.EstimateMemoryBytes(3 * nameA.Length + 1)
+                + frame.Right.Path.EstimateMemoryBytes(3 * nameB.Length + 1));
+            var a = frame.Left.Path.Child(nameA);
+            var b = frame.Right.Path.Child(nameB);
             var left = await InspectAsync(frame.Left, pair.Left, a).ConfigureAwait(false);
             if (left is { } first && await InspectAsync(frame.Right, pair.Right, b).ConfigureAwait(false) is { } right)
             {
@@ -246,10 +284,19 @@ public sealed partial class Diff
         {
             memory.Grow(512);
             var frame = new DirectoryPair(left, right, mark);
+            ReadOnlyMemory<byte> lower = default;
+            if (pending.Count == 0 && _args.StartingFiles.FirstOrDefault() is { } start)
+            {
+                memory.Grow(64L + 6L * start.Length);
+                lower = Utf8Text.Encode(_args.IgnoreFileNameCase ? start.ToLowerInvariant() : start);
+            }
             var byName = new Dictionary<ReadOnlyMemory<byte>, Pair>(ByteMemoryComparer.Instance);
             frame.LeftComplete = await ListAsync(left, true).ConfigureAwait(false);
             frame.RightComplete = await ListAsync(right, false).ConfigureAwait(false);
-            frame.Entries.SortWithCancellation(static (a, b) => a.Name.Span.SequenceCompareTo(b.Name.Span), token);
+            if (_args.IgnoreFileNameCase)
+                PairCaseVariants(frame.Entries, token);
+            else
+                frame.Entries.SortWithCancellation(static (a, b) => a.Name.Span.SequenceCompareTo(b.Name.Span), token);
             pending.Push(frame);
 
             async Task<bool> ListAsync(DirectorySide parent, bool isLeft)
@@ -275,13 +322,14 @@ public sealed partial class Diff
                         complete = false;
                         continue;
                     }
-                    memory.Grow(320L + 6L * entry.Name.Length);
+                    memory.Grow(320L + (_args.IgnoreFileNameCase ? 12L : 6L) * entry.Name.Length);
                     var name = Utf8Text.Encode(entry.Name);
-                    if (patterns.Any(pattern => pattern.IsMatch(name.Span, token)))
+                    var key = _args.IgnoreFileNameCase ? Utf8Text.Encode(entry.Name.ToLowerInvariant()) : name;
+                    if (key.Span.SequenceCompareTo(lower.Span) < 0 || patterns.Any(pattern => pattern.IsMatch(name.Span, token)))
                         continue;
                     if (!byName.TryGetValue(name, out var pair))
                     {
-                        pair = new Pair(entry.Name, name);
+                        pair = new Pair(entry.Name, name, key);
                         byName.Add(name, pair);
                         frame.Entries.Add(pair);
                     }
@@ -411,7 +459,7 @@ public sealed partial class Diff
                 if (!pattern.IsEmpty)
                 {
                     memory.Grow(128L + 2L * pattern.Length);
-                    patterns.Add(new FileNamePattern(pattern, false));
+                    patterns.Add(new FileNamePattern(pattern, _args.IgnoreFileNameCase));
                 }
                 complete = record.ReachedEoF;
             }
