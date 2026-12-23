@@ -69,6 +69,18 @@ public sealed class DirectoryListingToolTests
         Assert.Equal("/dir/../../a", read.Lookup.Path);
     }
 
+    [Theory]
+    [InlineData("dir", "/dir/child")]
+    [InlineData("./dir", "/./dir/child")]
+    [InlineData("parent/../dir", "/parent/../dir/child")]
+    public void AppendingAChildKeepsTheParentLookupAndChildPolicy(string parent, string lookup)
+    {
+        var path = PathResolution.ResolveArgument(parent, ShellPath.Root).Child("child", FileLinkFollowing.NoFollow);
+        Assert.Equal("/dir/child", path.Absolute.Path);
+        Assert.Equal(lookup, path.Lookup.Path);
+        Assert.Equal(FileLinkFollowing.NoFollow, path.Lookup.LinkFollowing);
+    }
+
     [Fact]
     public void ChildRequiresOneSegmentButDescendantSupportsNestedMembers()
     {

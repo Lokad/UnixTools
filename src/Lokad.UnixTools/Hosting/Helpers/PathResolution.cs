@@ -70,8 +70,12 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 
     private ResolvedPath Append(string name, ShellPath absolute, FileLinkFollowing linkFollowing)
     {
-        return new ResolvedPath(Utf8Text.AppendPath(Display.Span, name), absolute,
-            new FilePathLookup(Lookup.EntryPath.Resolve(RawShellPath.Parse(name)), linkFollowing));
+        // The child's canonical spelling already exists. Reuse it only when the
+        // parent lookup has no additional traversal to preserve.
+        var lookup = Lookup.Path == Absolute.Path
+            ? new FilePathLookup(absolute, linkFollowing)
+            : new FilePathLookup(Lookup.EntryPath.Resolve(RawShellPath.Parse(name)), linkFollowing);
+        return new ResolvedPath(Utf8Text.AppendPath(Display.Span, name), absolute, lookup);
     }
 
     public override string ToString() => Absolute.Path;
