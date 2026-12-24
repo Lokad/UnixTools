@@ -49,6 +49,8 @@ public partial record TreeArgs
     [Argument("Print control characters literally.", Short = 'N', AllowRepeated = true)] public bool Literal { get; init; }
     [Argument("Omit indentation and branches.", Short = 'i', AllowRepeated = true)] public bool NoIndent { get; init; }
     [Argument("Omit the final count.", Long = "noreport", AllowRepeated = true)] public bool NoReport { get; init; }
+    [Argument("Show metadata before indentation.", Long = "metafirst", AllowRepeated = true)]
+    public bool MetadataFirst { get; init; }
     [Argument("Show sizes in bytes.", Short = 's', AllowRepeated = true)] public bool ShowSize { get; init; }
     [Argument("Human-readable sizes.", Short = 'h', AllowRepeated = true)] public bool HumanSize { get; init; }
     [Argument("Disable color (plain output is the default).", Short = 'n', AllowRepeated = true)] public bool NoColor { get; init; }
@@ -664,6 +666,8 @@ public sealed partial class Tree : IShellTool
 
         async ValueTask WriteEntryAsync(Node node, bool root)
         {
+            if (_args.MetadataFirst)
+                await WriteMetadataAsync(node).ConfigureAwait(false);
             if (!_args.NoIndent && ancestors.Count > 0)
             {
                 var bar = ascii ? "|   " : "│\u00a0\u00a0 ";
@@ -672,19 +676,8 @@ public sealed partial class Tree : IShellTool
                 var branch = ancestors[^1] ? ascii ? "|-- " : "├── " : ascii ? "`-- " : "└── ";
                 await output.WriteUtf8Async(branch.AsMemory()).ConfigureAwait(false);
             }
-            if (node.Kind != FilePathKind.Missing && (ShowSize || _args.ShowTime))
-            {
-                await output.WriteByteAsync((byte)'[').ConfigureAwait(false);
-                if (ShowSize && node.Details.Size is { } bytes)
-                    await output.WriteUtf8Async(FormatSize(bytes, _args.HumanSize).AsMemory()).ConfigureAwait(false);
-                if (_args.ShowTime)
-                {
-                    if (ShowSize)
-                        await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
-                    await output.WriteUtf8Async(FormatTime(node.Details.ModifiedAt, now).AsMemory()).ConfigureAwait(false);
-                }
-                await output.WriteUtf8Async("]  ".AsMemory()).ConfigureAwait(false);
-            }
+            if (!_args.MetadataFirst)
+                await WriteMetadataAsync(node).ConfigureAwait(false);
             if (_args.Quote)
                 await output.WriteByteAsync((byte)'"').ConfigureAwait(false);
             await WriteNameAsync(node.Name).ConfigureAwait(false);
@@ -708,6 +701,23 @@ public sealed partial class Tree : IShellTool
                 await output.WriteUtf8Async($"  [{message}]".AsMemory()).ConfigureAwait(false);
             await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
             await output.FlushAsync().ConfigureAwait(false);
+        }
+
+        async ValueTask WriteMetadataAsync(Node node)
+        {
+            if (node.Kind != FilePathKind.Missing && (ShowSize || _args.ShowTime))
+            {
+                await output.WriteByteAsync((byte)'[').ConfigureAwait(false);
+                if (ShowSize && node.Details.Size is { } bytes)
+                    await output.WriteUtf8Async(FormatSize(bytes, _args.HumanSize).AsMemory()).ConfigureAwait(false);
+                if (_args.ShowTime)
+                {
+                    if (ShowSize)
+                        await output.WriteByteAsync((byte)' ').ConfigureAwait(false);
+                    await output.WriteUtf8Async(FormatTime(node.Details.ModifiedAt, now).AsMemory()).ConfigureAwait(false);
+                }
+                await output.WriteUtf8Async("]  ".AsMemory()).ConfigureAwait(false);
+            }
         }
 
         async ValueTask WriteNameAsync(ReadOnlyMemory<byte> name)

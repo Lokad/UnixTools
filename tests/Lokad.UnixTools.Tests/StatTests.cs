@@ -12,6 +12,18 @@ namespace Lokad.UnixTools.Tests;
 public sealed class StatTests
 {
     [Theory]
+    [InlineData("-c", "%q", "?\n")]
+    [InlineData("--printf", "X%qY%04Q", "X?Y?")]
+    public async Task UnknownDirectivesDoNotRequireMetadata(string option, string format, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "ab");
+        Assert.Equal(0, await Parse(option, format, "a").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("%10s|%-10s|%010s|%.5s", "         2|2         |0000000002|00002")]
     [InlineData("%010.3s|%+s|%-10.3F|%08n", "       002|2|reg       |       a")]
     [InlineData("%N|%6N|%-6.2N", "'a'|   'a'|'a    ")]
@@ -203,8 +215,8 @@ public sealed class StatTests
     [Theory]
     [InlineData("-c", "%1048577s", "stat: field width or precision exceeds 1048576\n")]
     [InlineData("--printf", "%.9999999999999Y", "stat: field width or precision exceeds 1048576\n")]
-    [InlineData("-c", "%q", "'%q' is not supported on this system.\n")]
-    [InlineData("--printf", "%q", "'%q' is not supported on this system.\n")]
+    [InlineData("-c", "%W", "'%W' is not supported on this system.\n")]
+    [InlineData("--printf", "%m", "'%m' is not supported on this system.\n")]
     [InlineData("-c", "%", "dangling '%' in format\n")]
     [InlineData("--printf", "%", "dangling '%' in format\n")]
     public async Task InvalidFormat_EmitsNoPartialRecordAndPreservesPathErrors(

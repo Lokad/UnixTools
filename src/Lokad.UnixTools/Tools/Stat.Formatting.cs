@@ -54,10 +54,18 @@ public sealed partial class Stat
                 var specifier = format[position++];
                 if (specifier == '%' && position != start + 1)
                     error = "stat: invalid '%' directive";
-                else if (!"%AaFGnNsUXxYyZz".Contains(specifier))
+                else if ("bBCdDfghimorRtTuwW".Contains(specifier) ||
+                    specifier is 'H' or 'L' && position < format.Length && format[position] is 'd' or 'r')
                     error = $"'%{specifier}' is not supported on this system.";
                 else
                 {
+                    // GNU substitutes a single question mark for unknown directives,
+                    // regardless of field width. Known but unavailable metadata fails above.
+                    if (!"%AaFGnNsUXxYyZz".Contains(specifier))
+                    {
+                        part = new FormatPart("?".AsMemory());
+                        return true;
+                    }
                     if (implicitPrecision && specifier is 'X' or 'Y' or 'Z')
                         precision = 9;
                     part = new FormatPart(default, specifier, flags, width, precision);

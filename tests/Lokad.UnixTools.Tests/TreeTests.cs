@@ -16,6 +16,21 @@ namespace Lokad.UnixTools.Tests;
 public sealed class TreeTests
 {
     [Theory]
+    [InlineData("-s", "└── [          3]  file\n")]
+    [InlineData("-s --metafirst --metafirst", "[          3]  └── file\n")]
+    [InlineData("-si --metafirst", "[          3]  file\n")]
+    public async Task MetadataPositionPreservesBranchAndSize(string flags, string child)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/d/file", "abc");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["--noreport", .. flags.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.EndsWith(child, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+
+    [Theory]
     [InlineData("--gitignore", "d\na\nsub\nb\nc\n")]
     [InlineData("--gitignore --gitignore", "d\na\nsub\nb\nc\n")]
     [InlineData("--gitignore --ignore-case", "d\na\nsub\nb\n")]
