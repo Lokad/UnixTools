@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Hosting.Helpers;
@@ -10,6 +11,7 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     public const int MaxMemoryBuilderBytes = 0x7FFFFFC7; // CLR byte-array representation limit.
     public const int DefaultCapacity = 256;
 
+    private readonly bool _scratch;
     private IMemoryReservation? _reservation;
     private readonly IMemoryBudget? _memoryBudget;
     private readonly MemoryCapacity? _prepaidMemory;
@@ -34,11 +36,37 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
 
     /// <summary>Reserves backing capacity from the shared allowance before allocation.</summary>
     public ByteMemoryBuilder(int capacity, IMemoryBudget memoryBudget)
+        : this(capacity, memoryBudget, scratch: false) { }
+
+    /// <summary>Temporary storage for a single owner. Only append from independent sources.</summary>
+    /// <remarks>End all borrows, including asynchronous writes, before growth or disposal.
+    /// The caller must fill every byte returned by AppendSpan before exposing the result.</remarks>
+    internal static ByteMemoryBuilder CreateScratch(IMemoryBudget memoryBudget) =>
+        new(DefaultCapacity, memoryBudget, scratch: true);
+
+    private ByteMemoryBuilder(int capacity, IMemoryBudget memoryBudget, bool scratch)
     {
+        _scratch = scratch;
         _memoryBudget = memoryBudget;
         _reservation = memoryBudget.Reserve((long)Math.Max(0, capacity));
-        try { _buffer = capacity > 0 ? new byte[capacity] : []; }
+        try
+        {
+            _buffer = scratch
+                ? TryRent(capacity, _reservation) ?? throw new MemoryBudgetExceededException()
+                : capacity > 0 ? new byte[capacity] : [];
+        }
         catch { _reservation?.Dispose(); throw; }
+    }
+
+    // Scratch capacity grows by powers of two. Charge any extra space returned by the pool.
+    private static byte[]? TryRent(int capacity, IMemoryReservation reservation)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        if (buffer.Length == capacity || reservation.TryResize(reservation.Bytes + buffer.Length - capacity))
+            return buffer;
+
+        ArrayPool<byte>.Shared.Return(buffer);
+        return null;
     }
 
     /// <summary>Spends a caller-owned allowance; snapshots remain charged until that owner resets it.</summary>
@@ -52,6 +80,8 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     /// <summary>Releases accounting only when the buffer and its unpublished content are discarded.</summary>
     public void Dispose()
     {
+        if (_scratch && _buffer.Length != 0)
+            ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = [];
         _length = 0;
         _reservation?.Dispose();
@@ -200,15 +230,34 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
             return false;
         if (_reservation is { } reservation && !reservation.TryResize(previousBytes + newSize))
             return false;
-        try { Array.Resize(ref _buffer, newSize); }
+        try
+        {
+            if (_scratch && _reservation is { } scratch)
+            {
+                var replacement = TryRent(newSize, scratch);
+                if (replacement == null)
+                {
+                    scratch.Resize(previousBytes);
+                    return false;
+                }
+                _buffer.AsSpan(0, _length).CopyTo(replacement);
+                if (_buffer.Length != 0)
+                    ArrayPool<byte>.Shared.Return(_buffer);
+                _buffer = replacement;
+            }
+            else
+                Array.Resize(ref _buffer, newSize);
+        }
         catch { _reservation?.Resize(previousBytes); throw; }
-        _reservation?.Resize((long)newSize);
+        _reservation?.Resize((long)_buffer.Length);
         return true;
     }
 
     /// <summary>Leaves the backing array charged to the enclosing scope until that scope is disposed.</summary>
     public ReadOnlyMemory<byte> DetachSnapshot()
     {
+        if (_scratch)
+            throw new InvalidOperationException("Temporary buffers cannot publish snapshots.");
         var bytes = _buffer;
         var length = _length;
         _buffer = [];

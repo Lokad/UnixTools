@@ -153,7 +153,7 @@ public sealed class BlobFileDescriptor : IFileContentDescriptor
 
         if (_state is UnusedState)
         {
-            var created = new WritingState(ForceBlobContent, new InlineWriteStorage(MemoryBudget));
+            var created = new WritingState(ForceBlobContent, new InlineWriteStorage(MemoryBudget, ForceBlobContent));
             try
             {
                 await WriteInitialContentAsync(created, cancellationToken).ConfigureAwait(false);
@@ -607,9 +607,13 @@ public sealed class BlobFileDescriptor : IFileContentDescriptor
     /// <summary>
     /// Buffers output inline while its total length remains at or below one mebibyte.
     /// </summary>
-    private sealed class InlineWriteStorage(IMemoryBudget memoryBudget) : WriteStorage
+    private sealed class InlineWriteStorage(IMemoryBudget memoryBudget, bool forceBlobContent) : WriteStorage
     {
-        public ByteMemoryBuilder Buffer { get; } = new(ByteMemoryBuilder.DefaultCapacity, memoryBudget);
+        // Forced publication always awaits the upload before releasing this staging buffer.
+        // Ordinary inline data can escape into a long-lived file snapshot.
+        public ByteMemoryBuilder Buffer { get; } = forceBlobContent
+            ? ByteMemoryBuilder.CreateScratch(memoryBudget)
+            : new ByteMemoryBuilder(ByteMemoryBuilder.DefaultCapacity, memoryBudget);
     }
 
     /// <summary>

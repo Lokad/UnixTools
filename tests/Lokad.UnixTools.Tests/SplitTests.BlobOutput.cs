@@ -5,11 +5,56 @@ using Lokad.Bash.Evaluation;
 using Lokad.UnixTools.Tools;
 using Lokad.UnixTools.Tree;
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tests;
 
 public sealed partial class SplitTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StagedOutputHoldsAdmittedBytesUntilUploadFinishes(bool failCommit)
+    {
+        var store = new TestContentStore(failCommit, failDispose: false);
+        var budget = new MemoryGovernor(3 * 65536);
+        var file = new BlobFileDescriptor(store, ReadOnlyMemory<byte>.Empty, includeSourceOnWrite: false)
+        {
+            MemoryBudget = budget,
+            ForceBlobContent = true
+        };
+        var first = Enumerable.Repeat((byte)42, 65536).ToArray();
+        await file.WriteAsync(first, CancellationToken.None);
+        Array.Clear(first);
+        await file.WriteAsync("end"u8.ToArray(), CancellationToken.None);
+        Assert.Equal(3 * 65536, budget.PeakBytes);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Writer.BeforeWriteAsync = async (data, token) =>
+        {
+            await release.Task.WaitAsync(token);
+            Assert.Equal(65539, data.Length);
+            Assert.False(data.Span[..65536].ContainsAnyExcept((byte)42));
+            Assert.True(data.Span[65536..].SequenceEqual("end"u8));
+        };
+        var close = file.CloseAsync(CancellationToken.None).AsTask();
+        try
+        {
+            Assert.False(close.IsCompleted);
+            Assert.Equal(2 * 65536, budget.ReservedBytes);
+        }
+        finally { release.SetResult(); }
+
+        if (failCommit)
+            Assert.Same(store.Writer.CommitFailure, await Assert.ThrowsAsync<IOException>(() => close));
+        else
+            Assert.True(await close);
+        Assert.Equal(1, store.Writer.WriteCount);
+        Assert.Equal(1, store.Writer.DisposeCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
