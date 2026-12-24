@@ -2,6 +2,10 @@
 
 ## Results from 24 December 2026
 
+The [file output comparison](../benchmarks/results/2026-12-24-bc41090/README.md) keeps CAS as the production benchmark and changes only managed output storage in the control. On .NET 10 and 11, large `split` took 2.78–2.92× GNU time with CAS and 0.89× with ordinary tmpfs files. Large `archive` took 1.68–1.71× with CAS and 1.09–1.12× with tmpfs. **Prioritize file publication for both workloads.** The measurements include the example store's allocation and copying costs as well as content hashing.
+
+### Earlier follow-up
+
 The [38-case follow-up](../benchmarks/results/2026-12-24-a2a8dbc/README.md) revisits five priority workloads and related controls. **Only `split` exceeded 2× Linux time.** The 38 targeted cases included 11 above 1.3×, 24 at or below 1.3× and 3 inconclusive after a repeat. Four `split`, four `archive` and three `rewrite` cases exceeded 1.3×.
 
 Large `comm -13` improved from 1.48× to 1.04× on .NET 10 and from 1.44× to 1.05× on .NET 11. Large `du` improved from 1.46× to 1.21× on .NET 10 and from 1.36× to 1.05× on .NET 11. Both keep their default checks. All 240 standard and 30 diagnostic comparisons matched Linux. The [early-close checks](../benchmarks/results/2026-12-24-a2a8dbc/PROBES.md#early-closure) cover both Bash pipeline status policies.

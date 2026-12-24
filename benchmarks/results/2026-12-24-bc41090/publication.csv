@@ -1,0 +1,7 @@
+workload,scale,commits,payload_bytes,store_writes,capacity_changes,total_capacity_bytes,prefix_bytes_at_growth,copy_at_commit_bytes
+split,large,306,268441962,306,306,268441962,0,0
+split,medium,20,16772135,20,20,16772135,0,0
+archive,large,1,92587008,8355,8,263470080,131166208,92587008
+archive,medium,1,9254912,780,5,32029696,15490048,9254912
+extract-selected,large,2500,17912960,2500,2500,17912960,0,0
+extract-selected,medium,250,1790240,250,250,1790240,0,0
