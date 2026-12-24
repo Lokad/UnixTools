@@ -239,7 +239,7 @@ public sealed class Comm : IShellTool
                 // GNU consumes the shared stream in pairs and diagnoses the second use at EOF.
                 // Keep the host's stdin borrowed even in this failure case.
                 if (sharedInput)
-                    await diagnostics.WriteAsync("comm: -\n", cancellationToken).ConfigureAwait(false);
+                    await diagnostics.WriteAsync("comm: -: Operation not permitted\n", cancellationToken).ConfigureAwait(false);
                 else if (order.HasError)
                     await diagnostics.WriteAsync("comm: input is not in sorted order\n", cancellationToken).ConfigureAwait(false);
             }

@@ -110,6 +110,32 @@ public sealed class CommTestsEndToEnd
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [InlineData("-13", 1, "y\n", "comm: file 2 is not in sorted order\ncomm: input is not in sorted order\n")]
+    [InlineData("-13 --check-order", 1, "", "comm: file 2 is not in sorted order\n")]
+    [InlineData("-13 --nocheck-order", 0, "y\n", "")]
+    public async Task SuppressedPairsStillCheckTheFinalDescendingTransition(
+        string flags, int status, string stdout, string stderr)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", "a\nz\n"), ("/r", "a\nz\ny\n")]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"comm {flags} l r", tree);
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(stdout, result.StdOut);
+        Assert.Equal(stderr, result.StdErr);
+    }
+
+    [Fact]
+    public async Task SharedStdinChecksBothInputsEvenWhenColumnsAreSuppressed()
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "comm -13 - -", EndToEndHarness.BuildTree([]), "a\na\nz\nz\ny\nx\n"u8.ToArray());
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("x\n", result.StdOut);
+        Assert.Equal("comm: file 2 is not in sorted order\ncomm: file 1 is not in sorted order\n"
+            + "comm: -: Operation not permitted\n", result.StdErr);
+    }
+
     [Fact]
     public async Task SharedStdinYieldsInterleavedRecordsBeforeTheDiagnostic()
     {
@@ -118,6 +144,6 @@ public sealed class CommTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("a\n\tb\nc\n\td\n", result.StdOut);
-        Assert.Equal("comm: -\n", result.StdErr);
+        Assert.Equal("comm: -: Operation not permitted\n", result.StdErr);
     }
 }
