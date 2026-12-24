@@ -128,6 +128,18 @@ public sealed class FindReferenceTests
     }
 
     [Fact]
+    public async Task SharedReferenceStillRequiresIdentityForSameFile()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        host.EnqueuePathInfo(Times(1, 2, 0));
+
+        Assert.Equal(1, await RunAsync(host, "a", "-newer", "stamp", "-samefile", "stamp"));
+        Assert.Contains("identity unavailable", files.GetOutput(FileDescriptor.StdErr));
+        Assert.Single(host.PathInfoRequests);
+    }
+
+    [Fact]
     public async Task MissingReferencePrecedesShortCircuitAndEffects()
     {
         var host = new MockFileSystem();

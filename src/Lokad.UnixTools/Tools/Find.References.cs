@@ -29,27 +29,73 @@ public sealed partial class Find
         }
     }
 
-    private sealed class SearchSetup(IReadOnlyList<ExpressionToken> tokens, IUnixRegexEngine? engine, UnixRegexTextMode mode)
+    private sealed class SearchSetup
     {
-        // These predicates and actions need no host operation between sibling files.
-        public bool CanBatchNames { get; } = tokens.All(token => token.Term is null or PatternTerm
-            or TypeTerm { Complementary: false }
-            or SimpleTerm { Kind: SimpleKind.True or SimpleKind.False or SimpleKind.Print or SimpleKind.Print0 });
+        private readonly IUnixRegexEngine? _engine;
+        private readonly UnixRegexTextMode _mode;
 
-        public ReferenceTerm[] References { get; } = tokens.Select(token => token.Term).OfType<ReferenceTerm>().ToArray();
-        public TimestampTerm[] Timestamps { get; } = tokens.Select(token => token.Term).OfType<TimestampTerm>().DistinctBy(term => term.Text).ToArray();
-        public NamedOutput[] Reports { get; } = tokens.Select(token => token.Term).OfType<ReportTerm>()
-            .Select(print => print.Report).OfType<NamedOutput>().ToArray();
-        public RegexTerm[] Patterns { get; } = tokens.Select(token => token.Term).OfType<RegexTerm>().Distinct().ToArray();
+        public bool CanBatchNames { get; } = true;
+        public IReadOnlyList<ReferenceTerm> References { get; }
+        public IReadOnlyList<ResolvedPath> ReferencePaths { get; }
+        public IReadOnlyList<TimestampTerm> Timestamps { get; }
+        public IReadOnlyList<NamedOutput> Reports { get; }
+        public IReadOnlyList<RegexTerm> Patterns { get; }
+
+        public SearchSetup(IReadOnlyList<ExpressionToken> tokens, IUnixRegexEngine? engine, UnixRegexTextMode mode)
+        {
+            _engine = engine;
+            _mode = mode;
+            List<ReferenceTerm>? references = null;
+            List<ResolvedPath>? paths = null;
+            List<TimestampTerm>? timestamps = null;
+            List<NamedOutput>? reports = null;
+            List<RegexTerm>? patterns = null;
+            HashSet<FilePathLookup>? seenPaths = null;
+            HashSet<string>? seenDates = null;
+            HashSet<RegexTerm>? seenPatterns = null;
+
+            foreach (var token in tokens)
+            {
+                // These predicates and actions need no host operation between sibling files.
+                if (token.Term is null or PatternTerm or TypeTerm { Complementary: false }
+                    or SimpleTerm { Kind: SimpleKind.True or SimpleKind.False or SimpleKind.Print or SimpleKind.Print0 })
+                    continue;
+                CanBatchNames = false;
+                switch (token.Term)
+                {
+                    case ReferenceTerm reference:
+                        // Share each lookup, but validate every use of its metadata.
+                        (references ??= []).Add(reference);
+                        if ((seenPaths ??= []).Add(reference.Path.Lookup))
+                            (paths ??= []).Add(reference.Path);
+                        break;
+                    case TimestampTerm timestamp when (seenDates ??= []).Add(timestamp.Text):
+                        (timestamps ??= []).Add(timestamp);
+                        break;
+                    case ReportTerm { Report: { } report }:
+                        (reports ??= []).Add(report);
+                        break;
+                    case RegexTerm pattern when (seenPatterns ??= []).Add(pattern):
+                        (patterns ??= []).Add(pattern);
+                        break;
+                }
+            }
+
+            References = references is null ? [] : references;
+            ReferencePaths = paths is null ? [] : paths;
+            Timestamps = timestamps is null ? [] : timestamps;
+            Reports = reports is null ? [] : reports;
+            Patterns = patterns is null ? [] : patterns;
+        }
 
         public IUnixCompiledRegex? Compile(RegexTerm term, IShellHost host, CancellationToken token)
         {
             var bytes = Utf8Text.Encode(term.Text).Span;
             if (term.IgnoreCase)
-                return engine is IUnixCaseInsensitiveRegexEngine insensitive &&
-                    insensitive.TryCompileIgnoreCase(bytes, UnixRegexSyntax.Extended, mode, true,
+                return _engine is IUnixCaseInsensitiveRegexEngine insensitive &&
+                    insensitive.TryCompileIgnoreCase(bytes, UnixRegexSyntax.Extended, _mode, true,
                         host.MemoryBudget, token, out var folded) ? folded : null;
-            return engine != null && engine.TryCompile(bytes, UnixRegexSyntax.Extended, mode, true,
+            return _engine != null && _engine.TryCompile(bytes, UnixRegexSyntax.Extended, _mode, true,
                 host.MemoryBudget, token, out var pattern) ? pattern : null;
         }
     }
@@ -74,16 +120,19 @@ public sealed partial class Find
     private async Task<bool> ReadReferencesAsync(IShellHost host, SearchFacts facts,
         ShellOutputBuffer output, ShellDiagnosticWriter diagnostics, CancellationToken token)
     {
-        if (_setup.References.Length == 0)
-            return true;
-        foreach (var batch in _setup.References.DistinctBy(reference => reference.Path.Lookup).Chunk(128))
+        const int batchSize = 128;
+        var paths = _setup.ReferencePaths;
+        for (var start = 0; start < paths.Count; start += batchSize)
         {
-            var results = await host.ResolvePathsAsync(batch.Select(reference => reference.Path.Lookup).ToArray(),
+            var lookups = new FilePathLookup[Math.Min(batchSize, paths.Count - start)];
+            for (var index = 0; index < lookups.Length; index++)
+                lookups[index] = paths[start + index].Lookup;
+            var results = await host.ResolvePathsAsync(lookups,
                 FilePathInfoRequest.Metadata, FileSnapshotRequest.None, token).ConfigureAwait(false);
-            for (var index = 0; index < batch.Length; index++)
+            for (var index = 0; index < lookups.Length; index++)
             {
                 token.ThrowIfCancellationRequested();
-                var path = batch[index].Path;
+                var path = paths[start + index];
                 var result = results[index];
                 if (result.Error == null && result.Info.Kind == FilePathKind.Missing
                     && path.Lookup.LinkFollowing == FileLinkFollowing.Follow)
