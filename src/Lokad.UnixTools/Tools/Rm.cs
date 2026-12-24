@@ -39,7 +39,7 @@ public partial record RmArgs
 /// </remarks>
 public sealed class Rm : IShellTool
 {
-    private readonly IReadOnlyList<ResolvedPath> _paths;
+    private readonly IReadOnlyList<ResolvedPath?> _paths;
     private enum RemovalMode { Default, Force, Once, Always }
     private readonly record struct Policy(RemovalMode Mode, bool Recursive, bool Directory, bool Verbose);
     private readonly Policy _policy;
@@ -48,7 +48,7 @@ public sealed class Rm : IShellTool
     private readonly FileDescriptor _stdOut;
 
     private Rm(
-        IReadOnlyList<ResolvedPath> paths,
+        IReadOnlyList<ResolvedPath?> paths,
         CommandInvocation invocation,
         Policy policy)
     {
@@ -69,6 +69,7 @@ public sealed class Rm : IShellTool
         }
 
         RmArgs args;
+        IReadOnlyList<RawShellPath?> names;
         var mode = RemovalMode.Default;
         try
         {
@@ -113,7 +114,7 @@ public sealed class Rm : IShellTool
                     default: parsed.Add(token); break;
                 }
             }
-            args = Parser.ParseTokenized<RmArgs>(new TokenizedArguments(parsed));
+            args = TextToolIO.ParsePathArguments<RmArgs>(parsed, args => args.Paths, out names);
 
             Error Invalid(string value) =>
                 new(Utf8Text.Encode($"rm: invalid argument '{value}' for '--interactive'\n"), invocation, 1);
@@ -123,14 +124,14 @@ public sealed class Rm : IShellTool
             return new Error(Utf8Text.Encode($"rm: {ex.Message}\n"), invocation, 1);
         }
 
-        if (args.Paths.Length == 0 && mode != RemovalMode.Force)
+        if (names.Count == 0 && mode != RemovalMode.Force)
         {
             return new Error(Utf8Text.Encode("rm: missing operand\n"), invocation, 1);
         }
 
         var currentDirectory = invocation.CurrentDirectory;
-        var paths = args.Paths
-            .Select(p => PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
+        var paths = names
+            .Select(p => p == null ? (ResolvedPath?)null : PathResolution.ResolveReadArgument(p.Raw, currentDirectory))
             .ToList();
 
         return new Rm(paths, invocation, new Policy(mode, args.Recursive, args.Directory, args.Verbose));
@@ -155,7 +156,17 @@ public sealed class Rm : IShellTool
         var hadError = false;
         for (var index = 0; index < _paths.Count && verbose.CanContinue && prompt?.Failed != true; index++)
         {
-            var path = _paths[index];
+            if (_paths[index] is not { } path)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_policy.Mode != RemovalMode.Force)
+                {
+                    hadError = true;
+                    await diagnostics.WriteAsync("rm: cannot remove '': No such file or directory\n", cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                continue;
+            }
             var result = await RemovePathAsync(path).ConfigureAwait(false);
             hadError |= !result;
         }

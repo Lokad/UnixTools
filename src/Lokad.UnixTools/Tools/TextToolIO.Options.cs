@@ -109,6 +109,27 @@ internal static partial class TextToolIO
         return true;
     }
 
+    // Empty names are missing operands for rm and file. Keep their place
+    // without relaxing RawShellPath or touching empty option values.
+    internal static TArgs ParsePathArguments<TArgs>(IReadOnlyList<ITokenizedArguments> tokens,
+        Func<TArgs, RawShellPath[]> getPaths, out IReadOnlyList<RawShellPath?> paths)
+        where TArgs : ICliParsed<TArgs>
+    {
+        if (!tokens.Any(token => token is ValueArg { Value.Length: 0 }))
+        {
+            var parsed = Parser.ParseTokenized<TArgs>(new TokenizedArguments(tokens));
+            paths = getPaths(parsed);
+            return parsed;
+        }
+
+        var nonempty = tokens.Where(token => token is not ValueArg { Value.Length: 0 }).ToList();
+        var args = Parser.ParseTokenized<TArgs>(new TokenizedArguments(nonempty));
+        var names = getPaths(args);
+        var index = 0;
+        paths = tokens.OfType<ValueArg>().Select(token => token.Value.Length == 0 ? null : names[index++]).ToArray();
+        return args;
+    }
+
     /// <summary>Tokenizes once, retaining complete Unicode option names in lexical errors.</summary>
     public static TokenizedArguments TokenizeArguments<TArgs>(IReadOnlyList<string> arguments)
         where TArgs : ICliParsed<TArgs>

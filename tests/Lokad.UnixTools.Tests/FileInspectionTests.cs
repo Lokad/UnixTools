@@ -12,6 +12,21 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class FileInspectionTests
 {
     [Theory]
+    [InlineData("-b", 0, "cannot open")]
+    [InlineData("-Eb", 1, "ERROR: cannot stat")]
+    public async Task EmptyOperandIsReportedInOrderOnStandardOutput(string flags, int status, string message)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "text\n");
+        var tool = ParseFile([flags, "--", "", "a", ""], FileDescriptor.StdErr);
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        var missing = message + " `' (No such file or directory)\n";
+        Assert.Equal(missing + "ASCII text\n" + missing, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(1, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData("-ib", "text/plain; charset=us-ascii")]
     [InlineData("-bii", "text/plain; charset=us-ascii")]
     [InlineData("-b --mime --mime", "text/plain; charset=us-ascii")]

@@ -8,6 +8,22 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class RmTests
 {
+    [Theory]
+    [InlineData("-f", 0)]
+    [InlineData("-if", 0)]
+    [InlineData("--force", 0)]
+    [InlineData("-v", 1)]
+    public async Task EmptyNameIsMissingAndDoesNotBlockLaterRemovals(string option, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var tool = Assert.IsType<Rm>(Rm.TryParse(BuildInvocation("rm", option, "--", "", "a", "")));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.False(await FileExistsAsync(host, "/a"));
+        const string missing = "rm: cannot remove '': No such file or directory\n";
+        Assert.Equal(status == 0 ? "" : missing + missing, host.GetOutput(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task Rm_RemovesFile()
     {

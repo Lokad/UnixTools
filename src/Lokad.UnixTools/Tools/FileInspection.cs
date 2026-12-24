@@ -133,6 +133,7 @@ public sealed partial class FileInspection : IShellTool
         var lists = new List<FileList>();
         var format = new Presentation(false, false, false, ":", 0, MimeParts.None, Inspection.Raw);
         FileInspectionArgs args;
+        IReadOnlyList<RawShellPath?> names;
         try
         {
             if (!TextToolIO.TryTokenizeOptions<FileInspectionArgs>(invocation, "file", [('F', "separator"), ('f', "files-from")],
@@ -174,7 +175,7 @@ public sealed partial class FileInspection : IShellTool
                         break;
                 }
             }
-            args = Parser.ParseTokenized<FileInspectionArgs>(new TokenizedArguments(arguments));
+            args = TextToolIO.ParsePathArguments<FileInspectionArgs>(arguments, args => args.Files, out names);
         }
         catch (ParseException ex)
         {
@@ -183,14 +184,14 @@ public sealed partial class FileInspection : IShellTool
 
         if (args.ShowHelp)
             return TextToolHelp.FromArguments<FileInspectionArgs>("file", invocation.StdOut, failureExitCode: 1);
-        if (args.Files.Length == 0 && lists.Count == 0)
+        if (names.Count == 0 && lists.Count == 0)
             return new Error(Utf8Text.Encode("file: missing operand\n"), invocation, 1);
 
-        var inputs = new List<TextInputOperand?>(args.Files.Length);
+        var inputs = new List<TextInputOperand?>(names.Count);
         try
         {
-            foreach (var file in args.Files)
-                inputs.Add(file.Raw == "-" ? TextInputOperand.StandardInput
+            foreach (var file in names)
+                inputs.Add(file == null ? null : file.Raw == "-" ? TextInputOperand.StandardInput
                     : new TextInputOperand(PathResolution.ResolveReadArgument(file.Raw, invocation.CurrentDirectory)
                         .WithLinkFollowing(policy)));
         }
