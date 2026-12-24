@@ -4,7 +4,7 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Column
 {
-    private sealed record TreeCell(int Index, ReadOnlyMemory<char> Value, int Width, int Depth);
+    private sealed record TreeCell(int Index, int Width, int Depth, bool HasSibling);
     private enum Visit : byte { Unseen, Active, Done }
 
     private struct TreeNode
@@ -91,7 +91,6 @@ public sealed partial class Column
         }
 
         var ordered = new ColumnRow[count];
-        var indent = decorate ? new char[count * 2] : [];
         var position = 0;
         var depth = 0;
         for (var current = root; current >= 0;)
@@ -101,23 +100,14 @@ public sealed partial class Column
             var node = nodes[current];
             if (depth > 0 && decorate)
             {
-                var text = Field(row, tree);
-                var length = 2L * depth + text.Length;
-                if (length > Array.MaxLength / 2 || row.Width(tree) > int.MaxValue - depth * 2)
+                if (row.Width(tree) > int.MaxValue - depth * 2)
                     throw new MemoryBudgetExceededException();
-                memory.Grow(32 + 2L * length);
-                var prefix = indent.AsSpan(0, depth * 2);
-                prefix[^2] = node.Next >= 0 ? '├' : '└';
-                prefix[^1] = '─';
-                var value = string.Concat(prefix, text.Span);
                 var width = row.Width(tree) + depth * 2;
                 widths[tree] = Math.Max(widths[tree], width);
-                row = row with { Branch = new TreeCell(tree, value.AsMemory(), width, depth) };
-                prefix[^2] = node.Next >= 0 ? '│' : ' ';
-                prefix[^1] = ' ';
+                row = row with { Branch = new TreeCell(tree, width, depth, node.Next >= 0) };
             }
             else if (depth > 0)
-                row = row with { Branch = new TreeCell(-1, default, 0, depth) };
+                row = row with { Branch = new TreeCell(-1, 0, depth, false) };
             ordered[position++] = row;
             if (node.FirstChild >= 0)
             {

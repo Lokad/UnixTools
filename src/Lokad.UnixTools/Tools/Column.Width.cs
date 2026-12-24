@@ -6,15 +6,13 @@ public sealed partial class Column
 {
     private static ReadOnlyMemory<char> Field(ColumnRow row, int index)
     {
-        if (row.Branch is { } branch && branch.Index == index)
-            return branch.Value;
         if (index >= row.Fields.Count)
             return default;
         var field = row.Fields[index];
         return row.Text.AsMemory(field.Start, field.Length);
     }
 
-    private readonly record struct Candidate(int Index, int Position, int Minimum, double Mean, double Deviation)
+    private readonly record struct Candidate(int Index, int Position, int Minimum, int Indent, double Mean, double Deviation)
     {
         public bool Variable => Deviation > Mean * 0.45;
     }
@@ -70,18 +68,21 @@ public sealed partial class Column
                 && (styles[index] & Style.Flexible) == 0)
                 continue;
             var count = 0;
+            var indent = 0;
             var mean = 0.0;
             var squares = 0.0;
             foreach (var row in rows)
             {
                 token.ThrowIfCancellationRequested();
+                if (row.Branch is { } branch && branch.Index == index)
+                    indent = Math.Max(indent, branch.Depth * 2);
                 var width = row.Width(index);
                 var delta = width - mean;
                 mean += delta / ++count;
                 squares += delta * (width - mean);
             }
             var deviation = count > 1 ? Math.Sqrt(squares / (count - 1)) : 0;
-            candidates.Add(new Candidate(index, position, minimum, mean, deviation));
+            candidates.Add(new Candidate(index, position, minimum, indent, mean, deviation));
         }
         candidates.SortWithCancellation((a, b) =>
         {
@@ -114,25 +115,31 @@ public sealed partial class Column
                 token.ThrowIfCancellationRequested();
                 var weight = 0L;
                 var rounds = int.MaxValue;
+                var reducible = excess;
                 foreach (var candidate in candidates)
                 {
                     if (variableOnly && !candidate.Variable)
                         continue;
+                    // libsmartcols stops shrinking a tree column once the
+                    // entire table fits inside the deepest branch prefix.
                     var room = widths[candidate.Index] - candidate.Minimum;
-                    if (room == 0)
+                    if (room == 0 || _outputWidth + excess <= candidate.Indent)
                         continue;
+                    reducible = Math.Min(reducible, _outputWidth + excess - candidate.Indent);
                     var step = candidate.Index == first.Index ? 3 : 1;
                     weight += step;
                     rounds = Math.Min(rounds, room / step);
                 }
                 if (weight == 0)
                     return;
-                rounds = Math.Max(1, (int)Math.Min(rounds, excess / weight));
+                rounds = Math.Max(1, (int)Math.Min(rounds, reducible / weight));
                 foreach (var candidate in candidates)
                 {
                     if (variableOnly && !candidate.Variable)
                         continue;
                     var step = candidate.Index == first.Index ? 3L : 1L;
+                    if (_outputWidth + excess <= candidate.Indent)
+                        continue;
                     var available = widths[candidate.Index] - candidate.Minimum;
                     var reduction = (int)Math.Min(Math.Min(excess, available), rounds * step);
                     widths[candidate.Index] -= reduction;
@@ -147,6 +154,9 @@ public sealed partial class Column
     private async Task WriteTableAsync(IReadOnlyList<ColumnRow> rows, string[] headings, List<int> widths,
         Style[] styles, int[] order, int visible, ShellOutputBuffer output, CancellationToken token)
     {
+        // Rows are in depth-first order. Reuse the ancestor markers and
+        // change only the final pair when descending or returning to a sibling.
+        char[]? indent = null;
         var pendingCells = new (int Offset, int Width)[visible];
         for (var rowIndex = headings.Length > 0 ? -1 : 0; rowIndex < rows.Count && output.IsOpen; rowIndex++)
         {
@@ -164,6 +174,8 @@ public sealed partial class Column
                     var cell = rowIndex < 0
                         ? index < headings.Length ? headings[index].AsMemory() : default
                         : Field(rows[rowIndex], index);
+                    var branch = rowIndex >= 0 && !continuation ? rows[rowIndex].Branch : null;
+                    var prefix = branch != null && branch.Index == index ? branch.Depth * 2 : 0;
                     var offset = continuation ? pendingCells[column].Offset : 0;
                     var text = offset >= 0 ? cell[offset..] : default;
                     var used = continuation ? pendingCells[column].Width :
@@ -184,7 +196,8 @@ public sealed partial class Column
                     {
                         var wrapping = (style & Style.Truncate) == 0;
                         var previous = used;
-                        var length = PrefixLength(text.Span, width, wrapping, out used);
+                        var length = PrefixLength(text.Span, Math.Max(0, width - prefix), wrapping, out used);
+                        used += Math.Min(prefix, width);
                         text = text[..length];
                         if (wrapping && offset + length < cell.Length)
                         {
@@ -195,9 +208,18 @@ public sealed partial class Column
                     pendingCells[column] = (next, remainingWidth);
                     pending |= next >= 0;
                     var padding = Math.Max(0, width - used);
-                    var right = !continuation && !text.IsEmpty && (style & Style.Right) != 0;
+                    var right = !continuation && (prefix != 0 || !text.IsEmpty) && (style & Style.Right) != 0;
                     if (right)
                         await output.WriteRepeatedByteAsync((byte)' ', padding).ConfigureAwait(false);
+                    if (prefix != 0 && branch != null)
+                    {
+                        indent ??= new char[rows.Count * 2];
+                        indent[prefix - 2] = branch.HasSibling ? '├' : '└';
+                        indent[prefix - 1] = '─';
+                        await output.WriteUtf8Async(indent.AsMemory(0, Math.Min(prefix, used))).ConfigureAwait(false);
+                        indent[prefix - 2] = branch.HasSibling ? '│' : ' ';
+                        indent[prefix - 1] = ' ';
+                    }
                     await output.WriteUtf8Async(text).ConfigureAwait(false);
                     var last = column + 1 == visible;
                     if (last && !_args.MaxOut)

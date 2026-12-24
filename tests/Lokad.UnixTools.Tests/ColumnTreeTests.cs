@@ -74,16 +74,47 @@ public sealed class ColumnTreeTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
     }
 
-    [Fact]
-    public async Task DeepTreeNeedsAdmissionForBranchTextBeforeWriting()
+    [Theory]
+    [InlineData(12, 20, 20)]
+    [InlineData(30, 10, 47)]
+    [InlineData(30, 40, 47)]
+    [InlineData(80, 20, 126)]
+    public async Task TreeReductionStopsAtTheBranchWidth(int count, int width, int expectedWidth)
     {
-        var budget = new MemoryGovernor(1024 * 1024);
+        var input = string.Concat(Enumerable.Range(1, count).Select(i => $"{i}:{i - 1}:x\n"));
+        var expected = new System.Text.StringBuilder("x\n");
+        for (var depth = 1; depth < count; depth++)
+        {
+            var line = new string(' ', (depth - 1) * 2) + "└─x";
+            expected.Append(line, 0, Math.Min(line.Length, expectedWidth)).Append('\n');
+        }
+        await CheckAsync($"{Tree} -T3 -c{width}", input, expected.ToString());
+    }
+
+    [Fact]
+    public Task TreeWidthLimitIncludesTheVisibleIdentifiers() =>
+        CheckAsync("-r3 -i1 -p2 -T3 -c5", "1:0:x\n2:1:x\n3:2:x\n", "1  0  x\n2  1  └\n3  2   \n");
+
+    [Theory]
+    [InlineData(1024 * 1024, 0)]
+    [InlineData(512 * 1024, 1)]
+    public async Task DeepTreeAdmitsOneSharedPrefixBeforeWriting(int limit, int status)
+    {
+        var budget = new MemoryGovernor(limit);
         var host = new MockFileSystem { MemoryBudget = budget };
         host.SetStandardInput(string.Concat(Enumerable.Range(1, 1000).Select(i => $"{i}:{i - 1}:x\n")));
         var tool = Assert.IsType<Column>(Column.TryParse(BuildInvocation("column", ["-s:", ..Tree.Split(' ')])));
-        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Contains("memory budget", host.GetOutput(FileDescriptor.StdErr));
-        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        if (status == 0)
+        {
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+            Assert.Equal(1_001_000, host.GetOutput(FileDescriptor.StdOut).Length);
+        }
+        else
+        {
+            Assert.Contains("memory budget", host.GetOutput(FileDescriptor.StdErr));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        }
         Assert.Equal(0, budget.ReservedBytes);
     }
 
