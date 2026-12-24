@@ -267,6 +267,7 @@ public sealed partial class Tar : IShellTool
 
         TarArgs args;
         var verbosity = 0;
+        var stripComponents = 0;
         var autoCompress = false;
         var format = TarEntryFormat.Pax;
         var sources = new List<Source>();
@@ -310,6 +311,18 @@ public sealed partial class Tar : IShellTool
             var hasArchive = false;
             while (tokens.Shift() is { } token)
             {
+                if (token is LongArgWithValue { Name: "strip-components" } strip)
+                {
+                    var text = strip.Value.AsSpan().TrimStart(" \t\r\n\v\f");
+                    if (text.StartsWith("+"))
+                        text = text[1..];
+                    if (text.IsEmpty || text.IndexOfAnyExceptInRange('0', '9') >= 0
+                        || !ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+                        return Invalid(invocation, $"tar: {strip.Value}: Invalid number of elements\n");
+                    // More components than any representable member path skips every member.
+                    stripComponents = (int)Math.Min(count, int.MaxValue);
+                    continue;
+                }
                 if (token is ShortArgWithValue { Name: 'f' } or LongArgWithValue { Name: "file" })
                 {
                     if (hasArchive)
@@ -463,8 +476,6 @@ public sealed partial class Tar : IShellTool
         }
         if (occurrence != 0 && (mode is Mode.Create or Mode.Append or Mode.Update || !sources.Any(source => source is Literal or FileList)))
             return Invalid(invocation, "tar: --occurrence requires member names when listing or extracting\n");
-        if (args.StripComponents.Any(count => count < 0))
-            return Invalid(invocation, "tar: Invalid number of elements\n");
         if (args.KeepOld && args.SkipOld)
             return Invalid(invocation, "tar: '--skip-old-files' cannot be used with '--keep-old-files'\n");
         if (args.KeepNewer && (args.KeepOld || args.SkipOld))
@@ -503,7 +514,7 @@ public sealed partial class Tar : IShellTool
                 return Invalid(invocation, "tar: invalid top-level directory\n");
             top = top.TrimEnd('/');
         }
-        var extraction = new Extraction(args.ToStdout, args.StripComponents.LastOrDefault(), existing, top, backup);
+        var extraction = new Extraction(args.ToStdout, stripComponents, existing, top, backup);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => args.FullTime ? Detail.FullTime : Detail.Verbose };
         var gzip = args.Gzip;
         if (mode == Mode.Create && autoCompress && args.ArchiveFile is { } fileName)

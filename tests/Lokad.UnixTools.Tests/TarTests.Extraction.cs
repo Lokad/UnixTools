@@ -8,6 +8,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class TarTests
 {
     [Theory]
+    [InlineData("--strip-components=bad")]
+    [InlineData("--strip-components=bad --strip-components=1")]
+    [InlineData("--strip-components=1 --strip-components=bad")]
+    [InlineData("--strip-components=-0")]
+    [InlineData("--strip-components=18446744073709551616")]
+    public async Task InvalidStripCountStopsBeforeOpeningTheArchive(string options)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/t", "original");
+        var tool = Assert.IsType<Error>(Tar.TryParse(BuildInvocation("tar", ["-tf", "t", .. options.Split(' ')])));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("Invalid number of elements", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal("original", host.ReadFile("/t"));
+    }
+
+    [Theory]
     [InlineData("./sub/a", 0, "/sub/a")]
     [InlineData("./sub/a", 1, "/sub/a")]
     [InlineData("./sub/a", 2, "/a")]

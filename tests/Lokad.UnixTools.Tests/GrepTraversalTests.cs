@@ -31,7 +31,7 @@ public sealed class GrepTraversalTests
     [Theory]
     [InlineData(1, "-r", "-d", "skip")]
     [InlineData(2, "-r", "-dread")]
-    [InlineData(2, "-dinvalid", "-dskip")]
+    [InlineData(1, "-r", "-ds")]
     [InlineData(2, "-A-1", "-A1")]
     [InlineData(2, "--before-context=no", "-B1")]
     [InlineData(2, "-mno", "-m1")]

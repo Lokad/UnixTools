@@ -361,7 +361,7 @@ public sealed partial class Grep : IShellTool
                     else if (color.Value is "never" or "no" or "none" or "auto" or "tty" or "if-tty")
                         forceColor = false;
                     else
-                        return new Error("grep: invalid color mode\n"u8.ToArray(), invocation, 2);
+                        return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
                 }
 
                 var value = token switch
@@ -397,10 +397,16 @@ public sealed partial class Grep : IShellTool
                     {
                         switch (value)
                         {
-                            case "skip": directories = FileTraversal.DirectoryMode.Skip; break;
-                            case "recurse": directories = FileTraversal.DirectoryMode.Recurse; break;
-                            case "read": directories = FileTraversal.DirectoryMode.Read; break;
-                            default: return new Error("grep: invalid argument for --directories\n"u8.ToArray(), invocation, 2);
+                            case { Length: > 0 } when "skip".StartsWith(value, StringComparison.Ordinal):
+                                directories = FileTraversal.DirectoryMode.Skip;
+                                break;
+                            case { Length: >= 3 } when "recurse".StartsWith(value, StringComparison.Ordinal):
+                                directories = FileTraversal.DirectoryMode.Recurse;
+                                break;
+                            case "rea" or "read":
+                                directories = FileTraversal.DirectoryMode.Read;
+                                break;
+                            default: return new Error("grep: invalid argument for --directories\n"u8.ToArray(), invocation, 1);
                         }
                     }
                     else if (token is ShortArgWithValue { Name: 'm' } or LongArgWithValue { Name: "max-count" })

@@ -255,6 +255,8 @@ public sealed class XargsTests
     [Theory]
     [InlineData("-0", "-d,", "a,b")]
     [InlineData("--delimiter=,", "--null", "a\0b")]
+    [InlineData("-d,", @"-d\x", "a\0b")]
+    [InlineData("-d,", @"-d\nX", "a\nb")]
     [InlineData("-d;", "--delimiter=,", "a,b")]
     public async Task Xargs_LastExplicitDelimiterWins(string first, string last, string input)
     {
@@ -267,11 +269,25 @@ public sealed class XargsTests
     }
 
     [Theory]
+    [InlineData("-dXX")]
+    [InlineData("-dXX -d:")]
+    [InlineData("-d: --delimiter=XX")]
+    public async Task BadDelimiterCannotBeOverridden(string flags)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Error>(Xargs.TryParse(BuildInvocation("xargs", [.. flags.Split(' '), "echo"])));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("XX", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.CommandInvocations);
+        Assert.Equal(0, host.ReadCallCount);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("ab")]
     [InlineData("é")]
     [InlineData("\\q")]
-    [InlineData("\\x")]
     [InlineData("\\08")]
     [InlineData("\\x100")]
     [InlineData("\\400")]
@@ -280,7 +296,7 @@ public sealed class XargsTests
         var host = new MockFileSystem();
         var tool = Assert.IsAssignableFrom<IShellTool>(Xargs.TryParse(new CommandInvocation("xargs", [ShellValue.FromText("--delimiter"), ShellValue.FromText(delimiter), ShellValue.FromText("echo")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
-        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal($"xargs: invalid argument for --delimiter -- {delimiter}\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.CommandInvocations);
         Assert.Equal(0, host.ReadCallCount);
@@ -294,8 +310,9 @@ public sealed class XargsTests
         var host = new MockFileSystem();
         var tool = Assert.IsAssignableFrom<IShellTool>(Xargs.TryParse(new CommandInvocation("xargs", [ShellValue.FromText(option)], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
-        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal($"xargs: option requires an argument -- {option}\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Contains("requires an argument", host.GetOutput(FileDescriptor.StdErr));
+        Assert.EndsWith("Try 'xargs --help' for more information.\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Empty(host.CommandInvocations);
         Assert.Equal(0, host.ReadCallCount);
     }

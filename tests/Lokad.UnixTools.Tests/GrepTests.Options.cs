@@ -8,6 +8,33 @@ namespace Lokad.UnixTools.Tests;
 public partial class GrepTests
 {
     [Theory]
+    [InlineData("-dbad", 1)]
+    [InlineData("-dinvalid -dskip", 1)]
+    [InlineData("-dbad -r", 1)]
+    [InlineData("-r --directories=bad", 1)]
+    [InlineData("-dre", 1)]
+    [InlineData("--color=bad", 0)]
+    [InlineData("--color=bad --color=never", 0)]
+    [InlineData("--color=never --colour=bad", 0)]
+    public async Task InvalidModesStopBeforeReading(string flags, int status)
+    {
+        var host = new MockFileSystem { BeforeListDirectory = _ => Assert.Fail("Unexpected listing") };
+        var tool = UnixToolRegistry.All.Factories["grep"](BuildInvocation("grep", [.. flags.Split(' '), "a", "."]));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(0, host.ReadCallCount);
+        if (status == 0)
+        {
+            Assert.StartsWith("Usage: grep", host.GetOutput(FileDescriptor.StdOut));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        }
+        else
+        {
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+            Assert.Contains("--directories", host.GetOutput(FileDescriptor.StdErr));
+        }
+    }
+
+    [Theory]
     [InlineData("-1 -2 x", "1\n2\nx\n4\n5\n")]
     [InlineData("-1 -C0 x", "x\n")]
     [InlineData("-C0 -1 x", "2\nx\n4\n")]

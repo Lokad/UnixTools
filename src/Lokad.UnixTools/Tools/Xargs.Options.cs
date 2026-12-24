@@ -130,14 +130,14 @@ public sealed partial class Xargs
                 var hasAttached = isShortOption
                     ? parser.TryReadShortGroupRemainder(out attached)
                     : option.HasValue;
-                // Preserve delimiter errors' status 2 and lack of the option-help hint.
                 if (!TryReadRequiredValue(hasAttached, attached, out var value))
-                    return new Error(diagnostics.Append(Utf8Text.Encode(
-                        $"xargs: option requires an argument -- {optionName}\n")).ToMemory(), invocation, 2);
+                    return Fail(isShortOption
+                        ? "xargs: option requires an argument -- 'd'\n"u8.ToArray()
+                        : "xargs: option '--delimiter' requires an argument\n"u8.ToArray());
                 if (!TryParseDelimiter(value.Bytes.Span, out var parsedDelimiter))
                     return new Error(diagnostics.Append(Utf8Text.Encode(
                         $"xargs: invalid argument for {optionName} -- ")).Append(value.Bytes)
-                        .Append((byte)'\n').ToMemory(), invocation, 2);
+                        .Append((byte)'\n').ToMemory(), invocation, 1);
                 delimiter = parsedDelimiter;
                 continue;
             }
@@ -233,7 +233,7 @@ public sealed partial class Xargs
             if (value.Length < 2 || value[0] != '\\')
                 return false;
 
-            var decoded = value.Length == 2 ? value[1] switch
+            var decoded = value[1] switch
             {
                 (byte)'a' => '\a',
                 (byte)'b' => '\b',
@@ -244,7 +244,7 @@ public sealed partial class Xargs
                 (byte)'v' => '\v',
                 (byte)'\\' => '\\',
                 _ => -1
-            } : -1;
+            };
             if (decoded >= 0)
             {
                 delimiter = (byte)decoded;
@@ -253,8 +253,7 @@ public sealed partial class Xargs
 
             var hexadecimal = value[1] == 'x';
             var digits = value[(hexadecimal ? 2 : 1)..];
-            if (digits.IsEmpty)
-                return false;
+            // GNU xargs accepts a bare hex escape as NUL.
 
             var radix = hexadecimal ? 16 : 8;
             var number = 0;
