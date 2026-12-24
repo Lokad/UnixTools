@@ -68,35 +68,10 @@ public sealed partial class FileTree
     private static SourceNode CreateSourceNode(FileTreeSourceNode node) =>
         node switch
         {
-            FileTreeSourceDirectory directory => new SourceDirectoryNode(directory.Name)
-            {
-                StatusChangedAt = directory.StatusChangedAt,
-                ModifiedAt = directory.ModifiedAt,
-                IsLoaded = true,
-                Permission = directory.Permission
-            },
-            FileTreeSourceFile file => new SourceFileNode(file.Name)
-            {
-                StatusChangedAt = file.StatusChangedAt,
-                ModifiedAt = file.ModifiedAt,
-                IsLoaded = true,
-                Content = file.Content,
-                Permission = file.Permission
-            },
-            FileTreeSourceLazy { IsDirectory: true } lazy => new SourceDirectoryNode(lazy.Name)
-            {
-                StatusChangedAt = lazy.StatusChangedAt,
-                ModifiedAt = lazy.ModifiedAt,
-                IsLoaded = false,
-                Permission = lazy.Permission
-            },
-            FileTreeSourceLazy lazy => new SourceFileNode(lazy.Name)
-            {
-                StatusChangedAt = lazy.StatusChangedAt,
-                ModifiedAt = lazy.ModifiedAt,
-                IsLoaded = false,
-                Permission = lazy.Permission
-            },
+            FileTreeSourceDirectory directory => ApplySourceDirectory(new SourceDirectoryNode(directory.Name), directory),
+            FileTreeSourceFile file => ApplySourceFile(new SourceFileNode(file.Name), file),
+            FileTreeSourceLazy { IsDirectory: true } lazy => ApplySourceLazy(new SourceDirectoryNode(lazy.Name), lazy),
+            FileTreeSourceLazy lazy => ApplySourceLazy(new SourceFileNode(lazy.Name), lazy),
             _ => throw new InvalidOperationException("Unsupported source node type.")
         };
 
@@ -351,7 +326,7 @@ public sealed partial class FileTree
         _sourceMetadata.Grow(EstimateNewSourceMetadata(tree.Root, previous, knownEntry: true));
         var applied = previous != null
             ? ApplyIntoExistingSourceNode(previous, tree.Root)
-            : CreateAndApplySourceNode(tree.Root);
+            : CreateSourceNode(tree.Root);
         parent.Children[leafName] = applied;
         parent.PartialChildren?.Remove(leafName);
 
@@ -474,22 +449,6 @@ public sealed partial class FileTree
         return false;
     }
 
-    private static SourceNode CreateAndApplySourceNode(FileTreeSourceNode node)
-    {
-        var created = CreateSourceNode(node);
-        switch (created)
-        {
-            case SourceDirectoryNode createdDirectory when node is FileTreeSourceDirectory sourceDirectory:
-                ApplySourceDirectory(createdDirectory, sourceDirectory);
-                break;
-            case SourceFileNode createdFile when node is FileTreeSourceFile sourceFile:
-                ApplySourceFile(createdFile, sourceFile);
-                break;
-        }
-
-        return created;
-    }
-
     private static SourceNode ApplyIntoExistingSourceNode(SourceNode existing, FileTreeSourceNode source)
     {
         return (existing, source) switch
@@ -502,7 +461,7 @@ public sealed partial class FileTree
                 ApplySourceLazy(existingDirectory, lazy),
             (SourceFileNode existingFile, FileTreeSourceLazy lazy) when !lazy.IsDirectory =>
                 ApplySourceLazy(existingFile, lazy),
-            _ => CreateAndApplySourceNode(source)
+            _ => CreateSourceNode(source)
         };
     }
 
@@ -510,7 +469,9 @@ public sealed partial class FileTree
         SourceDirectoryNode target,
         FileTreeSourceDirectory source)
     {
-        var existingChildren = new Dictionary<string, SourceNode>(target.Children, StringComparer.Ordinal);
+        var existingChildren = target.Children.Count == 0 ? null
+            : new Dictionary<string, SourceNode>(target.Children, StringComparer.Ordinal);
+        target.Children.EnsureCapacity(source.Children.Count);
         target.Children.Clear();
         target.StatusChangedAt = source.StatusChangedAt;
         target.ModifiedAt = source.ModifiedAt;
@@ -520,9 +481,9 @@ public sealed partial class FileTree
 
         foreach (var child in source.Children)
         {
-            var applied = existingChildren.TryGetValue(child.Name, out var existing)
+            var applied = existingChildren != null && existingChildren.TryGetValue(child.Name, out var existing)
                 ? ApplyIntoExistingSourceNode(existing, child)
-                : CreateAndApplySourceNode(child);
+                : CreateSourceNode(child);
             target.Children[child.Name] = applied;
         }
 
