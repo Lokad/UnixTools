@@ -14,11 +14,17 @@ public sealed partial class Cut
 
     private sealed class CutRangeList
     {
-        public static readonly CutRangeList Empty = new([]);
+        public static readonly CutRangeList Empty = new([], false);
 
         private readonly IReadOnlyList<CutRange> _ranges;
 
-        private CutRangeList(IReadOnlyList<CutRange> ranges) => _ranges = ranges;
+        public bool HasOpenEnd { get; }
+
+        private CutRangeList(IReadOnlyList<CutRange> ranges, bool hasOpenEnd)
+        {
+            _ranges = ranges;
+            HasOpenEnd = hasOpenEnd;
+        }
 
         public IEnumerable<CutSpan> GetSpans(bool complement)
         {
@@ -49,6 +55,7 @@ public sealed partial class Cut
                 return false;
 
             var parsed = new List<CutRange>();
+            var hasOpenEnd = false;
             var start = 0;
             while (start <= text.Length)
             {
@@ -57,6 +64,7 @@ public sealed partial class Cut
                 if (!TryParseRange(text[start..end], out var range))
                     return false;
 
+                hasOpenEnd |= text[end - 1] == '-';
                 parsed.Add(range);
                 if (comma < 0)
                     break;
@@ -69,7 +77,7 @@ public sealed partial class Cut
                 return firstComparison != 0 ? firstComparison : left.Last.CompareTo(right.Last);
             });
 
-            ranges = new CutRangeList(MergeOverlapping(parsed));
+            ranges = new CutRangeList(MergeOverlapping(parsed), hasOpenEnd);
             return true;
 
             static bool TryParseRange(string text, out CutRange range)

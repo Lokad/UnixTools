@@ -12,9 +12,45 @@ namespace Lokad.UnixTools.Tests;
 public sealed class CutTests
 {
     [Theory]
+    [InlineData("-d: -f1- --complement", "a:b\nc\n", "\n\n")]
+    [InlineData("-d: -f1- --complement", "a\nb:c\nd", "\n\n")]
+    [InlineData("-d: -f1- --complement", "a:b", "")]
+    [InlineData("-d: -f1- --complement", "a", "")]
+    [InlineData("-d: -f1- --complement", "a\nb", "a\nb\n")]
+    [InlineData("-d: -f1- --complement", "\na\n\n", "\na\n\n")]
+    [InlineData("-d: -f1- --complement -s", "a:b\nc\n", "")]
+    [InlineData("-d: -f1- --complement -z", "a:b\0c\0", "\0\0")]
+    [InlineData("-dé -f1- --complement", "aéb\nc\n", "\n\n")]
+    [InlineData("-wf1- --complement", "a b\nc\n", "\nc\n")]
+    [InlineData("-d: -f1 --complement", "a:b\nc", "b\nc\n")]
+    [InlineData("-d: -f2- --complement", "a:b\nc", "a\nc\n")]
+    [InlineData("-b1- --complement", "a:b\nc", "\n\n")]
+    public async Task EmptyFieldSelectionPreservesOnlyActualSeparators(string options, string input, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(input);
+        var tool = Cut.Parse(BuildInvocation("cut", options.Split(' ')));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Fact]
+    public async Task EmptySelectionUsesBoundedBlocksEvenAcrossShortFileReads()
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 3071 };
+        var first = new string('a', 256 * 1024 - 1) + "\n";
+        host.AddFile("/input", first + "x:y\nplain\n");
+        var tool = Cut.Parse(BuildInvocation("cut", "-d:", "-f1-", "--complement", "input"));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(first + "\n\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("-f2,3,5-", "b|c|e|\n\n|\n")]
     [InlineData("-f2,3,5- --complement", "a|d\nx\n1|4\n")]
-    [InlineData("-f1- --complement", "\n\n\n")]
+    [InlineData("-f1- --complement", "\n\n")]
     public async Task FieldRangesResetForDifferentRowWidths(string options, string expected)
     {
         var host = new MockFileSystem();

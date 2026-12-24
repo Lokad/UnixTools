@@ -76,6 +76,7 @@ public sealed partial class Cut : IShellTool
     private readonly FileDescriptor _stdErr;
     private readonly CutMode _mode;
     private readonly CutSpan[] _spans;
+    private readonly bool _emptyLiteralFields;
     private readonly FieldSyntax _fieldSyntax;
     private readonly ReadOnlyMemory<byte> _fieldDelimiter;
     private readonly ReadOnlyMemory<byte>? _outputDelimiter;
@@ -103,6 +104,9 @@ public sealed partial class Cut : IShellTool
         _mode = mode;
         // Merge and complement once. Each record only needs to clip the selected spans.
         _spans = ranges.GetSpans(complement).ToArray();
+        // An explicit int.MaxValue bound is still a finite range in GNU cut.
+        _emptyLiteralFields = mode == CutMode.Fields && fieldSyntax == FieldSyntax.Literal
+            && ranges.HasOpenEnd && _spans.Length == 0;
         _fieldSyntax = fieldSyntax;
         _fieldDelimiter = fieldDelimiter;
         _outputDelimiter = outputDelimiter;
@@ -252,6 +256,7 @@ public sealed partial class Cut : IShellTool
 
             var inputDescriptor = _stdIn;
             var shouldClose = false;
+            long? readSize = null;
             if (input.Path is { } inputPath)
             {
                 var opened = await host.OpenFileAsync(inputPath.Lookup, cancellationToken)
@@ -265,13 +270,16 @@ public sealed partial class Cut : IShellTool
                 }
 
                 inputDescriptor = openedDescriptor;
+                readSize = opened.ReadSize;
                 shouldClose = true;
             }
 
             var failed = false;
             try
             {
-                var read = await ProcessInputDescriptorAsync(inputDescriptor).ConfigureAwait(false);
+                var read = _emptyLiteralFields
+                    ? await EmptyFieldsAsync(inputDescriptor, readSize).ConfigureAwait(false)
+                    : await ProcessInputDescriptorAsync(inputDescriptor).ConfigureAwait(false);
                 await output.FlushAsync().ConfigureAwait(false);
                 failed = read.IsError || output.Result.IsError;
                 if (read.Error is { } error)
@@ -311,6 +319,50 @@ public sealed partial class Cut : IShellTool
 
         ValueTask<DescriptorWriteResult> ReportErrorAsync(ReadOnlyMemory<byte> message) =>
             diagnostics.WriteAsync(message, output, cancellationToken);
+
+        // With no fields left GNU cut classifies a block at a time. A block with a
+        // literal delimiter retains only actual record separators. A delimiter-free
+        // block passes through when it contains at least one complete record.
+        async ValueTask<ByteReadResult> EmptyFieldsAsync(FileDescriptor input, long? size)
+        {
+            const int blockSize = 256 * 1024;
+            var capacity = (int)Math.Clamp(size ?? blockSize, 1, blockSize);
+            memory.Resize(fixedMemoryBytes + capacity);
+            var buffer = new byte[capacity];
+            var sameSeparator = _fieldDelimiter.Span is [var value] && value == _recordTerminator;
+            var finishRecord = false;
+            ByteReadResult read;
+            do
+            {
+                var length = 0;
+                do
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    read = await host.ReadBytesAsync(input, buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+                    length += read.BytesRead;
+                    // Live producers can require output before supplying another window.
+                } while (size.HasValue && length < capacity && !read.ReachedEoF && !read.IsError);
+                if (length == 0 || _onlyDelimited)
+                    continue;
+                if (sameSeparator)
+                {
+                    finishRecord = true;
+                    continue;
+                }
+
+                var content = buffer.AsMemory(0, length);
+                var records = content.Span.Count(_recordTerminator);
+                var passthrough = records != 0 && content.Span.IndexOf(_fieldDelimiter.Span) < 0;
+                if (passthrough)
+                    await output.WriteAsync(content).ConfigureAwait(false);
+                else
+                    await output.WriteRepeatedByteAsync(_recordTerminator, records).ConfigureAwait(false);
+                finishRecord = passthrough && buffer[length - 1] != _recordTerminator;
+            } while (output.IsOpen && !read.ReachedEoF && !read.IsError);
+            if (finishRecord && output.IsOpen && !read.IsError)
+                await output.WriteByteAsync(_recordTerminator).ConfigureAwait(false);
+            return read;
+        }
 
         async ValueTask<ByteReadResult> ProcessInputDescriptorAsync(FileDescriptor inputDescriptor)
         {
