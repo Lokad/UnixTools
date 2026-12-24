@@ -2,6 +2,10 @@
 
 ## Results from 24 December 2026
 
+The [CAS publication follow-up](../benchmarks/results/2026-12-24-b93b286/README.md) reduced large archive creation time by 11–14% and allocation by 251 MiB on .NET 10 and 11. The benchmark store now retains streaming output in blocks without copying it at commit. Large `split` improved by 3–7% and still took 2.70–2.87× GNU time. Computing the 306 content addresses alone took about 290 ms. The commands and host contract are unchanged.
+
+### File storage comparison
+
 The [file output comparison](../benchmarks/results/2026-12-24-bc41090/README.md) keeps CAS as the production benchmark and changes only managed output storage in the control. On .NET 10 and 11, large `split` took 2.78–2.92× GNU time with CAS and 0.89× with ordinary tmpfs files. Large `archive` took 1.68–1.71× with CAS and 1.09–1.12× with tmpfs. **Prioritize file publication for both workloads.** The measurements include the example store's allocation and copying costs as well as content hashing.
 
 ### Earlier follow-up
