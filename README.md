@@ -143,7 +143,7 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 ## Columns
 
-`column` displays malformed UTF-8 bytes as `\xhh`. It preserves embedded NULs. Repeating an index in `-O` moves that column once and keeps every other visible column, even on inputs where util-linux drops a field.
+`column` displays malformed UTF-8 bytes as `\xhh`. Like util-linux, it displays each line only up to the first NUL and resumes at the next line. Repeating an index in `-O` moves that column once and keeps every other visible column, even on inputs where util-linux drops a field.
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-S 2` or `--use-spaces=2` aligns entries with spaces and leaves at least two spaces between columns. The last spacing wins, including zero. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.
 

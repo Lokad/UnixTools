@@ -12,6 +12,20 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ColumnTests
 {
     [Theory]
+    [InlineData("-t -s:", "a   \nl   22\nqq  3\n")]
+    [InlineData("-t -s: -L", "a   \n    \nl   22\nqq  3\n")]
+    [InlineData("-x", "a\tl:22\tqq:3\n")]
+    public async Task NulEndsOnlyTheCurrentRowBeforeWidthsAndSeparators(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a\0b:c\n\0xxx:zzz\nl:22\0x\nqq:3\n");
+        var tool = Assert.IsType<Column>(Column.TryParse(BuildInvocation("column", flags.Split(' '))));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("Permission denied\n")]
     [InlineData("Permission denied\r\n")]
     [InlineData("Permission denied\n\n")]
@@ -55,8 +69,9 @@ public sealed class ColumnTests
     [InlineData("61FF620A", "a\\xffb\n")]
     [InlineData("61E2820A", "a\\xe2\\x82\n")]
     [InlineData("FF80C1E282AC0A", "\\xff\\x80\\xc1€\n")]
-    [InlineData("6100620A", "a\0b\n")]
-    public async Task Column_EscapesMalformedBytesAndPreservesNul(string input, string expected)
+    [InlineData("6100620A", "a\n")]
+    [InlineData("00620A630A", "c\n")]
+    public async Task Column_EscapesMalformedBytesAndStopsAtNul(string input, string expected)
     {
         var host = new MockFileSystem();
         host.SetStandardInputBytes(Convert.FromHexString(input));

@@ -372,6 +372,10 @@ public sealed partial class Column : IShellTool
                 {
                     // Decode before the reusable reader overwrites its LF-delimited bytes; CR is data.
                     var bytes = record.Content;
+                    // util-linux treats each input line as a NUL-terminated string.
+                    var nul = bytes.Span.IndexOf((byte)0);
+                    if (nul >= 0)
+                        bytes = bytes[..nul];
                     // Drop whitespace-only records before charging retained rows. Interior CR is data.
                     if (bytes.Span.Trim(" \t\v\f\r"u8).IsEmpty)
                     {
