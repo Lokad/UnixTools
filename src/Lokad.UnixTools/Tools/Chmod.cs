@@ -15,6 +15,9 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Validates executable-script compatibility for regular VFS files.")]
 public partial record ChmodArgs
 {
+    [Argument("Suppress file diagnostics.", Short = 'f', LongNames = new[] { "quiet", "silent" }, AllowRepeated = true)]
+    public bool Quiet { get; init; }
+
     [Argument("Compatibility mode; only +x is supported.", Name = "mode")]
     public string Mode { get; init; } = string.Empty;
 
@@ -32,9 +35,9 @@ public partial record ChmodArgs
 public sealed class Chmod : IShellTool
 {
     private readonly IReadOnlyList<ResolvedPath> _paths;
-    private readonly FileDescriptor _stdErr;
+    private readonly FileDescriptor? _stdErr;
 
-    private Chmod(IReadOnlyList<ResolvedPath> paths, FileDescriptor stdErr)
+    private Chmod(IReadOnlyList<ResolvedPath> paths, FileDescriptor? stdErr)
     {
         _paths = paths;
         _stdErr = stdErr;
@@ -81,7 +84,7 @@ public sealed class Chmod : IShellTool
             paths[index] = path;
         }
 
-        return new Chmod(paths, invocation.StdErr);
+        return new Chmod(paths, args.Quiet ? null : invocation.StdErr);
     }
 
     /// <summary>
@@ -105,6 +108,8 @@ public sealed class Chmod : IShellTool
                 continue;
 
             hadError = true;
+            if (_stdErr is not { } stdErr)
+                continue;
             var reason = info.Error?.MessageWithoutTerminator
                 ?? (info.Info.Kind switch
                 {
@@ -113,7 +118,7 @@ public sealed class Chmod : IShellTool
                     _ => "Not a regular file"
                 });
             var written = await host.WriteAsync(
-                    _stdErr,
+                    stdErr,
                     FormatPathError(path.Display, reason),
                     cancellationToken)
                 .ConfigureAwait(false);

@@ -12,6 +12,20 @@ namespace Lokad.UnixTools.Tests;
 public sealed class ChmodTests
 {
     [Theory]
+    [InlineData("-ff +x a", 0)]
+    [InlineData("-f +x missing", 1)]
+    [InlineData("--quiet --silent +x a missing", 1)]
+    public async Task QuietSuppressesFileDiagnosticsOnly(string args, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var tool = Assert.IsType<Chmod>(Chmod.TryParse(BuildInvocation("chmod", args.Split(' '))));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("data", host.ReadFile("/a"));
+    }
+
+    [Theory]
     [InlineData("/../file")]
     [InlineData("a/../../file")]
     public async Task TryParse_RejectsRootEscapeBeforeFileTests(string raw)

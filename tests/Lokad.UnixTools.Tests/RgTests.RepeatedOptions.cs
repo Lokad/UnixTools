@@ -8,6 +8,9 @@ public sealed partial class RgTests
 {
     // ripgrep 16, redirected output. Options in a cluster take effect from left to right.
     [Theory]
+    [InlineData("1:red red\n2:red\n", "-Npp", "--color=never")]
+    [InlineData("red red\nred\n", "--pretty", "-N", "--no-heading", "--color=never")]
+    [InlineData("red red\nred\n", "-j0", "--threads=1", "-j2", "-j1")]
     [InlineData("red red\nred\n", "--no-stats")]
     [InlineData("red red\nred\n", "--stats", "--no-stats")]
     [InlineData("red red\nred\n", "--no-ignore-global", "--no-ignore-global")]
@@ -58,6 +61,8 @@ public sealed partial class RgTests
     [InlineData("--files", "-d-1", "--max-depth=1")]
     [InlineData("--files", "--sort=no", "--sortr=path")]
     [InlineData("-F", "-A-1", "-A0", "red", "-")]
+    [InlineData("-jbad", "--threads=1", "red", "-")]
+    [InlineData("--threads=-1", "-j1", "red", "-")]
     [InlineData("--max-filesize=bad", "--max-filesize=10", "red", "-")]
     public async Task RejectsStdinReuseAndInvalidOverridesBeforeIo(params string[] arguments)
     {

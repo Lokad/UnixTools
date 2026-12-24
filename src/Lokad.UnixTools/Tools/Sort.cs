@@ -44,6 +44,7 @@ public sealed partial class Sort : IShellTool
           -t, --field-separator=SEP       use SEP as the field separator
           +POS1 [-POS2]                   zero-based start and exclusive end of a historical key
           -k, --key=KEY                   sort by FIELD[.BYTE][,FIELD[.BYTE]] in priority order
+              --parallel=N                accept a positive worker limit (execution is serial)
               --sort=WORD                 numeric, general-numeric, human-numeric, month or version
               --files0-from=FILE          read NUL-terminated input names from FILE, or - for stdin
               --help                      display this help and exit
@@ -172,6 +173,22 @@ public sealed partial class Sort : IShellTool
                 }
 
                 files.Add(path);
+                continue;
+            }
+
+            if (item.Kind == CommandLineOptionKind.LongOption && item.LongName.Bytes.Span.SequenceEqual("parallel"u8))
+            {
+                var value = item.Value;
+                if (!item.HasValue && !parser.TryReadRaw(out value))
+                    return OptionError("option "u8, item, " requires an argument\n"u8);
+                // GNU accepts even limits beyond size_t. We never start extra workers.
+                var digits = value.Bytes.Span.TrimStart(" \t\r\n\v\f"u8);
+                if (digits.StartsWith("+"u8))
+                    digits = digits[1..];
+                if (digits.IsEmpty || digits.IndexOfAnyExceptInRange((byte)'0', (byte)'9') >= 0)
+                    return new Error("sort: invalid --parallel argument\n"u8.ToArray(), invocation, 2);
+                if (digits.IndexOfAnyExcept((byte)'0') < 0)
+                    return new Error("sort: number in parallel must be nonzero\n"u8.ToArray(), invocation, 2);
                 continue;
             }
 

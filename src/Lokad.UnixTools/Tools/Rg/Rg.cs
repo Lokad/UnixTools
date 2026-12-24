@@ -125,6 +125,8 @@ public partial record RgArgs
     [Argument("Search up to N bytes per input, after decompression and before decoding.", Long = "max-bytes", ConsumeNextValueVerbatim = true)] public ulong? MaxBytes { get; init; }
     [Argument("Skip files larger than this many bytes (optional K/M/G binary suffix).", Long = "max-filesize")] public string? MaxFileSize { get; init; }
     [Argument("Select the regex engine (default or pcre2).", Long = "engine")] public string? Engine { get; init; }
+    [Argument("Enable color, headings and line numbers.", Short = 'p', Long = "pretty", AllowRepeated = true)] public bool Pretty { get; init; }
+    [Argument("Thread limit (zero selects the host default). Execution is serial.", Short = 'j', Long = "threads", ConsumeNextValueVerbatim = true)] public ulong? Threads { get; init; }
     [Argument("Use always or ansi for color on pipes, never or auto for plain output.", Long = "color")] public string? Color { get; init; }
     [Argument("Use the existing configuration-free mode.", Long = "no-config", AllowRepeated = true)] public bool NoConfig { get; init; }
     [Argument("Use PCRE2.", Short = 'P', Long = "pcre2", AllowRepeated = true)] public bool UsePcre2 { get; init; }
@@ -305,6 +307,7 @@ public sealed partial class Rg : IShellTool
         byte? pathSeparator = null;
         var noContextSeparator = false;
         var heading = false;
+        string? colorMode = null;
         var crlf = false;
         var nullData = false;
         var trim = false;
@@ -370,6 +373,7 @@ public sealed partial class Rg : IShellTool
             MultilineDotall = lineMode == LineMode.Multiline && dotall,
             StopOnNonmatch = lineMode == LineMode.StopOnNonmatch,
             SearchZip = searchZip,
+            Color = colorMode,
             Heading = heading && !args.VimGrep,
             NoContextSeparator = noContextSeparator,
             Crlf = crlf,
@@ -545,6 +549,8 @@ public sealed partial class Rg : IShellTool
             {
                 if (token is LongArg { Name: "unrestricted" })
                     token = new ShortArgSet("u");
+                if (token is LongArg { Name: "pretty" })
+                    token = new ShortArgSet("p");
                 parserArguments.Add(token);
                 switch (token)
                 {
@@ -559,6 +565,9 @@ public sealed partial class Rg : IShellTool
                     case LongArgWithValue { Name: "color" } color when color.Value is not ("never" or "auto" or "always" or "ansi"):
                         error = $"rg: invalid --color choice '{color.Value}'\n";
                         return false;
+                    case LongArgWithValue { Name: "color" } chosen:
+                        colorMode = chosen.Value;
+                        break;
                     case ShortArgWithValue { Name: 'g' or 'G' } glob:
                         globs.Add(new(glob.Value, glob.Name == 'G'));
                         break;
@@ -603,6 +612,12 @@ public sealed partial class Rg : IShellTool
                         if (option == 'x') boundary = LiteralBoundary.Line;
                         if (option == 'w') boundary = LiteralBoundary.Word;
                         if (option == 'b') byteOffset = true;
+                        if (option == 'p')
+                        {
+                            heading = true;
+                            colorMode = "always";
+                            showLineNumbers = true;
+                        }
                         if (option == 'n') showLineNumbers = true;
                         if (option == 'N') showLineNumbers = false;
                         if (option == '.') includeHidden = true;
@@ -766,16 +781,18 @@ public sealed partial class Rg : IShellTool
                         _ => sort.Name == "sort" ? PathOrder.Ascending : PathOrder.Descending
                     };
                 }
-                var depth = token switch
+                var unsigned = token switch
                 {
-                    ShortArgWithValue { Name: 'd' } value => value.Value,
-                    LongArgWithValue { Name: "max-depth" or "maxdepth" } value => value.Value,
+                    ShortArgWithValue { Name: 'd' or 'j' } value => value.Value,
+                    LongArgWithValue { Name: "max-depth" or "maxdepth" or "threads" } value => value.Value,
                     _ => null
                 };
-                if (depth != null && (depth.StartsWith('-')
-                    || !ulong.TryParse(depth, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
+                if (unsigned != null && (unsigned.StartsWith('-')
+                    || !ulong.TryParse(unsigned, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)))
                 {
-                    error = $"rg: invalid depth '{depth}'\n";
+                    var label = token is ShortArgWithValue { Name: 'j' } or LongArgWithValue { Name: "threads" }
+                        ? "thread count" : "depth";
+                    error = $"rg: invalid {label} '{unsigned}'\n";
                     return false;
                 }
                 var columns = token switch

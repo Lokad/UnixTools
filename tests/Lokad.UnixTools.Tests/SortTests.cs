@@ -12,6 +12,22 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SortTests
 {
     [Theory]
+    [InlineData("--parallel=1", 0)]
+    [InlineData("--parallel=2 --parallel 1", 0)]
+    [InlineData("--parallel=0 --parallel=1", 2)]
+    [InlineData("--parallel=x --parallel=1", 2)]
+    [InlineData("--parallel=-1", 2)]
+    public async Task ValidateEveryWorkerLimit(string options, int status)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("b\na\n");
+        var tool = Sort.TryParse(BuildInvocation("sort", options.Split(' ')));
+        Assert.NotNull(tool);
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(status == 0 ? "a\nb\n" : "", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-di", "\tz\na\n")]
     [InlineData("-id", "\tz\na\n")]
     [InlineData("-k1di", "\tz\na\n")]
