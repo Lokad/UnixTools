@@ -679,7 +679,7 @@ public sealed partial class Diff : IShellTool
                    && right is { } rightRecord
                    && comparer.Equals(leftRecord, rightRecord))
             {
-                if (rules.FoldsLines)
+                if (rules.FoldsLines && !_args.Minimal)
                     budget.ObservePrefix(leftRecord, rightRecord, rules.Comparer);
                 cancellationToken.ThrowIfCancellationRequested();
                 commonPrefixCount++;
@@ -776,6 +776,7 @@ public sealed partial class Diff : IShellTool
             comparer,
             DelimitedRecordEqualityComparer.Exact,
             budget.PrefixValues,
+            rules.CanIgnore ? rules.IgnoreLine : null,
             _args.Minimal,
             _args.SpeedLargeFiles,
             cancellationToken);

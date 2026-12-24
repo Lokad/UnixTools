@@ -101,7 +101,7 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
         return true;
     }
 
-    private bool IgnoreLine(DelimitedRecord line)
+    public bool IgnoreLine(DelimitedRecord line)
     {
         if (options.IgnoreBlankLines && Comparer.IsBlank(line))
             return true;

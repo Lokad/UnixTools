@@ -10,6 +10,48 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DiffMemoryTests
 {
     [Theory]
+    [InlineData("diff -B", 1413, false)]
+    [InlineData("diff -Bu", 1414, false)]
+    [InlineData("diff -Bq", 1414, true)]
+    [InlineData("diff -B -d", 1414, true)]
+    [InlineData("diff -I ^# -H", 1414, false)]
+    [InlineData("sdiff -s -I ^#", 1414, true)]
+    [InlineData("sdiff -s -B", 1414, false)]
+    public async Task IgnoredRowsRemainInvisibleAcrossTheCellLimit(string command, int count, bool reverse)
+    {
+        var host = new MockFileSystem();
+        var rows = Enumerable.Range(0, count).Select(i => $"L{i:D4}\n").ToArray();
+        var gap = command.Contains("-I") ? "#x\n" : "\n";
+        host.AddFile("/a", string.Concat(rows));
+        host.AddFile("/b", gap + string.Join(gap, rows) + gap);
+        var tool = CreateTool(command, reverse ? ["b", "a"] : ["a", "b"], FileDescriptor.StdOut, FileDescriptor.StdErr);
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(1000, false)]
+    [InlineData(1001, false)]
+    [InlineData(1001, true)]
+    public async Task LargeIgnoredEndsPreserveAMixedMiddleChange(int blanks, bool changed)
+    {
+        var host = new MockFileSystem();
+        var rows = Enumerable.Range(0, 2500).Select(i => $"L{i:D4}\n").ToArray();
+        host.AddFile("/a", string.Concat(rows));
+        if (changed)
+            rows[1000] = "\nnew\n";
+        host.AddFile("/b", new string('\n', 500) + string.Concat(rows) + new string('\n', blanks - 500));
+        var tool = CreateTool("diff -B", ["a", "b"], FileDescriptor.StdOut, FileDescriptor.StdErr);
+
+        Assert.Equal(changed ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(changed ? "1001c1501,1502\n< L1000\n---\n> \n> new\n" : "", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("diff")]
     [InlineData("diff -u")]
     [InlineData("diff -w --strip-trailing-cr")]
@@ -272,8 +314,8 @@ public sealed class DiffMemoryTests
         var invocation = new CommandInvocation(words[0], [.. words[1..].Select(ShellValue.FromText), .. operands.Select(ShellValue.FromText)], currentDirectory: ShellPath.Root, [],
             stdOut: standardOutput, stdErr: standardError, stdIn: null);
         return words[0] == "diff"
-            ? Assert.IsType<Diff>(Diff.TryParse(invocation))
-            : Assert.IsType<Sdiff>(Sdiff.TryParse(invocation));
+            ? Assert.IsType<Diff>(Diff.TryParse(invocation, Examples.PcreNetUnixRegexEngine.Instance, UnixRegexTextMode.Utf8))
+            : Assert.IsType<Sdiff>(Sdiff.TryParse(invocation, Examples.PcreNetUnixRegexEngine.Instance, UnixRegexTextMode.Utf8));
     }
 
     private static void SetGeneratedStandardInput(MockFileSystem host, byte[] chunk, int chunkCount)

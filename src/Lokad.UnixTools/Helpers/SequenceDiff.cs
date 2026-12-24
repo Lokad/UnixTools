@@ -169,11 +169,11 @@ public static class SequenceDiff
         IReadOnlyList<T> current,
         IEqualityComparer<T> comparer,
         CancellationToken cancellationToken) =>
-        BuildOperations(original, current, comparer, comparer, null, minimal: false, speedLargeFiles: false, cancellationToken);
+        BuildOperations(original, current, comparer, comparer, null, null, minimal: false, speedLargeFiles: false, cancellationToken);
 
     internal static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
         IReadOnlyList<T> original, IReadOnlyList<T> current, IEqualityComparer<T> comparer,
-        IEqualityComparer<T> boundaryComparer, IReadOnlySet<T>? prefixValues,
+        IEqualityComparer<T> boundaryComparer, IReadOnlySet<T>? prefixValues, Predicate<T>? ignore,
         bool minimal, bool speedLargeFiles, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -248,24 +248,62 @@ public static class SequenceDiff
                 operations, cancellationToken);
         if (!sparse && (originalMiddleCount == 0 || currentMiddleCount == 0 || large))
         {
-            for (var originalIndex = commonPrefixCount; originalIndex < originalMiddleEnd; originalIndex++)
+            var left = commonPrefixCount;
+            var right = commonPrefixCount;
+            if (ignore != null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                operations.Add(new SequenceDiffOperation<T>(
-                    SequenceDiffKind.Delete,
-                    original[originalIndex],
-                    originalIndex,
-                    commonPrefixCount));
+                // A wholesale replacement would make unchanged, significant lines
+                // count as changes. Anchor on equal rows in one forward pass.
+                // Keep intervening ignored rows in the edit script so the caller
+                // can still report them as part of a mixed change.
+                var x = left;
+                var y = right;
+                while (x < originalMiddleEnd && y < currentMiddleEnd)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (comparer.Equals(original[x], current[y]))
+                    {
+                        ReplaceUntil(x, y);
+                        operations.Add(new(SequenceDiffKind.Equal, original[x], x, y));
+                        left = ++x;
+                        right = ++y;
+                        continue;
+                    }
+                    var startX = x;
+                    var startY = y;
+                    // Scan a run once, without reapplying a pattern to the
+                    // same opposing line for each ignored record.
+                    while (x < originalMiddleEnd && ignore(original[x]))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        x++;
+                    }
+                    while (y < currentMiddleEnd && ignore(current[y]))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        y++;
+                    }
+                    if (x == startX && y == startY)
+                    {
+                        x++;
+                        y++;
+                    }
+                }
             }
+            ReplaceUntil(originalMiddleEnd, currentMiddleEnd);
 
-            for (var currentIndex = commonPrefixCount; currentIndex < currentMiddleEnd; currentIndex++)
+            void ReplaceUntil(int x, int y)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                operations.Add(new SequenceDiffOperation<T>(
-                    SequenceDiffKind.Insert,
-                    current[currentIndex],
-                    originalMiddleEnd,
-                    currentIndex));
+                for (; left < x; left++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    operations.Add(new(SequenceDiffKind.Delete, original[left], left, right));
+                }
+                for (; right < y; right++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    operations.Add(new(SequenceDiffKind.Insert, current[right], left, right));
+                }
             }
         }
         else if (!sparse)

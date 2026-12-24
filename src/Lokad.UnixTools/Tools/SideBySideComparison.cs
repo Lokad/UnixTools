@@ -203,7 +203,7 @@ internal sealed class SideBySideComparison
                    && right is { } rightRecord
                    && rules.Comparer.Equals(leftRecord, rightRecord))
             {
-                if (rules.FoldsLines)
+                if (rules.FoldsLines && !_args.Minimal)
                     budget.ObservePrefix(leftRecord, rightRecord, rules.Comparer);
                 cancellationToken.ThrowIfCancellationRequested();
                 await WriteRowAsync(
@@ -254,6 +254,7 @@ internal sealed class SideBySideComparison
             rules.Comparer,
             DelimitedRecordEqualityComparer.Exact,
             budget.PrefixValues,
+            rules.CanIgnore ? rules.IgnoreLine : null,
             _args.Minimal,
             _args.SpeedLargeFiles,
             cancellationToken);
