@@ -193,7 +193,9 @@ public sealed class Iconv : IShellTool
         OperationError? cleanupError = null;
         ByteReadResult readFailure = default;
         FileOpenResult?[]? pendingInputs = null;
-        var aliasesInput = false;
+        IReadOnlyList<FilePathResolutionResult>? captures = null;
+        var creation = FileCreationMode.OpenOrCreate;
+        var deferReplacement = false;
         IMemoryReservation? preparation = null;
         try
         {
@@ -209,17 +211,16 @@ public sealed class Iconv : IShellTool
                             await ReportAsync("shared memory budget exhausted").ConfigureAwait(false);
                             return 1;
                         }
-                        pendingInputs = new FileOpenResult?[_inputs.Count];
-                        if (!await PrepareInputsAsync(outputFile, pendingInputs).ConfigureAwait(false))
+                        if (!await PrepareInputsAsync(outputFile).ConfigureAwait(false))
                             return 1;
                     }
                     OperationError? error;
-                    if (aliasesInput && preparation != null)
-                        error = await WriteAliasAsync(outputFile, preparation).ConfigureAwait(false);
+                    if (deferReplacement && preparation != null)
+                        error = await WriteDeferredAsync(outputFile, preparation).ConfigureAwait(false);
                     else
                     {
                         await using var source = OpenConversion();
-                        error = await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate,
+                        error = await host.WriteFileAsync(outputFile.Lookup, source, creation,
                             cancellationToken).ConfigureAwait(false);
                     }
                     if (error != null)
@@ -311,9 +312,9 @@ public sealed class Iconv : IShellTool
 
         ShellChunkReadStream OpenConversion() => new(ReadFilesAsync(cancellationToken).GetAsyncEnumerator());
 
-        // An input snapshot protects reads from truncation, but a failed conversion must
-        // also leave the original intact. Delay the writable open only for known aliases.
-        async Task<OperationError?> WriteAliasAsync(ResolvedPath output, IMemoryReservation memory)
+        // Delay replacement for aliases and for batches too large to pre-open.
+        // A failed conversion or close must leave the original intact.
+        async Task<OperationError?> WriteDeferredAsync(ResolvedPath output, IMemoryReservation memory)
         {
             var chunks = new List<byte[]>();
             await foreach (var bytes in ReadFilesAsync(cancellationToken).ConfigureAwait(false))
@@ -334,7 +335,7 @@ public sealed class Iconv : IShellTool
             return failure?.Error;
         }
 
-        async Task<bool> PrepareInputsAsync(ResolvedPath output, FileOpenResult?[] pending)
+        async Task<bool> PrepareInputsAsync(ResolvedPath output)
         {
             var parentError = await PathResolution.CheckMutationParentAsync(host, output.Lookup, output.Absolute,
                 cancellationToken).ConfigureAwait(false);
@@ -356,6 +357,20 @@ public sealed class Iconv : IShellTool
             var resolved = await host.ResolvePathsAsync(paths,
                 identity == null ? FilePathInfoRequest.KindOnly : FilePathInfoRequest.Metadata,
                 FileSnapshotRequest.Capture, cancellationToken).ConfigureAwait(false);
+            // New files can stream successful inputs past open failures. Never
+            // truncate a concurrent creation. A known FIFO must not make us
+            // wait for a producer when another operand has already failed.
+            var create = target.Info.Kind == FilePathKind.Missing;
+            creation = create ? FileCreationMode.CreateNew : FileCreationMode.OpenExisting;
+            const int maxPreparedDescriptors = 32;
+            deferReplacement = !create && paths.Count > maxPreparedDescriptors;
+            if (create || deferReplacement)
+                captures = resolved;
+            else
+                pendingInputs = new FileOpenResult?[_inputs.Count];
+
+            if (create && !resolved.Any(static r => r.Info.Kind == FilePathKind.Fifo))
+                return true;
             var next = 0;
             for (var index = 0; index < _inputs.Count; index++)
             {
@@ -367,8 +382,8 @@ public sealed class Iconv : IShellTool
                     return await RejectAsync(path, lookupError).ConfigureAwait(false);
                 if (result.File?.Error is { Kind: OperationErrorKind.IsDirectory } directory)
                 {
-                    // Linux opens directory inputs successfully and fails in input order on read.
-                    pending[index] = FileOpenResult.Failed(directory);
+                    if (pendingInputs != null)
+                        pendingInputs[index] = FileOpenResult.Failed(directory);
                     continue;
                 }
                 if (path.Absolute.Equals(output.Absolute) ||
@@ -376,18 +391,20 @@ public sealed class Iconv : IShellTool
                 {
                     if (result.Info.Kind == FilePathKind.Fifo)
                         return await RejectAsync(path, new OperationError("Output cannot alias an input FIFO\n")).ConfigureAwait(false);
-                    aliasesInput = true;
+                    deferReplacement = true;
                 }
                 if (result.Info.Kind == FilePathKind.Fifo && result.File is { IsFifo: true })
                     continue;
                 if (result.File?.Snapshot is not { } snapshot)
                     return await RejectAsync(path, result.File?.Error).ConfigureAwait(false);
 
+                if (pendingInputs == null)
+                    continue;
                 var opened = await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, cancellationToken)
                     .ConfigureAwait(false);
                 if (opened.FileDescriptor == null)
                     return await RejectAsync(path, opened.Error).ConfigureAwait(false);
-                pending[index] = opened;
+                pendingInputs[index] = opened;
             }
             return true;
 
@@ -403,6 +420,7 @@ public sealed class Iconv : IShellTool
         {
             var bytes = new byte[BufferSize];
             var outputBytes = new byte[BufferSize];
+            var nextCapture = 0;
             for (var index = 0; index < _inputs.Count; index++)
             {
                 var operand = _inputs[index];
@@ -415,7 +433,14 @@ public sealed class Iconv : IShellTool
                 if (operand is { } path)
                 {
                     FileOpenResult opened;
-                    if (pendingInputs == null)
+                    if (captures != null)
+                    {
+                        var result = captures[nextCapture++];
+                        opened = result.Error != null || result.File == null
+                            ? FileOpenResult.Failed(result.Error ?? new OperationError("Cannot open file\n"))
+                            : await host.OpenInputAsync(path.Lookup, result.File, allowFifo: true, cancel).ConfigureAwait(false);
+                    }
+                    else if (pendingInputs == null)
                         opened = await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false);
                     else if (pendingInputs[index] is { } prepared)
                     {

@@ -396,6 +396,42 @@ public sealed class IconvTests
     }
 
     [Theory]
+    [InlineData("bad", "")]
+    [InlineData("bad a", "a\n")]
+    [InlineData("a bad b", "a\nb\n")]
+    public async Task NewOutputIncludesInputsAroundAFailedOpen(string operands, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.AddFile("/b", "b\n");
+        var tool = Tool(["-o", "out", .. operands.Split(' ')]);
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.ReadFile("/out"));
+        Assert.Contains("bad", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManyOperandsAreOpenedOneAtATime(bool existing)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a");
+        if (existing)
+            host.AddFile("/out", "original");
+        host.AfterReadOpen = _ =>
+        {
+            Assert.InRange(host.OpenFileCount, 1, 2);
+            return Task.CompletedTask;
+        };
+        var tool = Tool(["-o", "out", .. Enumerable.Repeat("a", 100)]);
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(new string('a', 100), host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
