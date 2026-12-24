@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Examples;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Commands;
@@ -46,7 +45,7 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
     internal async Task<Measurement> ManagedAsync(HostCounters? counters)
     {
         var governor = new MemoryGovernor(6L << 30);
-        var host = new BasicShellHost(fixture.Source, Tools, new MemoryStore(),
+        var host = new BasicShellHost(fixture.Source, Tools, new OutputStore(),
             new ShellCaptureLimits(768 << 20, 1 << 20), governor) { Counters = counters };
         Measurement measured;
         await using (host)
