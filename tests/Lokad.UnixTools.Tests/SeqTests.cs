@@ -12,6 +12,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SeqTests
 {
     [Theory]
+    [InlineData("-2", "0.3", "2", 7, "0xc.cccccccccccccep-7", 14)]
+    [InlineData("1", "0.1", "2.45", 13, "0x9.333333333333334p-2", 15)]
+    [InlineData("0.3", "-0.1", "-0.2", 3, "0x0p+0", 6)]
+    [InlineData("-0", "0.1", "0.3", 0, "-0x0p+0", 4)]
+    public async Task HexadecimalStepsRoundTheProductBeforeAddingTheStart(
+        string first, string step, string last, int index, string expected, int count)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Seq>(Seq.TryParse(BuildInvocation("seq", "-f", "%a", first, step, last)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var lines = host.GetOutput(FileDescriptor.StdOut).Split('\n');
+        Assert.Equal(count + 1, lines.Length);
+        Assert.Equal(expected, lines[index]);
+        Assert.Empty(lines[^1]);
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("%+06.0f", "-00001\n+00000\n+00001\n")]
     [InlineData("%-#6.0f", "-1.   \n0.    \n1.    \n")]
     [InlineData("%a", "-0x8p-3\n0x0p+0\n0x8p-3\n")]

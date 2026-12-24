@@ -1,7 +1,6 @@
 using System;
 using System.Numerics;
 using Lokad.UnixTools.Hosting.Helpers;
-using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Hosting.Formatting;
 
@@ -13,20 +12,11 @@ public static partial class PrintfFormatting
         // extra space even when precision is at its maximum.
         internal const int MaximumLength = MaximumFieldSize + 64;
 
-        // A finite decimal from seq has already been parsed and range checked.
-        // Borrow the caller's buffer until the next row, including its padding.
-        public bool TryFormat(Int128 scaled, long divisor, bool negativeZero, BoundedByteMemoryBuilder output)
-        {
-            output.Reset(MaximumLength);
-            try
-            {
-                return Formatter.TryFormatScaled(this, scaled, divisor, negativeZero, output);
-            }
-            catch (MemoryBudgetExceededException)
-            {
-                return false;
-            }
-        }
+        public bool TryFormat(Int128 scaled, long divisor, bool negativeZero, BoundedByteMemoryBuilder output) =>
+            Formatter.TryFormatScaled(this, scaled, divisor, negativeZero, output);
+
+        public bool TryFormat(ExtendedFloatingPoint value, BoundedByteMemoryBuilder output) =>
+            Formatter.TryFormatExtended(this, value, output);
     }
 
     private sealed partial class Formatter
@@ -68,6 +58,12 @@ public static partial class PrintfFormatting
                     negative ? FormattedNumberSign.Negative : FormattedNumberSign.Positive, FormattedNumberPadding.ZeroAllowed);
             }
             var value = ExtendedFloatingPoint.FromRational((BigInteger)magnitude, divisor, negative, out _);
+            return TryFormatExtended(field, value, output);
+        }
+
+        public static bool TryFormatExtended(FloatingField field, ExtendedFloatingPoint value, BoundedByteMemoryBuilder output)
+        {
+            var alternate = (field.Flags & FormatFlags.Alternate) != 0;
             return TryAppendNumber(output, field.Flags, field.Width,
                 FloatingPointFormatResult.Format(value, field.Conversion, field.Precision, alternate));
         }

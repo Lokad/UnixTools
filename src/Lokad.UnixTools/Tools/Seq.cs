@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Threading;
@@ -8,6 +9,7 @@ using Lokad.UnixTools.Hosting.Commands;
 using Lokad.Cli;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Formatting;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
@@ -57,7 +59,7 @@ public sealed class Seq : IShellTool
     private readonly ReadOnlyMemory<byte> _separator;
     private readonly NumberFormat? _format;
 
-    private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, PrintfFormatting.FloatingField Conversion, ReadOnlyMemory<byte> Suffix);
+    private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, PrintfFormatting.FloatingField Field, ReadOnlyMemory<byte> Suffix);
 
     private Seq(CommandInvocation invocation, Sequence range, int width,
         ReadOnlyMemory<byte> separator, NumberFormat? format)
@@ -146,6 +148,41 @@ public sealed class Seq : IShellTool
 
     // A more precise last operand affects the bound but never adds trailing zeros to the output.
     private readonly record struct Sequence(Int128 First, Int128 Increment, Int128 Last, int Precision, long Divisor, bool StartsAtNegativeZero);
+
+    // GNU evaluates first + index * step in extended precision. Hexadecimal
+    // output exposes both roundings. Decimal iteration still owns the bounds.
+    private readonly record struct HexProgression(ExtendedFloatingPoint First, ExtendedFloatingPoint Step)
+    {
+        public static HexProgression Create(Sequence range, long divisor)
+        {
+            var scale = range.Divisor * divisor;
+            return new(Convert(range.First, range.StartsAtNegativeZero), Convert(range.Increment, false));
+
+            ExtendedFloatingPoint Convert(Int128 value, bool negativeZero) =>
+                ExtendedFloatingPoint.FromRational((BigInteger)Int128.Abs(value), scale, value < 0 || negativeZero, out _);
+        }
+
+        public ExtendedFloatingPoint At(Int128 index)
+        {
+            if (index == 0)
+                return First;
+            var product = Round((BigInteger)index * Step.Significand, Step.Exponent - 63);
+            if (First.Significand == 0)
+                return product with { Negative = Step.Negative };
+
+            var exponent = Math.Min(First.Exponent, product.Exponent);
+            var left = (BigInteger)First.Significand << (First.Exponent - exponent);
+            var right = (BigInteger)product.Significand << (product.Exponent - exponent);
+            return Round((First.Negative ? -left : left) + (Step.Negative ? -right : right), exponent - 63);
+
+            static ExtendedFloatingPoint Round(BigInteger significand, int power)
+            {
+                var value = ExtendedFloatingPoint.FromRational(BigInteger.Abs(significand), BigInteger.One,
+                    significand.Sign < 0, out _);
+                return value.Significand == 0 ? value : value with { Exponent = value.Exponent + power };
+            }
+        }
+    }
 
     private static long PowerOfTen(int exponent)
     {
@@ -313,6 +350,9 @@ public sealed class Seq : IShellTool
         var number = _format == null ? new byte[39] : Array.Empty<byte>();
         using var field = _format == null ? null : new BoundedByteMemoryBuilder(0, PrintfFormatting.FloatingField.MaximumLength, host.MemoryBudget);
         var divisor = PowerOfTen(_range.Precision);
+        HexProgression? hex = _format?.Field.Conversion is 'a' or 'A' && divisor != 1
+            ? HexProgression.Create(_range, divisor) : null;
+        Int128 index = 0;
         var emitted = false;
         for (var value = _range.First;
              output.IsOpen && (_range.Increment > 0 ? value <= _range.Last : value >= _range.Last);
@@ -331,7 +371,19 @@ public sealed class Seq : IShellTool
 
             if (_format is { } format && field != null)
             {
-                if (!format.Conversion.TryFormat(scaled, divisor, negativeZero, field))
+                field.Reset(PrintfFormatting.FloatingField.MaximumLength);
+                bool formatted;
+                try
+                {
+                    formatted = hex is { } sequence
+                        ? format.Field.TryFormat(sequence.At(index++), field)
+                        : format.Field.TryFormat(scaled, divisor, negativeZero, field);
+                }
+                catch (MemoryBudgetExceededException)
+                {
+                    formatted = false;
+                }
+                if (!formatted)
                 {
                     await output.FlushAsync().ConfigureAwait(false);
                     await new ShellDiagnosticWriter(host, _invocation.StdErr)
