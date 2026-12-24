@@ -11,8 +11,40 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class SeqTests
 {
+    [Theory]
+    [InlineData("%+06.0f", "-00001\n+00000\n+00001\n")]
+    [InlineData("%-#6.0f", "-1.   \n0.    \n1.    \n")]
+    [InlineData("%a", "-0x8p-3\n0x0p+0\n0x8p-3\n")]
+    [InlineData("%%%05.1f%%", "%-01.0%\n%000.0%\n%001.0%\n")]
+    [InlineData("%+8.1e", "-1.0e+00\n+0.0e+00\n+1.0e+00\n")]
+    public async Task ReusedFieldsPreserveNumericLayout(string format, string expected)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Seq>(Seq.TryParse(BuildInvocation("seq", "-f", format, "-1", "1")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
+    [InlineData("%1048577f")]
+    [InlineData("%.1048577f")]
+    public void ExcessiveFieldSizesFailDuringParsing(string format) =>
+        Assert.IsType<Error>(Seq.TryParse(BuildInvocation("seq", "-f", format, "1")));
+
     [Fact]
-    public async Task NumericFormatReleasesEachResultAfterWriting()
+    public async Task RefusedFieldBufferStopsBeforePublishingItsPrefix()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(128 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        var tool = Assert.IsType<Seq>(Seq.TryParse(BuildInvocation("seq", "-f", "prefix%1048576.0f", "1")));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Contains("formatting failed", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task NumericFormatReusesStorageAcrossRows()
     {
         var budget = new Hosting.Memory.MemoryGovernor(128 * 1024);
         var host = new MockFileSystem { MemoryBudget = budget };
@@ -26,9 +58,11 @@ public sealed class SeqTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StreamsBoundedOutputAndStopsOnClosureOrFailure(bool appendFailed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StreamsBoundedOutputAndStopsOnClosureOrFailure(bool appendFailed, bool formatted)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueAppendResult(!appendFailed
@@ -37,7 +71,9 @@ public sealed class SeqTests
         if (appendFailed)
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
         var tool = Assert.IsType<Seq>(Seq.TryParse(new CommandInvocation(
-            "seq", [ShellValue.FromText("9223372036854775807")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
+            "seq", formatted
+                ? [ShellValue.FromText("-f%08.0f"), ShellValue.FromText("9223372036854775807")]
+                : [ShellValue.FromText("9223372036854775807")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 

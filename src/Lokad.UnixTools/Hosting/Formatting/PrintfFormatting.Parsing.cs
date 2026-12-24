@@ -93,17 +93,7 @@ public static partial class PrintfFormatting
                 var flags = FormatFlags.None;
                 while (index < format.Length)
                 {
-                    var flag = (char)format.Span[index] switch
-                    {
-                        '#' => FormatFlags.Alternate,
-                        '0' => FormatFlags.ZeroPad,
-                        '-' => FormatFlags.LeftJustify,
-                        ' ' => FormatFlags.SpaceSign,
-                        '+' => FormatFlags.PlusSign,
-                        '\'' => FormatFlags.Grouping,
-                        _ => FormatFlags.None
-                    };
-
+                    var flag = ReadFlag((char)format.Span[index]);
                     if (flag == FormatFlags.None)
                         break;
 
@@ -597,35 +587,9 @@ public static partial class PrintfFormatting
                     FormatSpecification numberSpecification,
                     FormattedNumber number)
                 {
-                    var sign = number.Sign switch
-                    {
-                        FormattedNumberSign.Negative => "-",
-                        FormattedNumberSign.Positive
-                            when numberSpecification.Flags.HasFlag(FormatFlags.PlusSign) => "+",
-                        FormattedNumberSign.Positive
-                            when numberSpecification.Flags.HasFlag(FormatFlags.SpaceSign) => " ",
-                        _ => string.Empty
-                    };
-                    var length = sign.Length + number.Prefix.Length + number.Text.Length;
-                    var padding = Math.Max(0, numberSpecification.Width - length);
-                    var left = numberSpecification.Flags.HasFlag(FormatFlags.LeftJustify);
-                    var zero = number.Padding == FormattedNumberPadding.ZeroAllowed
-                        && numberSpecification.Flags.HasFlag(FormatFlags.ZeroPad)
-                        && !left;
-
-                    if (!left && !zero)
-                        AppendPadding(padding, (byte)' ');
-
-                    AppendText(sign);
-                    AppendText(number.Prefix);
-                    if (zero)
-                        AppendPadding(padding, (byte)'0');
-                    AppendText(number.Text);
-
-                    if (left)
-                        AppendPadding(padding, (byte)' ');
+                    if (!_failed && !TryAppendNumber(_output, numberSpecification.Flags, numberSpecification.Width, number))
+                        FailOutputLimit();
                 }
-
             }
 
             PrintfResult BuildResult() => new(
@@ -636,8 +600,19 @@ public static partial class PrintfFormatting
         }
     }
 
+    internal static FormatFlags ReadFlag(char value) => value switch
+    {
+        '#' => FormatFlags.Alternate,
+        '0' => FormatFlags.ZeroPad,
+        '-' => FormatFlags.LeftJustify,
+        ' ' => FormatFlags.SpaceSign,
+        '+' => FormatFlags.PlusSign,
+        '\'' => FormatFlags.Grouping,
+        _ => FormatFlags.None
+    };
+
     [Flags]
-    private enum FormatFlags
+    internal enum FormatFlags
     {
         None = 0,
         Alternate = 1 << 0,

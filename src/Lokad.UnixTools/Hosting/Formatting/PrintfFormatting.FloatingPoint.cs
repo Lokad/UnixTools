@@ -32,31 +32,7 @@ public static partial class PrintfFormatting
                 bool alternate)
             {
                 var parsed = Parse(argument);
-                var value = parsed.Value;
-                var uppercase = char.IsUpper(conversion);
-                var hexadecimalConversion = value.Class == FloatingPointClass.Finite
-                    && char.ToLowerInvariant(conversion) == 'a';
-                var text = value.Class switch
-                {
-                    FloatingPointClass.Nan => uppercase ? "NAN" : "nan",
-                    FloatingPointClass.Infinity => uppercase ? "INF" : "inf",
-                    _ => char.ToLowerInvariant(conversion) switch
-                    {
-                        'f' => FormatFixed(value, precision ?? 6, alternate),
-                        'e' => FormatScientific(value, precision ?? 6, uppercase, alternate),
-                        'g' => FormatGeneral(value, precision ?? 6, uppercase, alternate),
-                        'a' => FormatHexadecimal(value, precision, uppercase, alternate),
-                        _ => throw new InvalidOperationException("Unsupported floating-point conversion.")
-                    }
-                };
-
-                Number = new FormattedNumber(
-                    text,
-                    hexadecimalConversion ? uppercase ? "0X" : "0x" : string.Empty,
-                    value.Negative ? FormattedNumberSign.Negative : FormattedNumberSign.Positive,
-                    value.Class == FloatingPointClass.Finite
-                        ? FormattedNumberPadding.ZeroAllowed
-                        : FormattedNumberPadding.SpaceOnly);
+                Number = Format(parsed.Value, conversion, precision, alternate);
                 Invalid = parsed.Invalid;
                 InvalidHexadecimal = parsed.InvalidHexadecimal;
                 RangeError = parsed.RangeError;
@@ -360,6 +336,35 @@ public static partial class PrintfFormatting
                     static bool StartsWithOrdinalIgnoreCase(ReadOnlySpan<char> value, string prefix) =>
                         value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
                 }
+
+            }
+
+            public static FormattedNumber Format(ExtendedFloatingPoint value, char conversion, int? precision, bool alternate)
+            {
+                var uppercase = char.IsUpper(conversion);
+                var hexadecimalConversion = value.Class == FloatingPointClass.Finite
+                    && char.ToLowerInvariant(conversion) == 'a';
+                var text = value.Class switch
+                {
+                    FloatingPointClass.Nan => uppercase ? "NAN" : "nan",
+                    FloatingPointClass.Infinity => uppercase ? "INF" : "inf",
+                    _ => char.ToLowerInvariant(conversion) switch
+                    {
+                        'f' => FormatFixed(value, precision ?? 6, alternate),
+                        'e' => FormatScientific(value, precision ?? 6, uppercase, alternate),
+                        'g' => FormatGeneral(value, precision ?? 6, uppercase, alternate),
+                        'a' => FormatHexadecimal(value, precision, uppercase, alternate),
+                        _ => throw new InvalidOperationException("Unsupported floating-point conversion.")
+                    }
+                };
+
+                return new FormattedNumber(
+                    text,
+                    hexadecimalConversion ? uppercase ? "0X" : "0x" : string.Empty,
+                    value.Negative ? FormattedNumberSign.Negative : FormattedNumberSign.Positive,
+                    value.Class == FloatingPointClass.Finite
+                        ? FormattedNumberPadding.ZeroAllowed
+                        : FormattedNumberPadding.SpaceOnly);
 
                 string FormatFixed(ExtendedFloatingPoint finite, int precision, bool alternate)
                 {

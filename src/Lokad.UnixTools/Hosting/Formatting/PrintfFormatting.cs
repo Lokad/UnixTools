@@ -81,8 +81,6 @@ public static partial class PrintfFormatting
             _failed = true;
         }
 
-        private void AppendText(string text) => TryAppendUtf8Prefix(_output, text.AsSpan(), int.MaxValue);
-
         private void AppendByte(byte value) => TryAppendByte(_output, value);
 
         private void AppendPadding(int count, byte value)

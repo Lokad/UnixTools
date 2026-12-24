@@ -57,7 +57,7 @@ public sealed class Seq : IShellTool
     private readonly ReadOnlyMemory<byte> _separator;
     private readonly NumberFormat? _format;
 
-    private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, ShellValue Conversion, ReadOnlyMemory<byte> Suffix);
+    private sealed record NumberFormat(ReadOnlyMemory<byte> Prefix, PrintfFormatting.FloatingField Conversion, ReadOnlyMemory<byte> Suffix);
 
     private Seq(CommandInvocation invocation, Sequence range, int width,
         ReadOnlyMemory<byte> separator, NumberFormat? format)
@@ -224,11 +224,12 @@ public sealed class Seq : IShellTool
     }
 
     // seq treats backslashes literally, recognizes %% and accepts exactly one floating
-    // point directive. Parse the literals once and pass only the directive to printf.
+    // point directive. Parse literals and the fixed directive once for the whole sequence.
     private static bool TryParseFormat(string text, out NumberFormat? format)
     {
         format = null;
         int start = -1, end = -1;
+        var field = default(PrintfFormatting.FloatingField);
         for (var index = 0; index < text.Length; index++)
         {
             if (text[index] != '%')
@@ -241,35 +242,46 @@ public sealed class Seq : IShellTool
             if (start >= 0)
                 return false;
             start = index++;
-            while (index < text.Length && text[index] is '#' or '0' or '-' or ' ' or '+' or '\'')
+            var flags = PrintfFormatting.FormatFlags.None;
+            while (index < text.Length)
+            {
+                var flag = PrintfFormatting.ReadFlag(text[index]);
+                if (flag == PrintfFormatting.FormatFlags.None)
+                    break;
+                flags |= flag;
                 index++;
-            if (!ReadFieldSize(ref index))
+            }
+            if (!ReadFieldSize(ref index, out var width))
                 return false;
+            int? precision = null;
             if (index < text.Length && text[index] == '.')
             {
                 index++;
-                if (!ReadFieldSize(ref index))
+                if (!ReadFieldSize(ref index, out var places))
                     return false;
+                precision = places;
             }
             if (index < text.Length && text[index] == 'L')
                 index++;
             if (index == text.Length || !"aAeEfFgG".Contains(text[index]))
                 return false;
+            field = new PrintfFormatting.FloatingField(flags, width, precision, text[index]);
             end = index + 1;
         }
         if (start < 0)
             return false;
         format = new NumberFormat(Utf8Text.Encode(text[..start].Replace("%%", "%", StringComparison.Ordinal)),
-            ShellValue.FromText(text[start..end]), Utf8Text.Encode(text[end..].Replace("%%", "%", StringComparison.Ordinal)));
+            field, Utf8Text.Encode(text[end..].Replace("%%", "%", StringComparison.Ordinal)));
         return true;
 
-        bool ReadFieldSize(ref int cursor)
+        bool ReadFieldSize(ref int cursor, out int size)
         {
+            size = 0;
             var first = cursor;
             while (cursor < text.Length && char.IsAsciiDigit(text[cursor]))
                 cursor++;
             return first == cursor || (int.TryParse(text.AsSpan(first, cursor - first),
-                NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= PrintfFormatting.MaximumFieldSize);
+                NumberStyles.None, CultureInfo.InvariantCulture, out size) && size <= PrintfFormatting.MaximumFieldSize);
         }
     }
 
@@ -298,19 +310,17 @@ public sealed class Seq : IShellTool
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _invocation.StdOut, cancellationToken);
         // A sign, 19 whole digits, a decimal point and at most 18 fractional digits.
-        var number = new byte[39];
+        var number = _format == null ? new byte[39] : Array.Empty<byte>();
+        using var field = _format == null ? null : new BoundedByteMemoryBuilder(0, PrintfFormatting.FloatingField.MaximumLength, host.MemoryBudget);
+        var divisor = PowerOfTen(_range.Precision);
         var emitted = false;
         for (var value = _range.First;
              output.IsOpen && (_range.Increment > 0 ? value <= _range.Last : value >= _range.Last);
              value += _range.Increment)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var initialSign = !emitted && _range.StartsAtNegativeZero ? 1 : 0;
-            if (initialSign != 0)
-                number[0] = (byte)'-';
-            var length = initialSign + FormatValue(_range.Divisor == 1 ? value : value / _range.Divisor,
-                _range.Precision, number.AsSpan(initialSign));
-
+            var negativeZero = !emitted && _range.StartsAtNegativeZero;
+            var scaled = _range.Divisor == 1 ? value : value / _range.Divisor;
             if (emitted)
             {
                 await output.WriteAsync(_separator).ConfigureAwait(false);
@@ -319,12 +329,9 @@ public sealed class Seq : IShellTool
             }
             emitted = true;
 
-            if (_format is { } format)
+            if (_format is { } format && field != null)
             {
-                using var scope = host.MemoryBudget.CreateScope();
-                var result = PrintfFormatting.EvaluateCommand(format.Conversion,
-                    [ShellValue.FromBytes(number.AsMemory(0, length))], scope);
-                if (result.ExitCode != 0)
+                if (!format.Conversion.TryFormat(scaled, divisor, negativeZero, field))
                 {
                     await output.FlushAsync().ConfigureAwait(false);
                     await new ShellDiagnosticWriter(host, _invocation.StdErr)
@@ -333,11 +340,15 @@ public sealed class Seq : IShellTool
                     return 1;
                 }
                 await output.WriteAsync(format.Prefix).ConfigureAwait(false);
-                await output.WriteAsync(result.Output).ConfigureAwait(false);
+                await output.WriteAsync(field.ToMemory()).ConfigureAwait(false);
                 await output.WriteAsync(format.Suffix).ConfigureAwait(false);
                 continue;
             }
 
+            var initialSign = negativeZero ? 1 : 0;
+            if (negativeZero)
+                number[0] = (byte)'-';
+            var length = initialSign + FormatValue(scaled, _range.Precision, number.AsSpan(initialSign));
             var signLength = 0;
             if (_width > length)
             {
