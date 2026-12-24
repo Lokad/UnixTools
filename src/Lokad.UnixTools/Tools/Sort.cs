@@ -1031,6 +1031,9 @@ public sealed partial class Sort : IShellTool
                 options = default;
                 return false;
             }
+            // Dictionary order keeps blanks, including tabs, even with -i.
+            if ((flags & OrderFlags.DictionaryOrder) != 0)
+                flags &= ~OrderFlags.IgnoreNonprinting;
             options = new ComparisonOptions(mode.Value, (flags & OrderFlags.IgnoreLeadingBlanks) != 0,
                 (flags & OrderFlags.DictionaryOrder) != 0, (flags & OrderFlags.FoldCase) != 0,
                 (flags & OrderFlags.IgnoreNonprinting) != 0, (flags & OrderFlags.Reverse) != 0);

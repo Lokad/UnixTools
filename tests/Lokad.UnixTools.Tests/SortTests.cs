@@ -12,6 +12,23 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SortTests
 {
     [Theory]
+    [InlineData("-di", "\tz\na\n")]
+    [InlineData("-id", "\tz\na\n")]
+    [InlineData("-k1di", "\tz\na\n")]
+    [InlineData("-k1id", "\tz\na\n")]
+    [InlineData("-dic", "")]
+    [InlineData("-i", "a\n\tz\n")]
+    public async Task DictionaryOrderRetainsTabsEvenWhenIgnoringNonprintingBytes(string option, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("\tz\na\n");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", option)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-gc", "-nan\nnan\n", 0, false)]
     [InlineData("-gC", "-nan\nnan\n", 0, false)]
     [InlineData("-gc", "nan\n-nan\n", 1, true)]
