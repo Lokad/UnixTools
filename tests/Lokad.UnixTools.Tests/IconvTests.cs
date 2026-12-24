@@ -448,20 +448,41 @@ public sealed class IconvTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public async Task InputAliasDoesNotTruncateSharedObject()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedIdentityDefersTruncationUntilInputCloses(bool closeFails)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         var file = new FilePathInfo(FilePathKind.File, new FileMetadata(4, DateTimeOffset.UnixEpoch,
             FileAccessRights.Read | FileAccessRights.Write, null, null, null, null, new FileIdentity(host, 1)));
         host.EnqueuePathInfo(file);
         host.EnqueuePathInfo(file);
+        host.EnqueueOpenFileDescriptor(3);
+        host.EnqueueByteReadResult("data"u8.ToArray(), ByteReadResult.Success(4, reachedEoF: true));
+        if (closeFails)
+            host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        else
+        {
+            host.EnqueueCloseDescriptor();
+            host.EnqueueOpenFileDescriptor(4);
+            host.EnqueueCloseDescriptor();
+        }
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
-        Assert.Equal(1, await Tool("-o", "out", "input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(closeFails ? 1 : 0, await Tool("-o", "out", "input").ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(["/out", "/input"], host.PathInfoRequests.Select(r => r.Path));
-        Assert.Empty(host.WritableOpenRequests);
-        Assert.Equal("iconv: output file must differ from input files\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal<FileDescriptor>(closeFails ? [new(3)] : [new(3), new(4)], host.ClosedDescriptors);
+        if (closeFails)
+        {
+            Assert.Empty(host.WritableOpenRequests);
+            Assert.Equal("iconv: input: close failed\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        }
+        else
+        {
+            Assert.Equal(FileCreationMode.OpenExisting, Assert.Single(host.WritableOpenRequests).CreationMode);
+            Assert.Equal("data"u8.ToArray(), Assert.Single(host.Appends).Content);
+        }
     }
 
     [Fact]
@@ -531,14 +552,89 @@ public sealed class IconvTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("in", false)]
+    [InlineData("./in", true)]
+    public async Task OutputAliasReadsAllVersionsBeforePublishing(string output, bool identities)
+    {
+        var host = new MockFileSystem { SupplyFileIdentities = identities, MaximumReadWindowBytes = 1 };
+        host.AddFile("/in", "é");
+        host.AddFile("/two", "x");
+        Assert.Equal(0, await Tool("-t", "UTF-16LE", "-o", output, "in", "two", "in")
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Encoding.Unicode.GetBytes("éxé"), host.ReadFileBytes("/in"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("FF", false)]
+    [InlineData("61FF", true)]
+    public async Task ConversionErrorLeavesAliasedInputIntact(string hex, bool ignore)
+    {
+        var host = new MockFileSystem { BeforeWritableOpen = _ => Assert.Fail("Unexpected truncation") };
+        var bytes = Convert.FromHexString(hex);
+        host.AddFile("/in", bytes);
+        Assert.Equal(1, await Tool("-t", ignore ? "UTF-8//IGNORE" : "UTF-8", "-o", "in", "./in")
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(bytes, host.ReadFileBytes("/in"));
+        Assert.NotEmpty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
-    public async Task RejectsOutputThatWouldOverwriteAnInput()
+    public async Task AliasedOutputRefusesUnbudgetedStorageBeforeTruncation()
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(1024);
+        var host = new MockFileSystem { MemoryBudget = budget, BeforeWritableOpen = _ => Assert.Fail("Unexpected truncation") };
+        var data = new string('x', 2048);
+        host.AddFile("/in", data);
+        Assert.Equal(1, await Tool("-o", "in", "./in").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(data, host.ReadFile("/in"));
+        Assert.Contains("memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("out", "aa")]
+    [InlineData("in", "a")]
+    [InlineData("-", "aa")]
+    public async Task DirectoryStopsConversionAfterEarlierFiles(string output, string expected)
     {
         var host = new MockFileSystem();
-        host.AddFile("/in", "text");
+        host.AddFile("/in", "a");
+        host.AddDirectory("/dir");
+        host.AddFile("/other", "b");
+        host.AddFile("/out", "old");
+        var tool = output == "-" ? Tool("in", "in", "dir", "other") : Tool("-o", output, "in", "in", "dir", "other");
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, output == "-" ? host.GetOutput(FileDescriptor.StdOut) : host.ReadFile("/" + output));
+        Assert.Equal("iconv: error while reading the input: Is a directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
 
-        Assert.Equal(1, await Tool("-o/in", "/in").ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("text"u8.ToArray(), host.ReadFileBytes("/in"));
+    [Fact]
+    public async Task DiscardPublishesSuccessfulCharactersEvenToAnAlias()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/in", [97, 255, 98]);
+        Assert.Equal(1, await Tool("-c", "-o", "in", "in").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("ab", host.ReadFile("/in"));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task MissingOperandPrecedesDirectoryReadForNamedOutput()
+    {
+        var host = new MockFileSystem();
+        host.AddDirectory("/dir");
+        host.AddFile("/out", "old");
+        Assert.Equal(1, await Tool("-o", "out", "dir", "missing").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("old", host.ReadFile("/out"));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

@@ -113,6 +113,8 @@ The `printf` command accepts Bash-style binary integers as well as decimal, octa
 
 `sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
 
+When `uniq` writes to the same file it reads, UnixTools filters the opened snapshot. This deliberately preserves the filtered contents where GNU `uniq` truncates the file before reading it.
+
 `uniq --group` and `--all-repeated` accept unique value prefixes such as `--group=pre` and `--all-repeated=se`. Each value must be valid, and the final one controls separation.
 
 `uniq -1` skips one field. Historical digits accumulate across options, so `uniq -1 -2` means `uniq -f12`. An explicit `-f` resets the historical count. `uniq +1` skips one character. The last of `+N` and `-s N` wins, even after an input name. Use `-- +1` or `./+1` to name a file. `cat -u` is accepted for compatibility and leaves host writes unchanged.
@@ -162,6 +164,8 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 `du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.
 
 ## File operations
+
+When `iconv -o` names an input by path or by a shared identity supplied by the host, the command retains the converted bytes against the host memory budget and opens the destination after conversion and input cleanup succeed. Conversion errors leave the original intact. A failure during the final write can still leave partial contents. Other destinations receive a stream and can retain an earlier converted prefix on input failure.
 
 For `iconv`, `tar`, `unzip` and `split` a required short option takes the entire remaining word. For example, `iconv -o=out a` writes to `=out`. Use `iconv -o out a` or `iconv --output=out a` for `out`. Likewise `tar -cf out.tar a` writes `out.tar` and `split -l1 a x` splits at each line.
 

@@ -270,13 +270,15 @@ public sealed class UniqTests
         Assert.Equal(0, host.ReadCallCount);
     }
 
-    [Fact]
-    public async Task NamedOutputAliasFiltersTheOpenedSnapshot()
+    [Theory]
+    [InlineData("input", false)]
+    [InlineData("./input", true)]
+    public async Task NamedOutputAliasFiltersTheOpenedSnapshot(string output, bool identities)
     {
-        var host = new MockFileSystem();
+        var host = new MockFileSystem { SupplyFileIdentities = identities };
         host.AddFile("/input", "a\na\nb\n");
 
-        Assert.Equal(0, await RunAsync(host, "input", "./input"));
+        Assert.Equal(0, await RunAsync(host, "input", output));
         Assert.Equal("a\nb\n", host.ReadFile("/input"));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(0, host.OpenFileCount);

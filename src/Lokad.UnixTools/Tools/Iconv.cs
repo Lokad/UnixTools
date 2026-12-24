@@ -92,7 +92,7 @@ public sealed class Iconv : IShellTool
         "Incomplete final sequences remain errors. //TRANSLIT is unsupported.\n"u8 +
         "Use --list for supported names. Locale settings are ignored.\n"u8 +
         "Conversion errors may omit the last buffered block from partial output.\n"u8 +
-        "Output must differ from input files; in-place conversion is unsupported.\n"u8).ToArray();
+        "An output alias requires space to retain the converted bytes before writing.\n"u8).ToArray();
 
     private readonly CommandInvocation _invocation;
     private readonly IconvArgs _args;
@@ -166,8 +166,6 @@ public sealed class Iconv : IShellTool
                 if (!PathResolution.TryResolveReadArgument(outputText, invocation.CurrentDirectory, out var resolved))
                     return Failure($"invalid output path '{outputText}'");
                 output = resolved;
-                if (inputs.Any(input => input is { } file && file.Absolute.Equals(resolved.Absolute)))
-                    return Failure("output file must differ from input files");
             }
             return new Iconv(invocation, args, from, to, HasBom(fromName), HasBom(toName), ignore, output, inputs);
 
@@ -194,13 +192,13 @@ public sealed class Iconv : IShellTool
         ExceptionDispatchInfo? cleanupFailure = null;
         OperationError? cleanupError = null;
         ByteReadResult readFailure = default;
-        FileDescriptor?[]? pendingInputs = null;
+        FileOpenResult?[]? pendingInputs = null;
+        var aliasesInput = false;
         IMemoryReservation? preparation = null;
         try
         {
             try
             {
-                await using var source = new ShellChunkReadStream(ReadFilesAsync(cancellationToken).GetAsyncEnumerator());
                 if (_output is { } outputFile)
                 {
                     if (_inputs.Any(static input => input.HasValue))
@@ -211,12 +209,19 @@ public sealed class Iconv : IShellTool
                             await ReportAsync("shared memory budget exhausted").ConfigureAwait(false);
                             return 1;
                         }
-                        pendingInputs = new FileDescriptor?[_inputs.Count];
+                        pendingInputs = new FileOpenResult?[_inputs.Count];
                         if (!await PrepareInputsAsync(outputFile, pendingInputs).ConfigureAwait(false))
                             return 1;
                     }
-                    var error = await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate,
-                        cancellationToken).ConfigureAwait(false);
+                    OperationError? error;
+                    if (aliasesInput && preparation != null)
+                        error = await WriteAliasAsync(outputFile, preparation).ConfigureAwait(false);
+                    else
+                    {
+                        await using var source = OpenConversion();
+                        error = await host.WriteFileAsync(outputFile.Lookup, source, FileCreationMode.OpenOrCreate,
+                            cancellationToken).ConfigureAwait(false);
+                    }
                     if (error != null)
                     {
                         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", outputFile.Display, error),
@@ -226,6 +231,7 @@ public sealed class Iconv : IShellTool
                 }
                 else
                 {
+                    await using var source = OpenConversion();
                     using var output = diagnostics.CreateOutputStream(_invocation.StdOut, cancellationToken);
                     await source.CopyToAsync(output, BufferSize, cancellationToken).ConfigureAwait(false);
                 }
@@ -292,7 +298,7 @@ public sealed class Iconv : IShellTool
             // remain here only after early termination, including cancellation.
             if (pendingInputs != null)
                 foreach (var pending in pendingInputs)
-                    if (pending is { } descriptor)
+                    if (pending?.FileDescriptor is { } descriptor)
                         await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
             preparation?.Dispose();
         }
@@ -303,7 +309,32 @@ public sealed class Iconv : IShellTool
         async Task<int> ReportAsync(string message) => ((await diagnostics.WriteAsync(
             Utf8Text.Encode($"iconv: {message}\n"), cancellationToken).ConfigureAwait(false)).IsError ? 1 : 0);
 
-        async Task<bool> PrepareInputsAsync(ResolvedPath output, FileDescriptor?[] pending)
+        ShellChunkReadStream OpenConversion() => new(ReadFilesAsync(cancellationToken).GetAsyncEnumerator());
+
+        // An input snapshot protects reads from truncation, but a failed conversion must
+        // also leave the original intact. Delay the writable open only for known aliases.
+        async Task<OperationError?> WriteAliasAsync(ResolvedPath output, IMemoryReservation memory)
+        {
+            var chunks = new List<byte[]>();
+            await foreach (var bytes in ReadFilesAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!memory.TryResize(checked(memory.Bytes + bytes.Length + 64)))
+                    return new OperationError("shared memory budget exhausted\n");
+                chunks.Add(bytes.ToArray());
+            }
+            if (hadError || readFailure.IsError || cleanupFailure != null || cleanupError != null ||
+                discardedCharacters && reportDiscards)
+                return null; // Report the earlier failure through the normal input path.
+
+            var failure = await host.WriteFileContentAsync(output.Lookup, async destination =>
+            {
+                foreach (var chunk in chunks)
+                    await destination.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }, FileCreationMode.OpenExisting, cancellationToken).ConfigureAwait(false);
+            return failure?.Error;
+        }
+
+        async Task<bool> PrepareInputsAsync(ResolvedPath output, FileOpenResult?[] pending)
         {
             var parentError = await PathResolution.CheckMutationParentAsync(host, output.Lookup, output.Absolute,
                 cancellationToken).ConfigureAwait(false);
@@ -334,10 +365,18 @@ public sealed class Iconv : IShellTool
                 var result = resolved[next++];
                 if (result.Error is { } lookupError)
                     return await RejectAsync(path, lookupError).ConfigureAwait(false);
-                if (identity != null && result.Info.HasMetadata && result.Info.Metadata.Identity == identity)
+                if (result.File?.Error is { Kind: OperationErrorKind.IsDirectory } directory)
                 {
-                    await ReportAsync("output file must differ from input files").ConfigureAwait(false);
-                    return false;
+                    // Linux opens directory inputs successfully and fails in input order on read.
+                    pending[index] = FileOpenResult.Failed(directory);
+                    continue;
+                }
+                if (path.Absolute.Equals(output.Absolute) ||
+                    identity != null && result.Info.HasMetadata && result.Info.Metadata.Identity == identity)
+                {
+                    if (result.Info.Kind == FilePathKind.Fifo)
+                        return await RejectAsync(path, new OperationError("Output cannot alias an input FIFO\n")).ConfigureAwait(false);
+                    aliasesInput = true;
                 }
                 if (result.Info.Kind == FilePathKind.Fifo && result.File is { IsFifo: true })
                     continue;
@@ -346,9 +385,9 @@ public sealed class Iconv : IShellTool
 
                 var opened = await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, cancellationToken)
                     .ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } descriptor)
+                if (opened.FileDescriptor == null)
                     return await RejectAsync(path, opened.Error).ConfigureAwait(false);
-                pending[index] = descriptor;
+                pending[index] = opened;
             }
             return true;
 
@@ -373,19 +412,27 @@ public sealed class Iconv : IShellTool
                 var descriptor = _invocation.StdIn;
                 inputName = operand is { } named ? Utf8Text.Decode(named.Display) : "-";
                 inputDisplay = operand?.Display ?? ReadOnlyMemory<byte>.Empty;
-                if (pendingInputs != null && pendingInputs[index] is { } prepared)
+                if (operand is { } path)
                 {
-                    pendingInputs[index] = null;
-                    descriptor = prepared;
-                }
-                else if (operand is { } path)
-                {
-                    // With named output the only unopened named operands are live FIFOs.
-                    var opened = pendingInputs == null
-                        ? await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false)
-                        : await host.OpenFifoAsync(path.Lookup, cancel).ConfigureAwait(false);
+                    FileOpenResult opened;
+                    if (pendingInputs == null)
+                        opened = await host.OpenFileAsync(path.Lookup, cancel).ConfigureAwait(false);
+                    else if (pendingInputs[index] is { } prepared)
+                    {
+                        pendingInputs[index] = null;
+                        opened = prepared;
+                    }
+                    else
+                        opened = await host.OpenFifoAsync(path.Lookup, cancel).ConfigureAwait(false);
                     if (opened.FileDescriptor is not { } file)
                     {
+                        if (opened.Error is { Kind: OperationErrorKind.IsDirectory } directory)
+                        {
+                            hadError = true;
+                            await diagnostics.WriteAsync("iconv: error while reading the input: " + directory.Message, cancel)
+                                .ConfigureAwait(false);
+                            yield break;
+                        }
                         hadError = true;
                         await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("iconv", path.Display, opened.Error), cancel).ConfigureAwait(false);
                         continue;
