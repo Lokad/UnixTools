@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Helpers;
 
@@ -35,7 +36,7 @@ public sealed partial class Gzip
         return string.Concat(path.AsSpan(0, path.LastIndexOf('/') + 1), name);
     }
 
-    private readonly record struct OriginalHeader(ReadOnlyMemory<byte> Prefix, string? Name, DateTimeOffset? ModifiedAt)
+    private readonly record struct OriginalHeader(string? Name, DateTimeOffset? ModifiedAt)
     {
         internal static byte[] Encode(string name, uint seconds)
         {
@@ -52,41 +53,38 @@ public sealed partial class Gzip
 
     private sealed partial class GzipFraming
     {
-        private int _nameStart;
-        private int _nameEnd = -1;
+        private int _nameLength;
+        private byte[]? _nameBytes;
 
-        // The host may be forward-only. Replay the inspected bytes once to the
-        // normal decoder, which still checks every member, header CRC and trailer.
-        internal async Task<OriginalHeader> ReadOriginalHeaderAsync(Stream input, CancellationToken token)
+        // Observe counts header bytes as the reader fills, including optional
+        // fields. Feed just those bytes to the decoder and leave read-ahead alone.
+        internal async Task<bool> ReadHeaderAsync(LokadGzipMemberReader reader, CancellationToken token)
         {
-            // Fixed header, maximum 16-bit extra field and a bounded UTF-8 name.
-            var bytes = new byte[12 + ushort.MaxValue + PathResolution.MaximumPathCharacters * 4 + 1];
-            var used = 0;
-            while (_nameEnd < 0)
+            long consumed = 0;
+            do
             {
-                if (used == bytes.Length)
-                    throw new InvalidDataException("Gzip name too long");
-                var read = await input.ReadAsync(bytes.AsMemory(used), token).ConfigureAwait(false);
-                if (read == 0)
+                if ((await reader.PeekAsync(1, token).ConfigureAwait(false)).IsEmpty)
                     throw new InvalidDataException("Truncated gzip header");
-                used += read;
-            }
-            if (bytes[0] != 0x1f || bytes[1] != 0x8b || bytes[2] != 8 || (bytes[3] & 0xe0) != 0)
-                throw new InvalidDataException("Invalid gzip header");
+                if (!reader.TryConsumeHeader((int)(_header - consumed)))
+                    return false;
+                consumed = _header;
+            } while (_part != Part.Body);
+            return true;
+        }
 
+        internal OriginalHeader Original(uint stamp)
+        {
             string? name = null;
-            if (_nameEnd > 0)
+            if (_nameBytes != null)
             {
-                var raw = bytes.AsMemory(_nameStart, _nameEnd - _nameStart);
-                if (raw.Length > PathResolution.MaximumPathCharacters * 4 || !System.Text.Unicode.Utf8.IsValid(raw.Span))
+                var raw = _nameBytes.AsMemory(0, _nameLength);
+                if (!System.Text.Unicode.Utf8.IsValid(raw.Span))
                     throw new InvalidDataException("Invalid gzip name");
                 name = Utf8Text.Decode(raw);
                 if (!ShellPath.IsValidChildName(name) || name.Contains('\\') || name.Length > PathResolution.MaximumPathCharacters)
                     throw new InvalidDataException("Invalid gzip name");
             }
-            var stamp = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4));
-            return new OriginalHeader(bytes.AsMemory(0, used), name,
-                stamp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(stamp));
+            return new OriginalHeader(name, stamp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(stamp));
         }
     }
 }

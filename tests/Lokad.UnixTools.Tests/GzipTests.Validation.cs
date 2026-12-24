@@ -77,7 +77,7 @@ public sealed partial class GzipTests
         Assert.Equal(payload, host.ReadFileBytes(input));
         Assert.Equal("kept", host.ReadFile(output));
         Assert.Contains("already exists", host.GetOutput(FileDescriptor.StdErr));
-        Assert.Equal(0, host.ReadCallCount);
+        Assert.Equal(decompress ? 1 : 0, host.ReadCallCount);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -318,7 +318,7 @@ public sealed partial class GzipTests
         host.AddFile("/next.gz", CompressBytes("next"u8.ToArray()));
 
         Assert.Equal(truncated ? 1 : 0, await RunAsync(host, name, option, "data.bin", "next.gz"));
-        Assert.Equal(2, host.ResolutionBatches.Count);
+        Assert.Equal(truncated ? 1 : 2, host.ResolutionBatches.Count);
         Assert.Equal(archive, host.ReadFileBytes("/data.bin"));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal(truncated, host.GetOutput(FileDescriptor.StdErr).Length > 0);

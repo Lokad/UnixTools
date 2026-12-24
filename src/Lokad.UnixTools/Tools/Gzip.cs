@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -277,6 +278,7 @@ public sealed partial class Gzip : IShellTool
     {
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         var outputOpen = true;
+        var fatal = false;
         var hadError = false;
         var hadWarning = false;
         var listing = _outputMode == OutputMode.List ? new Listing(_reporting) : null;
@@ -289,11 +291,11 @@ public sealed partial class Gzip : IShellTool
             cancellationToken.ThrowIfCancellationRequested();
             var toStdout = _outputMode is OutputMode.StandardOutput or OutputMode.List
                 || (_outputMode == OutputMode.Files && operand.IsStandardInput);
-            if (!outputOpen || (toStdout && !diagnostics.CanWriteTo(_stdOut)))
+            if (fatal || !outputOpen || (toStdout && !diagnostics.CanWriteTo(_stdOut)))
                 break;
             if (operand.Path is not { } path)
             {
-                hadError |= await ProcessInputAsync(_stdIn, null, null, null, null, DateTimeOffset.UnixEpoch).ConfigureAwait(false) == Outcome.Failed;
+                Observe(await ProcessInputAsync(_stdIn, null, null, null, null, DateTimeOffset.UnixEpoch).ConfigureAwait(false));
                 continue;
             }
 
@@ -336,10 +338,17 @@ public sealed partial class Gzip : IShellTool
             else
                 await ProcessFileAsync(path, resolved, null).ConfigureAwait(false);
         }
-        if (listing != null && outputOpen && diagnostics.CanWriteTo(_stdOut) && _paths.Count > 1
+        if (!fatal && listing != null && outputOpen && diagnostics.CanWriteTo(_stdOut) && _paths.Count > 1
             && listing.Totals() is { } totals)
             await WriteListingAsync(totals).ConfigureAwait(false);
         return hadError || diagnostics.Result.IsError ? 1 : hadWarning ? 2 : 0;
+
+        void Observe(Outcome outcome)
+        {
+            fatal |= outcome == Outcome.Fatal;
+            hadError |= outcome is Outcome.Failed or Outcome.Fatal;
+            hadWarning |= outcome == Outcome.Skipped;
+        }
 
         async Task WalkAsync(ResolvedPath root, FilePathResolutionResult resolved)
         {
@@ -361,14 +370,14 @@ public sealed partial class Gzip : IShellTool
                     if (!await ProcessFileAsync(path, result, writes).ConfigureAwait(false))
                         writes?.Protect(path.Absolute);
                 }
-                return outputOpen && diagnostics.CanWriteTo(_stdOut) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
+                return !fatal && outputOpen && diagnostics.CanWriteTo(_stdOut) ? FileTreeVisit.Continue : FileTreeVisit.Stop;
             }
 
             async Task<bool> WalkErrorAsync(ResolvedPath path, OperationError error)
             {
                 await ReportAsync(path.Display, error).ConfigureAwait(false);
                 writes?.Protect(path.Absolute);
-                return outputOpen && diagnostics.CanWriteTo(_stdOut);
+                return !fatal && outputOpen && diagnostics.CanWriteTo(_stdOut);
             }
         }
 
@@ -461,8 +470,7 @@ public sealed partial class Gzip : IShellTool
                 {
                     var modified = resolved.Info.HasMetadata ? resolved.Info.Metadata.ModifiedAt : DateTimeOffset.UnixEpoch;
                     var outcome = await ProcessInputAsync(inputFd, path, destination, replacement, writes, modified).ConfigureAwait(false);
-                    hadError |= outcome == Outcome.Failed;
-                    hadWarning |= outcome == Outcome.Skipped;
+                    Observe(outcome);
                     completed = outcome == Outcome.Completed;
                 }
                 finally
@@ -540,10 +548,12 @@ public sealed partial class Gzip : IShellTool
                 return Outcome.Failed;
             }
             using var memory = reservation;
-            var framing = _decompress && (inspectName || listing != null || _reporting == Reporting.Verbose)
-                ? new GzipFraming() : null;
+            var framing = _decompress && (outputPath != null || listing != null || _reporting == Reporting.Verbose)
+                ? new GzipFraming(inspectName) : null;
             using var input = framing == null ? new HostDescriptorReadStream(host, inputFd, cancellationToken)
                 : new HostDescriptorReadStream(ReadCompressedAsync, cancellationToken);
+            using var reader = _decompress ? new LokadGzipMemberReader(input) : null;
+            var allowPlain = _force && outputPath == null && listing == null;
             var sizes = default(Sizes);
             var tail = GzipTail.None;
 
@@ -560,9 +570,35 @@ public sealed partial class Gzip : IShellTool
             var redirected = false;
             try
             {
-                if (inspectName && framing != null)
+                if (reader != null && !allowPlain)
                 {
-                    header = await framing.ReadOriginalHeaderAsync(input, cancellationToken).ConfigureAwait(false);
+                    var prefix = await reader.PeekAsync(2, cancellationToken).ConfigureAwait(false);
+                    if (prefix.Length < 2 && !(_force && listing != null))
+                        throw new InvalidDataException("Truncated gzip signature");
+                    if (prefix.Span is [0x1f, 0x8b, ..])
+                        prefix = await reader.PeekAsync(4, cancellationToken).ConfigureAwait(false);
+                    if (prefix.Span is not [0x1f, 0x8b, ..] || prefix.Span is [_, _, not 8, ..] ||
+                        (prefix.Length >= 4 && (prefix.Span[3] & 0xe0) != 0))
+                    {
+                        input.ReadFailure.ThrowIfError();
+                        await diagnostics.WriteAsync(ErrorInvalidData, cancellationToken).ConfigureAwait(false);
+                        return Outcome.Failed;
+                    }
+                }
+                if (reader != null && framing != null && (outputPath != null || inspectName))
+                {
+                    var prefix = await reader.PeekAsync(10, cancellationToken).ConfigureAwait(false);
+                    if (prefix.Length < 10)
+                        throw new InvalidDataException("Truncated gzip header");
+                    var stamp = BinaryPrimitives.ReadUInt32LittleEndian(prefix.Span[4..]);
+                    if (!await framing.ReadHeaderAsync(reader, cancellationToken).ConfigureAwait(false))
+                    {
+                        input.ReadFailure.ThrowIfError();
+                        await diagnostics.WriteAsync(ErrorInvalidData, cancellationToken).ConfigureAwait(false);
+                        return Outcome.Failed;
+                    }
+                    if (inspectName)
+                        header = framing.Original(stamp);
                     if (header.Name is { } name && outputPath is { } original && source is { } filePath &&
                         name != original.Absolute.FileName)
                     {
@@ -609,10 +645,9 @@ public sealed partial class Gzip : IShellTool
                     ? host.CreateDescriptorWriteStream(file, cancellationToken)
                     : _outputMode is OutputMode.Test or OutputMode.List ? Stream.Null
                     : diagnostics.CreateOutputStream(_stdOut, cancellationToken);
-                if (_decompress)
+                if (reader != null)
                 {
-                    var allowPlain = _force && outputPath == null && listing == null;
-                    (sizes, tail) = await DecompressAsync(input, output, framing, allowPlain, header.Prefix, cancellationToken)
+                    (sizes, tail) = await DecompressAsync(reader, output, framing, allowPlain, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 else
@@ -632,12 +667,14 @@ public sealed partial class Gzip : IShellTool
                 }
                 input.ReadFailure.ThrowIfError();
                 cancellationToken.ThrowIfCancellationRequested();
+                if (tail == GzipTail.Incomplete && _force && listing != null)
+                    tail = GzipTail.Garbage;
                 if (tail == GzipTail.Incomplete)
                 {
                     var name = inputDisplay.IsEmpty ? "stdin" : Utf8Text.Decode(inputDisplay);
                     await diagnostics.WriteAsync($"\ngzip: {name}: unexpected end of file\n", cancellationToken)
                         .ConfigureAwait(false);
-                    return Outcome.Failed;
+                    return Outcome.Fatal;
                 }
                 completed = true;
             }
@@ -674,7 +711,10 @@ public sealed partial class Gzip : IShellTool
                 if (input.ReadFailure.Error is { } error)
                     await ReportAsync(inputDisplay, error).ConfigureAwait(false);
                 else
+                {
                     await diagnostics.WriteAsync(ErrorInvalidData, cancellationToken).ConfigureAwait(false);
+                    return listing != null && reader is { RejectedMember: true } ? Outcome.Failed : Outcome.Fatal;
+                }
             }
             finally
             {
@@ -801,51 +841,32 @@ public sealed partial class Gzip : IShellTool
         }
     }
 
-    private enum Outcome { Completed, Skipped, Failed, PipeClosed }
+    private enum Outcome { Completed, Skipped, Failed, Fatal, PipeClosed }
 
     private enum GzipTail { None, Padding, Garbage, Incomplete }
 
-    private static async Task<(Sizes Sizes, GzipTail Tail)> DecompressAsync(Stream input, Stream output, GzipFraming? framing,
-        bool allowPlain, ReadOnlyMemory<byte> prefix, CancellationToken cancellationToken)
+    private static async Task<(Sizes Sizes, GzipTail Tail)> DecompressAsync(LokadGzipMemberReader reader,
+        Stream output, GzipFraming? framing, bool allowPlain, CancellationToken cancellationToken)
     {
-        var buffer = new byte[BufferSize];
-        var length = 0L;
         if (allowPlain)
         {
-            // Only classify the initial signature. A recognized but incomplete
-            // stream must never fall back to copying after a decoder failure.
-            var header = new byte[4];
-            var used = 0;
-            while (used < 4)
+            var signature = await reader.PeekAsync(2, cancellationToken).ConfigureAwait(false);
+            if (signature.Span is [(byte)'P', (byte)'K', ..])
+                signature = await reader.PeekAsync(4, cancellationToken).ConfigureAwait(false);
+            if (signature.Span is not [0x1f, 0x8b or 0x9e or 0x9d or 0x1e or 0xa0, ..] and
+                not [(byte)'P', (byte)'K', 3, 4, ..])
             {
-                var count = await input.ReadAsync(header.AsMemory(used), cancellationToken).ConfigureAwait(false);
-                if (count == 0)
-                    break;
-                used += count;
-                if (header[0] == 0x1f ? used >= 2 : header[0] != 'P' || used >= 2 && header[1] != 'K')
-                    break;
-            }
-            prefix = header.AsMemory(0, used);
-            if (prefix.Span is not [0x1f, 0x8b or 0x9e or 0x9d or 0x1e or 0xa0, ..] &&
-                !prefix.Span.SequenceEqual("PK\x03\x04"u8))
-            {
-                if (used > 0)
-                    await output.WriteAsync(prefix, cancellationToken).ConfigureAwait(false);
-                length = used;
-                while (await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var count && count != 0)
-                {
-                    await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
-                    length += count;
-                }
-                return (new Sizes(length, length, 0, 0), GzipTail.None);
+                var copied = await reader.CopyRemainingAsync(output, cancellationToken).ConfigureAwait(false);
+                return (new Sizes(copied, copied, 0, 0), GzipTail.None);
             }
         }
-        var reader = new LokadGzipMemberReader(input, prefix);
+        var buffer = new byte[BufferSize];
+        var length = 0L;
         var concatenated = false;
         while (true)
         {
             length += await reader.CopyMemberAsync(output, buffer, cancellationToken).ConfigureAwait(false);
-            var next = await reader.PeekSignatureAsync(cancellationToken).ConfigureAwait(false);
+            var next = await reader.PeekAsync(2, cancellationToken).ConfigureAwait(false);
             if (next.Span is [0x1f, 0x8b, ..])
             {
                 concatenated = true;
@@ -855,7 +876,9 @@ public sealed partial class Gzip : IShellTool
             var tail = GzipTail.None;
             if (!next.IsEmpty)
             {
-                if (next.Span[0] == 0)
+                if (allowPlain)
+                    length += await reader.CopyRemainingAsync(output, cancellationToken).ConfigureAwait(false);
+                else if (next.Span[0] == 0)
                     tail = await reader.ConsumePaddingAsync(cancellationToken).ConfigureAwait(false)
                         ? GzipTail.Padding : GzipTail.Garbage;
                 else
