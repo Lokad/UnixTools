@@ -135,7 +135,7 @@ public sealed class Seq : IShellTool
                 : 0;
             var scale = Math.Max(precision, last.Precision);
             var range = new Sequence(first.AtScale(scale), increment.AtScale(scale),
-                last.AtScale(scale), precision, PowerOfTen(scale - precision));
+                last.AtScale(scale), precision, PowerOfTen(scale - precision), first.NegativeZero);
             return new Seq(invocation, range, width, Utf8Text.Encode(args.Separator ?? "\n"), format);
         }
         catch (ParseException ex)
@@ -145,7 +145,7 @@ public sealed class Seq : IShellTool
     }
 
     // A more precise last operand affects the bound but never adds trailing zeros to the output.
-    private readonly record struct Sequence(Int128 First, Int128 Increment, Int128 Last, int Precision, long Divisor);
+    private readonly record struct Sequence(Int128 First, Int128 Increment, Int128 Last, int Precision, long Divisor, bool StartsAtNegativeZero);
 
     private static long PowerOfTen(int exponent)
     {
@@ -156,9 +156,9 @@ public sealed class Seq : IShellTool
     }
 
     // Scaling an Int64 by 10^18 leaves enough headroom in Int128 for a step past either endpoint.
-    private readonly record struct Operand(Int128 Value, int Precision, int WholeWidth)
+    private readonly record struct Operand(Int128 Value, int Precision, int WholeWidth, bool NegativeZero)
     {
-        public static Operand One => new(1, 0, 1);
+        public static Operand One => new(1, 0, 1, false);
         public Int128 AtScale(int precision) => Value * PowerOfTen(precision - Precision);
 
         public static bool TryParse(ReadOnlySpan<char> text, out Operand operand)
@@ -176,7 +176,7 @@ public sealed class Seq : IShellTool
                         CultureInfo.InvariantCulture, out var magnitude) ||
                     magnitude > (negative ? 1UL << 63 : (ulong)long.MaxValue))
                     return false;
-                operand = new Operand(negative ? -(Int128)magnitude : magnitude, 0, 1);
+                operand = new Operand(negative ? -(Int128)magnitude : magnitude, 0, 1, negative && magnitude == 0);
                 return true;
             }
 
@@ -218,7 +218,7 @@ public sealed class Seq : IShellTool
                 precision++;
             }
             operand = new Operand(negative ? -value : value, precision,
-                Math.Max(1, whole + Math.Max(0, exponent)) + (negative ? 1 : 0));
+                Math.Max(1, whole + Math.Max(0, exponent)) + (negative ? 1 : 0), negative && value == 0);
             return true;
         }
     }
@@ -305,7 +305,11 @@ public sealed class Seq : IShellTool
              value += _range.Increment)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var length = FormatValue(_range.Divisor == 1 ? value : value / _range.Divisor, _range.Precision, number);
+            var initialSign = !emitted && _range.StartsAtNegativeZero ? 1 : 0;
+            if (initialSign != 0)
+                number[0] = (byte)'-';
+            var length = initialSign + FormatValue(_range.Divisor == 1 ? value : value / _range.Divisor,
+                _range.Precision, number.AsSpan(initialSign));
 
             if (emitted)
             {
@@ -337,7 +341,7 @@ public sealed class Seq : IShellTool
             var signLength = 0;
             if (_width > length)
             {
-                if (value < 0)
+                if (number[0] == (byte)'-')
                 {
                     await output.WriteByteAsync((byte)'-').ConfigureAwait(false);
                     signLength = 1;

@@ -3,6 +3,13 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class SeqTestsEndToEnd
 {
     [Theory]
+    [InlineData("seq -w -0.00 0.25 1.0", "-0.00\n00.25\n00.50\n00.75\n01.00\n")]
+    [InlineData("seq -w -0 100 200", "-00\n100\n200\n")]
+    [InlineData("seq -0x0 1 1", "-0\n1\n")]
+    [InlineData("seq -0.0 -0.25 -1.0", "-0.00\n-0.25\n-0.50\n-0.75\n-1.00\n")]
+    [InlineData("seq -f %g -0 1 2", "-0\n1\n2\n")]
+    [InlineData("seq -f %g 1 -1 -1", "1\n0\n-1\n")]
+    [InlineData("seq -1 1 1", "-1\n0\n1\n")]
     [InlineData("seq -s, 3", "1,2,3\n")]
     [InlineData("seq -s : --separator , -1 1", "-1,0,1\n")]
     [InlineData("seq -ws, 9 10", "09,10\n")]
