@@ -72,7 +72,8 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 pattern.IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ "u8) < 0
                 ? pattern.ToArray() : null;
             compiledPattern = new CompiledPattern(regex.CreateMatchBuffer(MatchSettings), workspace, alternatives,
-                textMode, dialect.GnuEscapes && textMode == UnixRegexTextMode.Utf8, literal);
+                textMode, dialect.GnuEscapes && textMode == UnixRegexTextMode.Utf8, literal,
+                decoded.Contains(@"\B") || decoded.Contains(@"\`") || decoded.Contains(@"\'"));
             transferred = true;
             return true;
         }
@@ -93,8 +94,10 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
         exception.ErrorCode is PcreErrorCode.MatchLimit or PcreErrorCode.DepthLimit or PcreErrorCode.HeapLimit;
 
     private sealed class CompiledPattern(PcreMatchBuffer8Bit buffer, IMemoryReservation workspace,
-        bool alternatives, UnixRegexTextMode mode, bool sedUtf8, byte[]? literal) : IUnixCompiledRegex
+        bool alternatives, UnixRegexTextMode mode, bool sedUtf8, byte[]? literal, bool hasBoundaryAssertion) : IUnixCompiledRegex
     {
+        private UnixRegexCapture[]? _empty;
+
         public bool IsMatch(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -159,6 +162,7 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 }
                 if (sedUtf8)
                 {
+                    var next = 0;
                     for (var offset = 0; offset <= subject.Length;)
                     {
                         var match = FindMatch(subject.Span, offset);
@@ -166,9 +170,12 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                         if (!match.Success)
                             break;
                         CopyCaptures(captures, match, match.Index, match.Length);
-                        if (!visitor(captures, ref state) ||
-                            !TryAdvance(subject.Span, match.Index, match.Index + match.Length, out offset))
+                        var start = match.Index;
+                        var end = start + match.Length;
+                        if (!VisitGap(subject.Span, next, start, ref state, visitor, cancellationToken) ||
+                            !visitor(captures, ref state) || !TryAdvance(subject.Span, start, end, out offset))
                             break;
+                        next = start == end ? start + 1 : end;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
                     return;
@@ -205,6 +212,7 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 // of a given length wins ties between different sets of captures.
                 return end == length || token.IsCancellationRequested ? PcreCalloutResult.Pass : PcreCalloutResult.Fail;
             };
+            var next = 0;
             for (var offset = 0; offset <= length;)
             {
                 var match = FindMatch(subject, offset);
@@ -217,10 +225,43 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
                 if (end < length)
                     buffer.Match(subject, start, PcreMatchOptions.Anchored, inspect);
                 token.ThrowIfCancellationRequested();
-                if (!visitor(captures, ref state) || !TryAdvance(subject, start, end, out offset))
+                if (!VisitGap(subject, next, start, ref state, visitor, token) ||
+                    !visitor(captures, ref state) || !TryAdvance(subject, start, end, out offset))
                     break;
+                next = start == end ? start + 1 : end;
             }
             token.ThrowIfCancellationRequested();
+        }
+
+        // GNU sed advances one byte after an empty substitution. Keep PCRE
+        // on scalar boundaries, reporting unconditional empty matches at
+        // skipped continuation and malformed bytes before the next match.
+        private bool VisitGap<TState>(ReadOnlySpan<byte> subject, int next, int start, ref TState state,
+            UnixRegexMatchVisitor<TState> visitor, CancellationToken token)
+        {
+            if (!sedUtf8 || next >= start || subject[next] < 128 || hasBoundaryAssertion)
+                return true;
+            if (_empty == null)
+            {
+                // Both anchors are disabled. Absolute and word assertions that
+                // could succeed on an empty subject are excluded above.
+                var match = buffer.Match(default, 0, PcreMatchOptions.NotBol | PcreMatchOptions.NotEol);
+                _empty = match.Success ? new UnixRegexCapture[10] : [];
+                if (match.Success)
+                    CopyCaptures(_empty, match, 0, 0);
+            }
+            if (_empty.Length == 0)
+                return true;
+            for (var i = next; i < start; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                for (var group = 0; group < _empty.Length; group++)
+                    if (_empty[group].Success)
+                        _empty[group] = new UnixRegexCapture(true, i, 0);
+                if (!visitor(_empty, ref state))
+                    return false;
+            }
+            return true;
         }
 
         private bool TryAdvance(ReadOnlySpan<byte> subject, int start, int end, out int offset)

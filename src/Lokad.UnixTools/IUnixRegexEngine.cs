@@ -56,7 +56,8 @@ public interface IUnixSedRegexEngine : IUnixRegexEngine
     /// <summary>Compiles a sed BRE or ERE, including patterns with no modifiers.</summary>
     /// <remarks>Use the ownership, failure and cancellation rules of <see cref="IUnixRegexEngine.TryCompile"/>.
     /// The caller has already decoded character escapes. Without the multiline modifier, dot includes LF
-    /// and anchors refer to the full pattern space.</remarks>
+    /// and anchors refer to the full pattern space. GNU sed advances one byte after an empty match,
+    /// so empty captures can fall inside a UTF-8 scalar. Consuming matches still respect text mode.</remarks>
     bool TryCompileSed(ReadOnlySpan<byte> pattern, UnixRegexSyntax syntax, UnixRegexTextMode textMode,
         SedRegexOptions options, IMemoryBudget memoryBudget,
         CancellationToken cancellationToken, [NotNullWhen(true)] out IUnixCompiledRegex? compiledPattern);
@@ -81,7 +82,7 @@ public interface IUnixCompiledRegex : IDisposable
     /// are numbered captures. Absent or undefined captures have Success false. Ranges are relative to
     /// the complete subject. A zero-width match participates with length zero. Respect early termination,
     /// and advance after an empty match according to the selected text mode. In UTF-8 mode, match and
-    /// capture boundaries must preserve complete scalars. A provider that requires valid UTF-8 must
+    /// capture boundaries must preserve complete scalars except for empty sed matches. A provider that requires valid UTF-8 must
     /// check its precondition before matching and handle malformed input explicitly.</remarks>
     void VisitMatches<TState>(ReadOnlyMemory<byte> subject, ref TState state,
         UnixRegexMatchVisitor<TState> visitor, CancellationToken cancellationToken);
