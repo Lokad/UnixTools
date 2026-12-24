@@ -695,15 +695,17 @@ public sealed partial class FileTree : IDisposable
             deltaNodes.Add(deltaNode);
         }
 
+        // Find roots before detaching anything. An open descendant may lose its
+        // parent pointer when a preceding ancestor is removed.
+        deltaNodes.RemoveWhere(node =>
+        {
+            for (var ancestor = node.Parent; ancestor != null; ancestor = ancestor.Parent)
+                if (deltaNodes.Contains(ancestor))
+                    return true;
+            return false;
+        });
         foreach (var deltaNode in deltaNodes)
         {
-            // An ancestor removal already accounts for this subtree, regardless of input order.
-            var covered = false;
-            for (var ancestor = deltaNode.Parent; ancestor != null; ancestor = ancestor.Parent)
-                if (deltaNodes.Contains(ancestor))
-                    covered = true;
-            if (covered)
-                continue;
             var parent = deltaNode.Parent
                 ?? throw new InvalidOperationException($"Validated delta node '{deltaNode.Name}' has no parent.");
             RemoveDeltaEntry(parent, deltaNode.Name);

@@ -152,6 +152,7 @@ public sealed partial class FileTree
         private IMemoryReservation? _mergeMemory;
 
         public int PublishedCapacity => _publishedRanges?.Capacity ?? 0;
+        public long DetachedMetadataBytes { get; set; }
         public bool HasOpenWriters => _writerCount != 0;
         public long PublicationRevision => _publicationRevision;
         public WriteEpoch CurrentWriteEpoch => Volatile.Read(ref _writeEpoch);
@@ -185,12 +186,13 @@ public sealed partial class FileTree
             _mergeMemory = null;
         }
 
-        public void FinishWriter()
+        public void FinishWriter(FileTree tree)
         {
             if (--_writerCount == 0)
             {
                 ResetWrites();
                 ReleaseIdleMergeBuffer();
+                tree.ReleaseDetachedMetadata(this);
             }
         }
 
@@ -534,7 +536,7 @@ public sealed partial class FileTree
             finally
             {
                 ReleaseJournal(transferredSlots);
-                file.FinishWriter();
+                file.FinishWriter(tree);
             }
         }
 

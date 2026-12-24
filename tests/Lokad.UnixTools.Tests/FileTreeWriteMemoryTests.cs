@@ -1,6 +1,7 @@
 using System.Text;
 using Lokad.ContentAddr.Memory;
 using Lokad.UnixTools.Files;
+using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
@@ -102,6 +103,50 @@ public sealed class FileTreeWriteMemoryTests
             Assert.True(await b.CloseAsync(Token));
             Assert.Equal("old", await ReadAndCloseAsync(snapshot));
             Assert.Equal("new!", await ReadAsync(tree));
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingAnOpenFileReturnsItsEntryCreditAfterClose(bool rename)
+    {
+        var governor = new MemoryGovernor(192 * 1024);
+        using (var tree = new FileTree(TreeSource.Empty(), new MemoryStore(), governor))
+        {
+            // Leaking one removed entry per pass would exceed the whole allowance.
+            for (var index = 0; index < 512; index++)
+            {
+                var writer = await OpenAsync(tree, FileOpenMode.WriteAppend);
+                if (rename)
+                {
+                    Assert.Null(await tree.RenameEntryAsync(new FileEntryPath(new ShellPath("/x")),
+                        new FileEntryPath(new ShellPath("/renamed")), FileOverwriteMode.ReplaceExisting, Token));
+                }
+                Assert.Null(await tree.DeleteFileAsync(rename ? "/renamed" : "/x", Token));
+                Assert.True(await writer.CloseAsync(Token));
+            }
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task RemovingASubtreeKeepsWritersIndependentOfTheNewEntry()
+    {
+        var governor = new MemoryGovernor(256 * 1024);
+        using (var tree = new FileTree(TreeSource.Empty(), new MemoryStore(), governor))
+        {
+            Assert.True(await tree.CreateDirectoryAsync("/d", Token));
+            var writer = Assert.IsAssignableFrom<IFileDescriptor>(await tree.OpenFileAsync("/d/x", FileOpenMode.WriteAppend, Token));
+            Assert.Null(await tree.RenameEntryAsync(new FileEntryPath(new ShellPath("/d")),
+                new FileEntryPath(new ShellPath("/moved")), FileOverwriteMode.ReplaceExisting, Token));
+            await WriteAsync(writer, "old");
+            Assert.True(tree.RestorePaths(["/moved", "/moved/x"]));
+            Assert.True(await tree.SetFileContentAsync("/moved/x", FileContentSource.FromInline("new"u8.ToArray()), null, Token));
+            Assert.True(await writer.CloseAsync(Token));
+            var current = await tree.GetFileContentAsync("/moved/x", Token);
+            Assert.Equal("new"u8.ToArray(), current.InlineContent.ToArray());
         }
         Assert.Equal(0, governor.ReservedBytes);
     }

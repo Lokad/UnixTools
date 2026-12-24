@@ -189,27 +189,32 @@ public sealed partial class FileTree
 
     private void ReleaseDeltaMetadata(DeltaNode node)
     {
-        var bytes = EstimateSubtree(node);
-        if (bytes >= 0)
-            _deltaMetadata.Resize(_deltaMetadata.Bytes - bytes);
+        _deltaMetadata.Resize(_deltaMetadata.Bytes - Detach(node));
 
-        // An open writer can retain removed nodes through parent and sibling references.
-        // TODO: Release their metadata charge when the last writer closes;
-        // currently it remains charged until the tree is disposed.
-        static long EstimateSubtree(DeltaNode current)
+        static long Detach(DeltaNode current)
         {
-            if (current is DeltaFile { HasOpenWriters: true })
-                return -1;
+            // A writer needs only its own file. Drop the path back to the removed
+            // subtree, and keep the file charged until close or rename.
             var bytes = EstimateEntryBytes(current.Name);
+            if (current is DeltaFile { HasOpenWriters: true } file)
+            {
+                file.Parent = null;
+                file.DetachedMetadataBytes = bytes;
+                return 0;
+            }
             if (current is DeltaFolder folder)
                 foreach (var child in folder.Children.Values)
-                {
-                    var childBytes = EstimateSubtree(child);
-                    if (childBytes < 0)
-                        return -1;
-                    bytes = checked(bytes + childBytes);
-                }
+                    bytes = checked(bytes + Detach(child));
             return bytes;
         }
+    }
+
+    private void ReleaseDetachedMetadata(DeltaFile file)
+    {
+        if (file.DetachedMetadataBytes == 0)
+            return;
+        _deltaMetadata.Resize(_deltaMetadata.Bytes - file.DetachedMetadataBytes);
+        file.DetachedMetadataBytes = 0;
+        _deltaMetadata.TrimExcess();
     }
 }

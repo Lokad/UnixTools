@@ -164,6 +164,8 @@ public sealed partial class FileTree
                     if (parentDelta.Children.TryGetValue(leafName, out var overwritten))
                         overwritten.Parent = null;
                     RemoveDeltaEntry(parentDelta, leafName);
+                    // The destination entry is already charged, even for an open file.
+                    ReleaseDetachedMetadata(deltaSource);
                     deltaSource.Name = leafName;
                     deltaSource.StatusChangedAt = DateTimeOffset.UtcNow;
                     deltaSource.Parent = parentDelta;
@@ -281,6 +283,8 @@ public sealed partial class FileTree
                     var parent = entry.DestinationPath.Equals(destination) ? destinationParent
                         : folders[entry.DestinationPath.Parent ?? throw new InvalidOperationException("A renamed entry must have a parent.")];
                     var node = entry.Node;
+                    if (node is DeltaFile moved)
+                        ReleaseDetachedMetadata(moved);
                     node.Name = entryName;
                     node.StatusChangedAt = statusChangedAt;
                     node.Parent = parent;
