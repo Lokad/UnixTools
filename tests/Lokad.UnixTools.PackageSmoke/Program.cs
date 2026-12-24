@@ -36,7 +36,8 @@ public class PipelineHost : DispatchProxy, IBashHostStreams, B.IShellTiming, IDi
     private static readonly FileDescriptor PipeRead = new(3);
     private static readonly FileDescriptor PipeWrite = new(4);
     private readonly UnixToolRegistry _tools = UnixToolRegistry.CreateAll(
-        UnixToolOptions.Default.WithSearchRegexEngine(PcreNetSearchRegexEngine.Instance)).Select("head", "grep", "rg");
+        UnixToolOptions.Default.WithSearchRegexEngine(new Utf8RegexSearchEngine(PcreNetSearchRegexEngine.Instance)))
+        .Select("head", "grep", "rg");
     private readonly MemoryGovernor _memoryBudget = new(4 * 1024 * 1024);
     private readonly TaskCompletionSource<byte[]> _pipeReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly MemoryStream _pipe = new();

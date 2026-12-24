@@ -1,4 +1,5 @@
 using System.Text;
+using Lokad.UnixTools.Examples;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Files;
 using Lokad.UnixTools.Tools;
@@ -9,16 +10,21 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class GrepReadErrorTests
 {
-    [Fact]
-    public async Task AlternativeCountKeepsMatchingRowsInAFailedWindow()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlternativeCountKeepsMatchingRowsInAFailedWindow(bool bulk)
     {
+        IUnixSearchRegexEngine provider = bulk ? PcreNetSearchRegexEngine.Instance : new Utf8RegexSearchEngine();
+        var tool = Assert.IsType<Grep>(Grep.TryParse(BuildInvocation("grep", "-aEc", "x|y"),
+            UnixToolOptions.Default.WithSearchRegexEngine(provider)));
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         var bytes = "other\nxx\nxy\nx\0y\n"u8.ToArray();
         host.EnqueueByteReadResult(bytes, ByteReadResult.Failure(bytes.Length, new OperationError("read error\n"), true));
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
-        Assert.Equal(2, await Tool("-aEc", "x|y").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("3\n", Output(host, FileDescriptor.StdOut));
         Assert.Equal("grep: (standard input): read error\n", Output(host, FileDescriptor.StdErr));
         Assert.Equal(FileDescriptor.StdErr, host.Appends[^1].Descriptor);

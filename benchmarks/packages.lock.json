@@ -2,6 +2,11 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
+      "Lokad.Utf8Regex": {
+        "type": "Transitive",
+        "resolved": "0.6.0",
+        "contentHash": "spa8+L0Iv9aU9BTwGdmequ4TFtxddtx3oq9vaLM8RS8GkYb2m9t4t3Vc0lwESSlC+8cClp+SJrQC3n94lHjUGg=="
+      },
       "Microsoft.Bcl.AsyncInterfaces": {
         "type": "Transitive",
         "resolved": "8.0.0",
@@ -84,6 +89,7 @@
           "Lokad.ContentAddr": "[3.0.0, )",
           "Lokad.GZip": "[0.1.0, )",
           "Lokad.UnixTools": "[0.2.0, )",
+          "Lokad.Utf8Regex.Posix": "[0.6.0, )",
           "Microsoft.NET.Test.Sdk": "[17.14.1, )",
           "PCRE.NET": "[1.4.0, )",
           "xunit": "[2.9.3, )",
@@ -116,6 +122,15 @@
         "requested": "[0.1.0, )",
         "resolved": "0.1.0",
         "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
+      },
+      "Lokad.Utf8Regex.Posix": {
+        "type": "CentralTransitive",
+        "requested": "[0.6.0, )",
+        "resolved": "0.6.0",
+        "contentHash": "QxhUmQ/dUN4lCFBywb8wwxfoK85xWmHN6/+H32VH3N0aPhiLYE9WhWwbxqv++hRrvMhzCw734BCmcp9p2jZ01w==",
+        "dependencies": {
+          "Lokad.Utf8Regex": "[0.6.0]"
+        }
       },
       "Microsoft.NET.Test.Sdk": {
         "type": "CentralTransitive",
@@ -152,6 +167,11 @@
       }
     },
     "net11.0": {
+      "Lokad.Utf8Regex": {
+        "type": "Transitive",
+        "resolved": "0.6.0",
+        "contentHash": "spa8+L0Iv9aU9BTwGdmequ4TFtxddtx3oq9vaLM8RS8GkYb2m9t4t3Vc0lwESSlC+8cClp+SJrQC3n94lHjUGg=="
+      },
       "Microsoft.Bcl.AsyncInterfaces": {
         "type": "Transitive",
         "resolved": "8.0.0",
@@ -234,6 +254,7 @@
           "Lokad.ContentAddr": "[3.0.0, )",
           "Lokad.GZip": "[0.1.0, )",
           "Lokad.UnixTools": "[0.2.0, )",
+          "Lokad.Utf8Regex.Posix": "[0.6.0, )",
           "Microsoft.NET.Test.Sdk": "[17.14.1, )",
           "PCRE.NET": "[1.4.0, )",
           "xunit": "[2.9.3, )",
@@ -266,6 +287,15 @@
         "requested": "[0.1.0, )",
         "resolved": "0.1.0",
         "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
+      },
+      "Lokad.Utf8Regex.Posix": {
+        "type": "CentralTransitive",
+        "requested": "[0.6.0, )",
+        "resolved": "0.6.0",
+        "contentHash": "QxhUmQ/dUN4lCFBywb8wwxfoK85xWmHN6/+H32VH3N0aPhiLYE9WhWwbxqv++hRrvMhzCw734BCmcp9p2jZ01w==",
+        "dependencies": {
+          "Lokad.Utf8Regex": "[0.6.0]"
+        }
       },
       "Microsoft.NET.Test.Sdk": {
         "type": "CentralTransitive",

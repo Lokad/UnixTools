@@ -7,8 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Lokad.UnixTools" GeneratePathProperty="true" />
+    <PackageReference Include="Lokad.Utf8Regex.Posix" />
     <PackageReference Include="PCRE.NET" />
-    <Compile Include="$(PkgLokad_UnixTools)/regex/*.cs" LinkBase="Examples" />
+    <Compile Include="$(PkgLokad_UnixTools)/regex/**/*.cs" LinkBase="Examples" />
     <PackageReference Include="Lokad.Bash" />
     <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
   </ItemGroup>

@@ -33,25 +33,46 @@ public enum GrepRegexSyntax
 public readonly record struct GrepRegexOptions(
     GrepRegexSyntax Syntax, bool IgnoreCase, bool WordMatch, bool WholeLine, bool ExtractMatches);
 
-/// <summary>Compiled expressions evaluated one record at a time.</summary>
+/// <summary>Compiled expressions for grep record selection and extraction.</summary>
 public interface IGrepRegex : IDisposable
 {
     bool IsMatch(ReadOnlyMemory<byte> record, CancellationToken cancellationToken);
 
-    /// <summary>The record is borrowed until the returned cursor is disposed.
+    /// <summary>Counts matching records in a borrowed window of complete records.</summary>
+    /// <remarks>Each record ends with the supplied byte. Match each subject independently
+    /// without its terminator. On success consume the entire window. On failure report the
+    /// prefix consumed, including the record whose match failed, so a shared input can resume.
+    /// Providers can override the default loop and use CountByRecord for other expressions.</remarks>
+    int CountMatchingRecords(ReadOnlyMemory<byte> window, byte terminator,
+        CancellationToken cancellationToken, out int bytesConsumed) =>
+        CountByRecord(this, window, terminator, cancellationToken, out bytesConsumed);
+
+    /// <summary>Counts using the compiled expression's ordinary single-record semantics.</summary>
+    protected static int CountByRecord(IGrepRegex expression, ReadOnlyMemory<byte> window,
+        byte terminator, CancellationToken cancellationToken, out int bytesConsumed)
+    {
+        bytesConsumed = 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!window.IsEmpty && window.Span[^1] != terminator)
+            throw new ArgumentException("Expected a complete record window.", nameof(window));
+
+        var matches = 0;
+        while (bytesConsumed < window.Length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var start = bytesConsumed;
+            var length = window.Span[start..].IndexOf(terminator);
+            bytesConsumed += length + 1;
+            if (expression.IsMatch(window.Slice(start, length), cancellationToken))
+                matches++;
+        }
+        return matches;
+    }
+
+    /// <summary>Returns a cursor when compiled with <see cref="GrepRegexOptions.ExtractMatches"/>.
+    /// The record is borrowed until the returned cursor is disposed.
     /// Finish and dispose one cursor before searching another record.</summary>
     IGrepMatches FindMatches(ReadOnlyMemory<byte> record, CancellationToken cancellationToken);
-}
-
-/// <summary>Optional acceleration for compiled grep expressions that can count a window without per-record failures.</summary>
-/// <remarks>Each record ends with the supplied byte. The window ends at a record boundary and is
-/// borrowed only for this call. Count each matching record once, excluding the terminator from its
-/// subject. Return false without side effects to request normal record processing, including when
-/// matching can fail. Honor cancellation.</remarks>
-public interface IGrepRecordCounter
-{
-    bool TryCountMatchingRecords(ReadOnlySpan<byte> window, byte terminator,
-        CancellationToken cancellationToken, out int matches);
 }
 
 /// <summary>Non-overlapping grep -o results in input order.</summary>

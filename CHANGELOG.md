@@ -322,6 +322,9 @@
 
 ### Search
 
+- Added an optional Lokad.Utf8Regex.Posix source adapter for grep selection
+  and counting. `IGrepRegex.CountMatchingRecords` replaces `IGrepRecordCounter`
+  and supplies a default implementation that tracks input progress on failure.
 - `grep` and `rg` share fixed-pattern compilation and retain distinct match
   priorities. Both check cancellation during long scans and before a zero
   match limit. Both accept `-f -` and follow links with `grep -R` or `rg -L`.

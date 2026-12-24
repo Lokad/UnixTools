@@ -9,10 +9,9 @@
     <PackageReference Include="Lokad.GZip" />
     <Compile Include="../../examples/BashHostAdapter.cs" Link="Examples/BashHostAdapter.cs" />
     <PackageReference Include="Lokad.ContentAddr" />
+    <PackageReference Include="Lokad.Utf8Regex.Posix" />
     <PackageReference Include="PCRE.NET" />
-    <Compile Include="../../examples/PcreNetUnixRegexEngine.cs" Link="Examples/PcreNetUnixRegexEngine.cs" />
-    <Compile Include="../../examples/PcreNetSearchRegexEngine*.cs" Link="Examples/%(Filename)%(Extension)" />
-    <Compile Include="../../examples/PosixRegexDialect.cs" Link="Examples/PosixRegexDialect.cs" />
+    <Compile Include="../../examples/**/*Regex*.cs" LinkBase="Examples" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />

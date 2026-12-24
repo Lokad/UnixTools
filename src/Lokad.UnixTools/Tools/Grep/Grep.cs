@@ -1650,44 +1650,29 @@ public sealed partial class Grep : IShellTool
                     // A count retains no subjects. Match complete records directly in the
                     // current borrow, leaving split records and terminal errors to the reader.
                     var batch = reader.BufferedBytes;
-                    var consumed = 0;
-                    var lines = 0;
-                    if (patternSet.Counter is { } counter && !batch.IsEmpty)
+                    var terminator = _recordEnd.Span[0];
+                    var length = batch.Span.LastIndexOf(terminator) + 1;
+                    if (length != 0)
                     {
-                        var terminator = _recordEnd.Span[0];
-                        var complete = batch.Span[..(batch.Span.LastIndexOf(terminator) + 1)];
-                        if (!complete.IsEmpty &&
-                            counter.TryCountMatchingRecords(complete, terminator, cancellationToken, out var matches))
+                        var complete = batch[..length];
+                        var consumed = 0;
+                        try
                         {
-                            consumed = complete.Length;
-                            lines = complete.Count(terminator);
-                            if ((uint)matches > (uint)lines)
+                            var matches = patternSet.Matcher.CountMatchingRecords(complete, terminator,
+                                cancellationToken, out consumed);
+                            var lines = complete.Span.Count(terminator);
+                            if (consumed != length || (uint)matches > (uint)lines)
                                 throw new UnixSearchRegexException("invalid matching record count");
                             progress.AddMatches(_args.InvertMatch ? lines - matches : matches);
+                            progress.Advance(lines, length);
                         }
-                    }
-                    try
-                    {
-                        while (consumed < batch.Length)
+                        finally
                         {
-                            var end = batch.Span[consumed..].IndexOf(_recordEnd.Span[0]);
-                            if (end < 0)
-                                break;
-                            cancellationToken.ThrowIfCancellationRequested();
-                            var subject = batch.Slice(consumed, end);
-                            consumed += end + 1;
-                            lines++;
-                            if (patternSet.IsMatch(subject, cancellationToken) != _args.InvertMatch)
-                                progress.TrySelect(null);
+                            // A failed subject is consumed. The next one must remain available.
+                            if (consumed > 0 && consumed <= length && complete.Span[consumed - 1] == terminator)
+                                reader.SkipBufferedRecords(consumed);
                         }
                     }
-                    finally
-                    {
-                        // A provider error still consumes its subject on a shared descriptor.
-                        if (consumed > 0)
-                            reader.SkipBufferedRecords(consumed);
-                    }
-                    progress.Advance(lines, consumed);
                 }
                 if (!reader.TryReadBufferedRecord(out var record))
                 {

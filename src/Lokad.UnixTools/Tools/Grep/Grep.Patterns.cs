@@ -6,11 +6,10 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Grep
 {
-    private sealed class PatternSet : IDisposable
+    private sealed class PatternSet : IGrepRegex
     {
         public static PatternSet Empty { get; } = new(FixedStringSearchPlan.Empty, [], false, false, false);
 
-        private readonly IGrepRegex? _regex;
         private readonly FixedStringSearchPlan _fixedSearchPlan;
         private readonly bool _wordMatch;
         private readonly bool _wholeLine;
@@ -32,7 +31,7 @@ public sealed partial class Grep
 
         private PatternSet(IGrepRegex regex)
         {
-            _regex = regex;
+            Regex = regex;
             _fixedSearchPlan = FixedStringSearchPlan.Empty;
         }
 
@@ -94,7 +93,12 @@ public sealed partial class Grep
                 : PatternSetBuildResult.FromError(Utf8Text.Encode($"grep: {error}\n"));
         }
 
-        public IGrepRecordCounter? Counter => _regex as IGrepRecordCounter;
+        private IGrepRegex? Regex { get; }
+
+        public IGrepRegex Matcher => Regex ?? this;
+
+        IGrepMatches IGrepRegex.FindMatches(ReadOnlyMemory<byte> record, CancellationToken cancellationToken) =>
+            new OnlyMatchCursor(this, record, cancellationToken);
 
         // Cap the needle length to keep worst-case work linear. Longer patterns use the automaton.
         public ReadOnlyMemory<byte> Literal => !_ignoreCase && !_wholeLine && !_wordMatch &&
@@ -102,8 +106,8 @@ public sealed partial class Grep
 
         public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
         {
-            if (_regex is not null)
-                return _regex.IsMatch(content, cancellationToken);
+            if (Regex is not null)
+                return Regex.IsMatch(content, cancellationToken);
 
             if (Literal is { IsEmpty: false } literal && content.Length <= DelimitedRecordReader.RawReadBufferSize)
             {
@@ -138,10 +142,10 @@ public sealed partial class Grep
         public void Dispose()
         {
             _unicodeMatcher?.Dispose();
-            _regex?.Dispose();
+            Regex?.Dispose();
         }
 
-        public struct OnlyMatchCursor : IDisposable
+        public struct OnlyMatchCursor : IGrepMatches
         {
             private readonly IGrepMatches? _regexMatches;
             private readonly IEnumerator<MatchSpan>? _unicodeMatches;
@@ -155,7 +159,7 @@ public sealed partial class Grep
             {
                 if (patternSet == Empty)
                     return;
-                if (patternSet._regex is { } regex)
+                if (patternSet.Regex is { } regex)
                 {
                     _regexMatches = regex.FindMatches(content, cancellationToken);
                     IsMatch = _regexMatches.IsMatch;

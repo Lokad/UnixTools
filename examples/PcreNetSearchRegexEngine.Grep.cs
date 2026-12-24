@@ -21,23 +21,29 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
         IMemoryBudget memoryBudget, CancellationToken cancellationToken,
         [NotNullWhen(true)] out IGrepRegex? compiled, out string error)
     {
+        compiled = null;
+        var storage = memoryBudget.CreateScope();
         try
         {
-            compiled = PatternSet.Build(patterns, options, memoryBudget, cancellationToken);
+            compiled = PatternSet.Build(patterns, options, storage, cancellationToken);
             error = string.Empty;
             return true;
         }
         catch (PcrePatternException ex)
         {
-            compiled = null;
             error = options.Syntax == GrepRegexSyntax.Perl
                 ? $"invalid Perl regular expression: {ex.Message}"
                 : $"invalid regular expression: {ex.Message}";
             return false;
         }
+        finally
+        {
+            if (compiled is null)
+                storage.Dispose();
+        }
     }
 
-    private sealed class PatternSet : IGrepRegex, IGrepRecordCounter
+    private sealed class PatternSet : IGrepRegex
     {
         // PCRE2 defaults to ten million backtracking steps, which is excessive for one grep match.
         private const uint PosixMatchLimit = 100_000;
@@ -55,21 +61,21 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
         private readonly IReadOnlyList<PcreRegexMatcher> _compiledPcreRegexes;
         private OnlyMatchCursor? _cursor;
         private byte[][]? _literalAlternatives;
-        private readonly MemoryCapacity _decodedMemory;
-        private readonly ByteMemoryBuilder _normalizedOutput;
+        private readonly GrepRegexInput _input;
+        private readonly IMemoryScope _storage;
         private bool _disposed;
 
         private PatternSet(IReadOnlyList<PosixRegexMatcher> posix, IReadOnlyList<PcreRegexMatcher> perl,
-            IMemoryBudget memoryBudget)
+            IMemoryScope storage)
         {
             _compiledRegexes = posix;
             _compiledPcreRegexes = perl;
-            _decodedMemory = new MemoryCapacity(memoryBudget, 0);
-            _normalizedOutput = new ByteMemoryBuilder(0, memoryBudget);
+            _storage = storage;
+            _input = new GrepRegexInput(storage);
         }
 
         public static PatternSet Build(IReadOnlyList<ReadOnlyMemory<byte>> patterns, GrepRegexOptions args,
-            IMemoryBudget memoryBudget, CancellationToken cancellationToken)
+            IMemoryScope memoryBudget, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var needsOnlyMatchExtraction = args.ExtractMatches;
@@ -325,13 +331,15 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
             return result;
         }
 
-        public bool TryCountMatchingRecords(ReadOnlySpan<byte> window, byte terminator,
-            CancellationToken cancellationToken, out int matches)
+        public int CountMatchingRecords(ReadOnlyMemory<byte> records, byte terminator,
+            CancellationToken cancellationToken, out int bytesConsumed)
         {
-            matches = 0;
+            bytesConsumed = 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            var window = records.Span;
             if (_literalAlternatives is not { } words || window.Length > 65536 ||
                 !window.IsEmpty && window[^1] != terminator)
-                return false;
+                return IGrepRegex.CountByRecord(this, records, terminator, cancellationToken, out bytesConsumed);
 
             // Remember the next occurrence of each alternative. A frequent word must
             // not cause repeated scans of the whole remaining window for a rare one.
@@ -339,8 +347,9 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
             next.Fill(-1);
             foreach (var word in words)
                 if (word.Length == 0 || word.AsSpan().Contains(terminator))
-                    return false;
+                    return IGrepRegex.CountByRecord(this, records, terminator, cancellationToken, out bytesConsumed);
 
+            var matches = 0;
             var start = 0;
             while (start < window.Length)
             {
@@ -359,8 +368,10 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                     break;
                 matches++;
                 start = hit + window[hit..].IndexOf(terminator) + 1;
+                bytesConsumed = start;
             }
-            return true;
+            bytesConsumed = window.Length;
+            return matches;
         }
 
         public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
@@ -428,7 +439,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                 }
                 catch (PcreMatchException ex) when (IsMalformedUtf8(ex.ErrorCode))
                 {
-                    utf8Line = NormalizeMalformedUtf8(utf8Line, _decodedMemory, _normalizedOutput);
+                    utf8Line = _input.NormalizeMalformedUtf8(utf8Line);
                     return MatchWithJitFallback(
                         matchBuffer, utf8Line.Span, 0, PcreMatchOptions.NoUtfCheck, callout: null).Success;
                 }
@@ -474,18 +485,6 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                 && code <= (int)PcreErrorCode.Utf8Err1;
         }
 
-        private static ReadOnlyMemory<byte> NormalizeMalformedUtf8(ReadOnlyMemory<byte> text, MemoryCapacity decodedMemory, ByteMemoryBuilder output)
-        {
-            // Admit the worst-case UTF-16 length before invoking replacement fallback,
-            // which can itself allocate while counting characters in malformed input.
-            decodedMemory.Resize((long)sizeof(char) * text.Length);
-            var decoded = Encoding.UTF8.GetString(text.Span);
-            output.Truncate(0);
-            var encoded = output.AppendSpan(Encoding.UTF8.GetByteCount(decoded));
-            Encoding.UTF8.GetBytes(decoded.AsSpan(), encoded);
-            return output.ToMemory();
-        }
-
         public void Dispose()
         {
             if (_disposed)
@@ -494,8 +493,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
             }
 
             _disposed = true;
-            _decodedMemory.Dispose();
-            _normalizedOutput.Dispose();
+            _input.Dispose();
             foreach (var matcher in _compiledRegexes)
             {
                 matcher.Dispose();
@@ -505,6 +503,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
             {
                 matcher.Dispose();
             }
+            _storage.Dispose();
         }
 
         private readonly record struct OnlyMatchCandidate(int Index, int Length)
@@ -772,7 +771,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                         }
                         catch (PcreMatchException ex) when (IsMalformedUtf8(ex.ErrorCode))
                         {
-                            _lineBytes = NormalizeMalformedUtf8(_lineBytes, patternSet._decodedMemory, patternSet._normalizedOutput);
+                            _lineBytes = patternSet._input.NormalizeMalformedUtf8(_lineBytes);
                             candidate = FindPosixCandidate(
                                 matcher,
                                 startIndex: 0,

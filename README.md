@@ -299,9 +299,13 @@ var options = UnixToolOptions.Default
 var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 ```
 
-Compiled grep expressions can also implement `IGrepRecordCounter`. This optional interface counts matching records in a borrowed window of whole records. The example provider uses it for short ASCII alternatives after compilation. Expressions that can report per-record errors use the regular matching path.
+For managed grep selection and counting, use [`Utf8RegexSearchEngine`](examples/utf8/Utf8RegexSearchEngine.cs) with [Lokad.Utf8Regex.Posix](#regular-expression-providers). It calls `Utf8PosixRegex.IsMatch` once per expression until one matches the record. A line containing both `ERROR` and `WARN` contributes one to `grep -Ec 'ERROR|WARN'`.
 
-Both fixed strings and the example regex provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
+The adapter supports the profile's GNU basic and extended syntax, including `-i`. Use `new Utf8RegexSearchEngine(PcreNetSearchRegexEngine.Instance)` to delegate `rg`, Perl patterns, `-w`, `-x`, match extraction and unsupported syntax to PCRE.NET. Without a fallback, these requests return compilation errors. Malformed input bytes are replaced only in the matching subject. Grep keeps the original bytes for output.
+
+`IGrepRegex.CountMatchingRecords` counts matching records in a borrowed window. The default calls `IsMatch` on each complete record without copying it. The PCRE.NET example overrides this for short ASCII alternatives. Providers report the consumed byte count even on failure so a shared input can resume after the failing record. Grep retains any incomplete suffix.
+
+Both fixed strings and the PCRE.NET provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
 
 `grep -y` is an alias for `-i`. The last of `-i`, `-y` and `--no-ignore-case` selects the case mode. `grep -NUM` sets the same context as `-C NUM`. Explicit `-A` and `-B` override their respective sides. `-T` uses the known input size for numeric prefixes and adds a tab before content. `--line-buffered` sends each output record separately, including individual `-o` matches. `-U` preserves CR bytes. `--color=always` and `--colour=always` emit ANSI highlighting for matches and prefixes. A bare color flag also forces color. A final `never` or `auto` leaves pipe output plain. `-D skip` skips explicit FIFOs and device entries.
 
@@ -367,7 +371,20 @@ The package includes the [PCRE.NET providers](examples/) as optional source unde
 </ItemGroup>
 ```
 
-The [package smoke test](tests/Lokad.UnixTools.PackageSmoke) uses PCRE.NET 1.4.0. To try a substitution, supply your `IShellHost` with text on its standard input.
+For a managed grep provider alone, use the following references and select `UnixToolOptions.Default.WithSearchRegexEngine(new Utf8RegexSearchEngine())` with the namespaces shown in [Search](#search).
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Lokad.UnixTools" GeneratePathProperty="true" />
+  <PackageReference Include="Lokad.Utf8Regex.Posix" />
+  <Compile Include="$(PkgLokad_UnixTools)/regex/GrepRegexInput.cs" LinkBase="Regex" />
+  <Compile Include="$(PkgLokad_UnixTools)/regex/utf8/*.cs" LinkBase="Regex" />
+</ItemGroup>
+```
+
+The [package smoke test](tests/Lokad.UnixTools.PackageSmoke) uses both providers with PCRE.NET 1.4.0 and Lokad.Utf8Regex.Posix 0.6.0. It includes `regex/**/*.cs` once. The UnixTools library itself depends on neither provider.
+
+To try a PCRE.NET substitution, supply your `IShellHost` with text on its standard input.
 
 ```csharp
 using Lokad.UnixTools;
