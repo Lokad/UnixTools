@@ -35,13 +35,15 @@ public sealed partial class Grep
             _fixedSearchPlan = FixedStringSearchPlan.Empty;
         }
 
-        public static PatternSetBuildResult Build(
+        public static PatternSet? TryBuild(
             List<ReadOnlyMemory<byte>> patterns,
             GrepArgs args,
             IUnixSearchRegexEngine? engine,
             IMemoryBudget memoryBudget,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            out ReadOnlyMemory<byte> diagnostic)
         {
+            diagnostic = default;
             DeduplicatePatterns(patterns, cancellationToken);
 
             static void DeduplicatePatterns(List<ReadOnlyMemory<byte>> source, CancellationToken cancellationToken)
@@ -75,22 +77,27 @@ public sealed partial class Grep
                 && !args.ListFilesOnly
                 && !args.Quiet;
             if (patterns.Count == 0)
-                return PatternSetBuildResult.FromPatternSet(Empty);
+                return Empty;
             if (args.UseFixedStrings)
             {
                 var plan = new FixedStringSearchPlan(patterns, args.IgnoreCase, needsOnlyMatchExtraction, null, cancellationToken);
-                return PatternSetBuildResult.FromPatternSet(new PatternSet(plan, patterns, args.IgnoreCase, args.WordMatch, args.WholeLine));
+                return new PatternSet(plan, patterns, args.IgnoreCase, args.WordMatch, args.WholeLine);
             }
 
             if (engine is null)
-                return PatternSetBuildResult.FromError("grep: a regular expression engine is required\n"u8.ToArray());
+            {
+                diagnostic = "grep: a regular expression engine is required\n"u8.ToArray();
+                return null;
+            }
 
             var syntax = args.UsePerlRegex ? GrepRegexSyntax.Perl :
                 args.UseExtendedRegex ? GrepRegexSyntax.Extended : GrepRegexSyntax.Basic;
             var options = new GrepRegexOptions(syntax, args.IgnoreCase, args.WordMatch, args.WholeLine, needsOnlyMatchExtraction);
-            return engine.TryCompileGrep(patterns, options, memoryBudget, cancellationToken, out var regex, out var error)
-                ? PatternSetBuildResult.FromPatternSet(new PatternSet(regex))
-                : PatternSetBuildResult.FromError(Utf8Text.Encode($"grep: {error}\n"));
+            if (engine.TryCompileGrep(patterns, options, memoryBudget, cancellationToken, out var regex, out var error))
+                return new PatternSet(regex);
+
+            diagnostic = Utf8Text.Encode($"grep: {error}\n");
+            return null;
         }
 
         private IGrepRegex? Regex { get; }
@@ -245,28 +252,6 @@ public sealed partial class Grep
                 if (_usesFixedCursor)
                     _fixedCursor.Dispose();
             }
-        }
-
-        public readonly struct PatternSetBuildResult
-        {
-            private PatternSetBuildResult(PatternSet patternSet, ReadOnlyMemory<byte> error, bool success)
-            {
-                PatternSet = patternSet;
-                Error = error;
-                Success = success;
-            }
-
-            public PatternSet PatternSet { get; }
-
-            public ReadOnlyMemory<byte> Error { get; }
-
-            public bool Success { get; }
-
-            public static PatternSetBuildResult FromPatternSet(PatternSet patternSet) =>
-                new(patternSet, ReadOnlyMemory<byte>.Empty, success: true);
-
-            public static PatternSetBuildResult FromError(ReadOnlyMemory<byte> error) =>
-                new(Empty, error, success: false);
         }
     }
 }

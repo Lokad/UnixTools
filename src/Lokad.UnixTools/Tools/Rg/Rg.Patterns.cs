@@ -69,14 +69,16 @@ public sealed partial class Rg
             _hasNonAsciiPattern = patterns.Any(pattern => !Ascii.IsValid(pattern.Span));
         }
 
-        public static PatternSetBuildResult Build(
+        public static PatternSet? TryBuild(
             IReadOnlyList<ReadOnlyMemory<byte>> patterns,
             RgArgs args,
             IUnixSearchRegexEngine? engine,
             IMemoryBudget memoryBudget,
             Action<int>? scanProgress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            out ReadOnlyMemory<byte> diagnostic)
         {
+            diagnostic = default;
             var checkTerminator = args.FixedString && args.MaxMatches != 0 && !args.Multiline && !args.UsePcre2;
             var terminator = args.NullData ? (byte)0 : (byte)'\n';
             var hasUpperCase = false;
@@ -85,8 +87,10 @@ public sealed partial class Rg
                 cancellationToken.ThrowIfCancellationRequested();
                 var remaining = patterns[index].Span;
                 if (checkTerminator && (remaining.Contains(terminator) || args.Crlf && remaining.Contains((byte)'\r')))
-                    return PatternSetBuildResult.FromError(
-                        "rg: a literal record terminator is not allowed in a pattern without --multiline\n"u8.ToArray());
+                {
+                    diagnostic = "rg: a literal record terminator is not allowed in a pattern without --multiline\n"u8.ToArray();
+                    return null;
+                }
                 var runeIndex = 0;
                 var offset = 0;
                 while (!remaining.IsEmpty)
@@ -94,8 +98,11 @@ public sealed partial class Rg
                     if ((++runeIndex & 4095) == 0)
                         cancellationToken.ThrowIfCancellationRequested();
                     if (Rune.DecodeFromUtf8(remaining, out var rune, out var consumed) != System.Buffers.OperationStatus.Done)
-                        return PatternSetBuildResult.FromError(Utf8Text.Encode(
-                            $"rg: pattern {index + 1}: found invalid UTF-8 in pattern at byte offset {offset}\n"));
+                    {
+                        diagnostic = Utf8Text.Encode(
+                            $"rg: pattern {index + 1}: found invalid UTF-8 in pattern at byte offset {offset}\n");
+                        return null;
+                    }
                     if (args.SmartCase && !hasUpperCase)
                         hasUpperCase = Rune.IsUpper(rune);
                     offset += consumed;
@@ -103,29 +110,32 @@ public sealed partial class Rg
                 }
             }
             if (args.MaxMatches == 0)
-                return PatternSetBuildResult.FromPatternSet(Empty);
+                return Empty;
             var ignoreCase = args.IgnoreCase || args.SmartCase && !hasUpperCase;
             var boundary = args.WholeLine
                 ? !args.Multiline ? LiteralBoundary.Record : args.Crlf ? LiteralBoundary.CrlfLine : LiteralBoundary.Line
                 : args.WordMatch ? LiteralBoundary.Word : LiteralBoundary.None;
             if (args.FixedString || patterns.Count == 0)
             {
-                return PatternSetBuildResult.FromPatternSet(new PatternSet(
-                        patterns,
-                        null,
-                        ignoreCase,
-                        boundary)
-                    {
-                        Crlf = args.Crlf,
-                        Terminator = args.NullData ? (byte)0 : (byte)'\n',
-                        MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
-                        ScanProgress = scanProgress,
-                        PrintEmptyMultilineMatches = true
-                    });
+                return new PatternSet(
+                    patterns,
+                    null,
+                    ignoreCase,
+                    boundary)
+                {
+                    Crlf = args.Crlf,
+                    Terminator = args.NullData ? (byte)0 : (byte)'\n',
+                    MultilineCountsOccurrences = patterns.Any(pattern => pattern.Span.IndexOf((byte)'\n') >= 0),
+                    ScanProgress = scanProgress,
+                    PrintEmptyMultilineMatches = true
+                };
             }
 
             if (engine is null)
-                return PatternSetBuildResult.FromError("rg: a regular expression engine is required\n"u8.ToArray());
+            {
+                diagnostic = "rg: a regular expression engine is required\n"u8.ToArray();
+                return null;
+            }
 
             var options = new RgRegexOptions(args.UsePcre2, args.Multiline, args.Count && args.OnlyMatching,
                 ignoreCase, args.WordMatch)
@@ -138,16 +148,19 @@ public sealed partial class Rg
             // hide a whole-line alternative. Keep the provider's original capture numbers.
             var expressions = args.WholeLine ? patterns.Select(AnchorLine).ToArray() : patterns;
             if (!engine.TryCompileRg(expressions, options, memoryBudget, cancellationToken, out var regex, out var error))
-                return PatternSetBuildResult.FromError(Utf8Text.Encode($"rg: {error}\n"));
+            {
+                diagnostic = Utf8Text.Encode($"rg: {error}\n");
+                return null;
+            }
 
-            return PatternSetBuildResult.FromPatternSet(new PatternSet(
+            return new PatternSet(
                 patterns, regex, ignoreCase, boundary)
             {
                 Crlf = args.Crlf,
                 Terminator = args.NullData ? (byte)0 : (byte)'\n',
                 MultilineCountsOccurrences = regex.MultilineCountsOccurrences,
                 PrintEmptyMultilineMatches = regex.PrintEmptyMultilineMatches
-            });
+            };
 
             ReadOnlyMemory<byte> AnchorLine(ReadOnlyMemory<byte> pattern)
             {
@@ -202,28 +215,6 @@ public sealed partial class Rg
                 seen = true;
                 yield return span;
             }
-        }
-
-        public readonly struct PatternSetBuildResult
-        {
-            private PatternSetBuildResult(PatternSet patternSet, ReadOnlyMemory<byte> error, bool success)
-            {
-                PatternSet = patternSet;
-                Error = error;
-                Success = success;
-            }
-
-            public PatternSet PatternSet { get; }
-
-            public ReadOnlyMemory<byte> Error { get; }
-
-            public bool Success { get; }
-
-            public static PatternSetBuildResult FromPatternSet(PatternSet patternSet) =>
-                new(patternSet, ReadOnlyMemory<byte>.Empty, success: true);
-
-            public static PatternSetBuildResult FromError(ReadOnlyMemory<byte> error) =>
-                new(Empty, error, success: false);
         }
     }
 }

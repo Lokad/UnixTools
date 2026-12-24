@@ -276,7 +276,7 @@ public sealed partial class Rg
 
         // Failed pattern files stop before search with status 2; partial patterns are unused.
         // --no-messages suppresses the read diagnostic, while --quiet does not.
-        async Task<(PatternSet PatternSet, int ExitCode)> LoadPatternSetAsync()
+        async Task<PatternSet?> LoadPatternSetAsync()
         {
             var loader = new SearchPatternLoader(budget.MemoryBudget);
             if (await loader.LoadAsync(host, _stdIn, _inlinePatterns, _patternFiles, splitInline: false, cancellationToken)
@@ -285,18 +285,14 @@ public sealed partial class Rg
                 await ReportFileErrorAsync(diagnostics,
                         ShellToolErrors.FormatPathError("rg", failure.Path.Display, failure.Error), cancellationToken)
                     .ConfigureAwait(false);
-                return (PatternSet.Empty, 2);
+                return null;
             }
             var orderedPatterns = loader.ReserveCompilation();
-            var patternSetBuild = PatternSet.Build(orderedPatterns, _args, _options.SearchRegexEngine,
-                budget.MemoryBudget, scanProgress, cancellationToken);
-            if (!patternSetBuild.Success)
-            {
-                await diagnostics.WriteAsync(patternSetBuild.Error, cancellationToken).ConfigureAwait(false);
-                return (PatternSet.Empty, 2);
-            }
-
-            return (patternSetBuild.PatternSet, 0);
+            var patterns = PatternSet.TryBuild(orderedPatterns, _args, _options.SearchRegexEngine,
+                budget.MemoryBudget, scanProgress, cancellationToken, out var diagnostic);
+            if (patterns is null)
+                await diagnostics.WriteAsync(diagnostic, cancellationToken).ConfigureAwait(false);
+            return patterns;
         }
 
         if (_args.ListFiles)
@@ -305,11 +301,9 @@ public sealed partial class Rg
             return diagnostics.Result.IsError ? 2 : status;
         }
 
-        var patternSetLoad = await LoadPatternSetAsync().ConfigureAwait(false);
-        if (patternSetLoad.ExitCode != 0)
-            return patternSetLoad.ExitCode;
-
-        using var patternSet = patternSetLoad.PatternSet;
+        using var patternSet = await LoadPatternSetAsync().ConfigureAwait(false);
+        if (patternSet is null)
+            return 2;
         if (_args.MaxMatches == 0)
             return 1;
         var result = await ExecuteSearchAsync(patternSet).ConfigureAwait(false);

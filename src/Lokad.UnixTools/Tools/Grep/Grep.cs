@@ -934,26 +934,24 @@ public sealed partial class Grep : IShellTool
 
         using var patternMemory = host.MemoryBudget.CreateScope();
         FileTraversal traversal;
-        (PatternSet PatternSet, int ExitCode) patternSetLoad;
+        PatternSet? loadedPatterns;
         try
         {
             var rules = await LoadFiltersAsync(host, diagnostics, patternMemory, cancellationToken).ConfigureAwait(false);
             if (rules is null)
                 return 2;
             traversal = new FileTraversal(rules, _args.ExcludeDirs, _directories) { SkipDevices = _args.Devices == "skip" };
-            patternSetLoad = await LoadPatternSetAsync().ConfigureAwait(false);
+            loadedPatterns = await LoadPatternSetAsync().ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException)
         {
             patternMemory.Dispose();
             return await ReportMemoryRefusalAsync().ConfigureAwait(false);
         }
-        if (patternSetLoad.ExitCode != 0)
-        {
-            return patternSetLoad.ExitCode;
-        }
+        if (loadedPatterns is null)
+            return 2;
 
-        using var patternSet = patternSetLoad.PatternSet;
+        using var patternSet = loadedPatterns;
         if (_maxMatches == 0 && !_args.ListWithoutMatch)
         {
             return 1;
@@ -1023,7 +1021,7 @@ public sealed partial class Grep : IShellTool
             return 2;
         }
 
-        async Task<(PatternSet PatternSet, int ExitCode)> LoadPatternSetAsync()
+        async Task<PatternSet?> LoadPatternSetAsync()
         {
             var loader = new SearchPatternLoader(patternMemory);
             try
@@ -1033,24 +1031,20 @@ public sealed partial class Grep : IShellTool
                 {
                     await ReportReadErrorAsync(diagnostics, failure.Path.Display, failure.Error, cancellationToken)
                         .ConfigureAwait(false);
-                    return (PatternSet.Empty, 2);
+                    return null;
                 }
             }
             catch (SearchPatternLoader.LimitExceededException)
             {
                 await diagnostics.WriteAsync(Utf8Text.Encode(ErrorPatternLimit), cancellationToken).ConfigureAwait(false);
-                return (PatternSet.Empty, 2);
+                return null;
             }
 
-            var patternSetBuild = PatternSet.Build(loader.ReserveCompilation(), _args, _options.SearchRegexEngine,
-                patternMemory, cancellationToken);
-            if (!patternSetBuild.Success)
-            {
-                await diagnostics.WriteAsync(patternSetBuild.Error, cancellationToken).ConfigureAwait(false);
-                return (PatternSet.Empty, 2);
-            }
-
-            return (patternSetBuild.PatternSet, 0);
+            var patterns = PatternSet.TryBuild(loader.ReserveCompilation(), _args, _options.SearchRegexEngine,
+                patternMemory, cancellationToken, out var diagnostic);
+            if (patterns is null)
+                await diagnostics.WriteAsync(diagnostic, cancellationToken).ConfigureAwait(false);
+            return patterns;
         }
 
         // Opens overlap, but grep still streams the selected descriptor. In particular, a late
