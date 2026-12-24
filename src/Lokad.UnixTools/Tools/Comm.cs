@@ -140,7 +140,14 @@ public sealed class Comm : IShellTool
     {
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         var retainedRecordBytes = new long[2];
-        var counts = new long[3];
+        var counts = _args.Total ? new long[3] : null;
+        // A hidden column has no separators or record to write.
+        int[] separators =
+        [
+            _args.SuppressFirst ? -1 : 0,
+            _args.SuppressSecond ? -1 : _args.SuppressFirst ? 0 : 1,
+            _args.SuppressCommon ? -1 : (_args.SuppressFirst ? 0 : 1) + (_args.SuppressSecond ? 0 : 1)
+        ];
         var order = new MergeOrder(_order, ignoreCase: false);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
@@ -163,6 +170,7 @@ public sealed class Comm : IShellTool
 
         var sharedInput = TextToolIO.ReferToSameStandardInput(_operands);
         var borrowed = new ReadOnlyMemory<byte>[2];
+        var consumed = new int[2];
         var failed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
@@ -177,6 +185,8 @@ public sealed class Comm : IShellTool
         }
         finally
         {
+            CommitPrefix(0);
+            CommitPrefix(1);
             closeFailure = await TextToolIO.CloseInputsAsync(host, inputs,
                 operationFailed: failed || output.Result.IsError || TextToolIO.HasReadFailure(inputs)).ConfigureAwait(false);
         }
@@ -199,9 +209,15 @@ public sealed class Comm : IShellTool
                     : order.Compare(left.Value.Content, right.Value.Content);
                 var column = comparison < 0 ? CommColumn.First : comparison > 0 ? CommColumn.Second : CommColumn.Common;
                 order.SawUnpaired |= column != CommColumn.Common;
-                counts[(int)column]++;
-                var record = comparison > 0 ? right.GetValueOrDefault() : left.GetValueOrDefault();
-                await WriteColumnAsync(record, column).ConfigureAwait(false);
+                if (counts != null)
+                    counts[(int)column]++;
+                var prefix = separators[(int)column];
+                if (prefix >= 0)
+                {
+                    var record = comparison > 0 ? right.GetValueOrDefault() : left.GetValueOrDefault();
+                    if (prefix != 0 || !output.TryWriteRecord(record.Content.Span, _terminator))
+                        await WriteDelimitedAsync(record, prefix).ConfigureAwait(false);
+                }
                 if (comparison <= 0 && output.IsOpen)
                 {
                     if (!TryAdvance(0, out left))
@@ -219,7 +235,7 @@ public sealed class Comm : IShellTool
             }
 
             var readFailed = TextToolIO.HasReadFailure(inputs);
-            if (_args.Total && !order.ShouldStop && !sharedInput && !readFailed && output.IsOpen)
+            if (counts != null && !order.ShouldStop && !sharedInput && !readFailed && output.IsOpen)
             {
                 foreach (var count in counts)
                 {
@@ -258,13 +274,25 @@ public sealed class Comm : IShellTool
             var content = window[..end];
             order.Observe(index, content);
             borrowed[index] = window[(end + 1)..];
-            inputs[index].GetRecordReader(DelimitedRecordStorage.Retained).SkipBufferedRecords(end + 1);
+            consumed[index] += end + 1;
             record = new DelimitedRecord(content, true);
             return true;
         }
 
+        // An independent input keeps the same borrow until refill or close. Commit its
+        // consumed prefix once per window, including on early stop. Shared stdin never
+        // enters this path because the other input must see each advancement immediately.
+        void CommitPrefix(int index)
+        {
+            if (consumed[index] == 0)
+                return;
+            inputs[index].GetRecordReader(DelimitedRecordStorage.Retained).SkipBufferedRecords(consumed[index]);
+            consumed[index] = 0;
+        }
+
         async ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
         {
+            CommitPrefix(index);
             var reader = inputs[index].GetRecordReader(DelimitedRecordStorage.Retained);
             // The two current records overlap the new read. Refund older records, but retain
             // both readers' raw buffers and the same backing-capacity estimate used by diff.
@@ -299,26 +327,6 @@ public sealed class Comm : IShellTool
         {
             await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
                 output, cancellationToken).ConfigureAwait(false);
-        }
-
-        ValueTask WriteColumnAsync(DelimitedRecord record, CommColumn column)
-        {
-            if (column == CommColumn.First && _args.SuppressFirst
-                || column == CommColumn.Second && _args.SuppressSecond
-                || column == CommColumn.Common && _args.SuppressCommon)
-            {
-                return ValueTask.CompletedTask;
-            }
-
-            var separators = column switch
-            {
-                CommColumn.First => 0,
-                CommColumn.Second => _args.SuppressFirst ? 0 : 1,
-                CommColumn.Common => (_args.SuppressFirst ? 0 : 1) + (_args.SuppressSecond ? 0 : 1),
-                _ => throw new ArgumentOutOfRangeException(nameof(column))
-            };
-            return separators == 0 && output.TryWriteRecord(record.Content.Span, _terminator)
-                ? ValueTask.CompletedTask : WriteDelimitedAsync(record, separators);
         }
 
         async ValueTask WriteDelimitedAsync(DelimitedRecord record, int separators)
