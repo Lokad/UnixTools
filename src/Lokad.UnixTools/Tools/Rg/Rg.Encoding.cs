@@ -326,6 +326,57 @@ public sealed partial class Rg
             return null;
         }
 
+        // A regular file count needs neither line offsets nor a retained copy. Leave the
+        // first binary window, transcoded input and long records to the normal framing path.
+        internal async ValueTask<(int Matches, bool Complete)> CountFilePrefixAsync(
+            ReadOnlyMemory<byte> literal, CancellationToken token)
+        {
+            var matches = 0;
+            try
+            {
+                if (!_initialized && await InitializeAsync(token).ConfigureAwait(false) is { } failure)
+                {
+                    ReadError = failure;
+                    return (0, true);
+                }
+
+                while (!Streaming && !NulOffset.HasValue)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var borrow = await _read(DescriptorReadRequest.UpTo(DescriptorReader.BufferSize), token)
+                        .ConfigureAwait(false);
+                    // Like DescriptorReader.ReadLinesAsync, never publish a failed refill.
+                    if (borrow.Result.Error is { } error)
+                    {
+                        ReadError = error;
+                        return (matches, true);
+                    }
+                    var bytes = borrow.Content.Span;
+                    if (bytes.IsEmpty)
+                        return (matches, true);
+                    var length = borrow.Result.ReachedEoF ? bytes.Length : bytes.LastIndexOf((byte)'\n') + 1;
+                    if (length == 0)
+                        break;
+
+                    Probe(bytes[..length]);
+                    if (NulOffset.HasValue)
+                        break;
+                    matches += CountMatchingLines(bytes[..length], literal.Span, token);
+                    borrow.Consume(length);
+                    _position += length;
+                    _probedAhead = Math.Max(0, _probedAhead - length);
+                    if (borrow.Result.ReachedEoF)
+                        return (matches, true);
+                }
+                return (matches, false);
+            }
+            catch (Exception exception) when (IsReadFailure(exception))
+            {
+                SetFailure(exception, token);
+                return (matches, true);
+            }
+        }
+
         internal async ValueTask<ReadResult> ReadLinesAsync(int limit, IMemoryBudget destinationBudget, CancellationToken cancellationToken)
         {
             if (HadReadError)

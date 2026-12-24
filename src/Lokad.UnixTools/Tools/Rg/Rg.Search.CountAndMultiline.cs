@@ -10,6 +10,24 @@ namespace Lokad.UnixTools.Tools.Rg;
 
 public sealed partial class Rg
 {
+    // A count literal cannot contain LF. Resume after the matching line, even with multiple hits.
+    private static int CountMatchingLines(ReadOnlySpan<byte> remaining, ReadOnlySpan<byte> literal, CancellationToken token)
+    {
+        var count = 0;
+        while (!remaining.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            var hit = remaining.IndexOf(literal);
+            if (hit < 0) break;
+            count++;
+            remaining = remaining[(hit + literal.Length)..];
+            var end = remaining.IndexOf((byte)'\n');
+            if (end < 0) break;
+            remaining = remaining[(end + 1)..];
+        }
+        return count;
+    }
+
     private async Task<SearchOutcome> SearchCountOrMultilineAsync(
         IShellHost host,
         ShellDiagnosticWriter diagnostics,
@@ -54,29 +72,20 @@ public sealed partial class Rg
             ? patterns.CountLiteral : default;
         var stop = StopState.Waiting;
         var matchingLines = 0;
-        var count = 0;
-        while (!await reader.ReachedEof().ConfigureAwait(false))
+        var complete = false;
+        if (!literal.IsEmpty && !input.Streaming && !_args.JsonOutput)
+            (matchingLines, complete) = await input.CountFilePrefixAsync(literal, cancellationToken).ConfigureAwait(false);
+        var count = matchingLines;
+        while (!complete && !await reader.ReachedEof().ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (SkipBinary(path, input.NulOffset))
                 break;
             if (!literal.IsEmpty && reader.TakeTextBatch() is { IsEmpty: false } batch)
             {
-                // LF cannot occur in this needle. Count each matching record once,
-                // using only the already admitted decoded bytes.
-                var remaining = batch.Span;
-                while (!remaining.IsEmpty)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var hit = remaining.IndexOf(literal.Span);
-                    if (hit < 0) break;
-                    matchingLines++;
-                    count++;
-                    remaining = remaining[(hit + literal.Length)..];
-                    var end = remaining.IndexOf((byte)'\n');
-                    if (end < 0) break;
-                    remaining = remaining[(end + 1)..];
-                }
+                var matches = CountMatchingLines(batch.Span, literal.Span, cancellationToken);
+                matchingLines += matches;
+                count += matches;
                 continue;
             }
             using var lineMemory = budget.BeginTemporaryAllocation();

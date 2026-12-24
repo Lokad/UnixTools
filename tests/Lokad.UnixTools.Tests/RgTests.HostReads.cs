@@ -6,6 +6,22 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class RgTests
 {
     [Theory]
+    [InlineData(3)]
+    [InlineData(22)]
+    [InlineData(65536)]
+    public async Task FixedCountAcrossFileWindowsPreservesBomAndFinalRecord(int window)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = window };
+        host.AddFile("/input", "\uFEFFmatch match\r\nmiss\nmatch\n" + new string('x', 65535) + "match");
+        var tool = Assert.IsType<Rg>(SearchTestTools.ParseRg(BuildInvocation("rg", "-Fc", "match", "/input")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Rg_SearchesShortBorrowedWindowsWithoutSkippingTheFirstPrefix(bool buffered)

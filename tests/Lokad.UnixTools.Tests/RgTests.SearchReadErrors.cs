@@ -23,6 +23,7 @@ public sealed partial class RgTests
     [InlineData("-n", "/input:256:x\n/next:1:x\n")]
     [InlineData("-o", "/input:x\n/next:x\n")]
     [InlineData("-c", "/input:1\n/next:1\n")]
+    [InlineData("-Fc", "/input:1\n/next:1\n")]
     [InlineData("-C1", "/input-miss\n/input:x\n--\n/next:x\n")]
     [InlineData("--json-flat", "{\"type\":\"match\",\"path\":\"/input\",\"line_number\":256,\"line\":\"x\\n\"}\n{\"type\":\"match\",\"path\":\"/next\",\"line_number\":1,\"line\":\"x\\n\"}\n")]
     public async Task Rg_ReadFailureRetainsReturnedMatchesAndContinues(string option, string expected)
