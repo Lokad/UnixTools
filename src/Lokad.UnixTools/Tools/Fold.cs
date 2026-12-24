@@ -213,6 +213,7 @@ public sealed class Fold : IShellTool
         async ValueTask<ByteReadResult> ProcessInputAsync(FileDescriptor descriptor)
         {
             long column = 0, suffixColumn = 0;
+            var previousWidth = 1;
             // A blank is safe to publish immediately. Only bytes after the most recent
             // candidate break can move to the next line, including across reads.
             using var suffix = _spaces ? new ByteMemoryBuilder(0, host.MemoryBudget) : null;
@@ -254,7 +255,7 @@ public sealed class Fold : IShellTool
                     }
 
                     var next = Advance(column, value, width);
-                    if (next > _width && width > 0 && breakAfterBlank)
+                    if (next > _width && breakAfterBlank)
                     {
                         await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
                         hasLineContent = index != start || suffix is { Length: > 0 };
@@ -264,7 +265,7 @@ public sealed class Fold : IShellTool
                         breakAfterBlank = false;
                     }
                     // Blanks may leave a word that still does not fit, for instance before a tab.
-                    if (next > _width && width > 0 && hasLineContent)
+                    if (next > _width && hasLineContent)
                     {
                         await output.WriteAsync(buffer.AsMemory(start, index - start)).ConfigureAwait(false);
                         await output.WriteByteAsync((byte)'\n').ConfigureAwait(false);
@@ -285,6 +286,8 @@ public sealed class Fold : IShellTool
                     }
                     else if (breakAfterBlank)
                         suffixColumn = Advance(suffixColumn, value, width);
+                    if (value != (byte)'\b')
+                        previousWidth = width;
                 }
 
                 if (breakAfterBlank && !terminal && suffix != null)
@@ -306,7 +309,7 @@ public sealed class Fold : IShellTool
             {
                 (byte)'\n' => 0,
                 (byte)'\r' when _units != Units.Bytes => 0,
-                (byte)'\b' when _units != Units.Bytes => Math.Max(0, current - 1),
+                (byte)'\b' when _units != Units.Bytes => Math.Max(0, current - previousWidth),
                 (byte)'\t' when _units != Units.Bytes => current + 8 - current % 8,
                 _ => current + width
             };

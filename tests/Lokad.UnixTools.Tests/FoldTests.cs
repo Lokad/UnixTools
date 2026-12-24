@@ -12,6 +12,20 @@ namespace Lokad.UnixTools.Tests;
 public sealed class FoldTests
 {
     [Theory]
+    [InlineData("-w1", "漢\n\u0301\n漢\n\u200d\n漢\n\0\n漢\bX\n\t\n\u0301\n")]
+    [InlineData("-sw1", "漢\n\u0301\n漢\n\u200d\n漢\n\0\n漢\bX\n\t\n\u0301\n")]
+    [InlineData("-w2", "漢\u0301\n漢\u200d\n漢\0\n漢\bX\n\t\n\u0301\n")]
+    [InlineData("-cw1", "漢\n\u0301\n漢\n\u200d\n漢\n\0\n漢\bX\n\t\n\u0301\n")]
+    public async Task WrapAfterAnOversizeGlyphEvenBeforeZeroWidthInput(string option, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput("漢\u0301\n漢\u200d\n漢\0\n漢\bX\n\t\u0301\n");
+        var tool = Assert.IsType<Fold>(Fold.TryParse(BuildInvocation("fold", option)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Utf8Text.Encode(expected).ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-w2", "a\0b\na\u00ad\nb\na\u200bb\na\u0001\nb\n")]
     [InlineData("-cw2", "a\0\nb\na\u00ad\nb\na\u200b\nb\na\u0001\nb\n")]
     [InlineData("-bw2", "a\0\nb\na\n\u00ad\nb\na\n\u200b\nb\na\u0001\nb\n")]

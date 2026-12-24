@@ -58,7 +58,7 @@ public sealed class FoldTestsEndToEnd
     [InlineData("ééé", 2, "éé\né")]
     [InlineData("界界x", 3, "界\n界x")]
     [InlineData("e\u0301e\u0301x", 2, "e\u0301e\u0301\nx")]
-    [InlineData("界\u0301x", 1, "界\u0301\nx")]
+    [InlineData("界\u0301x", 1, "界\n\u0301x")]
     [InlineData("😀😀x", 3, "😀\n😀x")]
     [InlineData("abc", int.MaxValue, "abc")]
     public async Task Fold_PreservesCharactersAndLineEndings(string input, int width, string expected)
