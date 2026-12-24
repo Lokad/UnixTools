@@ -11,6 +11,8 @@ using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
 
+internal enum ArchiveListResult { Completed, OpenFailed, Failed }
+
 /// <summary>Reads one literal path list before archive processing begins.</summary>
 internal static class ArchiveFileLists
 {
@@ -18,7 +20,7 @@ internal static class ArchiveFileLists
     internal const int FileListPathOverheadBytes = 512;
     private const int FileListPathByteFactor = 16;
 
-    public static Task<bool> TryVisitAsync(
+    public static Task<ArchiveListResult> VisitAsync(
         IShellHost host,
         TextInputOperand operand,
         byte terminator,
@@ -31,7 +33,7 @@ internal static class ArchiveFileLists
         MemoryCapacity memory,
         CancellationToken ct)
     {
-        return TryReadRecordsAsync(host, operand, terminator, AppendPath, currentDirectory.Lookup.Path.Length,
+        return ReadRecordsAsync(host, operand, terminator, AppendPath, currentDirectory.Lookup.Path.Length,
             stdIn, stdOut, stdErr, toolName, memory, ct);
 
         string? AppendPath(string name)
@@ -47,7 +49,7 @@ internal static class ArchiveFileLists
     }
 
     /// <summary>The callback retains the decoded name or returns a validation diagnostic.</summary>
-    public static async Task<bool> TryReadRecordsAsync(
+    public static async Task<ArchiveListResult> ReadRecordsAsync(
         IShellHost host,
         TextInputOperand operand,
         byte terminator,
@@ -67,7 +69,7 @@ internal static class ArchiveFileLists
                 host, [operand], stdIn, stdOut, stdErr, toolName, TextInputErrorMode.Report,
                 ReserveMemory, terminator, ct).ConfigureAwait(false);
             if (inputs is null)
-                return false;
+                return ArchiveListResult.OpenFailed;
             TextInputFailure? listCloseError = null;
             var listCompleted = false;
             try
@@ -88,7 +90,7 @@ internal static class ArchiveFileLists
                 {
                     await host.WriteAsync(stdErr, ShellToolErrors.FormatReadError(toolName, input.DisplayName, readError), ct)
                         .ConfigureAwait(false);
-                    return false;
+                    return ArchiveListResult.Failed;
                 }
                 listCompleted = true;
             }
@@ -99,9 +101,9 @@ internal static class ArchiveFileLists
             if (listCloseError is { } listFailure)
             {
                 await host.WriteAsync(stdErr, ShellToolErrors.FormatPathError(toolName, listFailure.Input.DisplayName, listFailure.Error), ct).ConfigureAwait(false);
-                return false;
+                return ArchiveListResult.Failed;
             }
-            return true;
+            return ArchiveListResult.Completed;
         }
         catch (MemoryBudgetExceededException)
         {
@@ -124,10 +126,10 @@ internal static class ArchiveFileLists
             memory.Grow(bytes);
         }
 
-        async Task<bool> ReportAsync(string message, CancellationToken token)
+        async Task<ArchiveListResult> ReportAsync(string message, CancellationToken token)
         {
             await host.WriteAsync(stdErr, message, token).ConfigureAwait(false);
-            return false;
+            return ArchiveListResult.Failed;
         }
     }
 }

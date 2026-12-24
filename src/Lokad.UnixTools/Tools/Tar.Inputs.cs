@@ -183,8 +183,9 @@ public sealed partial class Tar
             }
             if (source is ExclusionFile filePatterns)
             {
-                if (!await ArchiveFileLists.TryReadRecordsAsync(host, filePatterns.Input, (byte)'\n', AddExclusion,
-                        0, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
+                if (await ArchiveFileLists.ReadRecordsAsync(host, filePatterns.Input, (byte)'\n', AddExclusion,
+                        0, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false)
+                    != ArchiveListResult.Completed)
                     return 2;
                 group = null;
                 continue;
@@ -244,15 +245,16 @@ public sealed partial class Tar
                 duplicate = true;
                 continue;
             }
-            if (!await ArchiveFileLists.TryVisitAsync(host, list.Input, separator, (name, path) =>
+            var result = await ArchiveFileLists.VisitAsync(host, list.Input, separator, (name, path) =>
                 {
                     if (writingSources)
                         Append(path);
                     else
                         filters.Add(new MemberRequest(name, directory, recursive, list.Matching));
                 },
-                    directory, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false))
-                return 1;
+                    directory, _stdIn, _stdOut, _stdErr, "tar", memory, cancellationToken).ConfigureAwait(false);
+            if (result != ArchiveListResult.Completed)
+                return result == ArchiveListResult.OpenFailed ? 2 : 1;
         }
 
         var selection = new ReadSelection(directory, filters, new Exclusions(patterns, patterns.Count));

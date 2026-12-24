@@ -434,10 +434,10 @@ public sealed partial class Zip : IShellTool
                 if (!memory.TryResize((long)ArchiveFileLists.FileListPathOverheadBytes * _paths.Count))
                     return await ReportAsync("zip: shared memory budget exhausted\n", ct).ConfigureAwait(false);
                 var listedPaths = new List<ResolvedPath>();
-                if (!await ArchiveFileLists.TryVisitAsync(host, TextInputOperand.StandardInput, (byte)'\n',
+                if (await ArchiveFileLists.VisitAsync(host, TextInputOperand.StandardInput, (byte)'\n',
                         (_, path) => listedPaths.Add(path), ResolvedPath.FromDirectory(_currentDirectory),
                         _stdIn, _stdOut, _stdErr, "zip", memory, ct)
-                    .ConfigureAwait(false))
+                    .ConfigureAwait(false) != ArchiveListResult.Completed)
                     return 1;
                 // Info-ZIP processes the list before the command-line names.
                 listedPaths.AddRange(_paths);
@@ -528,8 +528,8 @@ public sealed partial class Zip : IShellTool
             var names = new List<string>(_deletePatterns.Count);
             foreach (var pattern in _deletePatterns)
                 AddPattern(pattern);
-            if (_namesFromStdin && !await ArchiveFileLists.TryReadRecordsAsync(host, TextInputOperand.StandardInput,
-                    (byte)'\n', AddPattern, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct).ConfigureAwait(false))
+            if (_namesFromStdin && await ArchiveFileLists.ReadRecordsAsync(host, TextInputOperand.StandardInput,
+                    (byte)'\n', AddPattern, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct).ConfigureAwait(false) != ArchiveListResult.Completed)
                 return 1;
             if (names.Count == 0)
                 return await NothingSelectedAsync().ConfigureAwait(false);
@@ -600,9 +600,9 @@ public sealed partial class Zip : IShellTool
                         await ReportAsync("zip: invalid pattern file\n", ct).ConfigureAwait(false);
                         return null;
                     }
-                    if (!await ArchiveFileLists.TryReadRecordsAsync(host, new TextInputOperand(path), (byte)'\n',
+                    if (await ArchiveFileLists.ReadRecordsAsync(host, new TextInputOperand(path), (byte)'\n',
                             AddPattern, 0, _stdIn, _stdOut, _stdErr, "zip", memory, ct)
-                        .ConfigureAwait(false))
+                        .ConfigureAwait(false) != ArchiveListResult.Completed)
                         return null;
                 }
             }

@@ -212,14 +212,20 @@ public sealed partial class TarTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task Tar_MissingFileList_PreservesArchive()
+    [Theory]
+    [InlineData("-cf /archive.tar -T /missing")]
+    [InlineData("-cf /archive.tar a --files-from=/missing")]
+    [InlineData("-tf /archive.tar -T /missing")]
+    [InlineData("-cf - -T /missing")]
+    public async Task Tar_MissingFileList_PreservesArchive(string arguments)
     {
         var host = new MockFileSystem();
         host.AddFile("/archive.tar", "preserve");
-        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", "-cf", "/archive.tar", "-T", "/missing")));
+        host.AddFile("/a", "data");
+        var command = Assert.IsType<Tar>(Tar.TryParse(Invocation("tar", arguments.Split(' '))));
 
-        Assert.Equal(1, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(2, await command.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal("preserve", host.ReadFile("/archive.tar"));
         Assert.Contains("/missing", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
