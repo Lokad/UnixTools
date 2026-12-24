@@ -31,19 +31,16 @@ internal static class Driver
         if (options.ContainsKey("--input") || options.ContainsKey("--baseline") ||
             ParseStorage(options.GetValueOrDefault("--storage", "cas")) is not { } storage)
             return Usage();
+        var size = options.GetValueOrDefault("--scale", "small");
+        var scales = size == "all" ? Scale.Standard : Scale.All.Where(s => s.Name == size).ToArray();
+        var jobs = SelectJobs(storage, size, options.GetValueOrDefault("--case"));
+        if (scales.Count == 0 || jobs.Length == 0)
+            return Usage();
         if (!OperatingSystem.IsLinux())
         {
             Console.Error.WriteLine("The reference comparison requires Linux.");
             return 2;
         }
-        var size = options.GetValueOrDefault("--scale", "small");
-        var scales = size == "all" ? Scale.Standard : Scale.All.Where(s => s.Name == size).ToArray();
-        var jobs = Catalog.Jobs
-            .Where(j => storage == OutputStorage.Cas || Catalog.WritesFileContents(j))
-            .Where(j => options.TryGetValue("--case", out var id) ? j.Id == id : size != "pilot" || Catalog.IsPilot(j))
-            .ToArray();
-        if (scales.Count == 0 || jobs.Length == 0)
-            return Usage();
 
         if (args[0] == "compare")
         {
@@ -108,7 +105,13 @@ internal static class Driver
         return evidence.Trials.Any(t => t.Failure != null) ? 1 : 0;
     }
 
-    private static OutputStorage? ParseStorage(string name) => name switch
+    internal static Workload[] SelectJobs(OutputStorage storage, string size, string? id) =>
+        Catalog.Jobs
+            .Where(j => storage == OutputStorage.Cas || Catalog.WritesFileContents(j))
+            .Where(j => id != null ? j.Id == id : size != "pilot" || Catalog.IsPilot(j))
+            .ToArray();
+
+    internal static OutputStorage? ParseStorage(string name) => name switch
     {
         "cas" => OutputStorage.Cas,
         "tmpfs" => OutputStorage.Tmpfs,

@@ -4,13 +4,28 @@ namespace Lokad.UnixTools.Benchmarks.Tests;
 
 public sealed class TmpfsTests
 {
-    [Theory]
+    private sealed class LinuxTheoryAttribute : TheoryAttribute
+    {
+        public LinuxTheoryAttribute()
+        {
+            if (!OperatingSystem.IsLinux()) Skip = "Requires Linux tools and /dev/shm.";
+        }
+    }
+
+    private sealed class LinuxFactAttribute : FactAttribute
+    {
+        public LinuxFactAttribute()
+        {
+            if (!OperatingSystem.IsLinux()) Skip = "Requires Linux /dev/shm.";
+        }
+    }
+
+    [LinuxTheory]
     [InlineData("archive")]
     [InlineData("extract-selected")]
     [InlineData("split")]
     public async Task Control_matches_Linux_and_CAS(string id)
     {
-        if (!OperatingSystem.IsLinux()) return;
         var job = Catalog.Jobs.Single(j => j.Id == id);
         Assert.True(Catalog.WritesFileContents(job));
         var fixture = await new Fixtures(Scale.Small).CreateAsync(job.Input);
@@ -20,10 +35,9 @@ public sealed class TmpfsTests
         Assert.Equal(expected, (await cas.ManagedAsync()).Result);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Control_owns_independent_files_until_verification_finishes()
     {
-        if (!OperatingSystem.IsLinux()) return;
         var token = CancellationToken.None;
         string path;
         using (var files = new TmpfsOutputs())
@@ -54,9 +68,19 @@ public sealed class TmpfsTests
     }
 
     [Fact]
-    public async Task Control_rejects_jobs_without_file_writes_and_unknown_modes()
+    public void Control_selects_only_file_writers()
     {
-        Assert.Equal(2, await Driver.RunAsync(["verify", "--storage", "tmpfs", "--case", "copy"]));
-        Assert.Equal(2, await Driver.RunAsync(["verify", "--storage", "other", "--case", "split"]));
+        Assert.Empty(Driver.SelectJobs(OutputStorage.Tmpfs, "small", "copy"));
+        Assert.Single(Driver.SelectJobs(OutputStorage.Cas, "small", "copy"));
+        Assert.Equal(["archive", "extract-selected", "split"],
+            Driver.SelectJobs(OutputStorage.Tmpfs, "small", null).Select(job => job.Id).Order());
+    }
+
+    [Fact]
+    public void Storage_mode_is_explicit()
+    {
+        Assert.Equal(OutputStorage.Cas, Driver.ParseStorage("cas"));
+        Assert.Equal(OutputStorage.Tmpfs, Driver.ParseStorage("tmpfs"));
+        Assert.Null(Driver.ParseStorage("other"));
     }
 }

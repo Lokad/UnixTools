@@ -1,12 +1,20 @@
 # Replaying command behavior
 
-The tests use synthetic files and captured expectations. Both target frameworks
-run the same fixtures on Linux and Windows without starting external utilities.
+The library tests replay synthetic files and captured expectations on Linux
+and Windows without starting external utilities. The benchmark tests also
+include Linux integrations. They require a writable tmpfs at `/dev/shm` and
+GNU `tar` and `split` on PATH. The comparison runs with `LC_ALL=C` and
+`TZ=UTC`. Other platforms skip these integrations and still test job selection
+and storage modes.
 See the [build instructions](../README.md#build) for the commands.
 
 ## Linux references
 
-The compatibility cases added after 0.2.0 use `LC_ALL=C.UTF-8` and `TZ=UTC`.
+The compatibility cases added after 0.2.0 generally use `LC_ALL=C.UTF-8`
+and `TZ=UTC`. For the byte-preserving grep fixtures in `GrepBinaryTests`,
+use `LC_ALL=C`. In that locale a non-NUL byte outside UTF-8 does not by
+itself cause a binary match diagnostic.
+
 The reference versions used for these cases were Bash 5.3.9, GNU coreutils
 9.11, findutils 4.10.0, grep 3.12, sed 4.10, diffutils 3.12, gzip 1.14, tar
 1.35, glibc iconv 2.42, ripgrep 16, util-linux column 2.42.4, Info-ZIP zip
