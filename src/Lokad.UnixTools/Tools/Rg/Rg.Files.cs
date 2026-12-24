@@ -410,9 +410,6 @@ public sealed partial class Rg
     private DirectorySnapshotRequest ListingSnapshots => NeedsFileSnapshots
         ? DirectorySnapshotRequest.CaptureAvailable : DirectorySnapshotRequest.None;
 
-    private readonly record struct Discovery(ResolvedPath Path, FileSnapshotResult? File,
-        DirectoryListingResult? Listing, DirectoryAncestor? Ancestors);
-
     private async Task<bool> TraverseDirectoryAsync(
         IShellHost host,
         GlobRules globs,
@@ -450,36 +447,13 @@ public sealed partial class Rg
         var order = OrderEntries(entries);
         int EntryIndex(int index) => order?[index] ?? index;
         DirectoryEntry EntryAt(int index) => entries[EntryIndex(index)];
-        var keepGoing = true;
         using var directoryMemory = new MemoryCapacity(budget.MemoryBudget, 0);
         var globDirectory = GetGlobDirectoryPath(path.Absolute);
-        await foreach (var (childPath, capture, childListing, parents) in ListEntriesAsync().ConfigureAwait(false))
-        {
-            if (childListing is { } directoryListing)
-            {
-                if (!await TraverseDirectoryAsync(
-                        host,
-                        globs,
-                        childPath,
-                        depth + 1,
-                        ignore,
-                        parents,
-                        directoryListing,
-                        onFile,
-                        onError, flushFiles,
-                        budget, pendingMemory,
-                        cancellationToken)
-                    .ConfigureAwait(false))
-                    return false;
+        return await ListEntriesAsync().ConfigureAwait(false);
 
-                continue;
-            }
-
-            if (!await onFile(childPath, capture).ConfigureAwait(false))
-                return false;
-        }
-
-        return keepGoing;
+        Task<bool> VisitDirectoryAsync(ResolvedPath child, DirectoryListingResult children, DirectoryAncestor? parents) =>
+            TraverseDirectoryAsync(host, globs, child, depth + 1, ignore, parents, children, onFile,
+                onError, flushFiles, budget, pendingMemory, cancellationToken);
 
         // Sort siblings only. Keep command-line roots in operand order and visit a
         // directory's descendants before the next sibling, even if its name shares a prefix.
@@ -559,7 +533,7 @@ public sealed partial class Rg
 
         // Batch consecutive directory siblings, preserving depth-first file visits and diagnostics.
         // Drain before another host listing request; keep batches across already-listed siblings.
-        async IAsyncEnumerable<Discovery> ListEntriesAsync()
+        async Task<bool> ListEntriesAsync()
         {
             const int MaximumDirectories = 32;
             for (var index = 0; index < entries.Count;)
@@ -573,10 +547,7 @@ public sealed partial class Rg
                         continue;
                     if (!await flushFiles().ConfigureAwait(false) ||
                         !await onError(path, DirectoryEntry.InvalidName).ConfigureAwait(false))
-                    {
-                        keepGoing = false;
-                        yield break;
-                    }
+                        return false;
                     continue;
                 }
                 if (ancestors != null && next.Kind is FilePathKind.SymbolicLink or FilePathKind.Directory)
@@ -587,10 +558,7 @@ public sealed partial class Rg
                     if (next.IsDirectory && (atLimit || !Include(next)))
                         continue;
                     if (!await flushFiles().ConfigureAwait(false))
-                    {
-                        keepGoing = false;
-                        yield break;
-                    }
+                        return false;
                     // A link may become a file, in which case pending owns the path.
                     directoryMemory.Resize(0);
                     if (!TryChild(next.Name, directoryMemory, out var child))
@@ -601,10 +569,7 @@ public sealed partial class Rg
                     if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
                     {
                         if (!await onError(child, result.Error).ConfigureAwait(false))
-                        {
-                            keepGoing = false;
-                            yield break;
-                        }
+                            return false;
                         continue;
                     }
                     if (result.Info.Kind == FilePathKind.File && Include(new DirectoryEntry(next.Name, FilePathKind.File)))
@@ -612,7 +577,8 @@ public sealed partial class Rg
                         var bytes = directoryMemory.Bytes;
                         directoryMemory.Resize(0);
                         pendingMemory.Grow(bytes);
-                        yield return new Discovery(child, result.File, null, null);
+                        if (!await onFile(child, result.File).ConfigureAwait(false))
+                            return false;
                         continue;
                     }
                     if (result.Info.Kind != FilePathKind.Directory ||
@@ -621,25 +587,24 @@ public sealed partial class Rg
                     if (ancestors.Descend(next, result.Info) is not { } parents)
                     {
                         if (!await onError(child, new OperationError("File system loop found\n")).ConfigureAwait(false))
-                        {
-                            keepGoing = false;
-                            yield break;
-                        }
+                            return false;
                         continue;
                     }
                     if (atLimit)
                         continue;
                     var nested = await host.ListDirectoryAsync(child.Lookup, DirectoryMetadataRequest.Available,
                         ListingSnapshots, DirectoryAccessPattern.SingleDirectory, cancellationToken).ConfigureAwait(false);
-                    yield return new Discovery(child, null, nested, parents);
+                    if (!await VisitDirectoryAsync(child, nested, parents).ConfigureAwait(false))
+                        return false;
                     continue;
                 }
                 if (!next.IsDirectory)
                 {
                     index++;
-                    if (Include(next) && TryChild(next.Name, pendingMemory, out var child))
-                        yield return new Discovery(child,
-                            next.Snapshot is { } snap ? FileSnapshotResult.Success(snap) : null, null, null);
+                    if (Include(next) && TryChild(next.Name, pendingMemory, out var child) &&
+                        !await onFile(child, next.Snapshot is { } snap ? FileSnapshotResult.Success(snap) : null)
+                            .ConfigureAwait(false))
+                        return false;
                     continue;
                 }
 
@@ -662,10 +627,7 @@ public sealed partial class Rg
                 if (directories.Count == 0)
                     continue;
                 if (!await flushFiles().ConfigureAwait(false))
-                {
-                    keepGoing = false;
-                    yield break;
-                }
+                    return false;
                 var listings = await host.ListDirectoriesAsync(
                     directories.Select(directory => directory.Lookup).ToArray(), ListingMetadata, ListingSnapshots,
                     DirectoryAccessPattern.SingleDirectory,
@@ -673,9 +635,12 @@ public sealed partial class Rg
                 for (var i = 0; i < directories.Count; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return new Discovery(directories[i], null, listings[i], null);
+                    if (!await VisitDirectoryAsync(directories[i], listings[i], null).ConfigureAwait(false))
+                        return false;
                 }
             }
+
+            return true;
 
             bool Include(DirectoryEntry entry) =>
                 ShouldIncludeEntry(globs, globDirectory, ignore, path.Display, entry, cancellationToken);
