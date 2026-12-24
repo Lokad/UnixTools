@@ -1,4 +1,6 @@
 using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Formatting;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Commands;
 using Lokad.UnixTools.Tools;
 
@@ -6,6 +8,39 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class PrintfTests
 {
+    [Theory]
+    [InlineData("count", "beforeafter")]
+    [InlineData("invalid-name", "before")]
+    public void OutputOnlyFormattingValidatesCountNamesWithoutAssigning(string name, string expected)
+    {
+        var governor = new MemoryGovernor(65536);
+        using (var scope = governor.CreateScope())
+        {
+            var format = ShellValue.FromText("before%nafter");
+            ShellValue[] args = [ShellValue.FromText(name)];
+            Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(PrintfFormatting.Format(format, args, scope).Span));
+            var command = PrintfFormatting.EvaluateCommand(format, args, scope);
+            Assert.Equal(1, command.ExitCode);
+            Assert.Empty(command.Assignments);
+            Assert.Single(command.Diagnostics);
+            Assert.Equal("before", System.Text.Encoding.UTF8.GetString(command.Output.Span));
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void ImplicitTimestampsUseTheUnixEpoch()
+    {
+        var governor = new MemoryGovernor(65536);
+        using (var scope = governor.CreateScope())
+        {
+            var output = PrintfFormatting.Format(ShellValue.FromText("%(%s)T,%(%s)T"),
+                [ShellValue.FromText("-1"), ShellValue.FromText("-2")], scope);
+            Assert.Equal("0,0", System.Text.Encoding.UTF8.GetString(output.Span));
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData("0b", "0")]
     [InlineData("0b2", "0")]

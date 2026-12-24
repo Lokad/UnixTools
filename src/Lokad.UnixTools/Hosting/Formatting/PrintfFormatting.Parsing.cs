@@ -1,6 +1,5 @@
 using System;
 using System.Text;
-using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 
@@ -10,12 +9,8 @@ public static partial class PrintfFormatting
 {
     private sealed partial class Formatter
     {
-        public async ValueTask<PrintfResult> RunAsync(
-            Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
-            Func<ShellValue, ValueTask<bool>> reportDiagnostic)
+        public PrintfResult Run()
         {
-            var reportedDiagnostics = 0;
-            var diagnosticOutputClosed = false;
             using var timeMemory = new MemoryCapacity(memoryBudget, 0);
             try
             {
@@ -25,26 +20,23 @@ public static partial class PrintfFormatting
                 do
                 {
                     var argumentIndexAtCycleStart = _argumentIndex;
-                    _cycleOutputStart = _output.Length;
-                    await FormatCycleAsync().ConfigureAwait(false);
+                    FormatCycle();
 
                     if (_stop || _failed || _argumentIndex == argumentIndexAtCycleStart)
                         break;
                 }
                 while (_argumentIndex < arguments.Count);
 
-                await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 return BuildResult();
             }
             catch (MemoryBudgetExceededException)
             {
                 AddFatalDiagnostic("shared memory budget exhausted");
-                await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 return new PrintfResult(ReadOnlyMemory<byte>.Empty, [], _diagnostics, 1);
             }
             finally { _temporaryOutput?.Dispose(); _output.Dispose(); }
 
-            async ValueTask FormatCycleAsync()
+            void FormatCycle()
             {
                 for (var index = 0; index < format.Length && !_stop && !_failed;)
                 {
@@ -89,8 +81,7 @@ public static partial class PrintfFormatting
                     if (!TryParseSpecification(specificationStart, ref index, out var specification))
                         return;
 
-                    await ApplySpecificationAsync(specification).ConfigureAwait(false);
-                    await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
+                    ApplySpecification(specification);
                 }
             }
 
@@ -261,7 +252,7 @@ public static partial class PrintfFormatting
                 }
             }
 
-            async ValueTask ApplySpecificationAsync(FormatSpecification specification)
+            void ApplySpecification(FormatSpecification specification)
             {
                 switch (specification.Conversion)
                 {
@@ -297,10 +288,7 @@ public static partial class PrintfFormatting
                                 return;
                             }
 
-                            await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
-                            if (!_stop && !await assignCount(new PrintfVariableAssignment(
-                                    variable.ToUtf8String(), _output.Length - _cycleOutputStart)).ConfigureAwait(false))
-                                _stop = true;
+                            // Format validates the variable but owns no shell state.
                             return;
                         }
                     case 'T' when specification.TimeFormat != null:
@@ -314,9 +302,8 @@ public static partial class PrintfFormatting
 
                             var value = seconds switch
                             {
-                                -1 => timestamp,
-                                -2 => timestamp,
-                                _ => FromUnixTime(seconds, timestamp.Offset)
+                                -1 or -2 => DateTimeOffset.UnixEpoch,
+                                _ => FromUnixTime(seconds, TimeSpan.Zero)
                             };
 
                             try
@@ -639,16 +626,6 @@ public static partial class PrintfFormatting
                         AppendPadding(padding, (byte)' ');
                 }
 
-            }
-
-            async ValueTask ReportPendingDiagnosticsAsync()
-            {
-                while (!diagnosticOutputClosed && reportedDiagnostics < _diagnostics.Count)
-                    if (!await reportDiagnostic(_diagnostics[reportedDiagnostics++]).ConfigureAwait(false))
-                    {
-                        diagnosticOutputClosed = true;
-                        _stop = true;
-                    }
             }
 
             PrintfResult BuildResult() => new(

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
 
@@ -24,55 +23,21 @@ public static partial class PrintfFormatting
     /// </summary>
     /// <remarks>
     /// This output-only entry point uses the Unix epoch for the special <c>-1</c> and <c>-2</c>
-    /// timestamp arguments. Evaluator callers use <see cref="EvaluateAsync"/> with their configured timestamp.
+    /// timestamp arguments.
     /// Timestamp operands outside the range supported by <see cref="DateTimeOffset"/> also fall back to
     /// the Unix epoch instead of using Bash's wider platform-dependent <c>time_t</c> range.
     /// </remarks>
     public static ReadOnlyMemory<byte> Format(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget) =>
-        Evaluate(format, arguments, DateTimeOffset.UnixEpoch, memoryBudget).Output;
-
-    /// <summary>
-    /// Formats arguments and returns output, deferred variable assignments, and conversion diagnostics.
-    /// </summary>
-    internal static PrintfResult Evaluate(
-        ShellValue format,
-        IReadOnlyList<ShellValue> arguments,
-        DateTimeOffset timestamp, IMemoryBudget memoryBudget) => EvaluateSynchronously(format, arguments, timestamp, allowAssignments: true, memoryBudget);
-
-    /// <summary>Runs count writes and diagnostics in conversion order; false stops later formatting.</summary>
-    internal static ValueTask<PrintfResult> EvaluateAsync(
-        ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, IMemoryBudget memoryBudget,
-        Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
-        Func<ShellValue, ValueTask<bool>> reportDiagnostic) =>
-        new Formatter(format, arguments, timestamp, allowAssignments: true, memoryBudget).RunAsync(assignCount, reportDiagnostic);
+        new Formatter(format, arguments, allowAssignments: true, memoryBudget).Run().Output;
 
     /// <summary>Formats command output, rejecting the shell-only <c>%n</c> assignment.</summary>
     /// <remarks>Like <see cref="Format"/>, uses the Unix epoch for implicit timestamps.</remarks>
     public static PrintfResult EvaluateCommand(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget) =>
-        EvaluateSynchronously(format, arguments, DateTimeOffset.UnixEpoch, allowAssignments: false, memoryBudget);
-
-    private static PrintfResult EvaluateSynchronously(
-        ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool allowAssignments, IMemoryBudget memoryBudget)
-    {
-        var assignments = new List<PrintfVariableAssignment>();
-        var pending = new Formatter(format, arguments, timestamp, allowAssignments, memoryBudget)
-            .RunAsync(CaptureCount, static _ => ValueTask.FromResult(true));
-        // These callbacks never suspend; do not block the synchronous formatting API.
-        if (!pending.IsCompleted)
-            throw new InvalidOperationException("Synchronous printf callbacks must complete synchronously.");
-        return pending.GetAwaiter().GetResult() with { Assignments = assignments };
-
-        ValueTask<bool> CaptureCount(PrintfVariableAssignment assignment)
-        {
-            assignments.Add(assignment);
-            return ValueTask.FromResult(true);
-        }
-    }
+        new Formatter(format, arguments, allowAssignments: false, memoryBudget).Run();
 
     private sealed partial class Formatter(
         ShellValue formatValue,
         IReadOnlyList<ShellValue> arguments,
-        DateTimeOffset timestamp,
         bool allowAssignments, IMemoryBudget memoryBudget)
     {
         private readonly ReadOnlyMemory<byte> format = formatValue.Bytes;
@@ -84,7 +49,6 @@ public static partial class PrintfFormatting
         private readonly List<ShellValue> _diagnostics = [];
         private BoundedByteMemoryBuilder? _temporaryOutput;
         private int _argumentIndex;
-        private int _cycleOutputStart;
         private bool _conversionError;
         private bool _failed;
         private bool _stop;
