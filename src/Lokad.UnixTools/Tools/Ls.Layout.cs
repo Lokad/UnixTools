@@ -81,7 +81,7 @@ public sealed partial class Ls
         var maximum = (int)Math.Min((ulong)count, (limit - 1) / 3 + 1);
         using var memory = budget.Reserve(32L + (long)maximum * sizeof(int));
         var widths = new int[maximum];
-        var columns = FitColumns();
+        var columns = FitColumns(count, limit, vertical, widths, WidthAt, token);
         var rows = 1 + (count - 1) / columns;
         for (var row = 0; row < rows && output.IsOpen; row++)
         {
@@ -121,40 +121,69 @@ public sealed partial class Ls
                 await output.WriteByteAsync(cell.Indicator).ConfigureAwait(false);
         }
 
-        // Reuse a single candidate's widths. GNU starts each column at three
-        // cells and checks the right margin whenever an entry widens one.
-        int FitColumns()
+        int WidthAt(int index)
         {
-            for (var candidate = maximum; candidate > 1; candidate--)
+            var cell = get(index);
+            return cell.Width + (alignQuotes && !cell.Label.Quoted ? 1 : 0);
+        }
+    }
+
+    // Reuse a single candidate's widths. GNU starts each column at three
+    // cells and checks the right margin whenever an entry widens one.
+    internal static int FitColumns(int count, ulong limit, bool vertical, int[] widths,
+        Func<int, int> widthAt, CancellationToken token)
+    {
+        var maximum = widths.Length;
+        if (!vertical && maximum > 1)
+        {
+            // In any run of k consecutive entries each of the k columns
+            // occurs once. At most two cells of padding can disappear in
+            // the last column. A run too wide even with that saving rules
+            // out k and every larger candidate, irrespective of alignment.
+            // Keep GNU's initial three-cell widths when no column grows.
+            var bound = Math.Max(limit - 1, 3UL * (ulong)maximum);
+            ulong sum = 0;
+            var start = 0;
+            for (var end = 0; end < count && maximum > 1; end++)
             {
                 token.ThrowIfCancellationRequested();
-                var height = 1 + (count - 1) / candidate;
-                if (vertical)
-                    candidate = 1 + (count - 1) / height;
-                widths.AsSpan(0, candidate).Fill(3);
-                var total = 3UL * (ulong)candidate;
-                var fits = true;
-                for (var index = 0; index < count; index++)
+                sum += Math.Max(3UL, (ulong)widthAt(end) + 2);
+                while (sum - 2 > bound)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var cell = get(index);
-                    var col = vertical ? index / height : index % candidate;
-                    var width = cell.Width + (alignQuotes && !cell.Label.Quoted ? 1 : 0)
-                        + (col + 1 == candidate ? 0 : 2);
-                    if (width <= widths[col])
-                        continue;
-                    total += (ulong)(width - widths[col]);
-                    if (total >= limit)
-                    {
-                        fits = false;
-                        break;
-                    }
-                    widths[col] = width;
+                    if (start == end)
+                        return 1;
+                    maximum = Math.Min(maximum, end - start);
+                    sum -= Math.Max(3UL, (ulong)widthAt(start++) + 2);
                 }
-                if (fits)
-                    return candidate;
             }
-            return 1;
         }
+        for (var candidate = maximum; candidate > 1; candidate--)
+        {
+            token.ThrowIfCancellationRequested();
+            var height = 1 + (count - 1) / candidate;
+            if (vertical)
+                candidate = 1 + (count - 1) / height;
+            widths.AsSpan(0, candidate).Fill(3);
+            var total = 3UL * (ulong)candidate;
+            var fits = true;
+            for (var index = 0; index < count; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                var col = vertical ? index / height : index % candidate;
+                var width = widthAt(index) + (col + 1 == candidate ? 0 : 2);
+                if (width <= widths[col])
+                    continue;
+                total += (ulong)(width - widths[col]);
+                if (total >= limit)
+                {
+                    fits = false;
+                    break;
+                }
+                widths[col] = width;
+            }
+            if (fits)
+                return candidate;
+        }
+        return 1;
     }
 }

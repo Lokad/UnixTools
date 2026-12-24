@@ -8,6 +8,51 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class LsTests
 {
     [Theory]
+    [InlineData(8000)]
+    [InlineData(32000)]
+    public void WideHorizontalFitRejectsImpossibleCountsWithoutRescanning(int count)
+    {
+        var calls = 0;
+        var width = 2 * count;
+        var widths = new int[(width - 1) / 3 + 1];
+        var columns = Ls.FitColumns(count, (ulong)width, false, widths, _ =>
+        {
+            calls++;
+            return 7;
+        }, CancellationToken.None);
+        Assert.Equal((width + 1) / 9, columns);
+        Assert.InRange(calls, count, 5 * count);
+    }
+
+    [Fact]
+    public void HorizontalBoundPreservesTheWidestFittingLayout()
+    {
+        // Exhaustive small listings with short labels, mixed widths and a
+        // wide last column. Test the bound against every candidate directly.
+        for (var pattern = 0; pattern < 256; pattern++)
+        for (var limit = 1; limit <= 60; limit++)
+        {
+            int Width(int index) => (pattern & (1 << index)) == 0 ? 1 : 7;
+            var maximum = Math.Min(8, (limit - 1) / 3 + 1);
+            var expected = maximum;
+            for (; expected > 1; expected--)
+            {
+                var total = 0;
+                for (var col = 0; col < expected; col++)
+                {
+                    var column = 3;
+                    for (var i = col; i < 8; i += expected)
+                        column = Math.Max(column, Width(i) + (col == expected - 1 ? 0 : 2));
+                    total += column;
+                }
+                if (total < limit || total == 3 * expected)
+                    break;
+            }
+            Assert.Equal(expected, Ls.FitColumns(8, (ulong)limit, false, new int[maximum], Width, CancellationToken.None));
+        }
+    }
+
+    [Theory]
     [InlineData("-f", ".\n..\nz\n.x\na\n")]
     [InlineData("-ff --hide=z", ".\n..\nz\n.x\na\n")]
     [InlineData("-fA", "z\n.x\na\n")]
