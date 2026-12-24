@@ -33,12 +33,15 @@ namespace Lokad.UnixTools.Tree;
 // Journal storage grows only for a new range. Each reserved private range also reserves a slot
 // for splitting a published interval; close transfers only the retained intervals' net growth
 // and releases discarded history. The map's one base interval needs no extra slot. The shared
-// governor covers journal arrays, output buffers and merge scratch, admitted before a read/write
-// or second writer opens, or content is replaced with open writers. Merges stream their output into
-// store-owned storage. Replacement prunes obsolete journals on
-// their next write or close, and the last close releases all ordering history.
+// governor covers journal arrays, output buffers, merge scratch and both interval maps.
+// Enabling merges admits existing slots. New slots are admitted before writes.
+// Merges stream their output into store-owned storage. Replacement prunes obsolete
+// journals on their next write or close. The last close releases all ordering history.
 public sealed partial class FileTree
 {
+    private const int RangeBytes = 4 * sizeof(long);
+    private const int HistorySlotsPerRange = 2;
+
     // SourceOffset -1 selects already-published bytes when constructing a merge plan.
     private readonly record struct WriteRange(long Start, long End, long SourceOffset, long Version);
 
@@ -52,15 +55,47 @@ public sealed partial class FileTree
         private WritePosition? _position;
         private int _rangeSlots;
 
-        public bool TryReserveRangeSlots(int count)
+        // Only capacity changes share this lock. No I/O runs under it. A single
+        // ordinary writer needs neither interval maps nor merge storage.
+        private IMemoryReservation? _mergeMemory;
+
+        public void SetMergeMemory(IMemoryReservation? memory)
         {
-            if (Interlocked.Add(ref _rangeSlots, count) <= MaximumRangeSlots)
-                return true;
-            ReleaseRangeSlots(count);
-            return false;
+            lock (this)
+            {
+                memory?.Resize(MergeBytes(_rangeSlots + 1));
+                _mergeMemory = memory;
+            }
         }
 
-        public void ReleaseRangeSlots(int count) => Interlocked.Add(ref _rangeSlots, -count);
+        public bool TryReserveRangeSlots(int count)
+        {
+            lock (this)
+            {
+                var next = _rangeSlots + count;
+                if (next > MaximumRangeSlots)
+                    return false;
+                var bytes = MergeBytes(next + 1);
+                if (_mergeMemory != null && bytes > _mergeMemory.Bytes)
+                    _mergeMemory.Resize(bytes);
+                _rangeSlots = next;
+                return true;
+            }
+        }
+
+        public void ReleaseRangeSlots(int count, int publishedCapacity)
+        {
+            lock (this)
+            {
+                _rangeSlots -= count;
+                // The old map and the new plan coexist until publication succeeds.
+                // Coalescing can leave a retained array larger than the live intervals.
+                _mergeMemory?.Resize(MergeBytes(Math.Max(publishedCapacity, _rangeSlots + 1)));
+            }
+        }
+
+        private static long MergeBytes(int capacity) =>
+            DescriptorReader.BufferSize + 2L * (64 + capacity * RangeBytes);
 
         public void Reset(long newLength)
         {
@@ -112,10 +147,11 @@ public sealed partial class FileTree
         private long _publicationRevision;
         private int _writerCount;
         private List<WriteRange>? _publishedRanges;
-        private int _publishedRangeSlots;
+        private int PublishedSlots => (_publishedRanges?.Count ?? 1) - 1;
         private byte[]? _mergeBuffer;
         private IMemoryReservation? _mergeMemory;
 
+        public int PublishedCapacity => _publishedRanges?.Capacity ?? 0;
         public bool HasOpenWriters => _writerCount != 0;
         public long PublicationRevision => _publicationRevision;
         public WriteEpoch CurrentWriteEpoch => Volatile.Read(ref _writeEpoch);
@@ -127,19 +163,25 @@ public sealed partial class FileTree
             // Opens, replacements and closes share the tree owner; append loops never
             // mutate this storage. One buffer serves both merge cursors until the last close.
             var reservation = memoryBudget.Reserve(DescriptorReader.BufferSize);
-            try { _mergeBuffer = new byte[DescriptorReader.BufferSize]; }
+            try
+            {
+                var buffer = new byte[DescriptorReader.BufferSize];
+                _writeEpoch.SetMergeMemory(reservation);
+                _mergeBuffer = buffer;
+                _mergeMemory = reservation;
+            }
             catch { reservation.Dispose(); throw; }
-            _mergeMemory = reservation;
         }
 
         public void OpenWriter() => _writerCount++;
 
         public void ReleaseIdleMergeBuffer()
         {
-            if (_writerCount != 0)
+            if (_writerCount != 0 || _mergeMemory == null)
                 return;
+            _writeEpoch.SetMergeMemory(null);
             _mergeBuffer = null;
-            _mergeMemory?.Dispose();
+            _mergeMemory.Dispose();
             _mergeMemory = null;
         }
 
@@ -154,14 +196,20 @@ public sealed partial class FileTree
 
         private void ResetWrites()
         {
-            if (_publishedRangeSlots > 0)
-                _writeEpoch.ReleaseRangeSlots(_publishedRangeSlots);
-            _publishedRangeSlots = 0;
+            var slots = PublishedSlots;
             _publishedRanges = null;
+            if (slots > 0)
+                _writeEpoch.ReleaseRangeSlots(slots, 0);
             if (_writerCount == 0)
                 _writeEpoch.Reset(Length);
             else
-                Volatile.Write(ref _writeEpoch, new WriteEpoch(Length));
+            {
+                // Older journals can still close, but can no longer publish.
+                _writeEpoch.SetMergeMemory(null);
+                var next = new WriteEpoch(Length);
+                next.SetMergeMemory(_mergeMemory);
+                Volatile.Write(ref _writeEpoch, next);
+            }
         }
 
         public async ValueTask<int> PublishAsync(DeltaFileDescriptor writer, FileContentSource final,
@@ -192,17 +240,16 @@ public sealed partial class FileTree
                     if (first.Start > 0)
                         _publishedRanges.Add(new WriteRange(0, first.Start, -1, 0));
                     _publishedRanges.Add(first);
-                    _publishedRangeSlots = _publishedRanges.Count - 1;
                 }
                 StatusChangedAt = ModifiedAt = DateTimeOffset.UtcNow;
-                return _publishedRangeSlots;
+                return PublishedSlots;
             }
 
             var nextWrite = 0;
             var end = Math.Max(Length, writer.GetWrite(writer.WriteCount - 1).End);
-            // TODO: Reserve memory for the published write ranges and this merge plan
-            // before accepting writes. Only the range-count limit bounds them today.
-            var plan = new List<WriteRange>(Math.Max(writer.WriteCount, _publishedRanges?.Count ?? 0) + 1);
+            // Each incoming interval can add at most two boundaries. Allocate
+            // once within the admitted capacity, even if no ranges coalesce.
+            var plan = new List<WriteRange>((_publishedRanges?.Count ?? 1) + HistorySlotsPerRange * writer.WriteCount);
             var nextPublished = 0;
             var position = 0L;
             var changed = false;
@@ -267,12 +314,10 @@ public sealed partial class FileTree
                 : await MergeWriteContentAsync(previous, final, plan, tree._store, tree.MemoryBudget,
                     _mergeBuffer ?? throw new InvalidOperationException("Write merges require admitted merge storage.")).ConfigureAwait(false);
             ApplyContent(content);
+            var previousSlots = PublishedSlots;
             _publishedRanges = plan;
-            var slots = plan.Count - 1;
-            var transferredSlots = slots - _publishedRangeSlots;
-            _publishedRangeSlots = slots;
             StatusChangedAt = ModifiedAt = DateTimeOffset.UtcNow;
-            return transferredSlots;
+            return PublishedSlots - previousSlots;
 
             // Each source cursor advances monotonically; publication never commits per append.
             static async ValueTask<FileContentSource> MergeWriteContentAsync(FileContentSource previous,
@@ -325,8 +370,6 @@ public sealed partial class FileTree
         private FileContentSource _finalReadWriteContent;
         private WriteRange _lastWrite;
         private List<WriteRange>? _writes;
-        private const int RangeBytes = 4 * sizeof(long);
-        private const int HistorySlotsPerRange = 2;
         private int _reservedRanges;
         private IMemoryReservation? _journalMemory;
 
@@ -501,7 +544,8 @@ public sealed partial class FileTree
             _journalMemory = null;
             _writes = null;
             _lastWrite = default;
-            Epoch.ReleaseRangeSlots(HistorySlotsPerRange * _reservedRanges - transferredSlots);
+            Epoch.ReleaseRangeSlots(HistorySlotsPerRange * _reservedRanges - transferredSlots,
+                Epoch == file.CurrentWriteEpoch ? file.PublishedCapacity : 0);
             _reservedRanges = 0;
         }
 
