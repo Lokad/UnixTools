@@ -13,7 +13,7 @@ Unix-style commands for .NET 10 and .NET 11 applications with host-controlled I/
 | Archives and compression | `gunzip`, `gzip`, `tar`, `unzip`, `zip`, `zipinfo` |
 | General utilities | `date`, `expr`, `seq`, `which`, `xargs` |
 
-Commands support subsets of their Unix counterparts. Hosts decide which commands to make available, including commands launched through `find -exec` and `xargs`. See the [upgrade notes](CHANGELOG.md#upgrading-from-020) for changes that affect existing scripts.
+Commands support subsets of their Unix counterparts. Hosts decide which commands to make available, including commands launched through `find -exec` and `xargs`. See the [upgrade notes](https://github.com/Lokad/UnixTools/blob/master/CHANGELOG.md#upgrading-from-020) for changes that affect existing scripts.
 
 Text records use LF by default. For names containing spaces or shell metacharacters, keep NUL delimiters throughout a pipeline. For example, the following command counts bytes in matching files, including files with spaces in their names.
 
@@ -37,7 +37,7 @@ var options = new UnixToolOptions(
 var configured = UnixToolRegistry.CreateAll(options).Select("file", "tar", "zip");
 ```
 
-Register the selected `Factories` with the host under their bare command names. Each factory accepts a `CommandInvocation` and returns an `IShellTool` whose `ExecuteAsync` receives the host and cancellation token. See [IShellHost](src/Lokad.UnixTools/IShellHost.cs) for the read and filesystem contracts.
+Register the selected `Factories` with the host under their bare command names. Each factory accepts a `CommandInvocation` and returns an `IShellTool` whose `ExecuteAsync` receives the host and cancellation token. See [IShellHost](https://github.com/Lokad/UnixTools/blob/master/src/Lokad.UnixTools/IShellHost.cs) for the read and filesystem contracts.
 
 Extensions are case-insensitive and include the leading dot. During creation, `tar` and `zip` report an error when a selected non-directory member has a rejected extension. The policy applies to explicit operands, recursive traversal, and input lists. Streamed output may already contain earlier members. Use `WithArchiveRejectionText` to explain the host policy in diagnostics and help. `file` appends a matching hint to generic binary `data`. Recognized signatures and text retain their usual descriptions.
 
@@ -59,13 +59,13 @@ Both the compressed and decoded samples are bounded to 8 KiB plus a lookahead by
 
 Use `file -f names` to read LF-separated paths. Each `-f` uses the label options preceding it and has its own padding width. Positional files follow all lists. If a list cannot be opened, later lists still run, positional files are skipped and the status is 1. `-f -` borrows stdin.
 
+`stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.
+
 ## Directory listings
 
 Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identify children but cannot enumerate the whole directory. An overload accepts aligned metadata. `HasListing` indicates whether entries are available. `IsComplete` indicates whether the caller can rely on absent names. Both incomplete listings and failures carry a diagnostic in `Error`.
 
 `find`, `ls`, `tree`, `grep` and `rg` can visit known children while reporting the enumeration error. A known child disproves `find -empty`, but zero known children cannot establish emptiness in an incomplete listing. Recursive copying, deletion, archive creation and directory totals require complete listings. Earlier work in other directories can remain visible.
-
-`cp`, `mv`, `mkdir` and `rm` accept unambiguous GNU long option prefixes such as `cp --rec`, `mkdir --par` and `rm --fo`. Options outside the supported subset still count toward ambiguity.
 
 Use `ls -A` for hidden entries without `.` and `..`. `-f` selects `-aU` at that point in the option list. Later sorting and visibility flags still apply. The host supplies directory order and the command puts the two dot entries first in unsorted output. `-g` and `-o` select the compact `-l` layout, which already omits both owner and group. `-G` or `--no-group` leaves the layout unchanged. GNU normally retains one of these columns. Use `ls --zero` to pass literal names to `xargs -0` from a single directory. Multiple directories and recursive listings still have LF-delimited headers. Explicit indicators such as `-F` remain active. The compact long format uses effective access, file length and an optional timestamp. The host does not supply stored permission classes or symbolic link target text.
 
@@ -93,14 +93,6 @@ Recursive listings check directory identities along the current branch and stop 
 
 ## Dates
 
-`split -2 -1` uses the last historical count and writes one line per file. Repeating `-l` or mixing `-N` with modern chunk options is an error.
-
-`tail +2` starts at line two, `tail +2c` at byte two. The historical count must come first and allows at most one file, optionally after `--`. Use `tail -- +2` to read a file named `+2`.
-
-`cmp --print-chars`, `--print-bytes` and `-b` show the differing byte values and their character representations. Add `-l` to list every difference.
-
-`stat -c` and `stat --printf` accept field widths and precisions up to 1,048,576. String fields count bytes. `%N` shell-quotes the operand without a symlink target annotation. Use `%.3Y` for modification time in seconds with three decimal places. The same syntax applies to `%X` and `%Z` when the host supplies those times.
-
 `date` prints UTC and preserves up to nine fractional digits in explicit timestamps. The shared parser anchors clocks like `13:00` and `8am` to the supplied UTC day. A zone alone means midnight on that date in the given zone. It recognizes English month names and slash-separated calendar dates, including `Feb 28 2021`, `1 January 1970 UTC` and `12/31/2023`. After an ISO clock, a signed number sets the offset (up to ±14:00). For example, `03:00 -2 days` means 03:00 at UTC−02 followed by one day. Write `03:00 UTC -2 days` to subtract two days. ISO timestamps also support GMT, military letters (J uses host UTC), and fixed EST/EDT, CST/CDT, MST/MDT and PST/PDT without timezone lookup. It combines relative month and year shifts before normalizing the day. For example, `date -d '2021-01-31 +1 month' +%F` prints `2021-03-03`.
 
 ## Expressions and numeric sequences
@@ -125,6 +117,8 @@ When `uniq` writes to the same file it reads, UnixTools filters the opened snaps
 
 ## Comparing files
 
+`cmp --print-chars`, `--print-bytes` and `-b` show the differing byte values and their character representations. Add `-l` to list every difference.
+
 Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Unified and context headers append UTC modification times from the host to unlabelled file names. Stdin and files without timestamp metadata keep just the operand name. Use `diff -u -Lold -Lnew a b` for stable headers. `--suppress-blank-empty` removes prefix whitespace on empty lines in normal, unified and traditional context output. Change markers remain visible. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
 
 Use `diff --from-file=base a b` to compare a captured version of `base` with each operand in order. `--to-file=base` reverses each pair. The fixed path and direction must agree on every occurrence. A fixed stdin or FIFO can serve one comparison. Trouble in one pair retains status 2 while later independent comparisons proceed.
@@ -143,15 +137,15 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 `sdiff` shares these filters and supports `-i`, `-b`, `-Z` and `--strip-trailing-cr`. Its `-W` ignores all whitespace and `-w` sets the width. `-l` prints just the left column on common rows and `-s` omits them. Use `diff -y -W30` for the same layout at width 30. With `diff`, the corresponding common-row options are `--left-column` and `--suppress-common-lines`. Both commands expand output tabs with `-t`. Use `diff -t --tabsize=4 a b` or `sdiff -t --tabsize=4 a b` to set tab stops for output, side-by-side alignment and `-E` comparisons. Equal repeats are accepted. Conflicting sizes fail. `diff -T` starts line contents at a tab stop. `--normal` explicitly selects the default format and conflicts with other styles. Pipe output supports `--color=auto` and `--color=never`.
 
+## Selecting fields
+
+`cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
+
 ## Columns
 
 `column` displays malformed UTF-8 bytes as `\xhh`. Like util-linux, it displays each line only up to the first NUL and resumes at the next line. Repeating an index in `-O` moves that column once and keeps every other visible column, even on inputs where util-linux drops a field.
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-S 2` or `--use-spaces=2` aligns entries with spaces and leaves at least two spaces between columns. The last spacing wins, including zero. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.
-
-## Selecting fields
-
-`cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
 
 Use `column -s : -r3 -i1 -p2 -H1,2` to draw a tree from `id:parent:text` rows. `--tree` implies table mode. `--tree-id` and `--tree-parent` select the relationship columns by original position or heading, even when hidden or moved. Each selector takes its last value. Unmatched parents become roots. The last matching parent other than the row itself wins and cycle-closing links are dropped. Siblings retain input order. JSON uses nested `children` arrays. Visible branches consume display cells, and the tree column truncates when selected for wrapping.
 
@@ -176,6 +170,10 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 When `iconv -o` names an input by path or by a shared identity supplied by the host, the command retains the converted bytes against the host memory budget and opens the destination after conversion and input cleanup succeed. Conversion errors leave the original intact. A failure during the final write can still leave partial contents. Other destinations receive a stream and can retain an earlier converted prefix on input failure.
 
 For `iconv`, `tar`, `unzip` and `split` a required short option takes the entire remaining word. For example, `iconv -o=out a` writes to `=out`. Use `iconv -o out a` or `iconv --output=out a` for `out`. Likewise `tar -cf out.tar a` writes `out.tar` and `split -l1 a x` splits at each line.
+
+`tail +2` starts at line two, `tail +2c` at byte two. The historical count must come first and allows at most one file, optionally after `--`. Use `tail -- +2` to read a file named `+2`.
+
+`split -2 -1` uses the last historical count and writes one line per file. Repeating `-l` or mixing `-N` with modern chunk options is an error.
 
 `split --verbose` announces each file creation attempt on stdout. If the progress pipe closes, splitting stops before opening another file. `split -n r/N` already writes directly to each output as records arrive and accepts `-u`. Selecting a single partition with `-n r/K/N` keeps stdout for its data.
 
@@ -209,6 +207,8 @@ Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print e
 `find` inspects links by default. Use `-H` to follow starting links or `-L` to follow links throughout the traversal. `-xtype` tests the complementary policy. For example, `-type l -xtype f` selects links to regular files in a physical walk. A dangling link still matches `-xtype l`. Use `-regextype posix-extended -regex '.*[.]txt'` for whole-path ERE matching with a configured `IUnixRegexEngine`. `-iregex` needs `IUnixCaseInsensitiveRegexEngine`. GNU’s default Emacs syntax is unsupported. `-newermt` accepts the UTC expressions supported by `date -d`. `-newermm` aliases `-newer`. `-anewer` and `-cnewer` compare access and status change times with the reference file's modification time. `-newerXY` accepts `a`, `c` or `m` for each file and `t` for a date reference. `-printf` supports `%a`, `%c`, `%A@` and `%C@` alongside modification time fields. An unavailable timestamp displays as `-`. A missing reference timestamp stops setup. A predicate needing an unavailable timestamp skips the current entry with an error, even under negation. Ages accept fractions and `-daystart` measures subsequent `-mtime` and `-mmin` predicates from the next UTC midnight. `find -size` counts 512-byte blocks rounded up by default. Use `-size +1024c` for files larger than 1,024 bytes. `-fprint`, `-fprint0` and `-fprintf` open their reports in argument order before traversal, even when no path matches. Actions naming the same path share the stream. An earlier report may already be truncated if opening a later one fails. `-execdir` runs host commands in each match’s parent directory with `./name` arguments. Its `+` batches never span directories. It rejects relative or empty `PATH` entries and requires matching host identities when normalizing a parent containing `..`. Include `{}` explicitly in `-exec` arguments and add `\n` to `-printf` formats when you want a line terminator.
 
 `readlink -f`, `-e` and `-m` normalize names lexically. Their results describe physical locations only on paths without symbolic links. The host cannot return link target text, so plain `readlink` fails. `du` reports apparent file lengths because allocation data is unavailable. The host controls permissions. `chmod +x` validates the request without changing permissions.
+
+`cp`, `mv`, `mkdir` and `rm` accept unambiguous GNU long option prefixes such as `cp --rec`, `mkdir --par` and `rm --fo`. Options outside the supported subset still count toward ambiguity.
 
 `cp -u` and `mv -u` compare modification times and skip files with equal or newer destinations. If the destination was absent, the transfer requires a new entry. An existing destination can change between comparison and replacement because the host does not provide a conditional replacement by version. Use `-n` or `--update=none-fail` for an unconditional no-overwrite check.
 
@@ -298,7 +298,7 @@ Implement `IShellHost.OpenFifoAsync` to accept explicit FIFO operands. Honor the
 
 ## Search
 
-`grep -F`, `rg -F` and `rg --files` work with the default registry. For regex searches supply an [IUnixSearchRegexEngine](src/Lokad.UnixTools/IUnixSearchRegexEngine.cs). The example below uses the optional PCRE.NET provider.
+`grep -F`, `rg -F` and `rg --files` work with the default registry. For regex searches supply an [IUnixSearchRegexEngine](https://github.com/Lokad/UnixTools/blob/master/src/Lokad.UnixTools/IUnixSearchRegexEngine.cs). The example below uses the optional PCRE.NET provider.
 
 ```csharp
 using Lokad.UnixTools;
@@ -311,7 +311,7 @@ var options = UnixToolOptions.Default
 var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 ```
 
-For managed grep selection and counting, use [`Utf8RegexSearchEngine`](examples/utf8/Utf8RegexSearchEngine.cs) with [Lokad.Utf8Regex.Posix](#regular-expression-providers). It calls `Utf8PosixRegex.IsMatch` once per expression until one matches the record. A line containing both `ERROR` and `WARN` contributes one to `grep -Ec 'ERROR|WARN'`.
+For managed grep selection and counting, use [`Utf8RegexSearchEngine`](https://github.com/Lokad/UnixTools/blob/master/examples/utf8/Utf8RegexSearchEngine.cs) with [Lokad.Utf8Regex.Posix](#regular-expression-providers). It calls `Utf8PosixRegex.IsMatch` once per expression until one matches the record. A line containing both `ERROR` and `WARN` contributes one to `grep -Ec 'ERROR|WARN'`.
 
 The adapter supports the profile's GNU basic and extended syntax, including `-i`. Use `new Utf8RegexSearchEngine(PcreNetSearchRegexEngine.Instance)` to delegate `rg`, Perl patterns, `-w`, `-x`, match extraction and unsupported syntax to PCRE.NET. Without a fallback, these requests return compilation errors. Malformed input bytes are replaced only in the matching subject. Grep keeps the original bytes for output.
 
@@ -363,7 +363,7 @@ The inclusive limit counts files selected for content search after filtering. It
 
 ## Bash integration
 
-The optional [Bash host adapter](examples/BashHostAdapter.cs) lets a Bash interpreter use the same host as UnixTools. Add `Lokad.Bash` 0.1.0 to the application that runs scripts and include the adapter source there. Supply an `IShellHost` with the desired command registry, `IBashHostStreams` for pipes and terminal checks, and the interpreter's timing provider.
+The optional [Bash host adapter](https://github.com/Lokad/UnixTools/blob/master/examples/BashHostAdapter.cs) lets a Bash interpreter use the same host as UnixTools. Add `Lokad.Bash` 0.1.0 to the application that runs scripts and include the adapter source there. Supply an `IShellHost` with the desired command registry, `IBashHostStreams` for pipes and terminal checks, and the interpreter's timing provider.
 
 Lokad.Bash 0.1.0 always applies `pipefail`. A downstream reader closing early makes `grep` and `cut` return 141 silently, as with Bash's default SIGPIPE handling. A host running without `pipefail` should use the last stage's status. The adapter passes each command status through to the interpreter.
 
@@ -375,7 +375,7 @@ The adapter preserves imported Bash state for nested executions and shares the h
 
 Pattern addresses and substitutions in `sed` and pattern numbering in `nl` require an application-supplied `IUnixRegexEngine`. Other operations in both commands work with `UnixToolRegistry.All`.
 
-The package includes the [PCRE.NET providers](examples/) as optional source under `regex/`. Only applications using these providers need PCRE.NET. To enable them, update the UnixTools reference in your application and add the other two items. Set package versions in the project or through central package management.
+The package includes the [PCRE.NET providers](https://github.com/Lokad/UnixTools/tree/master/examples) as optional source under `regex/`. Only applications using these providers need PCRE.NET. To enable them, update the UnixTools reference in your application and add the other two items. Set package versions in the project or through central package management.
 
 ```xml
 <ItemGroup>
@@ -396,7 +396,7 @@ For a managed grep provider alone, use the following references and select `Unix
 </ItemGroup>
 ```
 
-The [package smoke test](tests/Lokad.UnixTools.PackageSmoke) uses both providers with PCRE.NET 1.4.0 and Lokad.Utf8Regex.Posix 0.6.0. It includes `regex/**/*.cs` once. The UnixTools library itself depends on neither provider.
+The [package smoke test](https://github.com/Lokad/UnixTools/tree/master/tests/Lokad.UnixTools.PackageSmoke) uses both providers with PCRE.NET 1.4.0 and Lokad.Utf8Regex.Posix 0.6.0. It includes `regex/**/*.cs` once. The UnixTools library itself depends on neither provider.
 
 To try a PCRE.NET substitution, supply your `IShellHost` with text on its standard input.
 
@@ -431,7 +431,7 @@ dotnet test Lokad.UnixTools.slnx -c Release --no-restore
 dotnet pack src/Lokad.UnixTools/Lokad.UnixTools.csproj -c Release --no-restore
 ```
 
-See the [Linux comparison guide](docs/BENCHMARKS.md) for the 40 command and pipeline workloads, verification, timings and host diagnostics.
+See the [Linux comparison guide](https://github.com/Lokad/UnixTools/blob/master/docs/BENCHMARKS.md) for the 40 command and pipeline workloads, verification, timings and host diagnostics.
 
 Run `dotnet run --project benchmarks -c Release -f net11.0` or substitute `net10.0` to measure managed allocation for long `cut` records and short `tail` reads. The benchmark runs separately from the tests and prepares each host outside the measurement. The process reports the median of five runs after a warmup.
 
