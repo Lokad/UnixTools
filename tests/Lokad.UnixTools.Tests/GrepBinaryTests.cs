@@ -48,11 +48,13 @@ public sealed class GrepBinaryTests
     }
 
     [Theory]
-    [InlineData("-F", "780A", Summary)]
-    [InlineData("-FI", "780A", "")]
-    [InlineData("-Fo", "780A780A", "")]
-    [InlineData("-Fa", "78FF0A780A", "")]
-    public async Task OnlyMalformedOutputIsSuppressed(string options, string hex, string stderr)
+    [InlineData("-F", "78FF0A780A")]
+    [InlineData("-FI", "78FF0A780A")]
+    [InlineData("-Fo", "780A780A")]
+    [InlineData("-Fa", "78FF0A780A")]
+    [InlineData("-Fz", "78FF0A780A00")]
+    [InlineData("-Fc", "320A")]
+    public async Task CLocalePreservesNonNulBytes(string options, string hex)
     {
         var host = new MockFileSystem();
         host.SetStandardInputBytes([.. "x"u8, 0xff, .. "\nx\n"u8]);
@@ -60,22 +62,22 @@ public sealed class GrepBinaryTests
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(Convert.FromHexString(hex), host.GetOutputBytes(FileDescriptor.StdOut));
-        Assert.Equal(stderr, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
     [Theory]
-    [InlineData("-F", "4552524F520A4552524F520A", "grep: input: binary file matches\n")]
-    [InlineData("-Fa", "4552524F520A4552524F520AFF4552524F520A", "")]
-    [InlineData("-Fc", "330A", "")]
-    public async Task MalformedSelectedBytesWithoutNulFollowTheOutputMode(string flags, string hex, string error)
+    [InlineData("-F", "FF4552524F520A")]
+    [InlineData("-FB1", "FE0AFF4552524F520A")]
+    [InlineData("-FA1", "FF4552524F520AFD0A")]
+    public async Task SelectedAndContextLinesPreserveFileBytes(string flags, string hex)
     {
         var host = new MockFileSystem();
-        host.AddFile("/input", [.. "ERROR\nERROR\n"u8, 0xff, .. "ERROR\n"u8]);
+        host.AddFile("/input", [0xfe, 10, 0xff, .. "ERROR\n"u8, 0xfd, 10]);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", flags, "ERROR", "input")));
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(Convert.FromHexString(hex), host.GetOutputBytes(FileDescriptor.StdOut));
-        Assert.Equal(error, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
 

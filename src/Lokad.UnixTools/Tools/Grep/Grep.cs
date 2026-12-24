@@ -1331,16 +1331,6 @@ public sealed partial class Grep : IShellTool
             SplitAtNul = !_args.Text && !_args.NullData
         };
 
-        // In the UTF-8 locale grep checks the bytes it would print, not unmatched
-        // records or bytes outside a selected -o span.
-        bool Printable(ReadOnlyMemory<byte> bytes)
-        {
-            if (_args.Text || System.Text.Unicode.Utf8.IsValid(bytes.Span))
-                return true;
-            binaryMatch |= !_args.IgnoreBinary;
-            return false;
-        }
-
         async ValueTask<bool> TryWriteAsync(ReadOnlyMemory<byte> output)
         {
             // Output may alias the input. Commit the processed prefix before awaiting a write.
@@ -1420,8 +1410,6 @@ public sealed partial class Grep : IShellTool
 
         async Task<bool> WriteContextLineAsync(LineInfo line, bool isMatch)
         {
-            if (!Printable(line.Content))
-                return true;
             // Offsets and line numbers reset for each input. A previous group
             // survives empty and nonmatching files until a line is emitted.
             var separate = hasOutputGroup ? line.LineNumber > lastOutputLine + 1 : previousGroup;
@@ -1456,8 +1444,6 @@ public sealed partial class Grep : IShellTool
 
             while (cursor.TryGetNext(out var onlyMatch))
             {
-                if (!Printable(onlyMatch))
-                    continue;
                 var matchOffset = progress.ByteOffset;
                 if (_args.ByteOffset)
                 {
@@ -1600,7 +1586,7 @@ public sealed partial class Grep : IShellTool
                             progress.LineNumber + (long)afterContext);
                     }
                 }
-                else if (!_args.CountOnly && !_args.OnlyMatching && Printable(line))
+                else if (!_args.CountOnly && !_args.OnlyMatching)
                 {
                     await WriteLineAsync(new LineInfo(progress.LineNumber, progress.ByteOffset, line), (byte)':')
                         .ConfigureAwait(false);

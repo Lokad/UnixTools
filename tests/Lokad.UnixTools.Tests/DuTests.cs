@@ -566,6 +566,22 @@ public sealed class DuTests
     }
 
     [Fact]
+    public async Task FileListPreservesExplicitReplacementCharactersBetweenInvalidRecords()
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 2 };
+        host.AddFile("/a\uFFFD", "abc");
+        host.AddFile("/ok", "xy");
+        host.AddFile("/list", [(byte)'a', 0xff, 0, .. "a\uFFFD\0ok\0"u8, 0xc3]);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--files0-from=list")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("du: list:1: invalid UTF-8 in file name\ndu: list:4: invalid UTF-8 in file name\n",
+            host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("3\ta\uFFFD\n2\tok\n5\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task FileIdentityAccountingFailsCleanlyWhenOnlyOutputFits()
     {
         var files = new MockFileSystem();

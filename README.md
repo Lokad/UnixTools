@@ -157,7 +157,7 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `du` uses file lengths because the host does not expose allocated disk blocks. `-B SIZE` rounds up to whole blocks and `-m` selects MiB. `-t SIZE` filters rows by the original byte count. Negative thresholds select sizes at or below their magnitude. `-c` includes filtered entries in the total.
 
-`du --files0-from=-` reads NUL-delimited paths from stdin. Each path must be valid UTF-8 for the host's string path interface. GNU du in the C locale also accepts byte names that cannot be represented this way. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
+`du --files0-from=-` reads NUL-delimited paths from stdin. Each path must be valid UTF-8 for the host's string path interface. GNU du in the C locale also accepts byte names that cannot be represented this way. UnixTools reports each invalid record by number, skips it and continues without substituting a replacement character. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
 
 `du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.
 
@@ -309,7 +309,7 @@ Both fixed strings and the PCRE.NET provider support `grep -bo`. A custom regex 
 
 `grep -y` is an alias for `-i`. The last of `-i`, `-y` and `--no-ignore-case` selects the case mode. `grep -NUM` sets the same context as `-C NUM`. Explicit `-A` and `-B` override their respective sides. `-T` uses the known input size for numeric prefixes and adds a tab before content. `--line-buffered` sends each output record separately, including individual `-o` matches. `-U` preserves CR bytes. `--color=always` and `--colour=always` emit ANSI highlighting for matches and prefixes. A bare color flag also forces color. A final `never` or `auto` leaves pipe output plain. `-D skip` skips explicit FIFOs and device entries.
 
-By default, grep treats NULs in the current read window as binary data and suppresses malformed UTF-8 output. Use `-a` for byte-preserving text or `-z` to use NUL as a record delimiter. Output from earlier windows can precede a binary match diagnostic.
+Like GNU grep in the C locale, grep preserves selected bytes even when they are invalid UTF-8. By default, NULs in the current read window indicate binary data. Use `-a` to treat NULs as text or `-z` to use NUL as a record delimiter. Output from earlier windows can precede a binary match diagnostic.
 
 By default, no extensions are classified as binary and there is no file count limit. `grep -I` and recursive `rg` searches can skip configured extensions without opening the files. An explicit binary operand to `rg` produces a match summary unless text mode is requested. Archive exclusions and `file` hints are independent of search policy.
 
