@@ -119,7 +119,7 @@ public partial class GrepTests
         host.AfterReadOpen = _ => { opened++; return Task.CompletedTask; };
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "-r", "hit", "/input")));
 
-        Assert.Equal(failure ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(failure ? 2 : 141, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(new[] { 1, 256 }, host.ResolutionBatches.Select(batch => batch.Count));
         Assert.Equal(4, opened);

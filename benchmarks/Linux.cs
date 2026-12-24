@@ -31,7 +31,8 @@ internal static class Linux
         var tool = command switch
         {
             Command.Tool direct => direct,
-            Command.Pipeline pipeline => new Command.Tool("bash", "--noprofile", "--norc", "-o", "pipefail", "-c", pipeline.Script),
+            Command.Pipeline pipeline => new Command.Tool("env", "--default-signal=PIPE",
+                "bash", "--noprofile", "--norc", "-o", "pipefail", "-c", pipeline.Script),
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
         var startInfo = new ProcessStartInfo(tool.Name)

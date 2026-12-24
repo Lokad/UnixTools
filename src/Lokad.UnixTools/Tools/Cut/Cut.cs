@@ -307,7 +307,7 @@ public sealed partial class Cut : IShellTool
             }
         }
 
-        return output.Result.IsError || hadError ? 1 : 0;
+        return hadError ? 1 : ShellToolErrors.ProducerStatus(output.Result, 1);
 
         ValueTask<DescriptorWriteResult> ReportErrorAsync(ReadOnlyMemory<byte> message) =>
             diagnostics.WriteAsync(message, output, cancellationToken);

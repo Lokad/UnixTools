@@ -43,7 +43,7 @@ public sealed class GrepRecordTests
         };
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation(
             "grep", "-F", flags, "a", "a", "a", "a")));
-        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(141, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("a:a\n--\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);

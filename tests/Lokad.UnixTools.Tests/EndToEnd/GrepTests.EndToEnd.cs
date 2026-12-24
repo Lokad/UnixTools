@@ -1,3 +1,8 @@
+using Lokad.ContentAddr.Memory;
+using Lokad.UnixTools.Hosting;
+using Lokad.UnixTools.Hosting.Commands;
+using Lokad.UnixTools.Hosting.Files;
+using Lokad.UnixTools.Hosting.Memory;
 using System;
 using System.Text;
 using System.Threading.Tasks;
@@ -20,17 +25,55 @@ public sealed class GrepTestsEndToEnd
         Assert.Equal(Convert.FromHexString(stderr), result.Host.StandardError.Content.ToArray());
     }
 
-    [Fact]
-    public async Task DenseFileOutputStopsWhenHeadClosesThePipe()
+    [Theory]
+    [InlineData("", "x\ty\tmatched row\n")]
+    [InlineData(" | cut -f3", "matched row\n")]
+    public async Task DenseFileOutputStopsWhenHeadClosesThePipe(string filter, string first)
     {
-        var content = string.Concat(Enumerable.Repeat("x matched row\n", 100_000));
-        var tree = EndToEndHarness.BuildTree([("/input", content)]);
-        await using var result = await EndToEndHarness.RunScriptAsync("grep -F x input | head -n1", tree);
+        var tree = EndToEndHarness.BuildTree([("/input", DenseRows())]);
+        var script = $"set -o pipefail; grep -F x input{filter} | head -n1";
+        await using var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("x matched row\n", result.StdOut);
+        Assert.Equal(141, result.ExitCode);
+        Assert.Equal(first, result.StdOut);
         Assert.Empty(result.StdErr);
+        Assert.Equal(3, result.Host.RegisteredDescriptors.Count);
     }
+
+    // Lokad.Bash 0.1.0 always applies pipefail. Check the stage statuses independently,
+    // including the last stage that supplies Bash's status with pipefail disabled.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarlyCloseOnlyAffectsProducers(bool withCut)
+    {
+        var tree = EndToEndHarness.BuildTree([("/input", DenseRows())]);
+        await using var host = new BasicShellHost(tree, StandardShellTools.Registry, new MemoryStore(),
+            ShellCaptureLimits.Standard, new MemoryGovernor(TestMemoryBudget.EvaluationBytes));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = lifetime.Token;
+        var first = await Pipe();
+        var last = withCut ? await Pipe() : first;
+        var grep = Run("grep", ["-F", "x", "input"], FileDescriptor.StdIn, first.Write);
+        var cut = withCut ? Run("cut", ["-f3"], first.Read, last.Write) : null;
+        var head = Run("head", ["-n1"], last.Read, FileDescriptor.StdOut);
+
+        Assert.Equal(0, (await head).ShellExitCode);
+        if (cut != null)
+            Assert.Equal(141, (await cut).ShellExitCode);
+        Assert.Equal(141, (await grep).ShellExitCode);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(3, host.RegisteredDescriptors.Count);
+
+        async Task<PipeDescriptors> Pipe() =>
+            Assert.IsType<PipeDescriptors>((await host.CreatePipeAsync(token, token)).Descriptors);
+
+        Task<CommandExecutionResult> Run(string name, string[] args, FileDescriptor input, FileDescriptor output) =>
+            host.RunCommandAsync(new CommandInvocation(name, args.Select(ShellValue.FromText).ToArray(),
+                ShellPath.Root, [], input, output, null), CommandLaunchFailureReporting.Host, token);
+    }
+
+    private static string DenseRows() => string.Concat(Enumerable.Repeat("x\ty\tmatched row\n", 100_000));
 
     [Fact]
     public async Task Grep_QuietWorksInPipeline()

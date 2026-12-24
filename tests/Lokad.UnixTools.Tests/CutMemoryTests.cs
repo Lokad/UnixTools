@@ -98,7 +98,7 @@ public sealed class CutMemoryTests
         var tool = Assert.IsType<Cut>(Cut.TryParse(new CommandInvocation(
             "cut", [ShellValue.FromText("-f1-"), ShellValue.FromText("--output-delimiter=" + new string(':', 64 * 1024)), ShellValue.FromText("/input"), ShellValue.FromText("/missing")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null)));
 
-        Assert.Equal(appendFailed ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 1 : 141, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(1, host.ReadCallCount);
         Assert.InRange(host.AppendCallCount, 0, 1);

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Hosting.Tools;
@@ -8,6 +9,10 @@ namespace Lokad.UnixTools.Hosting.Tools;
 /// <summary>Formats command/path diagnostics with the host's error detail.</summary>
 public static class ShellToolErrors
 {
+    // For producers using Bash's default SIGPIPE policy, a closed reader is silent.
+    internal static int ProducerStatus(DescriptorWriteResult output, int errorStatus) =>
+        output.IsError ? errorStatus : output.CanAcceptMore ? 0 : 128 + 13;
+
     public static async Task<int> WritePathErrorAsync(
         IShellHost host,
         FileDescriptor standardError,

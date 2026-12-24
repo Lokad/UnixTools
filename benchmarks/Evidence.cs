@@ -12,7 +12,7 @@ internal sealed record Machine(string Os, string Cpu, string Affinity, string Sd
     internal static async Task<Machine> IdentifyAsync()
     {
         var tools = new Dictionary<string, string>();
-        foreach (var name in new[] { "bash", "wc", "tail", "grep", "sed", "rg", "cut", "cat", "sort",
+        foreach (var name in new[] { "env", "bash", "wc", "tail", "grep", "sed", "rg", "cut", "cat", "sort",
                      "uniq", "head", "gzip", "cp", "join", "paste", "cmp", "diff", "comm", "split", "mv", "find", "ls", "du", "tar" })
         {
             var path = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)

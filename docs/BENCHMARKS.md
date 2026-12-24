@@ -4,7 +4,7 @@
 
 The [targeted comparison](../benchmarks/results/2026-12-24-04931d9/README.md) covers 66 cases from `c4e82d5` to `04931d9`. **4 of 66 cases took more than twice as long as Linux**, down from 12 in the fresh baseline. Across this set, 16 cases in 5 workloads exceeded 1.3×, 35 were at or below 1.3× and 15 remained inconclusive. Only `split` still exceeded 2×.
 
-All 240 standard cases and 30 additional diagnostic comparisons matched Linux in a separate verification. The [component measurements](../benchmarks/results/2026-12-24-04931d9/PROBES.md) distinguish the sample host's storage costs from command execution. A separate early-close probe found a pre-existing exit-status difference with Bash `pipefail`. Its timings are excluded.
+All 240 standard cases and 30 additional diagnostic comparisons matched Linux in a separate verification. The [component measurements](../benchmarks/results/2026-12-24-04931d9/PROBES.md) distinguish the sample host's storage costs from command execution. That run predates the fix for early closure under Bash `pipefail`. Its early-close timings are excluded.
 
 ## Results from 23 December 2026
 
@@ -60,7 +60,7 @@ A log target applies to the source fixture. Later stages can process a much smal
 
 ## What runs
 
-A standalone invocation uses the command registry. A pipeline uses Lokad.Bash and the example host adapter with real bounded pipes. The example PCRE.NET providers handle regexes. Each invocation gets a fresh in-memory test host with a 6 GiB admission limit and up to 768 MiB of stdout and 1 MiB of stderr. Linux runs the corresponding installed program or a fresh Bash process with `pipefail`. The reference environment uses the C locale and UTC. Both sides start with the same generated input bytes. Writable directories are rebuilt for each invocation.
+A standalone invocation uses the command registry. A pipeline uses Lokad.Bash and the example host adapter with real bounded pipes. The example PCRE.NET providers handle regexes. Each invocation gets a fresh in-memory test host with a 6 GiB admission limit and up to 768 MiB of stdout and 1 MiB of stderr. Linux runs the corresponding installed program or a fresh Bash process with `pipefail`. Pipeline timing includes GNU `env --default-signal=PIPE` so Bash starts with the usual SIGPIPE disposition even when .NET ignores it. Earlier reports without `env` in the reference tools used a direct Bash launch. The reference environment uses the C locale and UTC. Both sides start with the same generated input bytes. Writable directories are rebuilt for each invocation.
 
 Gzip results are checked by decompressing the complete stream and comparing it with the original fixture. Tar creation compares ordered member names, kinds and contents. Encoded sizes are retained separately. The host cannot reproduce native ownership and modes, so the comparison excludes those fields, container encoding, and generated timestamps. The catalog does not request metadata preservation.
 

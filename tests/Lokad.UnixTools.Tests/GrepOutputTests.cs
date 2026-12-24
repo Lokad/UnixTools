@@ -18,10 +18,12 @@ public sealed class GrepOutputTests
         var host = Input("x\nx\n"u8.ToArray(), [2], false);
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("x").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, "x\n");
         Assert.Empty(host.ClosedDescriptors);
+        using var remaining = await host.ReadAsync(FileDescriptor.StdIn, new(1, 16), CancellationToken.None);
+        Assert.Equal("x\n"u8.ToArray(), remaining.Content.ToArray());
     }
 
     [Theory]
@@ -36,7 +38,7 @@ public sealed class GrepOutputTests
         var host = Input("x\n"u8.ToArray(), [], true);
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool(option, "x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool(option, "x").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, expected);
     }
@@ -49,7 +51,7 @@ public sealed class GrepOutputTests
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("--help").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("--help").ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(FileDescriptor.StdOut, Assert.Single(host.Appends).Descriptor);
         Assert.Empty(host.ClosedDescriptors);
@@ -64,7 +66,7 @@ public sealed class GrepOutputTests
         host.EnqueuePathInfo(new FilePathInfo(FilePathKind.File, default));
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("-Ic", "x", "/input.png").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("-Ic", "x", "/input.png").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, "0\n");
         Assert.Empty(host.ClosedDescriptors);
@@ -78,7 +80,7 @@ public sealed class GrepOutputTests
         host.EnqueueByteReadResult(content, ByteReadResult.Success(content.Length, reachedEoF: false));
         host.EnqueueAppendResult(DescriptorWriteResult.Closed);
 
-        Assert.Equal(0, await Tool("-B1", "x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(141, await Tool("-B1", "x").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, "a\n");
     }
@@ -112,7 +114,7 @@ public sealed class GrepOutputTests
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("-A1", "x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("-A1", "x").ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal(["x\n", "a\n", "--\n"], host.Appends.Select(append => Utf8Text.Decode(append.Content)));
     }
@@ -125,7 +127,7 @@ public sealed class GrepOutputTests
         var host = Input(Utf8Text.Encode(new string('x', 40_000)), [], true);
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("-Fo", "x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("-Fo", "x").ExecuteAsync(host, CancellationToken.None));
 
         var output = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
@@ -164,7 +166,7 @@ public sealed class GrepOutputTests
         host.EnqueueCloseDescriptor();
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("x", "/one", "/later").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("x", "/one", "/later").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, "/one:x\n");
         Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);
@@ -183,7 +185,7 @@ public sealed class GrepOutputTests
         host.EnqueueCloseDescriptor();
         host.EnqueueAppendResult(Stop(appendFailed));
 
-        Assert.Equal(appendFailed ? 2 : 0, await Tool("-r", "x", "/root").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(appendFailed ? 2 : 141, await Tool("-r", "x", "/root").ExecuteAsync(host, CancellationToken.None));
 
         AssertAppend(host, "/root/nested/hit:x\n");
         Assert.Equal([new FileDescriptor(3)], host.ClosedDescriptors);

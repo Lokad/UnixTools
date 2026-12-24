@@ -2,6 +2,29 @@ namespace Lokad.UnixTools.Benchmarks.Tests;
 
 public sealed class VerificationTests
 {
+    [Theory]
+    [InlineData("-o", "", "x\ty\trow\n141 141 0\n")]
+    [InlineData("+o", "", "x\ty\trow\n0 141 0\n")]
+    [InlineData("-o", " | cut -f3", "row\n141 141 141 0\n")]
+    [InlineData("+o", " | cut -f3", "row\n0 141 141 0\n")]
+    public async Task Linux_pipelines_start_with_default_sigpipe(string option, string filter, string expected)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "input"), string.Concat(Enumerable.Repeat("x\ty\trow\n", 500_000)));
+            var script = $"set {option} pipefail; grep -F x input{filter} | head -n1; "
+                + "echo \"$?\" \"${PIPESTATUS[*]}\"";
+            var result = await Linux.RunAsync(new Command.Pipeline(script), root.FullName, timeout.Token);
+            Assert.Equal(0, result.Status);
+            Assert.True(result.Stderr.IsEmpty);
+            Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(result.Stdout.Span));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public void Detects_changed_raw_bytes_even_when_length_and_status_match()
     {

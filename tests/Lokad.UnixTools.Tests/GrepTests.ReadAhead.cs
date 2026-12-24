@@ -137,7 +137,7 @@ public partial class GrepTests
         host.EnqueueAppendResult(outputFailure ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Closed);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "hit", "/a", "/b", "/c", "/d", "/e")));
 
-        Assert.Equal(outputFailure ? 2 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(outputFailure ? 2 : 141, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Equal("/a:hit\n", Utf8Text.Decode(Assert.Single(host.Appends).Content));
         Assert.Equal(1, selectedStream.CloseCount);
@@ -184,7 +184,7 @@ public partial class GrepTests
         host.EnqueueAppendResult(DescriptorWriteResult.Closed);
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "-r", "hit", "/")));
 
-        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(141, await tool.ExecuteAsync(host, CancellationToken.None));
 
         Assert.Single(host.DirectoryListingRequests);
         Assert.Equal("/first:hit\n", Utf8Text.Decode(Assert.Single(host.Appends).Content));
@@ -247,7 +247,7 @@ public partial class GrepTests
         var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", "hit", "/input/first", "/input/second")));
 
         if (stopOutput)
-            Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Equal(141, await tool.ExecuteAsync(host, CancellationToken.None));
         else
         {
             var failure = await Assert.ThrowsAsync<IOException>(() => tool.ExecuteAsync(host, CancellationToken.None));

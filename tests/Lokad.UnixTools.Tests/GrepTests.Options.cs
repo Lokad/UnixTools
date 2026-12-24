@@ -75,7 +75,7 @@ public partial class GrepTests
         var host = new MockFileSystem { AppendRemainsOpen = open };
         host.AddFile("/input", "x1\nx2\nx3\nx4\nx5");
 
-        Assert.Equal(0, await Options($"{options} x /input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(open ? 0 : 141, await Options($"{options} x /input").ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(open ? "x1\nx2\nx3\nx4\nx5\n" : "x1\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(writes, host.AppendCallCount);
         Assert.Equal(0, host.OpenFileCount);
@@ -88,7 +88,7 @@ public partial class GrepTests
         host.EnqueueByteReadResult("xxx\n"u8.ToArray(), ByteReadResult.Success(4, true));
         host.EnqueueAppendResult(DescriptorWriteResult.Closed);
 
-        Assert.Equal(0, await Options("--line-buffered --line-buffered -o x").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(141, await Options("--line-buffered --line-buffered -o x").ExecuteAsync(host, CancellationToken.None));
         Assert.Equal("x\n"u8.ToArray(), Assert.Single(host.Appends).Content);
         Assert.Empty(host.ClosedDescriptors);
     }

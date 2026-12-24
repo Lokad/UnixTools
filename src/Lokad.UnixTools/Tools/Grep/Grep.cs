@@ -922,7 +922,8 @@ public sealed partial class Grep : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         if (_args.Help)
         {
-            return (await host.WriteAsync(_stdOut, HelpMessage, cancellationToken).ConfigureAwait(false)).IsError ? 2 : 0;
+            var help = await host.WriteAsync(_stdOut, HelpMessage, cancellationToken).ConfigureAwait(false);
+            return ShellToolErrors.ProducerStatus(help, 2);
         }
 
         using var patternMemory = host.MemoryBudget.CreateScope();
@@ -986,7 +987,7 @@ public sealed partial class Grep : IShellTool
             }
             await FlushFilesAsync().ConfigureAwait(false);
             if (!output.CanAcceptMore)
-                return output.IsError || anyError ? 2 : 0;
+                return anyError ? 2 : ShellToolErrors.ProducerStatus(output, 2);
 
             async Task SearchStandardInputAsync() =>
                 Accept(await SearchDescriptorAsync(host, diagnostics, _standardInputName, _stdIn, null,
