@@ -19,10 +19,13 @@ internal static class DateExpression
     [
         "yyyy-MM-dd", "yyyy-MM-ddzzz",
         "yyyy-MM-dd HH", "yyyy-MM-dd HHzzz",
-        "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mmzzz",
-        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:sszzz",
-        "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-dd HH:mm:ss.FFFFFFFzzz",
-        "ddd, dd MMM yyyy HH:mm:sszzz"
+        "ddd, dd MMM yyyy HH:mm:sszzz",
+        "yyyy-MM-dd H:m", "yyyy-MM-dd H:mzzz",
+        "yyyy-MM-dd H:m:s", "yyyy-MM-dd H:m:szzz",
+        "yyyy-MM-dd H:m:s.FFFFFFF", "yyyy-MM-dd H:m:s.FFFFFFFzzz",
+        "yyyy-MM-dd htt", "yyyy-MM-dd httzzz",
+        "yyyy-MM-dd h:mtt", "yyyy-MM-dd h:mttzzz",
+        "yyyy-MM-dd h:m:stt", "yyyy-MM-dd h:m:sttzzz"
     ];
 
     // This is a deliberately bounded grammar, not the culture-dependent general date parser.
@@ -40,15 +43,16 @@ internal static class DateExpression
         }
         if (text[0] == '@')
             return TryEpoch(text[1..], out value);
-        if (TryAbsolute(text, out value))
+        if (TryOrigin(text, allowZoneOnly: true, out value))
             return true;
 
         var words = text.ToString().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 2 && (words[0].Equals("next", StringComparison.OrdinalIgnoreCase) ||
-            words[0].Equals("last", StringComparison.OrdinalIgnoreCase)) && TryWeekday(words[1], out var weekday))
+        if (words.Length <= 2 && (words.Length == 1 || words[0].Equals("next", StringComparison.OrdinalIgnoreCase) ||
+            words[0].Equals("last", StringComparison.OrdinalIgnoreCase)) && TryWeekday(words[^1], out var weekday))
         {
-            var days = ((int)weekday - (int)now.DayOfWeek + 7) % 7;
-            days = words[0].Equals("last", StringComparison.OrdinalIgnoreCase) ? days - 7 : days == 0 ? 7 : days;
+            var days = ((int)weekday - (int)now.UtcDateTime.DayOfWeek + 7) % 7;
+            if (words.Length == 2)
+                days = words[0].Equals("last", StringComparison.OrdinalIgnoreCase) ? days - 7 : days == 0 ? 7 : days;
             return TryShift(new NanosecondTimestamp(new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero)),
                 0, days * TimeSpan.TicksPerDay, out value);
         }
@@ -59,7 +63,7 @@ internal static class DateExpression
         // but a signed count following a calendar date belongs to the relative unit.
         for (var count = Math.Min(words.Length - 1, 6); count > 0; count--)
         {
-            if (!TryAbsolute(string.Join(' ', words, 0, count), out var absolute))
+            if (!TryOrigin(string.Join(' ', words, 0, count), allowZoneOnly: false, out var absolute))
                 continue;
             if (count == 2 && words[0].Length == 10 && TryUnit(words[count], out _) &&
                 long.TryParse(words[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
@@ -196,6 +200,51 @@ internal static class DateExpression
             };
         }
 
+        bool TryOrigin(ReadOnlySpan<char> source, bool allowZoneOnly, out NanosecondTimestamp timestamp)
+        {
+            if (TryAbsolute(source, out timestamp))
+                return true;
+
+            // Anchor clocks to the supplied UTC day. Let the timestamp parser
+            // apply the offset and preserve fractional nanoseconds as usual.
+            var clock = source;
+            ReadOnlySpan<char> zone = default;
+            var space = source.IndexOfAny(' ', '\t');
+            if (NamedZoneHours(source) != null)
+            {
+                if (!allowZoneOnly)
+                    return false;
+                zone = source;
+                clock = "00:00";
+            }
+            else if (space > 0 && NamedZoneHours(source[..space]) != null)
+            {
+                zone = source[..space];
+                clock = source[space..].TrimStart();
+            }
+            if (clock.IsEmpty || !char.IsAsciiDigit(clock[0]))
+                return false;
+            if (!clock.Contains(':') && !HasMeridiem(clock))
+                return false;
+
+            Span<char> dated = stackalloc char[source.Length + 18];
+            if (!now.UtcDateTime.TryFormat(dated, out var length, "yyyy-MM-dd ", CultureInfo.InvariantCulture))
+                return false;
+            clock.CopyTo(dated[length..]);
+            length += clock.Length;
+            if (!zone.IsEmpty)
+            {
+                dated[length++] = ' ';
+                zone.CopyTo(dated[length..]);
+                length += zone.Length;
+            }
+            return TryAbsolute(dated[..length], out timestamp);
+        }
+
+        static bool HasMeridiem(ReadOnlySpan<char> clock) =>
+            clock.Contains("am", StringComparison.OrdinalIgnoreCase) ||
+            clock.Contains("pm", StringComparison.OrdinalIgnoreCase);
+
         static bool TryAbsolute(ReadOnlySpan<char> source, out NanosecondTimestamp timestamp)
         {
             timestamp = default;
@@ -231,6 +280,10 @@ internal static class DateExpression
                 {
                     // GNU date rejects hour 24, even with zero minutes and seconds.
                     var clock = buffer[11..length].TrimStart();
+                    // The framework also accepts hour zero with AM/PM.
+                    if (clock.Length > 1 && clock[0] == '0' && clock[1] is not (>= '1' and <= '9')
+                        && HasMeridiem(clock))
+                        return false;
                     if (clock.StartsWith("24", StringComparison.Ordinal) &&
                         (clock.Length == 2 || !char.IsAsciiDigit(clock[2])))
                         return false;
@@ -253,6 +306,8 @@ internal static class DateExpression
             }
             else if (sign >= 10)
             {
+                if (source[..sign].TrimEnd().Length == 10)
+                    return false;
                 var offset = source[(sign + 1)..];
                 if (offset.Length is >= 1 and <= 4 && offset.IndexOfAnyExceptInRange('0', '9') < 0 &&
                     (offset.Length == 4 || EndsInClock(source[..sign].TrimEnd())))

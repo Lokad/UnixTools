@@ -58,6 +58,23 @@ public sealed partial class DateTests
     [InlineData("@-62135596800", "0001-01-01T00:00:00.000000000")]
     [InlineData("@253402300799.999999999", "9999-12-31T23:59:59.999999999")]
     [InlineData("", "2026-09-22T00:00:00.000000000")]
+    [InlineData("13:00", "2026-09-22T13:00:00.000000000")]
+    [InlineData("01:02:03", "2026-09-22T01:02:03.000000000")]
+    [InlineData("1:2:3", "2026-09-22T01:02:03.000000000")]
+    [InlineData("1970-01-01 7am", "1970-01-01T07:00:00.000000000")]
+    [InlineData("Monday", "2026-09-28T00:00:00.000000000")]
+    [InlineData("Tue", "2026-09-22T00:00:00.000000000")]
+    [InlineData("8am", "2026-09-22T08:00:00.000000000")]
+    [InlineData("12:31 PM", "2026-09-22T12:31:00.000000000")]
+    [InlineData("8pm UTC", "2026-09-22T20:00:00.000000000")]
+    [InlineData("13:00 UTC", "2026-09-22T13:00:00.000000000")]
+    [InlineData("UTC 10:00", "2026-09-22T10:00:00.000000000")]
+    [InlineData("13:00Z", "2026-09-22T13:00:00.000000000")]
+    [InlineData("13:00 yesterday", "2026-09-21T13:00:00.000000000")]
+    [InlineData("01:02:03.987654321 +0530", "2026-09-21T19:32:03.987654321")]
+    [InlineData("UTC", "2026-09-22T00:00:00.000000000")]
+    [InlineData("EST", "2026-09-22T05:00:00.000000000")]
+    [InlineData("A", "2026-09-21T23:00:00.000000000")]
     [InlineData("now", "2026-09-22T13:12:34.000000000")]
     [InlineData("today", "2026-09-22T13:12:34.000000000")]
     [InlineData("yesterday", "2026-09-21T13:12:34.000000000")]
@@ -137,6 +154,10 @@ public sealed partial class DateTests
     [InlineData("9223372036854775807 weeks")]
     [InlineData("0001-01-01 -1 day")]
     [InlineData("9999-12-31 1 day")]
+    [InlineData("24:00")]
+    [InlineData("2020-01-01 +01:30")]
+    [InlineData("0am")]
+    [InlineData("13:00 pm")]
     [InlineData("garbage")]
     public async Task InvalidExpressions_FailWithoutOutput(string expression)
     {
@@ -376,6 +397,27 @@ public sealed partial class DateTests
 
         Assert.Equal("1\n"u8.ToArray(), host.Appends[0].Content);
         Assert.Equal(descriptor, Assert.Single(host.ClosedDescriptors));
+    }
+
+    [Fact]
+    public async Task LastClockOptionWins()
+    {
+        var host = new MockFileSystem();
+        var tool = Parse(new DateTestClock(), "-d", "12:00", "-d", "13:00", "+%T");
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("13:00:00\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task BatchClocksUseOneUtcDayAcrossMidnightAndInvalidLines()
+    {
+        var clock = new DateTestClock { Now = DateTimeOffset.UnixEpoch.AddSeconds(-1) };
+        var host = new MockFileSystem { BeforeRead = () => clock.Now = clock.Now.AddHours(1) };
+        host.SetStandardInput("UTC\n24:00\n8am\n23:00 EST\n");
+        Assert.Equal(1, await Parse(clock, "-f", "-", "+%F %T").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("1969-12-31 00:00:00\n1969-12-31 08:00:00\n1970-01-01 04:00:00\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("24:00", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(1, clock.Reads);
     }
 
     [Fact]
