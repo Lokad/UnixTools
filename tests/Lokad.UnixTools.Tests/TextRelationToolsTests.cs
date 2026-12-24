@@ -113,20 +113,29 @@ public sealed class TextRelationToolsTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task Paste_CyclesTheUtf8BytesOfNonBmpDelimiters()
+    [Theory]
+    [InlineData("😀", "a😀b😀c😀d😀e\n")]
+    [InlineData("é:", "aéb:céd:e\n")]
+    [InlineData("\\0é", "abécdée\n")]
+    [InlineData("\\é\\t", "aéb\tcéd\te\n")]
+    public async Task Paste_CyclesWholeDelimiters(string list, string expected)
     {
-        var fileSystem = new MockFileSystem();
-        fileSystem.AddFile("/input", "a\nb\nc\nd\ne\n");
-        var invocation = new CommandInvocation("paste", [ShellValue.FromText("-s"), ShellValue.FromText("-d"), ShellValue.FromText("😀"), ShellValue.FromText("/input")], currentDirectory: ShellPath.Root, [], stdIn: null, stdOut: null, stdErr: null);
-        var tool = Assert.IsType<Paste>(Paste.TryParse(invocation));
+        var host = new MockFileSystem();
+        host.AddFile("/input", "a\nb\nc\nd\ne\n");
+        var tool = Assert.IsType<Paste>(Paste.TryParse(BuildInvocation("paste", "-s", "-d,", "-d", list, "input")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Utf8Text.Encode(expected).ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+    }
 
-        var exitCode = await tool.ExecuteAsync(fileSystem, CancellationToken.None);
-
-        Assert.Equal(0, exitCode);
-        Assert.Equal(
-            [(byte)'a', 0xF0, (byte)'b', 0x9F, (byte)'c', 0x98, (byte)'d', 0x80, (byte)'e', (byte)'\n'],
-            fileSystem.GetOutputBytes(FileDescriptor.StdOut));
+    [Fact]
+    public async Task Paste_ParallelDelimiterCycleRestartsAtNulRecords()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "A\0X\0Z\0");
+        host.AddFile("/b", "B\0Y\0");
+        var tool = Assert.IsType<Paste>(Paste.TryParse(BuildInvocation("paste", "-z", "-dé:", "a", "b", "a", "b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("AéB:AéB\0XéY:XéY\0Zé:Zé\0"u8.ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
     }
 
     [Fact]

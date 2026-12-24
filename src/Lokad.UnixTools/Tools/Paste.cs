@@ -1,6 +1,7 @@
 using System;
 using Lokad.UnixTools.Hosting.Files;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.UnixTools.Hosting.Commands;
@@ -100,7 +101,11 @@ public sealed class Paste : IShellTool
             return new Error(Utf8Text.Encode($"paste: {ex.Message}\n"), invocation, 1);
         }
 
-        if (!TextToolIO.TryDecodeDelimiterList(args.Delimiters ?? "\t", out var delimiters))
+        var list = args.Delimiters ?? "\t";
+        var capacity = (long)Encoding.UTF8.GetByteCount(list) + list.Length;
+        if (!invocation.TryChargeArgumentCopies(capacity, out var error))
+            return new Error(error, invocation, 1);
+        if (!TryDecodeDelimiters(list, (int)capacity, out var delimiters))
         {
             return new Error(Utf8Text.Encode(
                 "paste: delimiter list ends with an unescaped backslash\n"), invocation, 1);
@@ -117,6 +122,46 @@ public sealed class Paste : IShellTool
             delimiters,
             args.Serial,
             args.ZeroTerminated ? (byte)0 : (byte)'\n');
+    }
+
+    // Each entry starts with its UTF-8 byte length. An empty separator (\0)
+    // has length zero and still consumes one turn in the cycle.
+    private static bool TryDecodeDelimiters(string list, int capacity, out ReadOnlyMemory<byte> delimiters)
+    {
+        var bytes = new byte[capacity];
+        var used = 0;
+        var runes = list.EnumerateRunes();
+        while (runes.MoveNext())
+        {
+            var rune = runes.Current;
+            if (rune.Value == '\\')
+            {
+                if (!runes.MoveNext())
+                {
+                    delimiters = default;
+                    return false;
+                }
+                if (runes.Current.Value == '0')
+                {
+                    bytes[used++] = 0;
+                    continue;
+                }
+                rune = runes.Current.Value switch
+                {
+                    'b' => new Rune('\b'),
+                    'f' => new Rune('\f'),
+                    'n' => new Rune('\n'),
+                    'r' => new Rune('\r'),
+                    't' => new Rune('\t'),
+                    'v' => new Rune('\v'),
+                    _ => runes.Current
+                };
+            }
+            bytes[used++] = (byte)rune.Utf8SequenceLength;
+            used += rune.EncodeToUtf8(bytes.AsSpan(used));
+        }
+        delimiters = bytes.AsMemory(0, used);
+        return true;
     }
 
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
@@ -229,11 +274,7 @@ public sealed class Paste : IShellTool
                     if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } record)
                         break;
                     if (!first)
-                    {
-                        await WriteDelimiterAsync(delimiterIndex).ConfigureAwait(false);
-                        if (++delimiterIndex >= _delimiters.Length)
-                            delimiterIndex = 0;
-                    }
+                        await WriteDelimiterAsync(ref delimiterIndex).ConfigureAwait(false);
                     await output.WriteAsync(record.Content).ConfigureAwait(false);
                     first = false;
                 }
@@ -272,11 +313,12 @@ public sealed class Paste : IShellTool
                     return;
                 }
 
+                var delimiterIndex = 0;
                 for (var inputIndex = 0; inputIndex < records.Length; inputIndex++)
                 {
                     if (inputIndex > 0)
                     {
-                        await WriteDelimiterAsync(inputIndex - 1).ConfigureAwait(false);
+                        await WriteDelimiterAsync(ref delimiterIndex).ConfigureAwait(false);
                     }
 
                     await output.WriteAsync(records[inputIndex].GetValueOrDefault().Content).ConfigureAwait(false);
@@ -303,15 +345,16 @@ public sealed class Paste : IShellTool
             memory.Grow(bytes);
         }
 
-        ValueTask WriteDelimiterAsync(int delimiterIndex)
+        ValueTask WriteDelimiterAsync(ref int offset)
         {
             if (_delimiters.IsEmpty)
                 return ValueTask.CompletedTask;
-
-            var delimiter = _delimiters.Span[delimiterIndex % _delimiters.Length];
-            return TextToolIO.IsEmptyDelimiter(delimiter)
-                ? ValueTask.CompletedTask : output.WriteByteAsync(delimiter);
+            var length = _delimiters.Span[offset++];
+            var value = _delimiters.Slice(offset, length);
+            offset += length;
+            if (offset == _delimiters.Length)
+                offset = 0;
+            return length == 0 ? ValueTask.CompletedTask : output.WriteAsync(value);
         }
     }
-
 }
