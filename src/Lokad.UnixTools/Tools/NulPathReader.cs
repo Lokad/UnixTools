@@ -84,19 +84,48 @@ internal sealed class NulPathReader : IDisposable
             }
             else
             {
-                _scratch.Grow(512 + 16L * (record.Content.Length + _currentDirectory.Path.Length));
-                var raw = Utf8Text.Decode(record.Content);
-                if (!PathResolution.FitsPathLimits(raw.StartsWith('/') ? "" : _currentDirectory.Path, raw))
-                    reason = PathResolution.PathLimitMessage;
-                else if (PathResolution.TryResolveReadArgument(raw, _currentDirectory, out var path))
+                _scratch.Grow(PathBytes(record.Content.Length));
+                if (TryResolve(record.Content, out var path, out reason))
                     return new TextInputOperand(path);
-                else
-                    reason = "invalid path in file list";
             }
             HadInvalidPath = true;
             await _diagnostics.WriteAsync($"{_command}: {_source}:{RecordCount}: {reason}\n", _token).ConfigureAwait(false);
         }
         return null;
+    }
+
+    /// <summary>Extends a group of literal names without another read or an early diagnostic.</summary>
+    /// <remarks>The next ReadNextAsync call reclaims the whole group's path allowance.</remarks>
+    public bool TryReadBufferedPath(out ResolvedPath path)
+    {
+        path = default;
+        if (_policy != NulPathPolicy.LiteralFromNamedList || _source == "-")
+            return false;
+        _token.ThrowIfCancellationRequested();
+        var bytes = _reader.BufferedBytes;
+        var end = bytes.Span.IndexOf((byte)0);
+        // Leave incomplete or invalid records for the ordered diagnostic path.
+        if (end <= 0 || end > 3 * PathResolution.MaximumPathCharacters || !Utf8.IsValid(bytes.Span[..end])
+            || !_scratch.TryResize(_scratch.Bytes + PathBytes(end)) || !TryResolve(bytes[..end], out path, out _))
+            return false;
+        _reader.SkipBufferedRecords(end + 1);
+        ++RecordCount;
+        return true;
+    }
+
+    private long PathBytes(int length) => 512 + 16L * (length + _currentDirectory.Path.Length);
+
+    private bool TryResolve(ReadOnlyMemory<byte> bytes, out ResolvedPath path, out string reason)
+    {
+        var raw = Utf8Text.Decode(bytes);
+        if (!PathResolution.FitsPathLimits(raw.StartsWith('/') ? "" : _currentDirectory.Path, raw))
+        {
+            path = default;
+            reason = PathResolution.PathLimitMessage;
+            return false;
+        }
+        reason = "invalid path in file list";
+        return PathResolution.TryResolveReadArgument(raw, _currentDirectory, out path);
     }
 
     /// <summary>Commit consumed records before a dispatched command can use the list descriptor.</summary>

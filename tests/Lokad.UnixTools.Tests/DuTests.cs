@@ -552,6 +552,86 @@ public sealed class DuTests
     }
 
     [Fact]
+    public async Task NamedListBatchesExactSizesInOrderWithoutResolvingExcludedNames()
+    {
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = memory, SupplyFileIdentities = true };
+        host.AddFile("/a", "123");
+        host.AddFile("/b", "12345");
+        host.AddFile("/list", "a\0missing\0skip\0a\0\0b\0a");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--exclude=skip", "--files0-from=list")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\ta\n5\tb\n8\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("du: missing: No such file or directory\ndu: list:5: invalid zero-length file name\n",
+            host.GetOutput(FileDescriptor.StdErr));
+        var first = Assert.Single(host.PathInfoBatches, batch => batch.Paths.Count > 1);
+        Assert.Equal(FilePathInfoRequest.MetadataWithExactSize, first.Request);
+        Assert.Equal(["/a", "/missing", "/a"], first.Paths.Select(path => path.Path));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosedOutputStopsBeforeAnotherMetadataBatchOrListDiagnostic(bool standardInput)
+    {
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = memory, AppendRemainsOpen = false };
+        var names = string.Concat(Enumerable.Repeat("a\0", 128)) + "\0";
+        host.AddFile("/a", "1");
+        host.AddFile("/list", names);
+        host.SetStandardInput(names);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc",
+            standardInput ? "--files0-from=-" : "--files0-from=list")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("1\ta\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        var lookup = Assert.Single(host.PathInfoBatches, batch => batch.Paths[0].Path == "/a");
+        Assert.Equal(standardInput ? 1 : 64, lookup.Paths.Count);
+        if (standardInput)
+            Assert.Equal(2, host.ReadBytesConsumed);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task NamedListStillRunsWhenOnlyIndividualLookupsFit()
+    {
+        var memory = new MemoryGovernor(3 * 64 * 1024);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/list", "a\0b\0");
+        host.AddFile("/a", "1");
+        host.AddFile("/b", "22");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bl", "--files0-from=list")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("1\ta\n2\tb\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.All(host.PathInfoBatches, batch => Assert.Single(batch.Paths));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task CancelDuringRootLookupClosesTheListAndReleasesItsBatch()
+    {
+        using var cancel = new CancellationTokenSource();
+        var memory = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/list", "a\0b\0");
+        host.BeforeGetPathInfo = path => { if (path.Path == "/b") cancel.Cancel(); };
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--files0-from=list")));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancel.Token));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
     public async Task FileListRejectsInvalidUtf8WithoutResolvingAReplacementName()
     {
         var host = new MockFileSystem();

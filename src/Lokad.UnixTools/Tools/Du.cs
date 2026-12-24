@@ -376,8 +376,56 @@ public sealed class Du : IShellTool
         {
             using var reader = new NulPathReader(host, input, _stdOut, _stdErr, _directory, diagnostics,
                 "du", NulPathPolicy.LiteralFromNamedList, cancellationToken);
+            // Only group names already available from a sized, owned list. Stdin and
+            // live inputs must advance one operand at a time, even on early output closure.
+            const int limit = 64;
+            using var batch = new MemoryCapacity(host.MemoryBudget, 0);
+            var canBatch = input.ReadSize.HasValue && input.Descriptor != _stdIn;
+            ResolvedPath[] paths = [];
+            FilePathLookup[] lookups = [];
             while (CanContinue() && await reader.ReadNextAsync().ConfigureAwait(false) is { Path: { } path })
-                await VisitRootAsync(path).ConfigureAwait(false);
+            {
+                if (canBatch && paths.Length == 0)
+                {
+                    // Admit path slots, lookups and results after the first read buffer.
+                    // Path payloads stay charged to the reader until the next group.
+                    canBatch = batch.TryResize(limit * 512);
+                    if (canBatch)
+                    {
+                        paths = new ResolvedPath[limit];
+                        lookups = new FilePathLookup[limit];
+                    }
+                }
+                if (!canBatch)
+                {
+                    await VisitRootAsync(path).ConfigureAwait(false);
+                    continue;
+                }
+
+                var count = 0;
+                var remaining = limit;
+                do
+                {
+                    if (Excluded(path.Display.Span))
+                        continue;
+                    paths[count] = RootPath(path);
+                    lookups[count] = paths[count].Lookup;
+                    count++;
+                } while (--remaining > 0 && reader.TryReadBufferedPath(out path));
+
+                if (count == 0)
+                    continue;
+                var results = await host.ResolvePathsAsync(new ArraySegment<FilePathLookup>(lookups, 0, count),
+                    FilePathInfoRequest.MetadataWithExactSize, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+                for (var index = 0; index < count && CanContinue(); index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var usage = await VisitResolvedAsync(paths[index], results[index], 0, 0, null).ConfigureAwait(false);
+                    await IncludeRootAsync(usage).ConfigureAwait(false);
+                }
+                Array.Clear(paths, 0, count);
+                Array.Clear(lookups, 0, count);
+            }
             hadError |= reader.HadInvalidPath;
             return new TextInputProcessingResult(reader.ReadFailure, output.Result);
         }
@@ -387,9 +435,15 @@ public sealed class Du : IShellTool
             cancellationToken.ThrowIfCancellationRequested();
             if (Excluded(operand.Display.Span))
                 return;
-            var path = operand.WithLinkFollowing(_links == LinkMode.Physical
-                ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
-            var usage = await ResolveAndVisitAsync(path, 0, 0, null).ConfigureAwait(false);
+            var usage = await ResolveAndVisitAsync(RootPath(operand), 0, 0, null).ConfigureAwait(false);
+            await IncludeRootAsync(usage).ConfigureAwait(false);
+        }
+
+        ResolvedPath RootPath(ResolvedPath operand) => operand.WithLinkFollowing(
+            _links == LinkMode.Physical ? FileLinkFollowing.NoFollow : FileLinkFollowing.Follow);
+
+        async Task IncludeRootAsync(Usage? usage)
+        {
             if (usage == null)
             {
                 hadError = true;
@@ -441,10 +495,14 @@ public sealed class Du : IShellTool
                 return await FailAsync(path, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
             var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.MetadataWithExactSize,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
-            if (result.Error != null || result.Info.Kind == FilePathKind.Missing)
-                return await FailAsync(path, result.Error).ConfigureAwait(false);
-            return await VisitAsync(path, result.Info.Kind, result.Info.Metadata, depth, followedLinks, ancestors).ConfigureAwait(false);
+            return await VisitResolvedAsync(path, result, depth, followedLinks, ancestors).ConfigureAwait(false);
         }
+
+        Task<Usage?> VisitResolvedAsync(ResolvedPath path, FilePathResolutionResult result,
+            int depth, int followedLinks, DirectoryAncestor? ancestors) =>
+            result.Error != null || result.Info.Kind == FilePathKind.Missing
+                ? FailAsync(path, result.Error)
+                : VisitAsync(path, result.Info.Kind, result.Info.Metadata, depth, followedLinks, ancestors);
 
         async Task<Usage?> FailAsync(ResolvedPath path, OperationError? error)
         {
