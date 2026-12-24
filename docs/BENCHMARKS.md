@@ -50,6 +50,20 @@ dotnet run --project benchmarks -c Release -f net11.0 -- report --input tmp/net1
 
 Repeat with `net10.0` and separate output paths. `--case` selects one [catalog ID](../benchmarks/Catalog.cs). The default scale is `small`. `all` covers small, medium and large. `pilot` selects the original 13 jobs and 131,072-row event log. Use a quiet machine with the same CPU set for both processes. Build before timing. The driver saves each completed attempt, including failures, to the requested file.
 
+### Isolating file output costs
+
+Use the default `--storage cas` for performance decisions. Content-addressed storage is the production target. For `split`, `archive` and `extract-selected`, repeat the same case with `--storage tmpfs` to see how much of the gap remains with ordinary output files.
+
+```sh
+for storage in cas tmpfs; do
+  dotnet run --project benchmarks -c Release -f net11.0 -- compare --case split --scale large --storage "$storage" --out "tmp/split-$storage.json"
+done
+```
+
+With `--storage tmpfs`, both `verify` and `compare` select those three jobs by default. Copies and renames reuse existing content in the host tree. Other jobs write only to streams or produce no output files. Reports identify the backend and reject cross-storage regression baselines. Older protocol 3 reports used CAS.
+
+[The control](../benchmarks/TmpfsOutputs.cs) writes each new payload directly to a private file under `/dev/shm`. File creation, writes and close are timed. Workspace setup, verification and deletion are outside the timer. Managed inputs, logical paths, metadata, descriptor tracking and result checks stay the same. Linux always runs on tmpfs. The change in managed time includes staging, hashing, allocation and filesystem I/O. It cannot measure hashing alone or predict a guaranteed saving for CAS.
+
 ## Inputs
 
 | Scale | Synthetic TSV rows | Log size | Tree files |
@@ -68,7 +82,7 @@ A log target applies to the source fixture. Later stages can process a much smal
 
 A standalone invocation uses the command registry. A pipeline uses Lokad.Bash and the example host adapter with real bounded pipes. The example PCRE.NET providers handle regexes. Each invocation gets a fresh in-memory test host with a 6 GiB admission limit and up to 768 MiB of stdout and 1 MiB of stderr. Linux runs the corresponding installed program or a fresh Bash process with `pipefail`. Pipeline timing includes GNU `env --default-signal=PIPE` so Bash starts with the usual SIGPIPE disposition even when .NET ignores it. Earlier reports without `env` in the reference tools used a direct Bash launch. The reference environment uses the C locale and UTC. Both sides start with the same generated input bytes. Writable directories are rebuilt for each invocation.
 
-The benchmark host commits file outputs through [OutputStore](../benchmarks/OutputStore.cs). Lokad.ContentAddr still hashes every write. At commit the store takes ownership of an exactly filled private array, or copies the written prefix when there is spare capacity. Tool and host buffers remain borrowed only for the duration of a write. The allocation measurement includes the store. Its persistent file data is outside the host's working memory allowance.
+By default the benchmark host commits file outputs through [OutputStore](../benchmarks/OutputStore.cs). Lokad.ContentAddr still hashes every write. At commit the store takes ownership of an exactly filled private array, or copies the written prefix when there is spare capacity. Tool and host buffers remain borrowed only for the duration of a write. The allocation measurement includes the store. Its persistent file data is outside the host's working memory allowance.
 
 Gzip results are checked by decompressing the complete stream and comparing it with the original fixture. Tar creation compares ordered member names, kinds and contents. Encoded sizes are retained separately. The host cannot reproduce native ownership and modes, so the comparison excludes those fields, container encoding, and generated timestamps. The catalog does not request metadata preservation.
 

@@ -65,7 +65,7 @@ public sealed class SamplingTests
     {
         if (!OperatingSystem.IsLinux()) return;
         var fixture = new Fixtures(Scale.Small).Create(Input.Events);
-        using var session = new Execution(Catalog.Jobs.Single(job => job.Id == "transfer-count"), fixture);
+        using var session = new Execution(Catalog.Jobs.Single(job => job.Id == "transfer-count"), fixture, OutputStorage.Cas);
         var counters = new HostCounters();
         var result = await session.ManagedAsync(counters);
         Assert.Equal(0, result.Result.Exit);

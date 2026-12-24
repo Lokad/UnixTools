@@ -313,7 +313,7 @@ public sealed partial class FileTree
     }
 
     private sealed class DeltaFileDescriptor(
-        DeltaFile file, BlobFileDescriptor descriptor, FileTree tree, WritableFileOpenMode mode,
+        DeltaFile file, IFileDescriptor descriptor, FileTree tree, WritableFileOpenMode mode,
         FileContentSource source, bool forceBlob) : IFileDescriptor
     {
         private FileDescriptorState _state;

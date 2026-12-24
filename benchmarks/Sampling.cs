@@ -59,7 +59,7 @@ internal static class Sampling
 {
     internal const int Count = 15;
 
-    internal static async Task<Trial> RunAsync(Workload job, Scale scale)
+    internal static async Task<Trial> RunAsync(Workload job, Scale scale, OutputStorage storage)
     {
         var trial = new Trial(job.Id, scale.Name, job.Command.Display);
         try
@@ -67,7 +67,7 @@ internal static class Sampling
             var fixtures = new Fixtures(scale);
             var fixture = await fixtures.CreateAsync(job.Input);
             trial.Input = fixtures.Describe(job, fixture);
-            using var execution = new Execution(job, fixture);
+            using var execution = new Execution(job, fixture, storage);
             var expected = await execution.VerifyAsync(trial);
             trial.LinuxEncoded = execution.LinuxEncoded;
             trial.ManagedEncoded = execution.ManagedEncoded;

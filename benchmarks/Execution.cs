@@ -14,7 +14,7 @@ internal sealed record Measurement(Outcome Result, double Milliseconds, long All
 }
 
 /// <summary>One read-only native workspace per case. Writes always get a new workspace on both sides.</summary>
-internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
+internal sealed class Execution(Workload job, Fixture fixture, OutputStorage storage) : IDisposable
 {
     private static readonly UnixToolRegistry Registry = UnixToolRegistry.CreateAll(UnixToolOptions.Default
         .WithRegexEngine(PcreNetUnixRegexEngine.Instance)
@@ -45,11 +45,17 @@ internal sealed class Execution(Workload job, Fixture fixture) : IDisposable
     internal async Task<Measurement> ManagedAsync(HostCounters? counters)
     {
         var governor = new MemoryGovernor(6L << 30);
-        var host = new BasicShellHost(fixture.Source, Tools, new OutputStore(),
+        using var outputs = storage == OutputStorage.Tmpfs ? new TmpfsOutputs() : null;
+        var store = new OutputStore();
+        var host = new BasicShellHost(fixture.Source, Tools, store,
             new ShellCaptureLimits(768 << 20, 1 << 20), governor) { Counters = counters };
+        if (outputs != null)
+            host.FileTree.OpenTruncatedOutput = outputs.Open;
         Measurement measured;
         await using (host)
             measured = await ExecuteAsync(host, governor);
+        if (outputs != null && (!outputs.HasFiles || store.HasFiles))
+            throw new InvalidDataException("Expected file publication exclusively through tmpfs.");
         if (governor.ReservedBytes != 0)
             throw new InvalidDataException($"Host retained {governor.ReservedBytes} bytes after disposal.");
         return measured;

@@ -7,6 +7,7 @@ These instructions apply to the entire repository.
 - Pack the library in Release. The Windows and Linux CI jobs retain test and package artifacts.
 - Keep command effects behind `IShellHost`. The host owns files, pipes, command dispatch, and resource admission.
 - Use Bash and GNU utilities on Linux as the behavioral reference. Fix compatibility issues before optimizing performance.
+- Optimize for content-addressed storage (CAS), the production target. Use ordinary tmpfs files as a benchmark control to distinguish storage costs from command overhead.
 - Preserve raw bytes, LF-only records, link and path traversal semantics, cancellation, descriptor ownership, and partial I/O outcomes.
 - Use the registry for tool selection and `UnixToolOptions` for consumer policy. Use synthetic fixtures and keep product-specific data and naming out of this repository.
 - Version dependencies centrally. Keep documented examples aligned with the public package.

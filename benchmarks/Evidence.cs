@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Lokad.UnixTools.Benchmarks;
 
@@ -53,6 +54,10 @@ internal sealed record Machine(string Os, string Cpu, string Affinity, string Sd
 
 internal sealed record Evidence(int Protocol, DateTimeOffset Started, Machine Machine, string Policy, List<Trial> Trials)
 {
+    // Protocol 3 evidence predating the control always used CAS.
+    [JsonConverter(typeof(JsonStringEnumConverter<OutputStorage>))]
+    public OutputStorage Storage { get; init; } = OutputStorage.Cas;
+
     internal const int Version = 3;
     internal const string Configuration = "Release, warm registry and Lokad.Bash, PCRE.NET examples, 6 GiB admission, " +
         "768 MiB stdout, Linux CLI on tmpfs, LC_ALL=C, TZ=UTC";
@@ -72,13 +77,14 @@ internal sealed record Evidence(int Protocol, DateTimeOffset Started, Machine Ma
     }
 
     // A worker has no concurrent test runner or sibling workloads. Its allocations include async continuations.
-    internal static async Task<Trial> LaunchAsync(Workload job, Scale scale)
+    internal static async Task<Trial> LaunchAsync(Workload job, Scale scale, OutputStorage storage)
     {
         var start = Machine.Redirect("dotnet");
         start.ArgumentList.Add(typeof(Evidence).Assembly.Location);
         start.ArgumentList.Add("worker");
         start.ArgumentList.Add(job.Id);
         start.ArgumentList.Add(scale.Name);
+        start.ArgumentList.Add(storage.ToString().ToLowerInvariant());
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         try
         {

@@ -6,11 +6,15 @@ internal sealed class Workspace : IDisposable
 {
     internal string Root { get; }
 
-    internal Workspace(Fixture fixture)
+    internal Workspace()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Linux reference tools required.");
         Root = Directory.CreateDirectory(Path.Combine("/dev/shm", $"unixtools-{Guid.NewGuid():N}"),
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute).FullName;
+    }
+
+    internal Workspace(Fixture fixture) : this()
+    {
         try { fixture.Populate(Root); }
         catch
         {

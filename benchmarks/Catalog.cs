@@ -9,6 +9,7 @@ internal enum Input
     Events, Compressed, Join, Columns, Services, SortedServices, Requests, Equal, LastEdit, SparseEdits,
     Keys, Parts, Pending, SourceTree, Wide, Usage, Reports, Archive, Selection
 }
+internal enum OutputStorage { Cas, Tmpfs }
 internal enum Output { Text, Files, Gzip, Tar }
 
 internal abstract record Command
@@ -35,6 +36,9 @@ internal sealed record Workload(string Id, Input Input, Command Command, Output 
 
 internal static class Catalog
 {
+    // Copies and renames reuse existing content in the host tree.
+    internal static bool WritesFileContents(Workload job) => job.Id is "split" or "archive" or "extract-selected";
+
     internal static bool IsPilot(Workload job) => job.Id is
         "rows" or "recent" or "error-count" or "error-rows" or "error-sed" or "regexp" or "rg-count" or
         "project" or "project-count" or "transfer-count" or "error-summary" or "top-services" or "compressed";

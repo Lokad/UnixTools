@@ -63,6 +63,7 @@ public sealed class ReportTests
         var run = Run(job);
         Assert.Contains("change 100%", Report.Render(run, old));
         Assert.Throws<InvalidDataException>(() => Report.Render(run, old with { Policy = "other" }));
+        Assert.Throws<InvalidDataException>(() => Report.Render(run, old with { Storage = OutputStorage.Tmpfs }));
         Assert.Throws<InvalidDataException>(() => Report.Render(run, Run(Job("another", 2, 1))));
         job.Input = new Volume(10, 10, 1, 1, 1, "other fixture");
         Assert.Throws<InvalidDataException>(() => Report.Render(run, old));

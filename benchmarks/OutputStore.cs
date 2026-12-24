@@ -9,6 +9,8 @@ internal sealed class OutputStore : IStore
     private readonly Dictionary<Hash, byte[]> _files = [];
     private readonly Dictionary<Hash, IReadOnlyList<Hash>> _references = [];
 
+    internal bool HasFiles => _files.Count != 0;
+
     public long Realm => 0;
     public bool IsSameStore(IReadOnlyStore other) => ReferenceEquals(other, this);
     public IReadBlobRef this[Hash hash] => new InMemoryBlobRef(_files, hash, _references);

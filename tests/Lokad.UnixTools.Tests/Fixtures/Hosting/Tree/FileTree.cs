@@ -32,6 +32,10 @@ public sealed partial class FileTree : IDisposable
     private readonly FileTreePermission _defaultPermission;
     private readonly object _identityScope = new();
 
+    // Benchmark hosts can replace the payload of a truncating write while retaining
+    // the same path resolution, write journal, descriptor lifetime and diff.
+    internal Func<IFileDescriptor>? OpenTruncatedOutput { get; set; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="FileTree"/> class.
     /// </summary>
@@ -1156,10 +1160,17 @@ public sealed partial class FileTree : IDisposable
             // Capture an initial snapshot only when publishing it for the first time.
             if (target.ContentKind == FileContentSourceKind.None)
                 initialContent = ScopedMemory.Copy(initialContent, MemoryBudget);
-            // Read/write retention applies to the merged publication, not its temporary payload.
-            var descriptor = mode == WritableFileOpenMode.ReadWrite
-                ? new BlobFileDescriptor(_store, ReadOnlyMemory<byte>.Empty, includeSourceOnWrite: false) { MemoryBudget = MemoryBudget }
-                : content.Blob is { } blob
+            IFileDescriptor descriptor;
+            if (truncate && OpenTruncatedOutput is { } open)
+                descriptor = open();
+            else if (mode == WritableFileOpenMode.ReadWrite)
+            {
+                // Read/write retention applies to the merged publication, not its temporary payload.
+                descriptor = new BlobFileDescriptor(_store, ReadOnlyMemory<byte>.Empty, includeSourceOnWrite: false)
+                    { MemoryBudget = MemoryBudget };
+            }
+            else
+                descriptor = content.Blob is { } blob
                     ? new BlobFileDescriptor(_store, blob, content.ContentSize, includeSourceOnWrite: !truncate)
                         { MemoryBudget = MemoryBudget, ForceBlobContent = forceBlobContent }
                     : new BlobFileDescriptor(_store, initialContent, includeSourceOnWrite: !truncate)

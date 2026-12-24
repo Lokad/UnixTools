@@ -72,7 +72,7 @@ internal static class Report
         if (baseline != null && previous != null)
         {
             var old = baseline.Machine;
-            if (run.Policy != baseline.Policy || machine.Os != old.Os || machine.Cpu != old.Cpu ||
+            if (run.Storage != baseline.Storage || run.Policy != baseline.Policy || machine.Os != old.Os || machine.Cpu != old.Cpu ||
                 machine.Runtime != old.Runtime || machine.Sdk != old.Sdk || machine.Affinity != old.Affinity ||
                 !machine.References.OrderBy(p => p.Key, StringComparer.Ordinal)
                     .SequenceEqual(old.References.OrderBy(p => p.Key, StringComparer.Ordinal)) ||
@@ -94,6 +94,9 @@ internal static class Report
             (machine.Dirty ? " with local edits." : "."));
         Line($"{machine.Os}, SDK {machine.Sdk}, {machine.Cpu}, CPUs {machine.Affinity}.");
         Line(run.Policy + ".");
+        Line(run.Storage == OutputStorage.Cas
+            ? "Managed file outputs use the content-addressed store (CAS)."
+            : "Managed file outputs use ordinary tmpfs files for diagnosis. Inputs and metadata still use the host tree.");
         if (baseline != null)
             Line($"Change compares managed elapsed time with `{baseline.Machine.Revision}`. Positive values indicate more time.");
         Line("");
