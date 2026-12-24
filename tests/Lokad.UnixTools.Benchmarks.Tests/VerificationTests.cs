@@ -28,21 +28,21 @@ public sealed class VerificationTests
     [Fact]
     public void Detects_changed_raw_bytes_even_when_length_and_status_match()
     {
-        var reference = Outcome.Capture(0, [0, 0xff, 10], [], false, Effects.None);
-        var managed = Outcome.Capture(0, [0, 0xfe, 10], [], false, Effects.None);
+        var reference = Outcome.Verify(Output.Text, 0, new byte[] { 0, 0xff, 10 }, default, false, Effects.None, 0).Result;
+        var managed = Outcome.Verify(Output.Text, 0, new byte[] { 0, 0xfe, 10 }, default, false, Effects.None, 0).Result;
         Assert.Contains("stdout", reference.Difference(managed));
     }
 
     [Fact]
     public void Truncated_capture_is_invalid_even_when_the_prefix_matches()
     {
-        Assert.Throws<InvalidDataException>(() => Outcome.Capture(0, "ok"u8, [], true, Effects.None));
+        Assert.Throws<InvalidDataException>(() => Outcome.Verify(Output.Text, 0, "ok"u8.ToArray(), default, true, Effects.None, 0));
     }
 
     [Fact]
     public void Detects_unexpected_exit_with_empty_streams()
     {
-        var reference = Outcome.Capture(1, [], [], false, Effects.None);
+        var reference = new Outcome(1, Digest.Empty, Digest.Empty, Effects.None);
         Assert.Contains("status", reference.Difference(reference with { Exit = 0 }));
     }
 

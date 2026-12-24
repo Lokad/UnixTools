@@ -79,8 +79,8 @@ public sealed class ReportTests
         new(id, "small", "tool")
         {
             Input = new Volume(1048576, 1048576, 1, 100, 1, "fixture"),
-            Reference = Outcome.Capture(0, [], [], false, Effects.None),
-            Managed = Outcome.Capture(0, [], [], false, Effects.None),
+            Reference = new Outcome(0, Digest.Empty, Digest.Empty, Effects.None),
+            Managed = new Outcome(0, Digest.Empty, Digest.Empty, Effects.None),
             ManagedBatch = 1,
             LinuxBatch = 1,
             Operations = new HostCounters(),

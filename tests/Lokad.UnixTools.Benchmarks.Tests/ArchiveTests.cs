@@ -34,6 +34,17 @@ public sealed class ArchiveTests
         Assert.NotEqual(expected, Archive("a", 1, TarEntryType.Directory, 0));
     }
 
+    [Theory]
+    [InlineData(true, "", "discarded")]
+    [InlineData(false, "warning", "stderr")]
+    public void Invalid_capture_precedes_decompression(bool truncated, string error, string expected)
+    {
+        var failure = Assert.Throws<InvalidDataException>(() =>
+            Outcome.Verify(Output.Gzip, 0, "invalid"u8.ToArray(), System.Text.Encoding.UTF8.GetBytes(error),
+                truncated, Effects.None, 0));
+        Assert.Contains(expected, failure.Message);
+    }
+
     [Fact]
     public void Compression_checks_the_complete_decoded_payload()
     {
@@ -42,7 +53,9 @@ public sealed class ArchiveTests
         using var buffer = new MemoryStream();
         using (var gzip = new GZipStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
             gzip.Write(input);
-        var actual = ArchiveContent.Gzip(buffer.ToArray());
+        var check = Outcome.Verify(Output.Gzip, 0, buffer.ToArray(), default, false, Effects.None, 0);
+        Assert.Equal(buffer.Length, check.EncodedBytes);
+        var actual = check.Result.Stdout;
         Assert.Equal(Digest.Of(input), actual);
         input[^1]++;
         Assert.NotEqual(Digest.Of(input), actual);

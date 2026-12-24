@@ -2,7 +2,7 @@ namespace Lokad.UnixTools.Benchmarks.Tests;
 
 public sealed class SamplingTests
 {
-    private static readonly Outcome Expected = Outcome.Capture(0, [], [], false, Effects.None);
+    private static readonly Outcome Expected = new Outcome(0, Digest.Empty, Digest.Empty, Effects.None);
 
     [Fact]
     public async Task Sampler_alternates_and_keeps_allocations_with_the_managed_side()

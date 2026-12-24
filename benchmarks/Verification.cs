@@ -7,6 +7,7 @@ namespace Lokad.UnixTools.Benchmarks;
 
 internal sealed record Digest(long Length, string Sha256)
 {
+    internal static Digest Empty { get; } = Of([]);
     internal static Digest Of(ReadOnlySpan<byte> bytes) => new(bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
 }
 
@@ -17,21 +18,14 @@ internal sealed record Outcome(int Exit, Digest Stdout, Digest Stderr, Digest Ef
     internal static OutputCheck Verify(Output kind, int status, ReadOnlyMemory<byte> stdout,
         ReadOnlyMemory<byte> stderr, bool truncated, Digest effects, long tarBytes)
     {
-        var result = Capture(status, stdout.Span, stderr.Span, truncated, effects);
-        if (kind == Output.Gzip)
-            return new(result with { Stdout = ArchiveContent.Gzip(stdout) }, stdout.Length);
-        return new(result, tarBytes);
-    }
-
-    internal static Outcome Capture(int status, ReadOnlySpan<byte> stdout, ReadOnlySpan<byte> stderr,
-        bool truncated, Digest effects)
-    {
         if (truncated)
             throw new InvalidDataException("Host discarded captured output.");
         if (!stderr.IsEmpty)
-            throw new InvalidDataException($"Exit {status}, stderr {Digest.Of(stderr)}: " +
-                Encoding.UTF8.GetString(stderr[..Math.Min(256, stderr.Length)]));
-        return new(status, Digest.Of(stdout), Digest.Of(stderr), effects);
+            throw new InvalidDataException($"Exit {status}, stderr {Digest.Of(stderr.Span)}: " +
+                Encoding.UTF8.GetString(stderr.Span[..Math.Min(256, stderr.Length)]));
+        var digest = kind == Output.Gzip ? ArchiveContent.Gzip(stdout) : Digest.Of(stdout.Span);
+        return new OutputCheck(new Outcome(status, digest, Digest.Empty, effects),
+            kind == Output.Gzip ? stdout.Length : tarBytes);
     }
 
     internal string? Difference(Outcome actual)
@@ -47,7 +41,7 @@ internal sealed record Outcome(int Exit, Digest Stdout, Digest Stderr, Digest Ef
 /// <summary>Compare the final tree to the input. All catalog inputs are regular files in implicit directories.</summary>
 internal static class Effects
 {
-    internal static Digest None { get; } = Digest.Of([]);
+    internal static Digest None => Digest.Empty;
 
     internal static Digest Native(string root, Fixture fixture)
     {
