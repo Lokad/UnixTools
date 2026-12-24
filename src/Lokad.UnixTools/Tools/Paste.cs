@@ -179,7 +179,7 @@ public sealed class Paste : IShellTool
             if (_serial)
             {
                 var result = await SequentialTextInputs.ProcessAsync(host, _operands, null,
-                    _stdIn, _stdOut, diagnostics, "paste", WriteSerialInputAsync, cancellationToken).ConfigureAwait(false);
+                    _stdIn, _stdOut, diagnostics, "paste", WriteSerialInputAsync, SerialOpenFailedAsync, cancellationToken).ConfigureAwait(false);
                 return result.ExitCode;
             }
             var openedInputs = await TextToolIO.OpenInputsAsync(
@@ -189,7 +189,7 @@ public sealed class Paste : IShellTool
                     _stdOut,
                     _stdErr,
                     "paste",
-                    TextInputErrorMode.Report,
+                    TextInputErrorMode.DeferDirectory,
                     ReserveMemory,
                     _terminator,
                     cancellationToken)
@@ -203,6 +203,18 @@ public sealed class Paste : IShellTool
             var readFailed = await TextToolIO.ReportRecordReadFailuresAsync(
                 host, inputs, _stdOut, output.Result, _stdErr, "paste", cancellationToken).ConfigureAwait(false);
             return output.Result.IsError || readFailed ? 1 : 0;
+        }
+
+        async ValueTask<bool> SerialOpenFailedAsync(ReadOnlyMemory<byte> name, OperationError? error)
+        {
+            if (error?.Kind == OperationErrorKind.IsDirectory)
+            {
+                await output.WriteByteAsync(_terminator).ConfigureAwait(false);
+                await output.FlushAsync().ConfigureAwait(false);
+            }
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("paste", name, error), output, cancellationToken)
+                .ConfigureAwait(false);
+            return output.IsOpen;
         }
 
         async Task<TextInputProcessingResult> WriteSerialInputAsync(SequentialTextInput input)

@@ -86,7 +86,7 @@ internal static class SequentialTextInputs
                     if (onOpenFailure != null)
                     {
                         if (!await onOpenFailure(name, opened.Error).ConfigureAwait(false))
-                            return new TextInputsResult(1, diagnostics.CanWriteTo(standardOutput), firstOpenFailure);
+                            return new TextInputsResult(1, false, firstOpenFailure);
                         continue;
                     }
                     // Unwritable diagnostics do not prevent useful stdout from later operands.

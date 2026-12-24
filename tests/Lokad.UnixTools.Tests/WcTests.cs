@@ -90,7 +90,7 @@ public sealed class WcTests
         var exitCode = await tool.ExecuteAsync(host, CancellationToken.None);
 
         Assert.Equal(1, exitCode);
-        Assert.Equal("3 /good\n3 total\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("      0 /directory\n      3 /good\n      3 total\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal("wc: /missing: No such file or directory\n"
             + "wc: /directory: Is a directory\n"
             + "wc: /denied: Permission denied\n", host.GetOutput(FileDescriptor.StdErr));

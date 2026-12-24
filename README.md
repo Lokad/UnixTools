@@ -113,6 +113,8 @@ The `printf` command accepts Bash-style binary integers as well as decimal, octa
 
 `sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
 
+A missing input prevents `sort` from publishing a result. In merge mode, `sort -m -o out` can truncate `out` when an input is a directory. The same applies to `uniq dir out`. Both match Linux's ordering, where opening a directory succeeds and the first read fails.
+
 When `uniq` writes to the same file it reads, UnixTools filters the opened snapshot. This deliberately preserves the filtered contents where GNU `uniq` truncates the file before reading it.
 
 `uniq --group` and `--all-repeated` accept unique value prefixes such as `--group=pre` and `--all-repeated=se`. Each value must be valid, and the final one controls separation.

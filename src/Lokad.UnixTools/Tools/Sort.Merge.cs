@@ -13,8 +13,8 @@ namespace Lokad.UnixTools.Tools;
 public sealed partial class Sort
 {
     /// <summary>
-    /// Keep one pending record per source. Only named output must be staged, since it can alias
-    /// any source and must stay untouched through the final successful input close.
+    /// Keep one pending record per source. Stage merged records because the destination can alias a source.
+    /// A directory simulates Linux's delayed read failure after all input opens succeed.
     /// </summary>
     private async Task<int> MergeAsync(IShellHost host, IReadOnlyList<TextInputOperand> paths,
         KeyReader keyReader, byte terminator, List<LineEntry> staged, MemoryCapacity memory,
@@ -44,7 +44,7 @@ public sealed partial class Sort
         live.Resize(windows);
         using var output = staging ? null : new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var inputs = await TextToolIO.OpenInputsAsync(host, sources, _stdIn, _stdOut, _stdErr, "sort: cannot read",
-            TextInputErrorMode.Report, retained.Grow, terminator, cancellationToken).ConfigureAwait(false);
+            TextInputErrorMode.DeferDirectory, retained.Grow, terminator, cancellationToken).ConfigureAwait(false);
         if (inputs == null)
             return 2;
 
@@ -55,6 +55,19 @@ public sealed partial class Sort
         LineEntry? last = null;
         try
         {
+            foreach (var input in inputs)
+            {
+                if (input.RecordReadFailure.Error is not { Kind: OperationErrorKind.IsDirectory } directory)
+                    continue;
+                if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(host, path, cancellationToken)
+                        .ConfigureAwait(false) is { } failure)
+                    await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "sort", path.Display, failure, cancellationToken)
+                        .ConfigureAwait(false);
+                else
+                    await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "sort: read failed", input.DisplayName,
+                        directory, cancellationToken).ConfigureAwait(false);
+                return 2;
+            }
             for (var index = 0; index < sources.Count; index++)
                 await EnqueueAsync(index).ConfigureAwait(false);
 

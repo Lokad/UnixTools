@@ -72,21 +72,27 @@ internal sealed partial class TextSlice : IShellTool
             var descriptor = _stdIn;
             var name = head || _inputs.Count > 0 ? StandardInputName : ReadOnlyMemory<byte>.Empty;
             long? size = null;
+            OperationError? directoryError = null;
             if (input.Path is { } path)
             {
                 name = path.Display;
                 var opened = await host.OpenFileAsync(path.Lookup, cancellationToken).ConfigureAwait(false);
-                if (opened.FileDescriptor is not { } openedDescriptor)
+                if (opened.FileDescriptor is { } openedDescriptor)
+                {
+                    descriptor = openedDescriptor;
+                    size = opened.ReadSize;
+                }
+                else if (opened.Error is { Kind: OperationErrorKind.IsDirectory } directory)
+                    directoryError = directory;
+                else
                 {
                     hadError = true;
                     await diagnostics.WriteAsync(head
-                        ? FormatInputError("head: cannot open "u8, name, " for reading: "u8,
+                        ? TextToolIO.FormatInputError("head: cannot open "u8, name, " for reading: "u8,
                             opened.Error?.Message ?? "No such file or directory\n")
                         : ShellToolErrors.FormatPathError(command, name, opened.Error), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                descriptor = openedDescriptor;
-                size = opened.ReadSize;
             }
 
             var failed = false;
@@ -106,6 +112,17 @@ internal sealed partial class TextSlice : IShellTool
                         failed = output.IsError;
                         break;
                     }
+                }
+
+                // Linux emits the header before attempting to read a directory.
+                if (directoryError is { } problem)
+                {
+                    if (_selection == Selection.Prefix && _count == 0)
+                        continue;
+                    hadError = true;
+                    await diagnostics.WriteAsync(TextToolIO.FormatInputError(head ? "head: error reading "u8 : "tail: error reading "u8,
+                        name, ": "u8, problem.Message), cancellationToken).ConfigureAwait(false);
+                    continue;
                 }
 
                 ByteReadResult read;
@@ -146,7 +163,7 @@ internal sealed partial class TextSlice : IShellTool
                 {
                     hadError = true;
                     await diagnostics.WriteAsync(head
-                        ? FormatInputError("head: error reading "u8, name, ": "u8, error.Message)
+                        ? TextToolIO.FormatInputError("head: error reading "u8, name, ": "u8, error.Message)
                         : ShellToolErrors.FormatReadError(command, name, error), cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -157,7 +174,7 @@ internal sealed partial class TextSlice : IShellTool
             }
             finally
             {
-                if (!input.IsStandardInput)
+                if (!input.IsStandardInput && directoryError == null)
                 {
                     var closeError = await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: failed || hadError).ConfigureAwait(false);
                     if (closeError is { } error)
@@ -223,21 +240,6 @@ internal sealed partial class TextSlice : IShellTool
                 if (result.IsError || result.ReachedEoF || remaining == 0 || !output.CanAcceptMore)
                     return result;
             }
-        }
-
-        static ReadOnlyMemory<byte> FormatInputError(
-            ReadOnlySpan<byte> prefix, ReadOnlyMemory<byte> name, ReadOnlySpan<byte> suffix, string message)
-        {
-            // Prefer double quotes only when an apostrophe needs no other shell escaping.
-            var quoteStyle = name.Span.Contains((byte)'\'') && name.Span.IndexOfAny("\"$`\\"u8) < 0
-                ? ShellQuoteStyle.DoubleQuoted : ShellQuoteStyle.SingleQuoted;
-            var diagnostic = BoundedByteMemoryBuilder.CreateUnaccounted(128, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
-            if (!diagnostic.TryAppend(prefix)
-                || !ShellArgumentEscaping.TryAppendQuoted(diagnostic, name.Span, quoteStyle)
-                || !diagnostic.TryAppend(suffix)
-                || !diagnostic.TryAppend(Utf8Text.Encode(message).Span))
-                throw new NotSupportedException("Head diagnostic exceeds 64 MiB.");
-            return diagnostic.ToMemory();
         }
     }
 }

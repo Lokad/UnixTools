@@ -25,6 +25,33 @@ internal static partial class TextToolIO
         return operands;
     }
 
+    internal static ReadOnlyMemory<byte> FormatInputError(
+        ReadOnlySpan<byte> prefix, ReadOnlyMemory<byte> name, ReadOnlySpan<byte> suffix, string message)
+    {
+        // Prefer double quotes only when an apostrophe needs no other shell escaping.
+        var quoteStyle = name.Span.Contains((byte)'\'') && name.Span.IndexOfAny("\"$`\\"u8) < 0
+            ? ShellQuoteStyle.DoubleQuoted : ShellQuoteStyle.SingleQuoted;
+        var diagnostic = BoundedByteMemoryBuilder.CreateUnaccounted(128, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+        if (!diagnostic.TryAppend(prefix)
+            || !ShellArgumentEscaping.TryAppendQuoted(diagnostic, name.Span, quoteStyle)
+            || !diagnostic.TryAppend(suffix)
+            || !diagnostic.TryAppend(Utf8Text.Encode(message).Span))
+            throw new NotSupportedException("Input diagnostic is too large.");
+        return diagnostic.ToMemory();
+    }
+
+    // On Linux these commands open their named destination after opening the inputs
+    // but before reading them. A directory is an open success followed by a read error.
+    internal static async Task<OperationError?> OpenEmptyOutputAsync(
+        IShellHost host, ResolvedPath destination, CancellationToken token)
+    {
+        var opened = await host.OpenWritableFileAsync(destination.Lookup, WritableFileOpenMode.WriteTruncate,
+            FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, token).ConfigureAwait(false);
+        if (opened.FileDescriptor is not { } descriptor)
+            return opened.Error ?? new OperationError("Cannot open file\n");
+        return await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: false).ConfigureAwait(false);
+    }
+
     public static bool ReferToSameStandardInput(IReadOnlyList<TextInputOperand> operands) =>
         operands.Count == 2 && operands[0].IsStandardInput && operands[1].IsStandardInput;
 
@@ -83,7 +110,7 @@ internal static partial class TextToolIO
                 {
                     // Only a lookup can establish absence. Reuse its capture so a later
                     // open or read failure cannot turn into a successful empty comparison.
-                    if (errorMode == TextInputErrorMode.EmptyMissing &&
+                    if ((errorMode & TextInputErrorMode.EmptyMissing) != 0 &&
                         (result.Error?.Kind == OperationErrorKind.NotFound ||
                          result.Error == null && result.Info.Kind == FilePathKind.Missing))
                     {
@@ -115,6 +142,14 @@ internal static partial class TextToolIO
                     .ConfigureAwait(false);
                 if (openedFile.FileDescriptor is not { } openedDescriptor)
                 {
+                    if ((errorMode & TextInputErrorMode.DeferDirectory) != 0 &&
+                        openedFile.Error is { Kind: OperationErrorKind.IsDirectory } directory)
+                    {
+                        inputs.Add(new TextInput(FileDescriptor.ForDevNull(FileOpenMode.Read), path.Display,
+                            ownsDescriptor: false, host, reserveRecordMemory, terminator, keepBorrow: true, cancellationToken)
+                            { InitialReadError = directory });
+                        continue;
+                    }
                     await ReportFailureAsync(path, openedFile.Error).ConfigureAwait(false);
                     return null;
                 }
@@ -142,7 +177,7 @@ internal static partial class TextToolIO
         {
             await CloseInputsAsync(host, inputs, operationFailed: true).ConfigureAwait(false);
             inputs.Clear();
-            if (errorMode != TextInputErrorMode.Suppress)
+            if ((errorMode & TextInputErrorMode.Suppress) == 0)
                 await ShellToolErrors.WritePathErrorAsync(host, standardError, toolName, path.Display, error, cancellationToken)
                     .ConfigureAwait(false);
         }

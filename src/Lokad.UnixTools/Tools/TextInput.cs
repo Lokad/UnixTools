@@ -5,12 +5,15 @@ using Lokad.UnixTools.Hosting.Helpers;
 namespace Lokad.UnixTools.Tools;
 
 /// <summary>Controls whether an input-opening failure is written to standard error.</summary>
+[Flags]
 internal enum TextInputErrorMode
 {
-    Report,
+    Report = 0,
     // diff -N accepts one confirmed absent path in a pair of operands.
-    EmptyMissing,
-    Suppress
+    EmptyMissing = 1,
+    Suppress = 2,
+    // A directory occupies an input position and fails on the first read.
+    DeferDirectory = 4
 }
 
 /// <summary>Retains a provider failure and the input it concerns.</summary>
@@ -88,6 +91,11 @@ internal sealed class TextInput : IDisposable
     /// <summary>Modification time from the resolution that captured this input, when requested and available.</summary>
     public DateTimeOffset? ModifiedAt { get; init; }
     public bool IsAbsent { get; init; }
+
+    internal OperationError InitialReadError
+    {
+        init => _prefix = DescriptorReadBuffer.Failure(ByteReadResult.Failure(0, value, reachedEoF: false));
+    }
 
     /// <summary>The record reader's failure, or default if none; raw reads return their own outcome.</summary>
     public ByteReadResult RecordReadFailure => _recordReader?.ReadFailure

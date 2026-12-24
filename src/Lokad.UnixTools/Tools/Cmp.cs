@@ -162,7 +162,7 @@ public sealed class Cmp : IShellTool
                 _stdOut,
                 _stdErr,
                 "cmp",
-                _silent ? TextInputErrorMode.Suppress : TextInputErrorMode.Report,
+                TextInputErrorMode.DeferDirectory | (_silent ? TextInputErrorMode.Suppress : TextInputErrorMode.Report),
                 static _ => { },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -198,6 +198,24 @@ public sealed class Cmp : IShellTool
 
         async Task<int> ProcessInputsAsync()
         {
+            if (inputs[0].RecordReadFailure.IsError || inputs[1].RecordReadFailure.IsError)
+            {
+                // Both traversals succeeded. A parent segment can cross a symlink,
+                // so only discard dot and slash spelling differences here.
+                if (inputs[0].RecordReadFailure.IsError && inputs[1].RecordReadFailure.IsError &&
+                    _range.SkipLeft == _range.SkipRight && _operands[0].Path is { } left && _operands[1].Path is { } right &&
+                    (left.Lookup == right.Lookup || left.Absolute.Equals(right.Absolute) &&
+                        !HasParent(left.Lookup.Path) && !HasParent(right.Lookup.Path)))
+                    return 0;
+                var directory = inputs[0].RecordReadFailure.IsError ? inputs[0] : inputs[1];
+                await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("cmp", directory.DisplayName,
+                    directory.RecordReadFailure.Error), cancellationToken).ConfigureAwait(false);
+                return 2;
+
+                static bool HasParent(string name) =>
+                    name.Contains("/../", StringComparison.Ordinal) || name.EndsWith("/..", StringComparison.Ordinal);
+            }
+
             var comparison = _verbose
                 ? await CompareAndListAsync().ConfigureAwait(false)
                 : await TextToolIO.CompareBytesAsync(inputs[0], inputs[1], host.MemoryBudget, _range).ConfigureAwait(false);

@@ -13,6 +13,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Memory;
+using Lokad.UnixTools.Hosting.Tools;
 using Lokad.UnixTools.Hosting.Tree;
 
 namespace Lokad.UnixTools.Tools;
@@ -191,7 +192,23 @@ public sealed class Wc : IShellTool
 
         Task<TextInputsResult> CountInputsAsync(IReadOnlyList<TextInputOperand> operands) =>
             SequentialTextInputs.ProcessAsync(host, operands, captures, _stdIn, _stdOut, diagnostics, "wc",
-                ProcessAsync, cancellationToken);
+                ProcessAsync, OpenFailedAsync, cancellationToken);
+
+        async ValueTask<bool> OpenFailedAsync(ReadOnlyMemory<byte> name, OperationError? error)
+        {
+            var output = DescriptorWriteResult.Open;
+            if (error?.Kind == OperationErrorKind.IsDirectory && _total != TotalMode.Only)
+            {
+                if (!streaming && inputs.Count <= 1 && _args.ColumnCount > 1)
+                    width = 7;
+                output = await host.WriteAsync(_stdOut, FormatCounts(default, width, name), cancellationToken)
+                    .ConfigureAwait(false);
+                diagnostics.Observe(_stdOut, output);
+            }
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError("wc", name, error), cancellationToken)
+                .ConfigureAwait(false);
+            return output.CanAcceptMore;
+        }
 
         async Task<TextInputProcessingResult> ReadNamesAsync(SequentialTextInput list)
         {
@@ -266,7 +283,7 @@ public sealed class Wc : IShellTool
                     if (item.File?.Snapshot?.Size is { } length)
                         size += length;
                     if (item.File is { Snapshot.Size: null } or { IsFifo: true }
-                        || item is { Error: null, Info.Kind: FilePathKind.CharacterDevice or FilePathKind.BlockDevice })
+                        || item is { Error: null, Info.Kind: FilePathKind.Directory or FilePathKind.CharacterDevice or FilePathKind.BlockDevice })
                         width = 7;
                 }
             }

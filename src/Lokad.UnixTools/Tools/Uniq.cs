@@ -193,8 +193,22 @@ public sealed class Uniq : IShellTool
         // Keep the implicit stdin label empty for read diagnostics.
         TextInputOperand[] inputs = _args.Files.Count == 0 ? [] : [_input];
         var result = await SequentialTextInputs.ProcessAsync(host, inputs, null, _invocation.StdIn,
-            _invocation.StdOut, diagnostics, "uniq", ProcessAsync, cancellationToken).ConfigureAwait(false);
+            _invocation.StdOut, diagnostics, "uniq", ProcessAsync, OpenFailedAsync, cancellationToken).ConfigureAwait(false);
         return result.ExitCode;
+
+        async ValueTask<bool> OpenFailedAsync(ReadOnlyMemory<byte> name, OperationError? error)
+        {
+            ReadOnlyMemory<byte> message;
+            if (error is not { Kind: OperationErrorKind.IsDirectory } directory)
+                message = ShellToolErrors.FormatPathError("uniq", name, error);
+            else if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(host, path, cancellationToken)
+                    .ConfigureAwait(false) is { } failure)
+                message = ShellToolErrors.FormatPathError("uniq", path.Display, failure);
+            else
+                message = TextToolIO.FormatInputError("uniq: error reading "u8, name, ": "u8, directory.Message);
+            await diagnostics.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
 
         async Task<TextInputProcessingResult> ProcessAsync(SequentialTextInput input)
         {
