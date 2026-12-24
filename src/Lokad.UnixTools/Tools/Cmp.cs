@@ -22,7 +22,7 @@ public partial record CmpArgs
     [Argument("List differing byte positions and octal values.", Short = 'l', Long = "verbose", AllowRepeated = true)]
     public bool Verbose { get; init; }
 
-    [Argument("Print differing byte values.", Short = 'b', LongNames = new[] { "print-bytes", "print-chars" }, AllowRepeated = true)]
+    [Argument("Print differing byte values.", ShortNames = new[] { 'b', 'c' }, LongNames = new[] { "print-bytes", "print-chars" }, AllowRepeated = true)]
     public bool PrintBytes { get; init; }
 
     [Argument("Compare at most this many bytes.", Short = 'n', Long = "bytes", ConsumeNextValueVerbatim = true)]
@@ -42,7 +42,7 @@ public sealed class Cmp : IShellTool
         Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
         Compare two files byte by byte.
 
-          -b, --print-bytes, --print-chars  show the differing bytes
+          -b, -c, --print-bytes, --print-chars  show the differing bytes
           -i, --ignore-initial=N skip N bytes in both files, or use LEFT:RIGHT
           -n, --bytes=N          compare at most N bytes
           -s, --silent, --quiet  suppress all normal output
@@ -124,10 +124,11 @@ public sealed class Cmp : IShellTool
             var first = separator < 0 ? value.AsSpan() : value.AsSpan(0, separator);
             if (!ScaledCount.TryParseComparisonSize(first, out var skipLeft))
                 return Invalid("--ignore-initial", value);
-            var skipRight = skipLeft;
+            left = Math.Max(left, skipLeft);
+            // A scalar applies the accumulated left skip to the right as well.
+            var skipRight = left;
             if (separator >= 0 && !ScaledCount.TryParseComparisonSize(value.AsSpan(separator + 1), out skipRight))
                 return Invalid("--ignore-initial", value);
-            left = Math.Max(left, skipLeft);
             right = Math.Max(right, skipRight);
         }
         for (var index = 2; index < args.Files.Length; index++)

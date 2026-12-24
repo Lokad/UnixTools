@@ -13,6 +13,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed class CmpTests
 {
     [Theory]
+    [InlineData("-i2:0 -i0", "abX", "X", 1)]
+    [InlineData("-i2:0 -i0", "abc", "abc", 0)]
+    [InlineData("-i2:0 --ignore-initial=1", "abc", "abc", 0)]
+    [InlineData("-i2:0 -i0:0", "abX", "X", 0)]
+    [InlineData("-i0:2 -i0", "X", "abX", 0)]
+    [InlineData("-i1 -i2:0", "abX", "bX", 0)]
+    public async Task RepeatedSkipsDistinguishScalarAndPairedValues(string options, string left, string right, int status)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", left);
+        host.AddFile("/b", right);
+        var tool = Assert.IsType<Cmp>(Cmp.TryParse(BuildInvocation("cmp", ["-s", ..options.Split(' '), "a", "b"])));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-n0 -n1", 0, "")]
     [InlineData("-n1 --bytes=0", 0, "")]
     [InlineData("-i1 -i0", 1, "/a /b differ: byte 11, line 2\n")]
@@ -27,6 +45,9 @@ public sealed class CmpTests
     [InlineData("--print-chars -b --print-chars", 1, "/a /b differ: byte 1, line 1 is 141 a 142 b\n")]
     [InlineData("--print-chars --print-bytes -l", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
     [InlineData("-s --print-chars", 1, "")]
+    [InlineData("-cc", 1, "/a /b differ: byte 1, line 1 is 141 a 142 b\n")]
+    [InlineData("-s -c", 1, "")]
+    [InlineData("-lbc", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
     [InlineData("-lb", 1, " 1 141 a    142 b\n12  71 9    130 X\n")]
     public async Task RepeatedLimitsIntersectAndPositionsStartAfterSkips(string options, int code, string expected)
     {
