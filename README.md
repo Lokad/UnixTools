@@ -131,6 +131,8 @@ Compare directory entries with `diff d e` or descend into subdirectories with `d
 
 `diff --old-line-format='-%L' --new-line-format='+%L' --unchanged-line-format='' a b` prints only changed lines. `--line-format` sets all three. Repeated settings must agree. `%L` includes an existing newline, `%l` omits it, `%%` emits a percent sign and `%dn` emits the source line number. Decimal width and zero padding such as `%03dn` are supported up to 1024 columns. Formats are limited to 4096 characters. Unsupported directives and conflicting styles fail with status 2.
 
+`diff` and `sdiff` align repeated lines using a bidirectional edit search. `-d` or `--minimal` keeps all candidates. `-H` or `--speed-large-files` tries sparse edits earlier unless minimal mode is requested. Above four million comparison cells all modes use bounded sparse search. When that search exhausts its budget, the unmatched middle is replaced.
+
 Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter reports an unterminated input line with status 2. `diff -D NAME` merges both texts with conditional directives and keeps unchanged lines. It retains the common prefix within the comparison budget. Repeated names must agree.
 
 `diff -U1 -F '^section' a b` adds the nearest matching line before each hunk to its header. `-F` or `--show-function-line` takes a basic regular expression. Patterns accumulate. The header uses at most 40 bytes of the original line after leading whitespace. Traditional context output also shows these headings. `-p` or `--show-c-function` adds lines beginning with a letter, `_` or `$` to the candidates. It defaults to traditional context when no style is given and works without a regex engine.

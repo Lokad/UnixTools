@@ -7,6 +7,31 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DiffFormattingTests
 {
     [Theory]
+    [InlineData("", "A\nA\n", "B\nA\nB\n", "0a1\n> B\n2c3\n< A\n---\n> B\n")]
+    [InlineData("", "B\nA\nB\n", "A\nA\n", "1d0\n< B\n3c2\n< B\n---\n> A\n")]
+    [InlineData("", "\n\n", "B\n\nB\n", "0a1\n> B\n2c3\n< \n---\n> B\n")]
+    [InlineData("", "A\nA", "B\nA\nB", "0a1\n> B\n2c3\n< A\n\\ No newline at end of file\n---\n> B\n\\ No newline at end of file\n")]
+    [InlineData("-u -La -Lb", "A\nA\n", "B\nA\nB\n", "--- a\n+++ b\n@@ -1,2 +1,3 @@\n+B\n A\n-A\n+B\n")]
+    [InlineData("-i", "A\nC\nA\nA\na\nA\nA\nD\nA\nC\nA\n", "D\na\n",
+        "1,7d0\n< A\n< C\n< A\n< A\n< a\n< A\n< A\n10,11d2\n< C\n< A\n")]
+    [InlineData("-i", "A\n\nA\nC\nD\n", "a\n\n\nB\na\nB\n\nA\nC\nC\n\nB\n\n\na\n",
+        "2a3,7\n> \n> B\n> a\n> B\n> \n5c10,15\n< D\n---\n> C\n> \n> B\n> \n> \n> a\n")]
+    [InlineData("-dd --minimal", "A\nA\n", "B\nA\nB\n", "0a1\n> B\n2c3\n< A\n---\n> B\n")]
+    [InlineData("--speed-large-files -H", "A\nA\n", "B\nA\nB\n", "0a1\n> B\n2c3\n< A\n---\n> B\n")]
+    [InlineData("-dH", "A\nA\n", "B\nA\nB\n", "0a1\n> B\n2c3\n< A\n---\n> B\n")]
+    [InlineData("--speed-large-files --minimal", "A\nA\n", "B\nA\nB\n", "0a1\n> B\n2c3\n< A\n---\n> B\n")]
+    public async Task RepeatedLinesUseGnuHunkBoundaries(string flags, string left, string right, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", left);
+        host.AddFile("/b", right);
+        var tool = Assert.IsType<Diff>(Diff.TryParse(BuildInvocation("diff", [.. flags.Split(' ', StringSplitOptions.RemoveEmptyEntries), "a", "b"])));
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("-p -U0")]
     [InlineData("-U0 -p")]
     [InlineData("-pp --show-c-function -U0")]

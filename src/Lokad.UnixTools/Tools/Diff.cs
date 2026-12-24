@@ -20,6 +20,12 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Compares two text files line by line.", AllowSingleDashLongOptions = false)]
 public partial record DiffArgs : ISideBySideOptions
 {
+    [Argument("Search for a smaller set of changes.", Short = 'd', Long = "minimal", AllowRepeated = true)]
+    public bool Minimal { get; init; }
+
+    [Argument("Prefer sparse comparison for large files.", Short = 'H', Long = "speed-large-files", AllowRepeated = true)]
+    public bool SpeedLargeFiles { get; init; }
+
     [Argument("Select normal output.", Long = "normal", AllowRepeated = true)]
     public bool Normal { get; init; }
 
@@ -249,6 +255,8 @@ public sealed partial class Diff : IShellTool
           -b, --ignore-space-change   ignore changes in the amount of whitespace
           -w, --ignore-all-space      ignore all whitespace within each line
           -Z, --ignore-trailing-space ignore whitespace at line ends
+          -d, --minimal           search for a smaller set of changes
+          -H, --speed-large-files prefer sparse comparison for large files
               --help     display this help and exit
         """);
 
@@ -615,9 +623,7 @@ public sealed partial class Diff : IShellTool
         int? earlyExitCode;
         try
         {
-            var compareBytes = _args.Brief && !_args.IgnoreAllSpace && !_args.IgnoreSpaceChange
-                && !_args.IgnoreTrailingSpace && !_args.IgnoreTabExpansion
-                && !_args.StripTrailingCr && !_args.IgnoreCase && !rules.CanIgnore;
+            var compareBytes = _args.Brief && !rules.FoldsLines && !rules.CanIgnore;
             var mode = compareBytes ? DiffInputMode.CompareBytes
                 : _args.Text ? DiffInputMode.ForceText : DiffInputMode.DetectBinary;
             var comparison = await TextToolIO.TryCompareAsBytesAsync(host, inputs, mode, _stdErr, "diff",
@@ -673,6 +679,8 @@ public sealed partial class Diff : IShellTool
                    && right is { } rightRecord
                    && comparer.Equals(leftRecord, rightRecord))
             {
+                if (rules.FoldsLines)
+                    budget.ObservePrefix(leftRecord, rightRecord, rules.Comparer);
                 cancellationToken.ThrowIfCancellationRequested();
                 commonPrefixCount++;
                 var retainedBytes = GetReadMemory(leftRecord, contextCount > 0) + GetReadMemory(rightRecord, rightContext != null);
@@ -766,6 +774,10 @@ public sealed partial class Diff : IShellTool
             original,
             current,
             comparer,
+            DelimitedRecordEqualityComparer.Exact,
+            budget.PrefixValues,
+            _args.Minimal,
+            _args.SpeedLargeFiles,
             cancellationToken);
 
         if (!merge && rules.IgnoreChanges(operations, 0, operations.Count))

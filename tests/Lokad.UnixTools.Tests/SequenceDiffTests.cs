@@ -5,7 +5,7 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SequenceDiffTests
 {
     [Fact]
-    public void BuildOperations_ReconstructsShortestEditsWithEitherRollingSequence()
+    public void BuildOperations_ReconstructsShortestEditsWithEitherSequenceLonger()
     {
         var random = new Random(18288);
         for (var iteration = 0; iteration < 200; iteration++)
@@ -107,7 +107,7 @@ public sealed class SequenceDiffTests
     }
 
     [Fact]
-    public void BuildOperations_ReplacesOnlyTheUnmatchedMiddleAboveTheMatrixLimit()
+    public void BuildOperations_ReplacesOnlyTheUnmatchedMiddleAboveTheSearchLimit()
     {
         var original = Enumerable.Range(0, 2_000).Select(static index => $"old-{index}").ToArray();
         var current = Enumerable.Range(0, 2_000).Select(static index => $"new-{index}").ToArray();
@@ -135,7 +135,7 @@ public sealed class SequenceDiffTests
     }
 
     [Fact]
-    public void BuildOperations_UsesHashesBeforeComparingMatrixElements()
+    public void BuildOperations_UsesHashesBeforeComparingCandidates()
     {
         var original = Enumerable.Range(0, 1_000).Select(static index => $"a-{index}").ToArray();
         var current = Enumerable.Range(0, 1_000).Select(static index => $"b-{index}").ToArray();
@@ -149,7 +149,7 @@ public sealed class SequenceDiffTests
     }
 
     [Fact]
-    public void BuildOperations_CanonicalizesRepeatedElementsBeforeBuildingMatrix()
+    public void BuildOperations_CanonicalizesRepeatedElementsBeforeSearching()
     {
         const int sequenceLength = 1_999;
         var original = Enumerable.Range(0, sequenceLength)
@@ -168,12 +168,12 @@ public sealed class SequenceDiffTests
     }
 
     [Fact]
-    public void BuildOperations_ObservesCancellationWhileBuildingTheMatrix()
+    public void BuildOperations_ObservesCancellationWhileClassifyingCandidates()
     {
         var original = Enumerable.Range(0, 10).Select(static index => $"a-{index}").ToArray();
         var current = Enumerable.Range(0, 10).Select(static index => $"b-{index}").ToArray();
         using var cancellation = new CancellationTokenSource();
-        var comparer = new MatrixCancelingComparer(cancellation);
+        var comparer = new CancelingComparer(cancellation);
 
         Assert.Throws<OperationCanceledException>(() =>
             SequenceDiff.BuildOperations(original, current, comparer, cancellation.Token));
@@ -241,7 +241,7 @@ public sealed class SequenceDiffTests
         }
     }
 
-    private sealed class MatrixCancelingComparer(CancellationTokenSource cancellation) : IEqualityComparer<string>
+    private sealed class CancelingComparer(CancellationTokenSource cancellation) : IEqualityComparer<string>
     {
         private int _equalityCount;
 

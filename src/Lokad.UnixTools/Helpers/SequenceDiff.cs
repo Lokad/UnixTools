@@ -1,11 +1,7 @@
-// Algorithmic strategy:
-// - Remove the common prefix and suffix before comparing the unmatched middle.
-// - For a bounded middle, compute a longest common subsequence using equality classes built from
-//   hash groups, a rolling row sized to the shorter sequence, and a pooled two-bit traceback table.
-// - Resolve ties deterministically in favor of deletions, then trace the table into edit operations.
-// - Above the matrix limit, search for a sparse edit script with bounded Myers traceback.
-//   On exhaustion replace the unmatched middle. Group the resulting operations into
-//   context hunks with a final linear pass.
+// Trim equal ends and classify the remaining values once. In the bounded
+// middle use bidirectional Myers search and align change runs on equal lines.
+// Above the work limit use bounded sparse traceback, then replace only the
+// unmatched middle if that search exhausts its budget.
 
 using System;
 using System.Buffers;
@@ -61,8 +57,8 @@ public static class SequenceDiff
     public static long EstimateTextWorkspaceBytes(long recordCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(recordCount);
-        // The matrix and sparse tracebacks each fit in 2 MiB and never coexist. Per record, include growing
-        // input/context collections, operations, hunks, equality classes and pooled rows.
+        // Sparse traceback fits in 2 MiB. Per record, include growing
+        // input/context collections, operations, hunks, equality classes and linear frontiers.
         const long FixedWorkspaceBytes = 2L * 1024 * 1024;
         const int RecordWorkspaceBytes = 384;
         return checked(FixedWorkspaceBytes + RecordWorkspaceBytes * recordCount);
@@ -152,7 +148,7 @@ public static class SequenceDiff
     /// Builds a deterministic insert/delete script based on the longest common subsequence.
     /// </summary>
     /// <remarks>
-    /// Comparisons above the bounded backtrace size use a bounded sparse edit search. If the search
+    /// Comparisons above the bounded search size use a bounded sparse edit search. If the search
     /// exhausts its budget, only the unmatched middle is replaced.
     /// </remarks>
     public static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
@@ -165,14 +161,20 @@ public static class SequenceDiff
     /// Builds a deterministic insert/delete script based on the longest common subsequence.
     /// </summary>
     /// <remarks>
-    /// Comparisons above the bounded backtrace size use a bounded sparse edit search. If the search
+    /// Comparisons above the bounded search size use a bounded sparse edit search. If the search
     /// exhausts its budget, only the unmatched middle is replaced.
     /// </remarks>
     public static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
         IReadOnlyList<T> original,
         IReadOnlyList<T> current,
         IEqualityComparer<T> comparer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        BuildOperations(original, current, comparer, comparer, null, minimal: false, speedLargeFiles: false, cancellationToken);
+
+    internal static IReadOnlyList<SequenceDiffOperation<T>> BuildOperations<T>(
+        IReadOnlyList<T> original, IReadOnlyList<T> current, IEqualityComparer<T> comparer,
+        IEqualityComparer<T> boundaryComparer, IReadOnlySet<T>? prefixValues,
+        bool minimal, bool speedLargeFiles, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var originalCount = original.Count;
@@ -192,7 +194,7 @@ public static class SequenceDiff
                && commonSuffixCount < currentCount - commonPrefixCount)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!comparer.Equals(
+            if (!boundaryComparer.Equals(
                     original[originalCount - commonSuffixCount - 1],
                     current[currentCount - commonSuffixCount - 1]))
             {
@@ -200,6 +202,22 @@ public static class SequenceDiff
             }
 
             commonSuffixCount++;
+        }
+
+        // Preserve the bounded sparse fallback for large files that differ
+        // only in spelling across a long suffix.
+        if (!ReferenceEquals(boundaryComparer, comparer) &&
+            (originalCount - commonPrefixCount - commonSuffixCount + 1L) *
+            (currentCount - commonPrefixCount - commonSuffixCount + 1L) > MaxCells)
+        {
+            while (commonSuffixCount < originalCount - commonPrefixCount
+                   && commonSuffixCount < currentCount - commonPrefixCount
+                   && comparer.Equals(original[originalCount - commonSuffixCount - 1],
+                       current[currentCount - commonSuffixCount - 1]))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                commonSuffixCount++;
+            }
         }
 
         var originalMiddleEnd = originalCount - commonSuffixCount;
@@ -222,51 +240,40 @@ public static class SequenceDiff
                 index));
         }
 
-        var matrixCellCount = ((long)originalMiddleCount + 1) * (currentMiddleCount + 1L);
-        if (originalMiddleCount == 0
-            || currentMiddleCount == 0
-            || matrixCellCount > MaxCells)
+        var cells = ((long)originalMiddleCount + 1) * (currentMiddleCount + 1L);
+        var large = cells > MaxCells;
+        var preferSparse = speedLargeFiles && !minimal && cells > MaxCells / 2;
+        var sparse = originalMiddleCount != 0 && currentMiddleCount != 0 && (large || preferSparse)
+            && TrySparseEdits(original, current, comparer, commonPrefixCount, originalMiddleCount, currentMiddleCount,
+                operations, cancellationToken);
+        if (!sparse && (originalMiddleCount == 0 || currentMiddleCount == 0 || large))
         {
-            if (originalMiddleCount == 0 || currentMiddleCount == 0 ||
-                !TrySparseEdits(original, current, comparer, commonPrefixCount, originalMiddleCount, currentMiddleCount,
-                    operations, cancellationToken))
+            for (var originalIndex = commonPrefixCount; originalIndex < originalMiddleEnd; originalIndex++)
             {
-                for (var originalIndex = commonPrefixCount; originalIndex < originalMiddleEnd; originalIndex++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    operations.Add(new SequenceDiffOperation<T>(
-                        SequenceDiffKind.Delete,
-                        original[originalIndex],
-                        originalIndex,
-                        commonPrefixCount));
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                operations.Add(new SequenceDiffOperation<T>(
+                    SequenceDiffKind.Delete,
+                    original[originalIndex],
+                    originalIndex,
+                    commonPrefixCount));
+            }
 
-                for (var currentIndex = commonPrefixCount; currentIndex < currentMiddleEnd; currentIndex++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    operations.Add(new SequenceDiffOperation<T>(
-                        SequenceDiffKind.Insert,
-                        current[currentIndex],
-                        originalMiddleEnd,
-                        currentIndex));
-                }
+            for (var currentIndex = commonPrefixCount; currentIndex < currentMiddleEnd; currentIndex++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                operations.Add(new SequenceDiffOperation<T>(
+                    SequenceDiffKind.Insert,
+                    current[currentIndex],
+                    originalMiddleEnd,
+                    currentIndex));
             }
         }
-        else
+        else if (!sparse)
         {
-            var directionCellCount = checked(originalMiddleCount * currentMiddleCount);
-            var directionByteCount = checked((directionCellCount + 3) / 4);
-            var rowLength = Math.Min(originalMiddleCount, currentMiddleCount) + 1;
-            var directions = ArrayPool<byte>.Shared.Rent(directionByteCount);
-            var nextRow = ArrayPool<ushort>.Shared.Rent(rowLength);
-            var currentRow = ArrayPool<ushort>.Shared.Rent(rowLength);
             var originalClasses = ArrayPool<int>.Shared.Rent(originalMiddleCount);
             var currentClasses = ArrayPool<int>.Shared.Rent(currentMiddleCount);
             try
             {
-                Array.Clear(directions, 0, directionByteCount);
-                Array.Clear(nextRow, 0, rowLength);
-                Array.Clear(currentRow, 0, rowLength);
                 for (var originalOffset = 0; originalOffset < originalMiddleCount; originalOffset++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -283,156 +290,46 @@ public static class SequenceDiff
 
                 BuildEqualityClasses(originalClasses, currentClasses);
 
-                if (currentMiddleCount <= originalMiddleCount)
+                var deleted = new bool[originalMiddleCount];
+                var inserted = new bool[currentMiddleCount];
+                if (!minimal && prefixValues != null)
                 {
-                    for (var originalOffset = originalMiddleCount - 1; originalOffset >= 0; originalOffset--)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        currentRow[currentMiddleCount] = 0;
-                        for (var currentOffset = currentMiddleCount - 1; currentOffset >= 0; currentOffset--)
-                        {
-                            var direction = SequenceEditDirection.Equal;
-                            if (originalClasses[originalOffset] >= 0
-                                && originalClasses[originalOffset] == currentClasses[currentOffset])
-                            {
-                                currentRow[currentOffset] = checked((ushort)(nextRow[currentOffset + 1] + 1));
-                            }
-                            else if (nextRow[currentOffset] >= currentRow[currentOffset + 1])
-                            {
-                                direction = SequenceEditDirection.Delete;
-                                currentRow[currentOffset] = nextRow[currentOffset];
-                            }
-                            else
-                            {
-                                direction = SequenceEditDirection.Insert;
-                                currentRow[currentOffset] = currentRow[currentOffset + 1];
-                            }
-
-                            SetDirection(originalOffset, currentOffset, direction);
-                        }
-
-                        (nextRow, currentRow) = (currentRow, nextRow);
-                    }
+                    IncludePrefixValues(originalClasses, original, originalMiddleCount);
+                    IncludePrefixValues(currentClasses, current, currentMiddleCount);
                 }
-                else
-                {
-                    for (var currentOffset = currentMiddleCount - 1; currentOffset >= 0; currentOffset--)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        currentRow[originalMiddleCount] = 0;
-                        for (var originalOffset = originalMiddleCount - 1; originalOffset >= 0; originalOffset--)
-                        {
-                            var direction = SequenceEditDirection.Equal;
-                            if (originalClasses[originalOffset] >= 0
-                                && originalClasses[originalOffset] == currentClasses[currentOffset])
-                            {
-                                currentRow[originalOffset] = checked((ushort)(nextRow[originalOffset + 1] + 1));
-                            }
-                            else if (currentRow[originalOffset + 1] >= nextRow[originalOffset])
-                            {
-                                direction = SequenceEditDirection.Delete;
-                                currentRow[originalOffset] = currentRow[originalOffset + 1];
-                            }
-                            else
-                            {
-                                direction = SequenceEditDirection.Insert;
-                                currentRow[originalOffset] = nextRow[originalOffset];
-                            }
+                Match(originalClasses, currentClasses, deleted, inserted, minimal, cancellationToken);
+                Align(originalClasses, deleted, inserted, cancellationToken);
+                Align(currentClasses, inserted, deleted, cancellationToken);
 
-                            SetDirection(originalOffset, currentOffset, direction);
-                        }
-
-                        (nextRow, currentRow) = (currentRow, nextRow);
-                    }
-                }
-
-                var traceOriginalOffset = 0;
-                var traceCurrentOffset = 0;
-                while (traceOriginalOffset < originalMiddleCount && traceCurrentOffset < currentMiddleCount)
+                var x = 0;
+                var y = 0;
+                while (x < deleted.Length || y < inserted.Length)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var originalIndex = commonPrefixCount + traceOriginalOffset;
-                    var currentIndex = commonPrefixCount + traceCurrentOffset;
-                    switch (GetDirection(traceOriginalOffset, traceCurrentOffset))
+                    var left = commonPrefixCount + x;
+                    var right = commonPrefixCount + y;
+                    if (x < deleted.Length && deleted[x])
                     {
-                        case SequenceEditDirection.Equal:
-                            operations.Add(new SequenceDiffOperation<T>(
-                                SequenceDiffKind.Equal,
-                                original[originalIndex],
-                                originalIndex,
-                                currentIndex));
-                            traceOriginalOffset++;
-                            traceCurrentOffset++;
-                            break;
-                        case SequenceEditDirection.Delete:
-                            operations.Add(new SequenceDiffOperation<T>(
-                                SequenceDiffKind.Delete,
-                                original[originalIndex],
-                                originalIndex,
-                                currentIndex));
-                            traceOriginalOffset++;
-                            break;
-                        case SequenceEditDirection.Insert:
-                            operations.Add(new SequenceDiffOperation<T>(
-                                SequenceDiffKind.Insert,
-                                current[currentIndex],
-                                originalIndex,
-                                currentIndex));
-                            traceCurrentOffset++;
-                            break;
-                        default:
-                            throw new InvalidOperationException("Unsupported sequence edit direction.");
+                        operations.Add(new(SequenceDiffKind.Delete, original[left], left, right));
+                        x++;
                     }
-                }
-
-                while (traceOriginalOffset < originalMiddleCount)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var originalIndex = commonPrefixCount + traceOriginalOffset;
-                    operations.Add(new SequenceDiffOperation<T>(
-                        SequenceDiffKind.Delete,
-                        original[originalIndex],
-                        originalIndex,
-                        commonPrefixCount + traceCurrentOffset));
-                    traceOriginalOffset++;
-                }
-
-                while (traceCurrentOffset < currentMiddleCount)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var currentIndex = commonPrefixCount + traceCurrentOffset;
-                    operations.Add(new SequenceDiffOperation<T>(
-                        SequenceDiffKind.Insert,
-                        current[currentIndex],
-                        commonPrefixCount + traceOriginalOffset,
-                        currentIndex));
-                    traceCurrentOffset++;
+                    else if (y < inserted.Length && inserted[y])
+                    {
+                        operations.Add(new(SequenceDiffKind.Insert, current[right], left, right));
+                        y++;
+                    }
+                    else
+                    {
+                        operations.Add(new(SequenceDiffKind.Equal, original[left], left, right));
+                        x++;
+                        y++;
+                    }
                 }
             }
             finally
             {
                 ArrayPool<int>.Shared.Return(currentClasses);
                 ArrayPool<int>.Shared.Return(originalClasses);
-                ArrayPool<ushort>.Shared.Return(currentRow);
-                ArrayPool<ushort>.Shared.Return(nextRow);
-                ArrayPool<byte>.Shared.Return(directions);
-            }
-
-            void SetDirection(
-                int originalOffset,
-                int currentOffset,
-                SequenceEditDirection direction)
-            {
-                var cellIndex = originalOffset * currentMiddleCount + currentOffset;
-                var shift = (cellIndex & 3) * 2;
-                directions[cellIndex >> 2] |= checked((byte)((byte)direction << shift));
-            }
-
-            SequenceEditDirection GetDirection(int originalOffset, int currentOffset)
-            {
-                var cellIndex = originalOffset * currentMiddleCount + currentOffset;
-                var shift = (cellIndex & 3) * 2;
-                return (SequenceEditDirection)((directions[cellIndex >> 2] >> shift) & 3);
             }
         }
 
@@ -449,6 +346,16 @@ public static class SequenceDiff
         }
 
         return operations;
+
+        void IncludePrefixValues(int[] classes, IReadOnlyList<T> input, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (classes[i] < 0 && prefixValues?.Contains(input[commonPrefixCount + i]) == true)
+                    classes[i] = -2; // Keep as a candidate, but never match in the remaining input.
+            }
+        }
 
         void BuildEqualityClasses(int[] originalClasses, int[] currentClasses)
         {
@@ -703,10 +610,170 @@ public static class SequenceDiff
         }
     }
 
-    private enum SequenceEditDirection : byte
+    // Keep an index map so that skipping lines absent from the other file
+    // can't change line numbers. Minimal mode retains all candidates.
+    private static void Match(int[] a, int[] b, bool[] deleted, bool[] inserted, bool minimal, CancellationToken token)
     {
-        Equal,
-        Delete,
-        Insert
+        var left = Candidates(a, deleted);
+        var right = Candidates(b, inserted);
+        if (left.Count == 0 || right.Count == 0)
+            return;
+        var origin = right.Count + 1;
+        var size = left.Count + right.Count + 3;
+        var forward = ArrayPool<int>.Shared.Rent(size);
+        var backward = ArrayPool<int>.Shared.Rent(size);
+        try
+        {
+            Visit(0, left.Count, 0, right.Count);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(backward);
+            ArrayPool<int>.Shared.Return(forward);
+        }
+
+        ArraySegment<int> Candidates(int[] classes, bool[] changes)
+        {
+            var indices = new int[changes.Length];
+            var count = 0;
+            for (var i = 0; i < changes.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                changes[i] = true;
+                if (minimal || classes[i] != -1)
+                    indices[count++] = i;
+            }
+            return new(indices, 0, count);
+        }
+
+        bool Equal(int x, int y) => a[left[x]] >= 0 && a[left[x]] == b[right[y]];
+
+        void Visit(int x0, int x1, int y0, int y1)
+        {
+            token.ThrowIfCancellationRequested();
+            while (x0 < x1 && y0 < y1 && Equal(x0, y0))
+                deleted[left[x0++]] = inserted[right[y0++]] = false;
+            while (x0 < x1 && y0 < y1 && Equal(x1 - 1, y1 - 1))
+                deleted[left[--x1]] = inserted[right[--y1]] = false;
+            if (x0 == x1 || y0 == y1)
+                return;
+            var (x, y) = Bisect(x0, x1, y0, y1);
+            Visit(x0, x, y0, y);
+            Visit(x, x1, y, y1);
+        }
+
+        // A diagonal stores x, with y = x - (diagonal - origin). Expand
+        // both ends in descending diagonal order to resolve equal-cost ties.
+        (int X, int Y) Bisect(int x0, int x1, int y0, int y1)
+        {
+            var low = origin + x0 - y1;
+            var high = origin + x1 - y0;
+            var fMin = origin + x0 - y0;
+            var bMin = origin + x1 - y1;
+            var fMax = fMin;
+            var bMax = bMin;
+            var odd = ((fMin - bMin) & 1) != 0;
+            forward[fMin] = x0;
+            backward[bMin] = x1;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (fMin > low) forward[--fMin - 1] = -1;
+                else fMin++;
+                if (fMax < high) forward[++fMax + 1] = -1;
+                else fMax--;
+                for (var d = fMax; d >= fMin; d -= 2)
+                {
+                    var x = Math.Max(forward[d - 1] + 1, forward[d + 1]);
+                    var y = x - d + origin;
+                    while (x < x1 && y < y1 && Equal(x, y))
+                    {
+                        x++;
+                        y++;
+                    }
+                    forward[d] = x;
+                    if (odd && d >= bMin && d <= bMax && x >= backward[d])
+                        return (x, y);
+                }
+
+                if (bMin > low) backward[--bMin - 1] = int.MaxValue;
+                else bMin++;
+                if (bMax < high) backward[++bMax + 1] = int.MaxValue;
+                else bMax--;
+                for (var d = bMax; d >= bMin; d -= 2)
+                {
+                    var x = Math.Min(backward[d - 1], backward[d + 1] - 1);
+                    var y = x - d + origin;
+                    while (x > x0 && y > y0 && Equal(x - 1, y - 1))
+                    {
+                        x--;
+                        y--;
+                    }
+                    backward[d] = x;
+                    if (!odd && d >= fMin && d <= fMax && x <= forward[d])
+                        return (x, y);
+                }
+            }
+        }
+    }
+
+    // Slide an edit across equal records, merging adjacent edits where
+    // possible. Prefer the last position aligned with a change on the other side.
+    private static void Align(int[] values, bool[] changed, bool[] other, CancellationToken token)
+    {
+        var i = 0;
+        var j = 0;
+        while (i < changed.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            while (j < other.Length && other[j])
+                j++;
+            if (!changed[i])
+            {
+                i++;
+                j++;
+                continue;
+            }
+
+            var start = i;
+            while (i < changed.Length && changed[i])
+                i++;
+            int length;
+            int aligned;
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                length = i - start;
+                while (start > 0 && values[start - 1] == values[i - 1])
+                {
+                    SlideBack();
+                    while (start > 0 && changed[start - 1])
+                        start--;
+                }
+                aligned = j > 0 && other[j - 1] ? i : changed.Length;
+                while (i < changed.Length && values[start] == values[i])
+                {
+                    changed[start++] = false;
+                    changed[i++] = true;
+                    while (i < changed.Length && changed[i])
+                        i++;
+                    j++;
+                    while (j < other.Length && other[j])
+                    {
+                        aligned = i;
+                        j++;
+                    }
+                }
+            } while (length != i - start);
+            while (aligned < i)
+                SlideBack();
+
+            void SlideBack()
+            {
+                changed[--start] = true;
+                changed[--i] = false;
+                do j--; while (other[j]);
+            }
+        }
     }
 }

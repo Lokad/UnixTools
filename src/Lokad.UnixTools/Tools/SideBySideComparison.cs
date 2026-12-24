@@ -13,6 +13,8 @@ namespace Lokad.UnixTools.Tools;
 
 internal interface ISideBySideOptions : IDiffOptions
 {
+    bool Minimal { get; }
+    bool SpeedLargeFiles { get; }
     bool SuppressCommon { get; }
     bool ExpandTabs { get; }
     bool LeftColumn { get; }
@@ -201,6 +203,8 @@ internal sealed class SideBySideComparison
                    && right is { } rightRecord
                    && rules.Comparer.Equals(leftRecord, rightRecord))
             {
+                if (rules.FoldsLines)
+                    budget.ObservePrefix(leftRecord, rightRecord, rules.Comparer);
                 cancellationToken.ThrowIfCancellationRequested();
                 await WriteRowAsync(
                         leftRecord,
@@ -248,6 +252,10 @@ internal sealed class SideBySideComparison
             original,
             current,
             rules.Comparer,
+            DelimitedRecordEqualityComparer.Exact,
+            budget.PrefixValues,
+            _args.Minimal,
+            _args.SpeedLargeFiles,
             cancellationToken);
         var index = 0;
         var different = false;

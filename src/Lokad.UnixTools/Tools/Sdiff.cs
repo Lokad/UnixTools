@@ -14,6 +14,12 @@ namespace Lokad.UnixTools.Tools;
     AllowSingleDashLongOptions = false)]
 public partial record SdiffArgs : ISideBySideOptions
 {
+    [Argument("Search for a smaller set of changes.", Short = 'd', Long = "minimal", AllowRepeated = true)]
+    public bool Minimal { get; init; }
+
+    [Argument("Prefer sparse comparison for large files.", Short = 'H', Long = "speed-large-files", AllowRepeated = true)]
+    public bool SpeedLargeFiles { get; init; }
+
     [Argument("Suppress common lines.", Short = 's', Long = "suppress-common-lines", AllowRepeated = true)]
     public bool SuppressCommon { get; init; }
 
@@ -86,6 +92,8 @@ public sealed class Sdiff : IShellTool
               --tabsize=NUM          set tab stops for comparison and output (default 8)
           -t, --expand-tabs            expand tabs to spaces
           -a, --text                   treat binary inputs as text
+          -d, --minimal           search for a smaller set of changes
+          -H, --speed-large-files prefer sparse comparison for large files
               --help  display this help and exit
         """);
 

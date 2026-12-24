@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting.Helpers;
@@ -12,6 +13,26 @@ internal sealed class TextDiffMemoryBudget(IMemoryBudget budget) : IDisposable
     private const int InputCount = 2;
 
     private readonly MemoryCapacity _memory = new(budget, SequenceDiff.EstimateTextWorkspaceBytes(0));
+
+    private HashSet<DelimitedRecord>? _prefix;
+    private long _prefixBytes;
+    internal IReadOnlySet<DelimitedRecord>? PrefixValues => _prefix;
+
+    // GNU trims byte-identical ends before discounting lines unique to one
+    // file. Remember shared values after the first spelling difference, even
+    // when the prefix itself streams away. Bound this hint to one read window.
+    internal void ObservePrefix(DelimitedRecord left, DelimitedRecord right, DelimitedRecordEqualityComparer comparer)
+    {
+        if (_prefix == null && DelimitedRecordEqualityComparer.Exact.Equals(left, right))
+            return;
+        var bytes = 192L + left.Content.Length;
+        if (_prefixBytes + bytes > DelimitedRecordReader.RawReadBufferSize || _prefix?.Contains(left) == true)
+            return;
+        Reserve(bytes);
+        _prefixBytes += bytes;
+        _prefix ??= new(comparer);
+        _prefix.Add(left with { Content = left.Content.ToArray() });
+    }
 
     public void Reserve(long bytes)
     {
@@ -30,7 +51,7 @@ internal sealed class TextDiffMemoryBudget(IMemoryBudget budget) : IDisposable
         // acquire any released allowance before a subsequent reservation.
         _memory.Resize(SequenceDiff.EstimateTextWorkspaceBytes(retainedRecordCount)
             + InputCount * DelimitedRecordReader.RawReadBufferMemoryBytes
-            + retainedBytes);
+            + retainedBytes + _prefixBytes);
     }
 
     public void Dispose() => _memory.Dispose();

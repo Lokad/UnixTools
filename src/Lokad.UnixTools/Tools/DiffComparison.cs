@@ -34,6 +34,8 @@ internal sealed class DiffComparison(IDiffOptions options, int tabSize, Cancella
         : options.IgnoreTabExpansion ? TextWhitespaceComparison.IgnoreTabExpansion
         : TextWhitespaceComparison.Exact, options.StripTrailingCr, options.IgnoreCase, tabSize);
 
+    public bool FoldsLines => options.IgnoreCase || options.IgnoreAllSpace || options.IgnoreSpaceChange
+        || options.IgnoreTrailingSpace || options.IgnoreTabExpansion || options.StripTrailingCr;
     public bool CanIgnore => options.IgnoreBlankLines || _patterns.Count != 0;
 
     public async Task<int> RunAsync(string command, IUnixRegexEngine? engine, UnixRegexTextMode textMode,

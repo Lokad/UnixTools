@@ -22,7 +22,7 @@ internal sealed class DelimitedRecordEqualityComparer(
     bool ignoreCase,
     int tabSize) : IEqualityComparer<DelimitedRecord>
 {
-    public static DelimitedRecordEqualityComparer Instance { get; } =
+    public static DelimitedRecordEqualityComparer Exact { get; } =
         new(TextWhitespaceComparison.Exact, stripTrailingCr: false, ignoreCase: false, tabSize: 8);
 
     public bool Equals(DelimitedRecord left, DelimitedRecord right)
