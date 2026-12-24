@@ -3,7 +3,7 @@
     <AllowedPackageReference Include="Lokad.UnixTools" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.PackageSmoke'" />
     <AllowedPackageReference Include="Lokad.Bash" />
     <AllowedPackageReference Include="Lokad.Cli" />
-    <AllowedPackageReference Include="Lokad.GZip" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.Tests'" />
+    <AllowedPackageReference Include="Lokad.GZip" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.Tests' Or '$(MSBuildProjectName)' == 'Lokad.UnixTools'" />
     <AllowedPackageReference Include="Lokad.Utf8Regex.Posix" Condition="'$(MSBuildProjectName)' == 'Lokad.UnixTools.Tests' Or '$(MSBuildProjectName)' == 'Lokad.UnixTools.PackageSmoke'" />
     <AllowedPackageReference Include="PCRE.NET" />
     <AllowedPackageReference Include="Lokad.ContentAddr" />

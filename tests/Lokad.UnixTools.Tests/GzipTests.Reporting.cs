@@ -62,7 +62,7 @@ public sealed partial class GzipTests
         var result = Assert.Single(host.Appends);
         Assert.Equal(invalid ? FileDescriptor.StdErr : FileDescriptor.StdOut, result.Descriptor);
         if (!invalid)
-            Assert.Equal(ListingHeader + "                 46                   6 -366.7% stdout\n",
+            Assert.Equal(ListingHeader + "                 46                   6 -666.7% stdout\n",
                 System.Text.Encoding.UTF8.GetString(result.Content));
         Assert.Empty(host.ClosedDescriptors);
         Assert.Empty(host.WritableOpenRequests);

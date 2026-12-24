@@ -136,7 +136,8 @@ public sealed partial class GzipTests
             Assert.True(status == 1, $"Accepted {length} of {member.Length} bytes");
             Assert.Equal(truncated, host.ReadFileBytes("/x.gz"));
             Assert.False(host.FileExists("/x"));
-            Assert.Contains("invalid compressed data", host.GetOutput(FileDescriptor.StdErr));
+            Assert.Contains(secondMember && length == 1 ? "unexpected end of file" : "invalid compressed data",
+                host.GetOutput(FileDescriptor.StdErr));
             Assert.Equal(0, host.OpenFileCount);
         }
     }

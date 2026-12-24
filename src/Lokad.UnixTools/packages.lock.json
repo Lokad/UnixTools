@@ -7,6 +7,12 @@
         "requested": "[2.0.1, )",
         "resolved": "2.0.1",
         "contentHash": "mMXzgVLmTTGAhtnQoEJNrsWhGL7dN2fBzn1MJ+RVQJGYeRFRibjlNEsWWmmfDdsfbZbrZw6xijOVIMfDZqE6vQ=="
+      },
+      "Lokad.GZip": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
       }
     },
     "net11.0": {
@@ -15,6 +21,12 @@
         "requested": "[2.0.1, )",
         "resolved": "2.0.1",
         "contentHash": "mMXzgVLmTTGAhtnQoEJNrsWhGL7dN2fBzn1MJ+RVQJGYeRFRibjlNEsWWmmfDdsfbZbrZw6xijOVIMfDZqE6vQ=="
+      },
+      "Lokad.GZip": {
+        "type": "Direct",
+        "requested": "[0.1.0, )",
+        "resolved": "0.1.0",
+        "contentHash": "HOz2DPUQc1TVtPcoX9CyaTqeAB4rtN/BWhUJ3W+EWqlh1+sB26UvEtQuVq1ydDJD8xbAfAcTAdnHTa6qi1edlA=="
       }
     }
   }

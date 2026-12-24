@@ -79,7 +79,8 @@
       "lokad.unixtools": {
         "type": "Project",
         "dependencies": {
-          "Lokad.Cli": "[2.0.1, )"
+          "Lokad.Cli": "[2.0.1, )",
+          "Lokad.GZip": "[0.1.0, )"
         }
       },
       "lokad.unixtools.tests": {
@@ -244,7 +245,8 @@
       "lokad.unixtools": {
         "type": "Project",
         "dependencies": {
-          "Lokad.Cli": "[2.0.1, )"
+          "Lokad.Cli": "[2.0.1, )",
+          "Lokad.GZip": "[0.1.0, )"
         }
       },
       "lokad.unixtools.tests": {

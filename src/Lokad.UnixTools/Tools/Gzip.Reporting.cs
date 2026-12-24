@@ -161,7 +161,8 @@ public sealed partial class Gzip
             }
         }
 
-        internal Sizes GetSizes(long uncompressed) =>
-            new(_compressed, uncompressed, _header + 8, BinaryPrimitives.ReadUInt32LittleEndian(_trailer));
+        // GNU counts all framing in the compressed size of a concatenated stream.
+        internal Sizes GetSizes(long uncompressed, bool concatenated) =>
+            new(_compressed, uncompressed, concatenated ? 0 : _header + 8, BinaryPrimitives.ReadUInt32LittleEndian(_trailer));
     }
 }
