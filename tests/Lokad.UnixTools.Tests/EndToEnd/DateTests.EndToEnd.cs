@@ -4,23 +4,38 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 
 public sealed class DateTestsEndToEnd
 {
-    [Fact]
-    public async Task RegistryAndComposition_UseCurrentTime()
+    [Theory]
+    [InlineData("which date")]
+    [InlineData("command -v date")]
+    public async Task RegistryResolvesDate(string script)
     {
-        var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await using var result = await EndToEndHarness.RunScriptAsync(
-            "which date; command -v date; stamp=$(/usr/bin/date -u +%s); echo \"$stamp\" > /time; cat /time | cat",
-            EndToEndHarness.BuildTree([]));
-        var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
+        await using var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.StdErr);
-        var lines = result.StdOut.Split('\n');
-        Assert.Equal(4, lines.Length);
-        Assert.Equal("/usr/bin/date", lines[0]);
-        Assert.Equal("/usr/bin/date", lines[1]);
-        Assert.InRange(long.Parse(lines[2], CultureInfo.InvariantCulture), before, after);
-        Assert.Empty(lines[3]);
+        Assert.Equal("/usr/bin/date\n", result.StdOut);
+    }
+
+    [Fact]
+    public async Task CommandSubstitutionPreservesFixedTimestamp()
+    {
+        await using var result = await EndToEndHarness.RunScriptAsync(
+            "stamp=$(/usr/bin/date -u -d @123456789 +%s); echo \"$stamp\" > /time; cat /time | cat",
+            EndToEndHarness.BuildTree([]));
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.Equal("123456789\n", result.StdOut);
+    }
+
+    [Fact]
+    public async Task DefaultClockUsesCurrentUnixTime()
+    {
+        var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await using var result = await EndToEndHarness.RunScriptAsync("date +%s", EndToEndHarness.BuildTree([]));
+        var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        // A wall-clock correction can reverse the order of the samples.
+        Assert.InRange(long.Parse(result.StdOut, CultureInfo.InvariantCulture), Math.Min(before, after), Math.Max(before, after));
     }
 
     [Fact]

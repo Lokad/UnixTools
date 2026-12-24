@@ -12,7 +12,7 @@ namespace Lokad.UnixTools.Tests;
 public sealed class UnzipTests
 {
     [Fact]
-    public async Task Unzip_ListDoesNotCopyLongDirectoryNameForEveryFilter()
+    public async Task ListingUnmatchedDirectoryIsQuietAndClosesInput()
     {
         using var bytes = new MemoryStream();
         using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
@@ -22,17 +22,26 @@ public sealed class UnzipTests
         var filters = Enumerable.Repeat("absent", 2_000);
         var command = Assert.IsType<Unzip>(Unzip.TryParse(ZipTestHelpers.Invocation("unzip", ["-qql", "/archive.zip", ..filters])));
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var execution = command.ExecuteAsync(host, CancellationToken.None);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        // Mock operations complete synchronously; allow reader buffers, not one name copy per filter.
-        Assert.True(execution.IsCompleted);
-        Assert.Equal(11, await execution);
-        Assert.InRange(allocated, 0, 8 * 1024 * 1024);
+        Assert.Equal(11, await command.ExecuteAsync(host, CancellationToken.None));
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public void DirectorySelectionDoesNotCopyTheNameForEveryFilter()
+    {
+        var name = new string('a', 60_000) + "/";
+        var filters = Enumerable.Repeat("absent", 2_000).ToArray();
+        var selection = new ZipMemberSelection(filters, [], ignoreCase: false, CancellationToken.None);
+
+        // Only the synchronous matcher is inside the per-thread measurement.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var selected = selection.Select(name, CancellationToken.None);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.False(selected);
+        Assert.InRange(allocated, 0, 8 * 1024 * 1024);
     }
 
     [Theory]
