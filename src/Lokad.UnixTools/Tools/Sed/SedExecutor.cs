@@ -1326,7 +1326,6 @@ internal static class SedExecutor
 
     private sealed class SedOutputBuffers(IMemoryBudget memoryBudget) : IDisposable
     {
-        internal IMemoryBudget MemoryBudget => memoryBudget;
         internal MemoryCapacity ReadMemory { get; } = new(memoryBudget, 0);
         internal MemoryCapacity PatternMemory { get; } = new(memoryBudget, 0);
         internal ByteMemoryBuilder CurrentLine { get; private set; } = new(0, memoryBudget);

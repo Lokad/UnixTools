@@ -1831,7 +1831,6 @@ public sealed partial class Grep : IShellTool
     private readonly record struct SearchResult(bool Matched, bool HadError, DescriptorWriteResult Output)
     {
         public static SearchResult None => new(false, false, DescriptorWriteResult.Open);
-        public static SearchResult Error => new(false, true, DescriptorWriteResult.Open);
         public bool EmittedGroup { get; init; }
     }
 

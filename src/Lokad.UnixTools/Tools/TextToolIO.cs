@@ -183,6 +183,14 @@ internal static partial class TextToolIO
         }
     }
 
+    // A close error must not mask an exception or an earlier read or write failure.
+    public static Task<TextInputFailure?> CloseInputsAsync(
+        IShellHost host,
+        IReadOnlyList<TextInput> inputs,
+        ShellOutputBuffer output,
+        bool completed) =>
+        CloseInputsAsync(host, inputs, operationFailed: !completed || output.Result.IsError || HasReadFailure(inputs));
+
     public static async Task<TextInputFailure?> CloseInputsAsync(
         IShellHost host,
         IReadOnlyList<TextInput> inputs,

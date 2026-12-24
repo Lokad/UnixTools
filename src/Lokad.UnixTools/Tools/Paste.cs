@@ -139,31 +139,25 @@ public sealed class Paste : IShellTool
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
         IReadOnlyList<TextInput> inputs = [];
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
-        var failed = false;
+        var completed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
         try
         {
             operationExitCode = await ProcessInputsAsync().ConfigureAwait(false);
+            completed = true;
         }
         catch (MemoryBudgetExceededException exception)
         {
-            failed = true;
             await output.FlushAsync().ConfigureAwait(false);
             await diagnostics.WriteAsync(
                 Utf8Text.Encode(exception.Message), output, cancellationToken)
                 .ConfigureAwait(false);
             return 1;
         }
-        catch
-        {
-            failed = true;
-            throw;
-        }
         finally
         {
-            closeFailure = await TextToolIO.CloseInputsAsync(host, inputs,
-                operationFailed: failed || output.Result.IsError || TextToolIO.HasReadFailure(inputs)).ConfigureAwait(false);
+            closeFailure = await TextToolIO.CloseInputsAsync(host, inputs, output, completed).ConfigureAwait(false);
         }
         if (closeFailure is { } closed)
         {

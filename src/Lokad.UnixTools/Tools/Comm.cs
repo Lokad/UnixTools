@@ -171,24 +171,19 @@ public sealed class Comm : IShellTool
         var sharedInput = TextToolIO.ReferToSameStandardInput(_operands);
         var borrowed = new ReadOnlyMemory<byte>[2];
         var consumed = new int[2];
-        var failed = false;
+        var completed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
         try
         {
             operationExitCode = await ProcessInputsAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            failed = true;
-            throw;
+            completed = true;
         }
         finally
         {
             CommitPrefix(0);
             CommitPrefix(1);
-            closeFailure = await TextToolIO.CloseInputsAsync(host, inputs,
-                operationFailed: failed || output.Result.IsError || TextToolIO.HasReadFailure(inputs)).ConfigureAwait(false);
+            closeFailure = await TextToolIO.CloseInputsAsync(host, inputs, output, completed).ConfigureAwait(false);
         }
         if (closeFailure is { } closed)
         {
