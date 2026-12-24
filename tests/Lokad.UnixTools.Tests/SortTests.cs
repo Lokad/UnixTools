@@ -12,6 +12,36 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SortTests
 {
     [Theory]
+    [InlineData("-gc", "-nan\nnan\n", 0, false)]
+    [InlineData("-gC", "-nan\nnan\n", 0, false)]
+    [InlineData("-gc", "nan\n-nan\n", 1, true)]
+    [InlineData("-gC", "nan\n-nan\n", 1, false)]
+    [InlineData("-guC", "nan(1)\nnan(2)\n", 1, false)]
+    public async Task GeneralNumericChecksDistinguishNanSignsOnly(string flag, string data, int status, bool diagnostic)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput(data);
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", flag)));
+        Assert.Equal(status, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(diagnostic, host.GetOutputBytes(FileDescriptor.StdErr).Length > 0);
+    }
+
+    [Theory]
+    [InlineData("-u")]
+    [InlineData("-mu")]
+    public async Task GeneralNumericKeysKeepTheFirstNanOfEachSign(string option)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "q:-nan(3)\nz:nan(2)\n");
+        host.AddFile("/b", "r:-nan\nw:nan(1)\n");
+        var tool = Assert.IsType<Sort>(Sort.TryParse(BuildInvocation("sort", option, "-t:", "-k2g", "a", "b")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("q:-nan(3)\nz:nan(2)\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
+    [Theory]
     [InlineData("+1 a", "02 a\n01 b\n11 b\n")]
     [InlineData("a +1", "02 a\n01 b\n11 b\n")]
     [InlineData("+1 -2 a", "02 a\n01 b\n11 b\n")]

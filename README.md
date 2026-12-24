@@ -111,7 +111,7 @@ The `printf` command accepts Bash-style binary integers as well as decimal, octa
 
 ## Ordering records
 
-`sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
+`sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. `sort -g` orders negative NaNs before positive NaNs and ignores payloads when comparing numeric keys, following GNU coreutils 9.11 on Linux. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
 
 A missing input prevents `sort` from publishing a result. In merge mode, `sort -m -o out` can truncate `out` when an input is a directory. The same applies to `uniq dir out`. Both match Linux's ordering, where opening a directory succeeds and the first read fails.
 

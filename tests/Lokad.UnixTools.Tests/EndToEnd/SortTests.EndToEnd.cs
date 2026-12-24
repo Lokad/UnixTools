@@ -264,7 +264,7 @@ public sealed class SortTestsEndToEnd
     [InlineData("-gu", "2e-400\n1e-400\n10e-401\n", "1e-400\n2e-400\n")]
     [InlineData("-gu", "foo\nbar\nNaN\nnan\n-Infinity\n-inf\n-0\n+0\n1e400\nInf\nINFINITY\n",
         "foo\nNaN\n-Infinity\n-0\n1e400\nInf\n")]
-    [InlineData("-gu", "nan\nNaN\n-nan\nnan(1)\nnan(2)\nnan(foo)\n", "nan\n-nan\nnan(1)\nnan(2)\n")]
+    [InlineData("-gu", "nan\nNaN\n-nan\nnan(1)\nnan(2)\nnan(foo)\n", "-nan\nnan\n")]
     [InlineData("-gu", "0x1p0\n1\n0x.8p1\n0X2p0\n2.0\n", "0x1p0\n0X2p0\n")]
     [InlineData("-gu", "18446744073709551616\n18446744073709551617\n18446744073709551618\n",
         "18446744073709551616\n18446744073709551618\n")]

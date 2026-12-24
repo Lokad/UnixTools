@@ -841,7 +841,7 @@ public sealed partial class Sort : IShellTool
             var options = _keys[index].Comparison;
             var comparison = options.Mode switch
             {
-                ComparisonMode.GeneralNumeric => left.GeneralKeys[index].CompareTo(right.GeneralKeys[index]),
+                ComparisonMode.GeneralNumeric => CompareGeneral(left.GeneralKeys[index], right.GeneralKeys[index]),
                 ComparisonMode.Numeric or ComparisonMode.HumanNumeric =>
                     left.Numbers[index].CompareTo(right.Numbers[index], left.Key(index), right.Key(index)),
                 _ => CompareKeys(left.Key(index), right.Key(index), options)
@@ -851,6 +851,12 @@ public sealed partial class Sort : IShellTool
         }
 
         return 0;
+
+        // Local GNU sort groups NaN payloads by sign, negative first.
+        static int CompareGeneral(ExtendedFloatingPoint a, ExtendedFloatingPoint b) =>
+            a.Class == FloatingPointClass.Nan && b.Class == FloatingPointClass.Nan
+                ? b.Negative.CompareTo(a.Negative)
+                : a.CompareTo(b);
     }
 
     /// <summary>
