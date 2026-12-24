@@ -201,7 +201,8 @@ public sealed class Uniq : IShellTool
             ReadOnlyMemory<byte> message;
             if (error is not { Kind: OperationErrorKind.IsDirectory } directory)
                 message = ShellToolErrors.FormatPathError("uniq", name, error);
-            else if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(host, path, cancellationToken)
+            else if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(
+                        host, path, FileCreationMode.OpenOrCreate, cancellationToken)
                     .ConfigureAwait(false) is { } failure)
                 message = ShellToolErrors.FormatPathError("uniq", path.Display, failure);
             else

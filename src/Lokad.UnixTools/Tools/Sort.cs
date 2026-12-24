@@ -606,8 +606,21 @@ public sealed partial class Sort : IShellTool
             _keys[0].Comparison with { Reverse = false } == default;
         var counts = ordinal ? new Dictionary<ReadOnlyMemory<byte>, long>(ByteMemoryComparer.Instance) : null;
         var disorder = false;
+        (ReadOnlyMemory<byte> Name, OperationError Error)? directoryRead = null;
         var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
             "sort", checking ? CheckAsync : CollectAsync, StopOnOpenFailureAsync, cancellationToken).ConfigureAwait(false);
+        // GNU checks that all inputs can open before creating the destination.
+        // Ordinary sort truncates only on publication. Merge truncates earlier.
+        if (inputs.OutputOpen && directoryRead is { } pending && _output is { } destination)
+        {
+            var failure = await TextToolIO.OpenEmptyOutputAsync(host, destination,
+                FileCreationMode.CreateNew, cancellationToken).ConfigureAwait(false);
+            var message = failure is null or { Kind: OperationErrorKind.AlreadyExists }
+                ? ShellToolErrors.FormatPathError("sort: read failed", pending.Name, pending.Error)
+                : ShellToolErrors.FormatPathError("sort", destination.Display, failure);
+            await diagnostics.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+            return 2;
+        }
         if (inputs.FirstOpenFailure != null || !inputs.OutputOpen ||
             inputs.ExitCode != 0 && (checking || _output.HasValue || _filesFrom.HasValue))
             return 2;
@@ -647,6 +660,11 @@ public sealed partial class Sort : IShellTool
 
         async ValueTask<bool> StopOnOpenFailureAsync(ReadOnlyMemory<byte> name, OperationError? error)
         {
+            if (!checking && _output.HasValue && error is { Kind: OperationErrorKind.IsDirectory } directory)
+            {
+                directoryRead ??= (name, directory);
+                return true;
+            }
             var prefix = checking ? "sort: open failed" :
                 error?.Kind == OperationErrorKind.IsDirectory ? "sort: read failed" : "sort: cannot read";
             await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(prefix, name, error), cancellationToken)
@@ -739,6 +757,8 @@ public sealed partial class Sort : IShellTool
 
         async Task<TextInputProcessingResult> CollectAsync(SequentialTextInput input)
         {
+            if (directoryRead != null)
+                return new TextInputProcessingResult(default, DescriptorWriteResult.Open);
             // The entries retain their backing buffers across files until output.
             using var reader = new DelimitedRecordReader(host, input.Descriptor, terminator,
                 DelimitedRecordStorage.Retained, memory.Grow, keepBorrow: true, cancellationToken);

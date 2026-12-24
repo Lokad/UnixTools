@@ -66,4 +66,25 @@ public sealed class DirectoryOperandTests
         Assert.Equal(error, host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
+
+    [Theory]
+    [InlineData("d", true)]
+    [InlineData("a d a", true)]
+    [InlineData("missing", false)]
+    [InlineData("d missing", false)]
+    [InlineData("missing d", false)]
+    public async Task SortCreatesNewOutputAfterAllInputOpens(string operands, bool created)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "a\n");
+        host.AddDirectory("/d");
+        var tool = UnixToolRegistry.All.Factories["sort"](BuildInvocation("sort", ["-o", "out", .. operands.Split(' ')]));
+        Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(created, host.FileExists("/out"));
+        if (created)
+            Assert.Empty(host.ReadFile("/out"));
+        Assert.Equal(created ? "sort: read failed: d: Is a directory\n" : "sort: cannot read: missing: No such file or directory\n",
+            host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
 }

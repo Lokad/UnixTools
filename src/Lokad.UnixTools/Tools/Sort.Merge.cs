@@ -59,7 +59,8 @@ public sealed partial class Sort
             {
                 if (input.RecordReadFailure.Error is not { Kind: OperationErrorKind.IsDirectory } directory)
                     continue;
-                if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(host, path, cancellationToken)
+                if (_output is { } path && await TextToolIO.OpenEmptyOutputAsync(
+                        host, path, FileCreationMode.OpenOrCreate, cancellationToken)
                         .ConfigureAwait(false) is { } failure)
                     await ShellToolErrors.WritePathErrorAsync(host, _stdErr, "sort", path.Display, failure, cancellationToken)
                         .ConfigureAwait(false);

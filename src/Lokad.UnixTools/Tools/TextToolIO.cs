@@ -43,10 +43,10 @@ internal static partial class TextToolIO
     // On Linux these commands open their named destination after opening the inputs
     // but before reading them. A directory is an open success followed by a read error.
     internal static async Task<OperationError?> OpenEmptyOutputAsync(
-        IShellHost host, ResolvedPath destination, CancellationToken token)
+        IShellHost host, ResolvedPath destination, FileCreationMode creation, CancellationToken token)
     {
         var opened = await host.OpenWritableFileAsync(destination.Lookup, WritableFileOpenMode.WriteTruncate,
-            FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, token).ConfigureAwait(false);
+            creation, FileWriteRetention.AllowInMemory, token).ConfigureAwait(false);
         if (opened.FileDescriptor is not { } descriptor)
             return opened.Error ?? new OperationError("Cannot open file\n");
         return await host.CloseOwnedDescriptorAsync(descriptor, operationFailed: false).ConfigureAwait(false);
