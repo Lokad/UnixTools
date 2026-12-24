@@ -93,25 +93,47 @@ public sealed class SortReadErrorTests
     [Theory]
     [InlineData(OperationErrorKind.PermissionDenied, "Permission denied\n")]
     [InlineData(OperationErrorKind.Unknown, "provider detail\r \n\n")]
-    public async Task Sort_ReportsOpenFailureAndContinues(OperationErrorKind kind, string detail)
+    public async Task Sort_StopsAtFirstOpenFailure(OperationErrorKind kind, string detail)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueOpenFileDescriptor(3);
         host.EnqueueFileOpenResult(FileOpenResult.Failed(new OperationError(detail) { Kind = kind }));
-        host.EnqueueOpenFileDescriptor(4);
         host.EnqueueByteReadResult("b\n"u8.ToArray(), ByteReadResult.Success(2, reachedEoF: true));
-        host.EnqueueByteReadResult("a\n"u8.ToArray(), ByteReadResult.Success(2, reachedEoF: true));
         host.EnqueueCloseDescriptor();
-        host.EnqueueCloseDescriptorException(new IOException("cleanup failed"));
-        host.EnqueueAppendResult(DescriptorWriteResult.Open);
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
         Assert.Equal(2, await Parse(["./first", "./blocked", "./last"], FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal("a\nb\n", Output(host, FileDescriptor.StdOut));
-        Assert.Equal("sort: ./blocked: " + detail, Output(host, FileDescriptor.StdErr));
-        Assert.Equal<FileDescriptor>([new(3), new(4)], host.ClosedDescriptors);
+        Assert.Empty(Output(host, FileDescriptor.StdOut));
+        Assert.Equal("sort: cannot read: ./blocked: " + detail, Output(host, FileDescriptor.StdErr));
+        Assert.Equal<FileDescriptor>([new(3)], host.ClosedDescriptors);
+        Assert.Equal(2, host.ResolutionBatches.Count);
+    }
+
+    [Theory]
+    [InlineData("missing a")]
+    [InlineData("-n a missing b")]
+    [InlineData("-u a b missing")]
+    [InlineData("- missing b")]
+    [InlineData("-m a missing b")]
+    [InlineData("-o out a missing b")]
+    [InlineData("--files0-from=list")]
+    public async Task MissingOperandSuppressesPublication(string arguments)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "1\n2\n");
+        host.AddFile("/b", "3\n");
+        host.AddFile("/out", "original");
+        host.AddFile("/list", "a\0missing\0b\0");
+        host.SetStandardInput("4\n");
+
+        Assert.Equal(2, await Parse(arguments.Split(' '), FileDescriptor.StdErr)
+            .ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("sort: cannot read: missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("original", host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -123,7 +145,7 @@ public sealed class SortReadErrorTests
     [InlineData(false, true, true)]
     [InlineData(true, false, true)]
     [InlineData(true, true, true)]
-    public async Task Sort_StoppedDiagnosticsOnlyStopInputsAndOutputWhenMerged(bool merged, bool writeFailure, bool openFailure)
+    public async Task StoppedDiagnosticKeepsReadAndOpenFailurePolicies(bool merged, bool writeFailure, bool openFailure)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueOpenFileDescriptor(3);
@@ -141,9 +163,8 @@ public sealed class SortReadErrorTests
             expectedClosed.Add(new(4));
         }
         host.EnqueueAppendResult(writeFailure ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Closed);
-        if (!merged)
+        if (!merged && !openFailure)
         {
-            host.EnqueueFileOpenResult(FileOpenResult.Failed(error));
             host.EnqueueOpenFileDescriptor(5);
             host.EnqueueByteReadResult("a\n"u8.ToArray(), ByteReadResult.Failure(2, error, reachedEoF: true));
             host.EnqueueCloseDescriptor();
@@ -152,15 +173,16 @@ public sealed class SortReadErrorTests
         }
         var standardError = merged ? FileDescriptor.StdOut : FileDescriptor.StdErr;
 
-        Assert.Equal(2, await Parse(["./first", "./bad", "./also-bad", "./last"], standardError)
+        Assert.Equal(2, await Parse(["./first", "./bad", "./last"], standardError)
             .ExecuteAsync(host, CancellationToken.None));
 
         var diagnostic = Assert.Single(host.Appends, append => append.Descriptor == standardError);
-        Assert.Equal("sort: ./bad: provider failed\n", Encoding.UTF8.GetString(diagnostic.Content));
+        Assert.Equal(openFailure ? "sort: cannot read: ./bad: provider failed\n" : "sort: ./bad: provider failed\n",
+            Encoding.UTF8.GetString(diagnostic.Content));
         if (!merged)
-            Assert.Equal(openFailure ? "a\nz\n" : "a\nb\nz\n", Output(host, FileDescriptor.StdOut));
+            Assert.Equal(openFailure ? "" : "a\nb\nz\n", Output(host, FileDescriptor.StdOut));
         Assert.Equal(expectedClosed, host.ClosedDescriptors);
-        Assert.Equal(merged ? 2 : 4, host.ResolutionBatches.Count);
+        Assert.Equal(merged || openFailure ? 2 : 3, host.ResolutionBatches.Count);
     }
 
     [Fact]
@@ -178,18 +200,17 @@ public sealed class SortReadErrorTests
     }
 
     [Fact]
-    public async Task Sort_MemoryLimitStillSuppressesOutputAfterStderrStops()
+    public async Task FailedOpenStopsBeforeReadingLaterInputsEvenWhenStderrCloses()
     {
         var host = new MockFileSystem { AppendRemainsOpen = false };
-        host.AddFile("/many", new string('\n', 2 * 1024 * 1024));
+        host.AddFile("/many", "unused");
 
-        await Assert.ThrowsAsync<MemoryBudgetExceededException>(() => Parse(["./missing", "./many"], FileDescriptor.StdErr)
+        Assert.Equal(2, await Parse(["./missing", "./many"], FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
-
-        Assert.Equal("sort: ./missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("sort: cannot read: ./missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
         Assert.Equal(string.Empty, host.GetOutput(FileDescriptor.StdOut));
         Assert.Equal(1, host.AppendCallCount);
-        Assert.InRange(host.ReadBytesConsumed, 1, 2 * 1024 * 1024 - 1);
+        Assert.Equal(0, host.ReadBytesConsumed);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -312,7 +333,7 @@ public sealed class SortReadErrorTests
     {
         var host = new MockFileSystem();
         Assert.Equal(2, await Parse(["-C", "/missing"], FileDescriptor.StdErr).ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("sort: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("sort: open failed: /missing: No such file or directory\n", host.GetOutput(FileDescriptor.StdErr));
     }
 
     [Theory]

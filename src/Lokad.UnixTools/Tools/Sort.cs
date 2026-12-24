@@ -548,7 +548,7 @@ public sealed partial class Sort : IShellTool
         }
     }
 
-    /// <summary>Stdout keeps the available records on a failed read. Named output requires successful inputs.</summary>
+    /// <summary>A failed open aborts the sort. Stdout keeps records from partial reads. Named output requires successful inputs.</summary>
     public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -607,8 +607,9 @@ public sealed partial class Sort : IShellTool
         var counts = ordinal ? new Dictionary<ReadOnlyMemory<byte>, long>(ByteMemoryComparer.Instance) : null;
         var disorder = false;
         var inputs = await SequentialTextInputs.ProcessAsync(host, paths, null, _stdIn, _stdOut, diagnostics,
-            "sort", checking ? CheckAsync : CollectAsync, cancellationToken).ConfigureAwait(false);
-        if (!inputs.OutputOpen || inputs.ExitCode != 0 && (checking || _output.HasValue || _filesFrom.HasValue))
+            "sort", checking ? CheckAsync : CollectAsync, StopOnOpenFailureAsync, cancellationToken).ConfigureAwait(false);
+        if (inputs.FirstOpenFailure != null || !inputs.OutputOpen ||
+            inputs.ExitCode != 0 && (checking || _output.HasValue || _filesFrom.HasValue))
             return 2;
         if (checking)
             return disorder ? 1 : 0;
@@ -643,6 +644,15 @@ public sealed partial class Sort : IShellTool
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         await EmitAsync(output).ConfigureAwait(false);
         return inputs.ExitCode != 0 || output.Result.IsError ? 2 : 0;
+
+        async ValueTask<bool> StopOnOpenFailureAsync(ReadOnlyMemory<byte> name, OperationError? error)
+        {
+            var prefix = checking ? "sort: open failed" :
+                error?.Kind == OperationErrorKind.IsDirectory ? "sort: read failed" : "sort: cannot read";
+            await diagnostics.WriteAsync(ShellToolErrors.FormatPathError(prefix, name, error), cancellationToken)
+                .ConfigureAwait(false);
+            return false;
+        }
 
         async Task EmitAsync(ShellOutputBuffer buffer)
         {

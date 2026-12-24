@@ -43,7 +43,7 @@ public sealed partial class Sort
         var windows = live.Bytes + sources.Count * (long)DelimitedRecordReader.RawReadBufferMemoryBytes;
         live.Resize(windows);
         using var output = staging ? null : new ShellOutputBuffer(host, _stdOut, cancellationToken);
-        var inputs = await TextToolIO.OpenInputsAsync(host, sources, _stdIn, _stdOut, _stdErr, "sort",
+        var inputs = await TextToolIO.OpenInputsAsync(host, sources, _stdIn, _stdOut, _stdErr, "sort: cannot read",
             TextInputErrorMode.Report, retained.Grow, terminator, cancellationToken).ConfigureAwait(false);
         if (inputs == null)
             return 2;

@@ -105,7 +105,7 @@ public sealed class SortTests
 
         Assert.Equal(2, await tool.ExecuteAsync(host, CancellationToken.None));
 
-        Assert.Equal(Utf8Text.Encode($"sort: {path}: No such file or directory\n").ToArray(),
+        Assert.Equal(Utf8Text.Encode($"sort: cannot read: {path}: No such file or directory\n").ToArray(),
             host.GetOutputBytes(FileDescriptor.StdErr));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
         Assert.Equal(0, host.ReadCallCount);

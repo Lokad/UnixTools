@@ -37,6 +37,20 @@ internal static class SequentialTextInputs
             new ShellDiagnosticWriter(host, standardError), commandName, process, cancellationToken);
 
     /// <summary>Reuses prepared snapshots indexed by operand. Live FIFOs open only when reached.</summary>
+    public static Task<TextInputsResult> ProcessAsync(
+        IShellHost host,
+        IReadOnlyList<TextInputOperand> operands,
+        IReadOnlyList<FileSnapshotResult?>? captures,
+        FileDescriptor standardInput,
+        FileDescriptor standardOutput,
+        ShellDiagnosticWriter diagnostics,
+        string commandName,
+        Func<SequentialTextInput, Task<TextInputProcessingResult>> process,
+        CancellationToken cancellationToken) =>
+        ProcessAsync(host, operands, captures, standardInput, standardOutput, diagnostics,
+            commandName, process, null, cancellationToken);
+
+    /// <summary>A custom open-failure handler owns the diagnostic and returns whether to visit later inputs.</summary>
     public static async Task<TextInputsResult> ProcessAsync(
         IShellHost host,
         IReadOnlyList<TextInputOperand> operands,
@@ -46,6 +60,7 @@ internal static class SequentialTextInputs
         ShellDiagnosticWriter diagnostics,
         string commandName,
         Func<SequentialTextInput, Task<TextInputProcessingResult>> process,
+        Func<ReadOnlyMemory<byte>, OperationError?, ValueTask<bool>>? onOpenFailure,
         CancellationToken cancellationToken)
     {
         var hadError = false;
@@ -68,6 +83,12 @@ internal static class SequentialTextInputs
                 {
                     firstOpenFailure ??= opened.Error?.Kind ?? OperationErrorKind.Unknown;
                     hadError = true;
+                    if (onOpenFailure != null)
+                    {
+                        if (!await onOpenFailure(name, opened.Error).ConfigureAwait(false))
+                            return new TextInputsResult(1, diagnostics.CanWriteTo(standardOutput), firstOpenFailure);
+                        continue;
+                    }
                     // Unwritable diagnostics do not prevent useful stdout from later operands.
                     await diagnostics.WriteAsync(
                         ShellToolErrors.FormatPathError(commandName, name, opened.Error), cancellationToken).ConfigureAwait(false);
