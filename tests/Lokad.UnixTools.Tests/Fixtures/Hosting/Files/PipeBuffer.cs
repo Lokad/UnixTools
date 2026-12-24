@@ -31,9 +31,9 @@ namespace Lokad.UnixTools.Files;
 internal sealed class PipeBuffer
 {
     // Keep byte and item bounds independent so larger transfer chunks do not penalize fragmented writers.
-    private const int MaxBufferedBytes = 256 * 1024;
+    private const int MaxBufferedBytes = 64 * 1024;
     private const int MaxBufferedChunks = 64;
-    private const int MaxChunkBytes = 64 * 1024;
+    private const int MaxChunkBytes = MaxBufferedBytes;
     private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
     private readonly Channel<BufferedChunk> _channel = Channel.CreateBounded<BufferedChunk>(
         new BoundedChannelOptions(MaxBufferedChunks)
