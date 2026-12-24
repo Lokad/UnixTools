@@ -6,7 +6,7 @@ These instructions apply to the entire repository.
 - Verify checked-in dependency locks with `dotnet restore Lokad.UnixTools.slnx --locked-mode`.
 - Pack the library in Release. The Windows and Linux CI jobs retain test and package artifacts.
 - Keep command effects behind `IShellHost`. The host owns files, pipes, command dispatch, and resource admission.
-- Use Bash and GNU utilities on Linux as the behavioral reference.
+- Use Bash and GNU utilities on Linux as the behavioral reference. Fix compatibility issues before optimizing performance.
 - Preserve raw bytes, LF-only records, link and path traversal semantics, cancellation, descriptor ownership, and partial I/O outcomes.
 - Use the registry for tool selection and `UnixToolOptions` for consumer policy. Use synthetic fixtures and keep product-specific data and naming out of this repository.
 - Version dependencies centrally. Keep documented examples aligned with the public package.
