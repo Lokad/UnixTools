@@ -10,6 +10,10 @@ namespace Lokad.UnixTools.Tools;
 
 internal static class SedCommandLineParser
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        "debug", "expression", "file", "follow-symlinks", "help", "in-place", "line-length", "null-data", "posix",
+        "quiet", "regexp-extended", "sandbox", "separate", "silent", "unbuffered", "version", "zero-terminated");
+
     internal static SedInvocation Parse(CommandInvocation invocation)
     {
         var paths = new List<ResolvedPath?>();
@@ -30,6 +34,7 @@ internal static class SedCommandLineParser
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
         {
+            TextToolIO.ExpandLongOption(ref item, LongNames);
             if (item.Kind == CommandLineOptionKind.Argument)
             {
                 if (scripts.Count == 0)
@@ -62,7 +67,7 @@ internal static class SedCommandLineParser
                     "unbuffered" => 'u',
                     "sandbox" => 'S',
                     "separate" => 's',
-                    "null-data" => 'z',
+                    "null-data" or "zero-terminated" => 'z',
                     _ => '\0'
                 });
                 if (item.HasValue && option is not ((byte)'e' or (byte)'f' or (byte)'i' or (byte)'l'))

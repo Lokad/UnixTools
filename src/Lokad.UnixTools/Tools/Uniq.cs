@@ -51,6 +51,8 @@ public partial record UniqArgs
 /// <summary>Filters or counts adjacent duplicate lines.</summary>
 public sealed class Uniq : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<UniqArgs>();
+
     private readonly TextInputOperand _input;
     private readonly ResolvedPath? _output;
     private readonly CommandInvocation _invocation;
@@ -93,7 +95,7 @@ public sealed class Uniq : IShellTool
             if (!invocation.TryGetTextArguments(out var words, out var error)
                 || !TextToolIO.TryNormalizeOptions(invocation, words,
                     [('f', "skip-fields"), ('s', "skip-chars"), ('w', "check-chars")],
-                    plusCountOption: 's', [], out var text, out error))
+                    plusCountOption: 's', LongNames, out var text, out error))
                 return new Error(error, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);

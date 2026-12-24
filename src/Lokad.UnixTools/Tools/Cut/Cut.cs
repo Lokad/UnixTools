@@ -43,6 +43,8 @@ public partial record CutArgs
 /// <summary> Selects byte, character, or field ranges from text records. </summary>
 public sealed partial class Cut : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<CutArgs>();
+
     // The reusable reader, output buffer, enumerators and fixed execution state.
     private const long FixedWorkspaceBytes = 256 * 1024;
     private const int CancellationCheckInterval = 4096;
@@ -125,7 +127,7 @@ public sealed partial class Cut : IShellTool
         ReadOnlyMemory<byte> fieldDelimiter = TabDelimiter;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('b', "bytes"), ('c', "characters"), ('d', "delimiter"), ('f', "fields"), ('F', null),
                  ('O', "output-delimiter")],
                 out var textArguments, out var decodeError))

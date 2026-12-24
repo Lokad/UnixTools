@@ -12,6 +12,10 @@ namespace Lokad.UnixTools.Tools;
 /// <summary>Lexical path arguments stay byte-valued even when they are not valid host paths.</summary>
 internal sealed class PathComponents
 {
+    private static readonly ShellValue[] BasenameNames = TextToolIO.ByteOptionNames(
+        "help", "multiple", "suffix", "version", "zero");
+    private static readonly ShellValue[] DirnameNames = TextToolIO.ByteOptionNames("help", "version", "zero");
+
     private readonly IReadOnlyList<ShellValue> _paths;
     private readonly ShellValue _suffix;
     private readonly byte _terminator;
@@ -39,6 +43,7 @@ internal sealed class PathComponents
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
         {
+            TextToolIO.ExpandLongOption(ref item, basename ? BasenameNames : DirnameNames);
             if (item.Kind == CommandLineOptionKind.Argument)
             {
                 paths.Add(item.ArgumentValue);

@@ -55,6 +55,8 @@ public partial record WcArgs
 /// </remarks>
 public sealed class Wc : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<WcArgs>("debug");
+
     // Counting must not materialize lines; reuse this bounded buffer across input files.
     private const int ReadBufferSize = 64 * 1024;
     private enum TotalMode { Auto, Always, Only, Never }
@@ -108,7 +110,8 @@ public sealed class Wc : IShellTool
         WcArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [(null, "total"), (null, "files0-from")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
             args = Parser.Parse<WcArgs>(textArguments);
         }

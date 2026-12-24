@@ -38,6 +38,8 @@ public partial record CmpArgs
 /// <summary>Compares VFS-backed inputs and optionally lists their byte differences.</summary>
 public sealed class Cmp : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<CmpArgs>();
+
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
         Compare two files byte by byte.
@@ -92,7 +94,8 @@ public sealed class Cmp : IShellTool
         CmpArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [('i', "ignore-initial"), ('n', "bytes")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             args = Parser.Parse<CmpArgs>(textArguments);
         }

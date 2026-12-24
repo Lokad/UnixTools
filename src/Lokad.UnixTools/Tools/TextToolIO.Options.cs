@@ -40,8 +40,42 @@ internal static partial class TextToolIO
     // Unsupported GNU options still participate in ambiguity checks. For
     // example, cp --re cannot select --recursive over --reflink.
     internal static string[] GnuOptionNames<TArgs>(params string[] unsupported) =>
-        typeof(TArgs).GetProperties().Select(p => p.GetCustomAttribute<ArgumentAttribute>()?.Long)
-            .OfType<string>().Concat(unsupported).Append("version").ToArray();
+        typeof(TArgs).GetProperties().Select(p => p.GetCustomAttribute<ArgumentAttribute>())
+            .OfType<ArgumentAttribute>()
+            .SelectMany(static a => a.Long is { } name ? new[] { name } : a.LongNames)
+            .Concat(unsupported).Append("version").Append("help").Distinct(StringComparer.Ordinal).ToArray();
+
+    // Raw arguments can contain arbitrary bytes. Expand only a parsed option
+    // name, borrowing the original value and leaving operands untouched.
+    internal static ShellValue[] ByteOptionNames(params string[] names) =>
+        Array.ConvertAll(names, static name => ShellValue.FromText(name));
+
+    internal static ShellValue ExpandName(ReadOnlySpan<byte> prefix, ShellValue[] names)
+    {
+        if (prefix.IsEmpty)
+            return ShellValue.Empty;
+        var found = ShellValue.Empty;
+        foreach (var name in names)
+        {
+            if (!name.Bytes.Span.StartsWith(prefix))
+                continue;
+            if (name.Bytes.Length == prefix.Length || !found.IsEmpty)
+                return ShellValue.Empty;
+            found = name;
+        }
+        return found;
+    }
+
+    internal static void ExpandLongOption(ref CommandLineOptionItem item, ShellValue[] names)
+    {
+        if (item.Kind == CommandLineOptionKind.LongOption && ExpandName(item.LongName.Bytes.Span, names) is { IsEmpty: false } full)
+            item = CommandLineOptionItem.LongOption(full, item.Value, item.HasValue);
+    }
+
+    private static class FlagNames<TArgs>
+    {
+        internal static readonly string[] Names = GnuOptionNames<TArgs>();
+    }
 
     internal static bool TryGetGnuArguments(CommandInvocation invocation, IReadOnlyList<string> longNames,
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
@@ -275,7 +309,8 @@ internal static partial class TextToolIO
             }
         }
 
-        if (!TryGetUnixArguments(invocation, valueOptions, out var decoded, out var decodeError))
+        var longNames = valueOptions.Count == 0 ? FlagNames<TArgs>.Names : [];
+        if (!TryGetGnuArguments(invocation, longNames, valueOptions, out var decoded, out var decodeError))
         {
             error = new FlagError(decodeError, InvalidOption: false);
             return false;

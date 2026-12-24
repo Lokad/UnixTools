@@ -105,6 +105,9 @@ public partial record LsArgs
 /// <summary>Lists operands and directory entries in the selected order.</summary>
 public sealed partial class Ls : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<LsArgs>(
+        "author", "block-size", "context", "dired", "inode", "kibibytes", "numeric-uid-gid", "si", "size");
+
     private enum Order { Name, Time, Size, Extension, Version, Width, None }
     private enum Layout { Single, Long, Commas, Vertical, Across }
     private readonly record struct Presentation(Layout Layout, ulong Width, ulong TabSize, ListingStyle Style, bool HideControls);
@@ -218,7 +221,7 @@ public sealed partial class Ls : IShellTool
     {
         if (!IsLsName(invocation.CommandName))
             return null;
-        if (!TextToolIO.TryGetUnixArguments(invocation,
+        if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
             [(null, "hide"), (null, "sort"), ('I', "ignore"), (null, "indicator-style"),
              (null, "format"), (null, "quoting-style"), ('w', "width"), ('T', "tabsize"), (null, "time"), (null, "time-style")],
             out var textArguments, out var decodeError))

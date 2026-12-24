@@ -45,6 +45,8 @@ public partial record FoldArgs
 /// <summary>Wraps UTF-8 text using bounded reads and the shared buffered output writer.</summary>
 public sealed class Fold : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<FoldArgs>();
+
     private const int DefaultWidth = 80;
     // Keep at most three unfinished UTF-8 bytes between reads. Word wrapping separately
     // charges any undecided suffix that crosses the read boundary.
@@ -89,7 +91,7 @@ public sealed class Fold : IShellTool
 
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('w', "width")],
                 out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);

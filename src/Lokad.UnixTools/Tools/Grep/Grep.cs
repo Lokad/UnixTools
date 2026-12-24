@@ -86,6 +86,9 @@ public partial record GrepArgs
 /// </remarks>
 public sealed partial class Grep : IShellTool
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        TextToolIO.GnuOptionNames<GrepArgs>());
+
     [Flags]
     private enum GrepBooleanOptions : uint
     {
@@ -585,11 +588,13 @@ public sealed partial class Grep : IShellTool
                 var equalsIndex = argument.Bytes.Span.IndexOf((byte)'=');
                 var nameEnd = equalsIndex < 0 ? argument.Bytes.Length : equalsIndex;
                 var optionName = argument.Bytes.Span.Slice(nameOffset, nameEnd - nameOffset);
-                var longOptionMetadata = optionName.IsEmpty ? null : FindLongOption(optionName, prefix: null);
+                var expanded = nameOffset == 2 ? TextToolIO.ExpandName(optionName, LongNames) : ShellValue.Empty;
+                var longOptionMetadata = optionName.IsEmpty ? null
+                    : FindLongOption(expanded.IsEmpty ? optionName : expanded.Bytes.Span, prefix: null);
                 if (nameOffset == 2 || longOptionMetadata != null)
                 {
                     if (!TryNormalizeLongOption(longOptionMetadata, equalsIndex < 0 ? null : equalsIndex + 1,
-                            rebuild: false, ref argumentIndex))
+                            rebuild: !expanded.IsEmpty, ref argumentIndex))
                     {
                         error = Utf8Text.Encode(ErrorPatternLimit);
                         return false;

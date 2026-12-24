@@ -34,6 +34,8 @@ public partial record PasteArgs
 /// <summary>Merges VFS-backed line streams horizontally or serially.</summary>
 public sealed class Paste : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<PasteArgs>();
+
     // Includes input/reader objects, list slots and the parallel row's record slots.
     private const long PerInputMemoryBytes = 512;
     // Output buffer, collection headers and fixed execution state.
@@ -90,7 +92,7 @@ public sealed class Paste : IShellTool
         PasteArgs args;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('d', "delimiters")],
                 out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);

@@ -9,6 +9,11 @@ namespace Lokad.UnixTools.Tools;
 
 public sealed partial class Xargs
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        "arg-file", "delimiter", "eof", "exit", "help", "interactive", "max-args", "max-chars", "max-lines",
+        "max-procs", "no-run-if-empty", "null", "open-tty", "process-slot-var", "replace", "show-limits",
+        "verbose", "version");
+
     /// <summary> Parses xargs invocations, leaving generated command arguments byte-valued. </summary>
     public static IShellTool? TryParse(CommandInvocation invocation)
     {
@@ -40,6 +45,7 @@ public sealed partial class Xargs
 
         while (parser.TryRead(out var option))
         {
+            TextToolIO.ExpandLongOption(ref option, LongNames);
             if (option.Kind == CommandLineOptionKind.Argument)
             {
                 var arguments = new List<ShellValue>();

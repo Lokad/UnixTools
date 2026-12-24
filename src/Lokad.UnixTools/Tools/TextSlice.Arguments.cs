@@ -9,6 +9,12 @@ namespace Lokad.UnixTools.Tools;
 
 internal sealed partial class TextSlice
 {
+    private static readonly ShellValue[] HeadNames = TextToolIO.ByteOptionNames(
+        "bytes", "help", "lines", "quiet", "silent", "verbose", "version", "zero-terminated");
+    private static readonly ShellValue[] TailNames = TextToolIO.ByteOptionNames(
+        "bytes", "debug", "follow", "help", "lines", "max-unchanged-stats", "pid", "quiet", "retry", "silent",
+        "sleep-interval", "verbose", "version", "zero-terminated");
+
     internal enum Command { Head, Tail }
     private enum Selection { Prefix, ExceptLast, Suffix, FromStart }
     private enum Unit { Lines, Bytes }
@@ -28,6 +34,7 @@ internal sealed partial class TextSlice
         var first = true;
         while (parser.TryRead(out var item))
         {
+            TextToolIO.ExpandLongOption(ref item, head ? HeadNames : TailNames);
             var initial = first;
             first = false;
             if (item.Kind == CommandLineOptionKind.Argument)

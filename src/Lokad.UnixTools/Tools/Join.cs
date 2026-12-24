@@ -64,6 +64,8 @@ public partial record JoinArgs
 /// <summary>Joins sorted text records on a selected field.</summary>
 public sealed class Join : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<JoinArgs>();
+
     private const int MaxCachedSelectedFields = 64 * 1024;
     private const long RetainedRecordOverheadBytes = 256;
     private const int ProjectionSlotBytes = 2 * sizeof(long);
@@ -127,7 +129,7 @@ public sealed class Join : IShellTool
         var order = OrderCheck.Automatic;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('t', null), ('1', null), ('2', null), ('o', null), ('a', null), ('j', null), ('v', null),
                  ('e', null)],
                 out var text, out var error))

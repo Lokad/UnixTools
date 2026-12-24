@@ -16,6 +16,10 @@ namespace Lokad.UnixTools.Tools;
 /// <summary>Normalizes paths lexically. The host cannot return symbolic link targets.</summary>
 public sealed class Readlink : IShellTool
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        "canonicalize", "canonicalize-existing", "canonicalize-missing", "help", "no-newline", "quiet", "silent",
+        "verbose", "version", "zero");
+
     private static readonly ReadOnlyMemory<byte> HelpMessage = """
         Usage: readlink [OPTION]... FILE...
         Print a lexically normalized absolute path.
@@ -84,6 +88,7 @@ public sealed class Readlink : IShellTool
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
         {
+            TextToolIO.ExpandLongOption(ref item, LongNames);
             if (item.Kind == CommandLineOptionKind.Argument)
             {
                 rawPaths.Add(item.ArgumentValue);

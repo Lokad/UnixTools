@@ -43,6 +43,8 @@ public partial record DateArgs
 /// <summary>Displays or converts dates using the host clock and filesystem, always in UTC.</summary>
 public sealed partial class Date : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<DateArgs>("debug", "resolution", "set");
+
     // Keep static help LF-only even when source files are checked out with CRLF.
     private static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode("""
         Usage: date [OPTION]... [+FORMAT]
@@ -108,7 +110,7 @@ public sealed partial class Date : IShellTool
 
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('d', "date"), ('f', "file"), ('r', "reference"), (null, "rfc-3339")],
                 out var arguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);

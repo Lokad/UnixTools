@@ -47,6 +47,8 @@ public partial record CommArgs
 /// <summary>Produces the three conventional relations between two sorted line streams.</summary>
 public sealed class Comm : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<CommArgs>();
+
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: comm [OPTION]... FILE1 FILE2
         Compare two sorted files line by line.
@@ -106,7 +108,8 @@ public sealed class Comm : IShellTool
         var order = OrderCheck.Automatic;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [(null, "output-delimiter")],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<CommArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);

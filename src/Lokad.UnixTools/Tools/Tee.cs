@@ -34,6 +34,8 @@ public partial record TeeArgs
 /// <summary>Streams bytes from standard input to standard output and VFS-backed files.</summary>
 public sealed class Tee : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<TeeArgs>("ignore-interrupts");
+
     private enum OutputPolicy { WarnNoPipe, Warn, ExitNoPipe, Exit }
 
     private const int BufferSize = 64 * 1024;
@@ -74,7 +76,8 @@ public sealed class Tee : IShellTool
         var policy = OutputPolicy.WarnNoPipe;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [],
+                out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<TeeArgs>(textArguments);
             var arguments = new List<ITokenizedArguments>(textArguments.Count);

@@ -67,6 +67,8 @@ public partial record DuArgs
 /// <summary> A minimal implementation of the du tool. </summary>
 public sealed class Du : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<DuArgs>("one-file-system");
+
     private enum Scale { Fixed, Human, Si }
 
     private readonly record struct Units(Scale Scale, long BlockSize, string Suffix)
@@ -172,7 +174,7 @@ public sealed class Du : IShellTool
         var links = LinkMode.Physical;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('B', "block-size"), ('t', "threshold"), (null, "time-style"), ('d', "max-depth"),
                  (null, "exclude"), ('X', "exclude-from"), (null, "files0-from")],
                 out var textArguments, out var decodeError))

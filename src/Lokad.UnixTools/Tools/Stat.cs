@@ -36,6 +36,8 @@ public partial record StatArgs
 /// <remarks>Unknown access times print as '-' for both %x and %X, including default and terse output.</remarks>
 public sealed partial class Stat : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<StatArgs>();
+
     private const string DefaultFormat = "  File: %n\n  Size: %s\n  Type: %F\nAccess: (%A/%a)\n"
         + "Owner: %U:%G\nAccess: %x\nModify: %y\nChange: %z\n";
     private const string TerseFormat = "%n %s %F %a %U %G %X %Y %Z";
@@ -73,7 +75,7 @@ public sealed partial class Stat : IShellTool
         var outputMode = OutputMode.Default;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('c', "format"), (null, "printf"), (null, "cached")],
                 out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);

@@ -174,6 +174,10 @@ public partial record DiffArgs : ISideBySideOptions
 /// <summary>Compares two VFS-backed text inputs.</summary>
 public sealed partial class Diff : IShellTool
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        TextToolIO.GnuOptionNames<DiffArgs>("changed-group-format", "horizon-lines", "new-group-format",
+        "no-dereference", "old-group-format", "paginate", "palette", "unchanged-group-format"));
+
     // Keep option names aligned with Lokad.Cli's argument metadata.
     private static readonly ReadOnlyMemory<byte>[] LongOptions = typeof(DiffArgs).GetProperties()
         .Select(property => property.GetCustomAttribute<ArgumentAttribute>()?.Long)
@@ -403,6 +407,7 @@ public sealed partial class Diff : IShellTool
 
             while (parser.TryRead(LongOptions, out var item))
             {
+                TextToolIO.ExpandLongOption(ref item, LongNames);
                 if (item.Kind == CommandLineOptionKind.ShortOption && !NeedsValue(item.ShortName))
                 {
                     if (!invocation.TryChargeArgumentCopies(1, out error))

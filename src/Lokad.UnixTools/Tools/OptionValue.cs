@@ -3,7 +3,7 @@ namespace Lokad.UnixTools.Tools;
 internal static class OptionValue
 {
     // GNU accepts a unique value prefix, with exact matches taking priority
-    // (notably "none" alongside "none-fail"). Option names stay exact.
+    // (notably "none" alongside "none-fail").
     internal static string? Resolve(string value, ReadOnlySpan<string> choices, out string problem)
     {
         problem = "invalid";

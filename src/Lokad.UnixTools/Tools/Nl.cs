@@ -33,6 +33,8 @@ public partial record NlArgs
 /// <summary> A minimal implementation of the nl tool. </summary>
 public sealed class Nl : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<NlArgs>();
+
     private readonly IReadOnlyList<TextInputOperand> _inputs;
     private readonly FileDescriptor _stdIn;
     private readonly FileDescriptor _stdOut;
@@ -89,7 +91,7 @@ public sealed class Nl : IShellTool
         var format = NlNumberFormat.RightJustified;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('b', "body-numbering"), ('d', "section-delimiter"), ('f', "footer-numbering"),
                  ('h', "header-numbering"), ('i', "line-increment"), ('l', "join-blank-lines"),
                  ('n', "number-format"), ('s', "number-separator"), ('v', "starting-line-number"),

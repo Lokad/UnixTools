@@ -79,6 +79,9 @@ public partial record SplitArgs
 /// <summary>Splits a byte stream into sequential VFS files with line or byte limits.</summary>
 public sealed partial class Split : IShellTool
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        TextToolIO.GnuOptionNames<SplitArgs>("filter"));
+
     private const int BufferSize = 64 * 1024;
     private const int DefaultLineCount = 1000;
     private const int DefaultSuffixLength = 2;
@@ -347,6 +350,7 @@ public sealed partial class Split : IShellTool
             var parser = new CommandLineOptionParser(invocation.Arguments, false);
             while (parser.TryRead(out var item))
             {
+                TextToolIO.ExpandLongOption(ref item, LongNames);
                 if (TextToolIO.TryReadUnicodeShortOption(item, parser, out var rune))
                     throw new ParseException($"unknown short option '-{rune}'");
                 if (item.Kind == CommandLineOptionKind.LongOption)

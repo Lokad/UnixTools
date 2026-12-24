@@ -37,6 +37,8 @@ public partial record SeqArgs
 /// <summary>Streams decimal sequences through the shell's bounded output buffer.</summary>
 public sealed class Seq : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<SeqArgs>();
+
     private static readonly ReadOnlyMemory<byte> HelpText = Utf8Text.Encode("""
         Usage: seq [OPTION]... LAST
            or: seq [OPTION]... FIRST LAST
@@ -78,7 +80,7 @@ public sealed class Seq : IShellTool
 
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation,
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
                 [('s', "separator"), ('f', "format")],
                 out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);

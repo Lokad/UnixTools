@@ -20,6 +20,13 @@ namespace Lokad.UnixTools.Tools;
 /// <summary>Sorts records with deterministic comparisons, key selection and bounded input memory.</summary>
 public sealed partial class Sort : IShellTool
 {
+    private static readonly ShellValue[] LongNames = TextToolIO.ByteOptionNames(
+        "batch-size", "buffer-size", "check", "compress-program", "debug", "dictionary-order", "field-separator",
+        "files0-from", "general-numeric-sort", "help", "human-numeric-sort", "ignore-case",
+        "ignore-leading-blanks", "ignore-nonprinting", "key", "merge", "month-sort", "numeric-sort", "output",
+        "parallel", "random-sort", "random-source", "reverse", "sort", "stable", "temporary-directory", "unique",
+        "version", "version-sort", "zero-terminated");
+
     private static readonly ReadOnlyMemory<byte> HelpMessage = Utf8Text.Encode("""
         Usage: sort [OPTION]... [FILE]...
         Sort lines of text.
@@ -122,9 +129,6 @@ public sealed partial class Sort : IShellTool
         var globalComparison = OrderFlags.None;
         var separator = new FieldSeparator(IsCustom: false, Value: 0);
 
-        if (invocation.Arguments.Count == 1 && invocation.Arguments[0].Bytes.Span.SequenceEqual("--help"u8))
-            return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
-
         var mode = SortMode.Order;
         ResolvedPath? output = null;
         TextInputOperand? filesFrom = null;
@@ -136,6 +140,9 @@ public sealed partial class Sort : IShellTool
         var parser = new CommandLineOptionParser(invocation.Arguments, allowSingleDashLongOptions: false);
         while (parser.TryRead(out var item))
         {
+            TextToolIO.ExpandLongOption(ref item, LongNames);
+            if (item.Kind == CommandLineOptionKind.LongOption && !item.HasValue && item.LongName.Bytes.Span.SequenceEqual("help"u8))
+                return new TextToolHelp(HelpMessage, invocation.StdOut, failureExitCode: 2);
             if (item.Kind == CommandLineOptionKind.Argument)
             {
                 if (!invocation.TryDecodeArgument(item.ArgumentValue, out var pathText, out var decodeError))
