@@ -63,6 +63,22 @@ public sealed class GrepBinaryTests
         Assert.Equal(stderr, host.GetOutput(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("-F", "4552524F520A4552524F520A", "grep: input: binary file matches\n")]
+    [InlineData("-Fa", "4552524F520A4552524F520AFF4552524F520A", "")]
+    [InlineData("-Fc", "330A", "")]
+    public async Task MalformedSelectedBytesWithoutNulFollowTheOutputMode(string flags, string hex, string error)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/input", [.. "ERROR\nERROR\n"u8, 0xff, .. "ERROR\n"u8]);
+        var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", flags, "ERROR", "input")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(Convert.FromHexString(hex), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal(error, host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task InvalidEarlierBinaryModeIsNotMasked()
     {
