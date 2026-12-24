@@ -1,5 +1,11 @@
 # Benchmarking UnixTools against Linux
 
+## Results from 24 December 2026
+
+The [targeted comparison](../benchmarks/results/2026-12-24-04931d9/README.md) covers 66 cases from `c4e82d5` to `04931d9`. **4 of 66 cases took more than twice as long as Linux**, down from 12 in the fresh baseline. Across this set, 16 cases in 5 workloads exceeded 1.3×, 35 were at or below 1.3× and 15 remained inconclusive. Only `split` still exceeded 2×.
+
+All 240 standard cases and 30 additional diagnostic comparisons matched Linux in a separate verification. The [component measurements](../benchmarks/results/2026-12-24-04931d9/PROBES.md) distinguish the sample host's storage costs from command execution. A separate early-close probe found a pre-existing exit-status difference with Bash `pipefail`. Its timings are excluded.
+
 ## Results from 23 December 2026
 
 **All 240 standard comparisons matched Linux.** The 40 commands and pipelines ran at three scales on .NET 10 and 11. The sparse `diff -u` workload now returns status 1 and matches GNU output byte for byte, including the 14,718-byte medium patch and the 225,771-byte large patch.
