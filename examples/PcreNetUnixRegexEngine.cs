@@ -127,9 +127,29 @@ public sealed class PcreNetUnixRegexEngine : IUnixCaseInsensitiveRegexEngine, IU
             UnixRegexMatchVisitor<TState> visitor, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (literal != null && subject.Length <= 65536 && subject.Span.IndexOf(literal) < 0)
-                return;
             Span<UnixRegexCapture> captures = stackalloc UnixRegexCapture[10];
+            if (literal != null && subject.Length <= 65536)
+            {
+                // A validated, nonempty ASCII literal cannot split a UTF-8 scalar or
+                // introduce a capture group. Report non-overlapping byte ranges directly.
+                var index = subject.Span.IndexOf(literal);
+                if (index < 0)
+                    return;
+                captures.Clear();
+                while (true)
+                {
+                    captures[0] = new UnixRegexCapture(true, index, literal.Length);
+                    var more = visitor(captures, ref state);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!more)
+                        return;
+                    var next = index + literal.Length;
+                    var offset = subject.Span[next..].IndexOf(literal);
+                    if (offset < 0)
+                        return;
+                    index = next + offset;
+                }
+            }
             try
             {
                 if (alternatives)

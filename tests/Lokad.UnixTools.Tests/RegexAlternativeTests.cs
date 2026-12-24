@@ -6,6 +6,55 @@ namespace Lokad.UnixTools.Tests;
 public sealed class RegexAlternativeTests
 {
     [Theory]
+    [InlineData(UnixRegexTextMode.Bytes, false)]
+    [InlineData(UnixRegexTextMode.Utf8, false)]
+    [InlineData(UnixRegexTextMode.Utf8, true)]
+    public void LiteralMatchesUseOriginalByteOffsetsAndHonorEarlyStop(UnixRegexTextMode mode, bool stop)
+    {
+        var budget = new MemoryGovernor(PcreNetUnixRegexEngine.WorkspaceBytes);
+        Assert.True(PcreNetUnixRegexEngine.Instance.TryCompileSed("aa"u8, UnixRegexSyntax.Basic,
+            mode, default, budget, CancellationToken.None, out var regex));
+        var visits = new List<int>();
+        byte[] input = [.."éaaa"u8, 0xff, .."aaaa"u8];
+        using (regex)
+            regex.VisitMatches(input, ref visits, Visit, CancellationToken.None);
+        Assert.Equal(stop ? [2] : new[] { 2, 6, 8 }, visits);
+        Assert.Equal(0, budget.ReservedBytes);
+
+        bool Visit(ReadOnlySpan<UnixRegexCapture> captures, ref List<int> offsets)
+        {
+            Assert.Equal(10, captures.Length);
+            Assert.True(captures[0].Success);
+            Assert.Equal(2, captures[0].ByteLength);
+            Assert.False(captures[1..].ContainsAnyExcept(default(UnixRegexCapture)));
+            offsets.Add(captures[0].ByteIndex);
+            return !stop;
+        }
+    }
+
+    [Fact]
+    public void CancellingALiteralVisitorStopsBeforeTheNextMatch()
+    {
+        using var cancel = new CancellationTokenSource();
+        var budget = new MemoryGovernor(PcreNetUnixRegexEngine.WorkspaceBytes);
+        Assert.True(PcreNetUnixRegexEngine.Instance.TryCompile("x"u8, UnixRegexSyntax.Extended,
+            UnixRegexTextMode.Utf8, true, budget, cancel.Token, out var regex));
+        var visited = 0;
+        using (regex)
+            Assert.Throws<OperationCanceledException>(() =>
+                regex.VisitMatches("xx"u8.ToArray(), ref visited, Visit, cancel.Token));
+        Assert.Equal(1, visited);
+        Assert.Equal(0, budget.ReservedBytes);
+
+        bool Visit(ReadOnlySpan<UnixRegexCapture> captures, ref int count)
+        {
+            count++;
+            cancel.Cancel();
+            return true;
+        }
+    }
+
+    [Theory]
     [InlineData(UnixRegexSyntax.Basic, @"\(a\)\|\(aa\)")]
     [InlineData(UnixRegexSyntax.Extended, "(a)|(aa)")]
     public void ProviderReturnsLongestCapturesAtTheLeftmostPosition(UnixRegexSyntax syntax, string pattern)
