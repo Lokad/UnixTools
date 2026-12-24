@@ -11,15 +11,17 @@ internal sealed class TmpfsOutputs : IDisposable
 {
     private readonly Workspace _workspace = new();
     private int _next;
+    private int _closedFiles;
 
-    internal bool HasFiles => _next != 0;
+    internal int ClosedFileCount => Volatile.Read(ref _closedFiles);
 
     // Each open gets an independent file so that a later truncate cannot mutate an earlier snapshot.
-    internal IFileDescriptor Open() => new Output(Path.Combine(_workspace.Root, (++_next).ToString()));
+    internal IFileDescriptor Open() =>
+        new Output(this, Path.Combine(_workspace.Root, Interlocked.Increment(ref _next).ToString()));
 
     public void Dispose() => _workspace.Dispose();
 
-    private sealed class Output(string path) : IFileDescriptor
+    private sealed class Output(TmpfsOutputs owner, string path) : IFileDescriptor
     {
         private FileDescriptorState _state;
         private FileStream? _file;
@@ -41,8 +43,13 @@ internal sealed class TmpfsOutputs : IDisposable
             return ValueTask.FromResult(DescriptorWriteResult.Open);
         }
 
-        public ValueTask<bool> CloseAsync(CancellationToken token) =>
-            ValueTask.FromResult(_state.Close(token, () => File.Dispose()));
+        public ValueTask<bool> CloseAsync(CancellationToken token)
+        {
+            var closed = _state.Close(token, () => File.Dispose());
+            if (closed)
+                Interlocked.Increment(ref owner._closedFiles);
+            return ValueTask.FromResult(closed);
+        }
 
         public ValueTask<FileContentSource> GetFinalValue(CancellationToken token)
         {

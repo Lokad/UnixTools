@@ -54,7 +54,7 @@ internal sealed class Execution(Workload job, Fixture fixture, OutputStorage sto
         Measurement measured;
         await using (host)
             measured = await ExecuteAsync(host, governor);
-        if (outputs != null && (!outputs.HasFiles || store.HasFiles))
+        if (outputs != null && (outputs.ClosedFileCount == 0 || store.HasFiles))
             throw new InvalidDataException("Expected file publication exclusively through tmpfs.");
         if (governor.ReservedBytes != 0)
             throw new InvalidDataException($"Host retained {governor.ReservedBytes} bytes after disposal.");

@@ -36,6 +36,27 @@ public sealed class TmpfsTests
     }
 
     [LinuxFact]
+    public async Task Control_counts_only_successfully_closed_files()
+    {
+        using var files = new TmpfsOutputs();
+        var token = CancellationToken.None;
+        var empty = files.Open();
+        Assert.True((await empty.WriteAsync(ReadOnlyMemory<byte>.Empty, token)).CanAcceptMore);
+        Assert.Equal(0, files.ClosedFileCount);
+
+        var output = files.Open();
+        Assert.True((await output.WriteAsync(new byte[] { 1 }, token)).CanAcceptMore);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await output.CloseAsync(new CancellationToken(true)));
+        Assert.Equal(0, files.ClosedFileCount);
+        Assert.True(await empty.CloseAsync(token));
+        Assert.False(await empty.CloseAsync(token));
+        Assert.Equal(1, files.ClosedFileCount);
+        Assert.True(await output.CloseAsync(token));
+        Assert.Equal(2, files.ClosedFileCount);
+    }
+
+    [LinuxFact]
     public async Task Control_owns_independent_files_until_verification_finishes()
     {
         var token = CancellationToken.None;
