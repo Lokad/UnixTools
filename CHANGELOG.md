@@ -4,6 +4,14 @@
 
 ### Upgrading from 0.2.0
 
+- The library depends on `Lokad.GZip` 0.1.0 for gzip member decoding. Compression still uses .NET. The `IShellHost` contract is unchanged.
+- `gunzip` checks headers before overwrite decisions. Fatal member errors stop later operands. Forced stdout preserves non-member suffixes.
+- `iconv -o` can create a new destination containing the successful inputs around a missing file. For existing outputs with more than 32 named inputs, staging consumes host memory until replacement.
+- `tar` escapes listing names, supports `--quoting-style`, `--numeric-owner` and `--utc`, and reports an unavailable `-T` file with status 2 before replacing an archive.
+- More commands accept unique GNU long option prefixes. Check scripts that relied on rejection of abbreviations. `ls` also accepts unambiguous value prefixes and `du` accepts `-Bh` and `-Bs`.
+- `rg -p` enables color, headings and line numbers in option order. `rg -j` and `sort --parallel` accept worker limits and execution remains serial. `chmod -f +x` suppresses file diagnostics and still validates without changing permissions.
+- `cat`, `head`, `nl`, `tail`, `tee`, `uniq` and `wc` now provide local help. `stat` prints `?` for unknown directives. `tree --metafirst` prints metadata before the branch.
+
 - `tar` accepts `-r` / `--append`, `-u` / `--update` and `--delete` for named, uncompressed archives. These operations can replace the archive. Failed or incomplete rewrites discard their temporary file. `--delete` leaves the original intact if any requested member is missing.
 
 - `unzip -B` enables replacement with a backup even with `-n`. `-Bo` can replace an earlier backup. `--B` cancels backup mode.
@@ -220,7 +228,7 @@
   tables with space padding. A failed open still gets a diagnostic and
   returns 1 when no input contributes a row.
 - `cut -nb` and `cut --no-partial -b` select complete UTF-8 characters
-  by their final byte. Use plain `-b` for raw byte selection.
+  when the selected bytes within the character form a continuous suffix. Use plain `-b` for raw byte selection.
 - Review `find` expressions that can change files. `-size` now rounds up to whole
   512-byte blocks by default. Use `-size 2c` for exactly two bytes. Other units
   are `b`, `w`, `k`, `M` and `G`. By default and with `-P`, the command inspects
@@ -256,9 +264,10 @@
   the first directory. `tar` rejects repeated archive names (`-f`).
   A bare `sed -i` clears an earlier backup suffix.
 - `gzip` and `gunzip` require a regular input for named output. They refuse to
-  replace occupied destinations (status 2), remove failed outputs they created
-  and check all members before deleting a decompressed input. The decoder
-  rejects trailing data, including zero padding.
+  replace occupied destinations by default (status 2), remove failed outputs
+  they created and check all members before deleting a decompressed input.
+  Ordinary decoding accepts zero padding and warns about trailing garbage.
+  A lone nonzero trailing byte signals an incomplete signature.
 
 ### Hosting and public types
 
@@ -350,6 +359,10 @@
 
 ### Records, encoding and formatting
 
+- `paste` cycles complete UTF-8 separators. `fold` accounts for backspaces and wraps after oversize glyphs even before zero-width marks.
+- `seq -f` rounds fractional terms in extended precision. Common integer formats avoid per-value decimal strings.
+- `column` streams indentation and accounts for deep branches when reducing a table. `ls -x` skips impossible column counts. `stat` reuses bounded parsed formats across repeated operands.
+
 - Repeated flags and GNU aliases now work across text, file and comparison
   tools. Commands validate individual values, accumulate lists and resolve
   conflicting options according to their own rules.
@@ -398,14 +411,19 @@
   `b` modifiers. Field scanning, budgeted decimal keys and cancellable comparisons
   reduce repeated work.
 - `sort` accepts explicit stdin, `-c`, `-C`, `-o`, `--files0-from` and `-m`.
-  Disorder gives status 1 and I/O errors give 2. Named output waits for
-  successful inputs and closes. Standard output retains available records
-  after input errors.
+  Disorder gives status 1 and I/O errors give 2. A directory read failure can
+  create a missing output and merge mode can truncate an existing one.
+  Dictionary order retains tabs with `-i`. Standard output retains available
+  records after input errors.
 - `comm` and `join` support explicit order checks. `comm` adds `--total` and
   `--output-delimiter`. `join` checks repeated keys and separators for agreement
   and supports `-j`, `-v`, `-e`, `-i`, `--header` and `-o auto`.
 - `cmp` supports independent skips, bounded reads, implicit stdin, `--quiet`
-  and `-b`. Repeated skips take the maximum on each side and limits the minimum.
+  and `-b` or `-c`. Paired skips take the maximum on each side. A scalar
+  also applies the accumulated left skip to the right. Repeated limits take the minimum.
+- `join` defers automatic order checks through the first unpaired advance.
+- When bounded search runs out of work, `diff` and `sdiff` retain matching
+  lines separated by ignored records. Large scripts can still differ from GNU.
 - `diff` and `sdiff` detect binary input and accept `-a`. `diff` adds `-s`, `-i`,
   `-B` and `--unified=N` and keeps the largest context. `sdiff` supports `-s`,
   `-w`, `-t` and tab-aligned gutters.

@@ -23,6 +23,10 @@ find ./data -type f -name '*.txt' -print0 | sort -z | wc -c --files0-from=-
 
 In `grep`, `-z` changes the record delimiter and `-Z` terminates filenames with NUL. The corresponding `rg` options are `--null-data` and `--null`. Host path syntax still applies to every decoded name.
 
+Several commands accept unambiguous GNU long option prefixes, including `cut --byt=1`, `wc --lin`, `sort --rev`, `grep --cou` and `sed --qui`. Exact names take priority. For example, `cat --num` could mean either `--number` or `--number-nonblank`. After `--`, names remain literal.
+
+Use `--help` to see the local options for `cat`, `head`, `nl`, `tail`, `tee`, `uniq` and `wc`.
+
 ## Integration
 
 ```csharp
@@ -69,7 +73,7 @@ Use `DirectoryListingResult.Incomplete(entries, error)` when the host can identi
 
 Use `ls -A` for hidden entries without `.` and `..`. `-f` selects `-aU` at that point in the option list. Later sorting and visibility flags still apply. The host supplies directory order and the command puts the two dot entries first in unsorted output. `-g` and `-o` select the compact `-l` layout, which already omits both owner and group. `-G` or `--no-group` leaves the layout unchanged. GNU normally retains one of these columns. Use `ls --zero` to pass literal names to `xargs -0` from a single directory. Multiple directories and recursive listings still have LF-delimited headers. Explicit indicators such as `-F` remain active. The compact long format uses effective access, file length and an optional timestamp. The host does not supply stored permission classes or symbolic link target text.
 
-`ls` defaults to one entry per line. `--hyperlink=auto` and `--hyperlink=never` keep names plain on a pipe. A final forced hyperlink mode is unsupported. `-m` separates names with commas, `-C` fills columns downwards and `-x` fills across. The default width is 80 display cells. Use `-w N` to change it, `-w0` to disable wrapping and `-T0` to use spaces for alignment. `--sort=width` measures the rendered name before any indicator. `--quoting-style` accepts `literal`, `escape`, `c`, `c-maybe`, `shell`, `shell-always`, `shell-escape`, `shell-escape-always`, `locale` and `clocale` under the UTF-8 profile. `--zero` returns multi-entry formats to one name per record. Put it last for literal names.
+`ls` defaults to one entry per line. Option values accept unique prefixes, so `--sort=v` selects version order. `--sort=n` is ambiguous between `name` and `none`. `--hyperlink=auto` and `--hyperlink=never` keep names plain on a pipe. A final forced hyperlink mode is unsupported. `-m` separates names with commas, `-C` fills columns downwards and `-x` fills across. The default width is 80 display cells. Use `-w N` to change it, `-w0` to disable wrapping and `-T0` to use spaces for alignment. `--sort=width` measures the rendered name before any indicator. `--quoting-style` accepts `literal`, `escape`, `c`, `c-maybe`, `shell`, `shell-always`, `shell-escape`, `shell-escape-always`, `locale` and `clocale` under the UTF-8 profile. `--zero` returns multi-entry formats to one name per record. Put it last for literal names.
 
 `ls -u` selects access time and `-c` selects status change time. `--time` accepts `access`, `atime`, `use`, `ctime`, `status`, `mtime` and `modification`. The last choice controls `-t` and timestamps shown by `-l`. Without long format or an explicit sort, selecting a time also sorts by it. Unknown times display as `-` and follow known times in newest-first order. The host does not supply birth times.
 
@@ -77,7 +81,7 @@ By default, `ls` opens command-line links to directories unless `-d`, `-l` or `-
 
 Recursive listings check directory identities along the current branch and stop after 40 followed child links.
 
-`tree -U` or `--sort=none` keeps the supplied listing order even with `-r`. A later sort option selects a new order. For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives. Give `-I`, `-P` and `-o` their values as separate words. In `tree -oi report d`, `i` suppresses indentation and `report` names the output file.
+Use `tree --metafirst -s` to print sizes before the branches. `tree -U` or `--sort=none` keeps the supplied listing order even with `-r`. A later sort option selects a new order. For plain paths without branches or totals, use `tree -if --noreport`. The `-P` option filters files while `-I` can also prune directories. Both options accept repeated patterns and pipe-separated alternatives. Give `-I`, `-P` and `-o` their values as separate words. In `tree -oi report d`, `i` suppresses indentation and `report` names the output file.
 
 `tree --gitignore` reads `.gitignore` files in the visited hierarchy even without a repository marker. Local `.git/info/exclude` files also apply. Matching negations take priority. Filtering precedes `--filelimit`, pruning and visible counts. Each file has the same 1 MiB and 4,096-line limits as `rg`. The host skips ancestor and global configuration. `--fromfile` reads path lists without probing for control files.
 
@@ -101,13 +105,15 @@ Recursive listings check directory identities along the current branch and stop 
 
 The `printf` command accepts Bash-style binary integers as well as decimal, octal and hexadecimal integers. For example, `printf '%d\n' 0b111` prints 7.
 
-`seq 0 0.1 0.5` prints six values. The first number and the step determine the default decimal precision. The last operand only sets the limit. Iteration uses exact decimal arithmetic over the signed 64-bit range with at most 18 fractional digits. Decimal exponents from −18 to 36 are accepted within those bounds. Hexadecimal integer operands are exact too. `seq 0x1 0x2 0x8` prints 1, 3, 5 and 7. `-w` pads the whole part and `-f` selects a single floating-point conversion.
+`seq 0 0.1 0.5` prints six values. The first number and the step determine the default decimal precision. The last operand only sets the limit. Default output uses exact decimal arithmetic over the signed 64-bit range with at most 18 fractional digits. Decimal exponents from −18 to 36 are accepted within those bounds. Hexadecimal integer operands are exact too. `seq 0x1 0x2 0x8` prints 1, 3, 5 and 7. `-w` pads the whole part and `-f` selects a single floating-point conversion. With fractional terms, formatted output rounds the step product and sum to extended precision. This can change the last printed digit or whether a rounded endpoint is included.
 
 ## Ordering records
 
+`sort --parallel=N` accepts positive worker limits. `rg -j N` and `rg --threads=N` also accept zero for the default. Both commands run serially. The host retains control of execution resources.
+
 `sort --sort=WORD` selects `numeric`, `general-numeric`, `human-numeric`, `month` or `version`. For example, `sort --sort=version` puts `v2` before `v10`. `sort -g` orders negative NaNs before positive NaNs and ignores payloads when comparing numeric keys, following GNU coreutils 9.11 on Linux. Key-specific comparison flags override the global mode. Legacy keys use zero-based start positions and exclusive ends. `sort +1 -2` selects the second field like `sort -k2,2`. Keys accumulate in argument order, including mixed spellings. Use `sort -- +1` to read a file named `+1`.
 
-A missing input prevents `sort` from publishing a result. In merge mode, `sort -m -o out` can truncate `out` when an input is a directory. The same applies to `uniq dir out`. Both match Linux's ordering, where opening a directory succeeds and the first read fails.
+A missing input prevents `sort` from publishing a result. When a directory fails on read, ordinary `sort -o out` creates an empty file if absent and preserves existing contents. In merge mode, `sort -m -o out` can truncate `out` when an input is a directory. The same applies to `uniq dir out`. Both match Linux's ordering, where opening a directory succeeds and the first read fails.
 
 When `uniq` writes to the same file it reads, UnixTools filters the opened snapshot. This deliberately preserves the filtered contents where GNU `uniq` truncates the file before reading it.
 
@@ -117,7 +123,7 @@ When `uniq` writes to the same file it reads, UnixTools filters the opened snaps
 
 ## Comparing files
 
-`cmp --print-chars`, `--print-bytes` and `-b` show the differing byte values and their character representations. Add `-l` to list every difference.
+`cmp --print-chars`, `--print-bytes`, `-b` and `-c` show the differing byte values and their character representations. Add `-l` to list every difference. Paired skips take the maximum on each side. A scalar skip also raises the right skip to at least the accumulated left skip. Thus `-i2:0 -i0` skips two bytes in both files, while `-i2:0 -i0:0` skips two only in the first.
 
 Use `diff -c` or `diff -C N` for traditional context output. Repeated context options retain the largest requested radius. Use `-L` twice for explicit labels. Unified and context headers append UTC modification times from the host to unlabelled file names. Stdin and files without timestamp metadata keep just the operand name. Use `diff -u -Lold -Lnew a b` for stable headers. `--suppress-blank-empty` removes prefix whitespace on empty lines in normal, unified and traditional context output. Change markers remain visible. `diff -N` treats a single confirmed missing file as empty. Two missing paths, a failed snapshot and read errors still fail the command.
 
@@ -127,7 +133,7 @@ Compare directory entries with `diff d e` or descend into subdirectories with `d
 
 `diff --old-line-format='-%L' --new-line-format='+%L' --unchanged-line-format='' a b` prints only changed lines. `--line-format` sets all three. Repeated settings must agree. `%L` includes an existing newline, `%l` omits it, `%%` emits a percent sign and `%dn` emits the source line number. Decimal width and zero padding such as `%03dn` are supported up to 1024 columns. Formats are limited to 4096 characters. Unsupported directives and conflicting styles fail with status 2.
 
-`diff` and `sdiff` align repeated lines using a bidirectional edit search. `-d` or `--minimal` keeps all candidates. `-H` or `--speed-large-files` tries sparse edits earlier unless minimal mode is requested. Above four million comparison cells all modes use bounded sparse search. When that search exhausts its budget, the unmatched middle is replaced.
+`diff` and `sdiff` align repeated lines using a bidirectional edit search. `-d` or `--minimal` keeps all candidates. `-H` or `--speed-large-files` tries sparse edits earlier unless minimal mode is requested. Above four million comparison cells all modes use bounded sparse search. When that search exhausts its budget, the unmatched middle normally becomes one replacement. With ignore rules such as `-B` and `-I`, a final forward pass retains matching lines separated by ignored rows. The bounded fallback can still produce a different edit script from GNU on large inputs.
 
 Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter reports an unterminated input line with status 2. `diff -D NAME` merges both texts with conditional directives and keeps unchanged lines. It retains the common prefix within the comparison budget. Repeated names must agree.
 
@@ -139,7 +145,7 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 ## Selecting fields
 
-`cut -b` selects raw bytes. Add `-n` to select a complete UTF-8 character when its final byte is selected. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
+`cut -b` selects raw bytes. With `-n`, selection must continue from the first selected byte of a UTF-8 character through its last byte. For the three-byte character `漢`, `-nb3` returns the complete character and `-nb1,3` omits it. `cut -c` counts characters. For fields, `-w` treats each run of horizontal blanks as one separator. Use `--whitespace-delimited=trimmed` to discard outer blanks. `cut -F1,2` defaults to blank-separated fields and space-separated output. Override the output delimiter with `-O`.
 
 ## Columns
 
@@ -147,7 +153,7 @@ Use `diff -n` for an RCS edit script and `diff -e` for an ed script. The latter 
 
 `column` fills columns downwards, using tab stops every eight positions in an 80-column layout. Use `-c 32` to choose another width or `-x` to fill across each row. `-S 2` or `--use-spaces=2` aligns entries with spaces and leaves at least two spaces between columns. The last spacing wins, including zero. `-s` and `-o` affect tables selected with `-t`. A skipped input gets a diagnostic. When any input contributes a row, skipped opens alone do not fail the command.
 
-Use `column -s : -r3 -i1 -p2 -H1,2` to draw a tree from `id:parent:text` rows. `--tree` implies table mode. `--tree-id` and `--tree-parent` select the relationship columns by original position or heading, even when hidden or moved. Each selector takes its last value. Unmatched parents become roots. The last matching parent other than the row itself wins and cycle-closing links are dropped. Siblings retain input order. JSON uses nested `children` arrays. Visible branches consume display cells, and the tree column truncates when selected for wrapping.
+Use `column -s : -r3 -i1 -p2 -H1,2` to draw a tree from `id:parent:text` rows. `--tree` implies table mode. `--tree-id` and `--tree-parent` select the relationship columns by original position or heading, even when hidden or moved. Each selector takes its last value. Unmatched parents become roots. The last matching parent other than the row itself wins and cycle-closing links are dropped. Siblings retain input order. JSON uses nested `children` arrays. Visible branches consume display cells. As in util-linux, deep trees can exceed the requested width even with truncation. Indentation is streamed, but the output of a long chain can still grow quadratically with depth.
 
 Use `column -s : -K` to read the first row as headings. Repeating `-K` still consumes just one row across all inputs. Alternatively, `column -t -C name=Key -C name=Value,right` defines successive columns. `hidden` suppresses a column. Choose one source of headings from `-K`, `-N` and `-C`.
 
@@ -163,11 +169,15 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `du --files0-from=-` reads NUL-delimited paths from stdin. Each path must be valid UTF-8 for the host's string path interface. GNU du in the C locale also accepts byte names that cannot be represented this way. UnixTools reports each invalid record by number, skips it and continues without substituting a replacement character. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
 
+`du -Bh` and `du -Bs` abbreviate `--block-size=human-readable` and `--block-size=si`. Each occurrence must be valid. The final unit selection wins.
+
 `du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.
 
 ## File operations
 
-When `iconv -o` names an input by path or by a shared identity supplied by the host, the command retains the converted bytes against the host memory budget and opens the destination after conversion and input cleanup succeed. Conversion errors leave the original intact. A failure during the final write can still leave partial contents. Other destinations receive a stream and can retain an earlier converted prefix on input failure.
+`stat -c %q file` prints `?` for an unknown directive. Recognized fields unavailable from the host, such as birth time and mount point, still give a diagnostic.
+
+When `iconv -o` names an input by path or by a shared identity supplied by the host, the command retains the converted bytes against the host memory budget and opens the destination after conversion and input cleanup succeed. Conversion errors leave the original intact. A failure during the final write can still leave partial contents. An existing destination with more than 32 named inputs uses the same budgeted staging to bound open descriptors. New destinations stream the successful inputs even when a regular file is missing, returning status 1. Known FIFOs are checked before streaming to avoid waiting on a producer after an input lookup failure.
 
 For `iconv`, `tar`, `unzip` and `split` a required short option takes the entire remaining word. For example, `iconv -o=out a` writes to `=out`. Use `iconv -o out a` or `iconv --output=out a` for `out`. Likewise `tar -cf out.tar a` writes `out.tar` and `split -l1 a x` splits at each line.
 
@@ -206,7 +216,7 @@ Use `find . -printf '%-20.20p %8s %y %Y\n'` to align paths and sizes and print e
 
 `find` inspects links by default. Use `-H` to follow starting links or `-L` to follow links throughout the traversal. `-xtype` tests the complementary policy. For example, `-type l -xtype f` selects links to regular files in a physical walk. A dangling link still matches `-xtype l`. Use `-regextype posix-extended -regex '.*[.]txt'` for whole-path ERE matching with a configured `IUnixRegexEngine`. `-iregex` needs `IUnixCaseInsensitiveRegexEngine`. GNU’s default Emacs syntax is unsupported. `-newermt` accepts the UTC expressions supported by `date -d`. `-newermm` aliases `-newer`. `-anewer` and `-cnewer` compare access and status change times with the reference file's modification time. `-newerXY` accepts `a`, `c` or `m` for each file and `t` for a date reference. `-printf` supports `%a`, `%c`, `%A@` and `%C@` alongside modification time fields. An unavailable timestamp displays as `-`. A missing reference timestamp stops setup. A predicate needing an unavailable timestamp skips the current entry with an error, even under negation. Ages accept fractions and `-daystart` measures subsequent `-mtime` and `-mmin` predicates from the next UTC midnight. `find -size` counts 512-byte blocks rounded up by default. Use `-size +1024c` for files larger than 1,024 bytes. `-fprint`, `-fprint0` and `-fprintf` open their reports in argument order before traversal, even when no path matches. Actions naming the same path share the stream. An earlier report may already be truncated if opening a later one fails. `-execdir` runs host commands in each match’s parent directory with `./name` arguments. Its `+` batches never span directories. It rejects relative or empty `PATH` entries and requires matching host identities when normalizing a parent containing `..`. Include `{}` explicitly in `-exec` arguments and add `\n` to `-printf` formats when you want a line terminator.
 
-`readlink -f`, `-e` and `-m` normalize names lexically. Their results describe physical locations only on paths without symbolic links. The host cannot return link target text, so plain `readlink` fails. `du` reports apparent file lengths because allocation data is unavailable. The host controls permissions. `chmod +x` validates the request without changing permissions.
+`readlink -f`, `-e` and `-m` normalize names lexically. Their results describe physical locations only on paths without symbolic links. The host cannot return link target text, so plain `readlink` fails. `du` reports apparent file lengths because allocation data is unavailable. The host controls permissions. `chmod +x` validates the request without changing permissions. `-f`, `--quiet` and `--silent` suppress file diagnostics while preserving failure status.
 
 `cp`, `mv`, `mkdir` and `rm` accept unambiguous GNU long option prefixes such as `cp --rec`, `mkdir --par` and `rm --fo`. Options outside the supported subset still count toward ambiguity.
 
@@ -232,7 +242,11 @@ Backup and replacement are separate host operations. The tool renames the old en
 
 ## Archives and compression
 
-`gzip` and `gunzip` read stdin with no operands or an explicit `-`. Use `-c` for stdout, `-k` to keep the input or `-t` to test compressed data. Zero padding after the final member is accepted. Trailing garbage produces warning status 2 and keeps the decoded output. `-l` validates the stream and lists compressed and uncompressed sizes for streams without trailing data. `-v` adds progress or a detailed listing. `-q` suppresses listing headers and warnings. The last of `-q` and `-v` wins. `-n` makes the default omission of original names and times explicit. `-N` or `--name` opts into a UTF-8 basename and whole-second modification time for named inputs. The last of `-n` and `-N` applies. Times outside 1 through 4294967295 become zero with warning status 2. On decompression, `-N` uses the first member’s safe basename within the input directory. A different name supplied by the header requires a free destination even with `-f`. Paths, invalid UTF-8 and names matching the compressed input fail. `-lvN` uses the stored time when available. The host cannot restore filesystem timestamps. `-S .ext` sets the preferred suffix. When the literal input is absent, decompression tries that suffix, `.gz`, `.z`, `-z` and `.Z`. Explicit `.tgz` and `.taz` inputs produce `.tar` files. Use `gzip -kr dir` to compress regular files recursively while keeping the inputs. `gunzip -kr dir` selects recognized suffixes. Recursive walks skip incomplete directory listings and report symlinks without following them. With `-rf`, a file that would be replaced by a sibling is processed first. If two archives decode to the same path or the first file failed, the conflicting input is preserved and the command reports an error.
+`tar -t` escapes control characters and backslashes in names by default. Choose `--quoting-style=literal`, `escape`, `shell` or `c` for display. Selection uses the original name. `--numeric-owner` prints IDs and `--utc` requests UTC in detailed listings. Failure to open a `-T` list returns status 2 and preserves an existing archive.
+
+`gzip` and `gunzip` read stdin with no operands or an explicit `-`. Use `-c` for stdout, `-k` to keep the input or `-t` to test compressed data. Normal decompression accepts zero padding. A single trailing nonzero byte is an incomplete signature and stops processing with status 1. Longer non-member garbage normally gives warning status 2 and keeps the decoded output. Forced stdout (`gunzip -fc`) copies a non-member suffix verbatim, including zero bytes. A recognized gzip signature still starts a new member. Fatal member errors stop processing later operands. Header checks precede overwrite decisions for named output.
+
+`gzip -l` validates the stream and lists compressed and uncompressed sizes for streams without trailing data. `-v` adds progress or a detailed listing. `-q` suppresses listing headers and warnings. The last of `-q` and `-v` wins. `-n` makes the default omission of original names and times explicit. `-N` or `--name` opts into a UTF-8 basename and whole-second modification time for named inputs. The last of `-n` and `-N` applies. Times outside 1 through 4294967295 become zero with warning status 2. On decompression, `-N` uses the first member’s safe basename within the input directory. A different name supplied by the header requires a free destination even with `-f`. Paths, invalid UTF-8 and names matching the compressed input fail. `-lvN` uses the stored time when available. The host cannot restore filesystem timestamps. `-S .ext` sets the preferred suffix. When the literal input is absent, decompression tries that suffix, `.gz`, `.z`, `-z` and `.Z`. Explicit `.tgz` and `.taz` inputs produce `.tar` files. Use `gzip -kr dir` to compress regular files recursively while keeping the inputs. `gunzip -kr dir` selects recognized suffixes. Recursive walks skip incomplete directory listings and report symlinks without following them. With `-rf`, a file that would be replaced by a sibling is processed first. If two archives decode to the same path or the first file failed, the conflicting input is preserved and the command reports an error.
 
 Named output requires a regular input. By default an occupied destination is skipped. Use `-f` to replace an existing regular file. Replacement uses a temporary sibling and rename after both streams close successfully. A final symlink and a known alias of the input are refused. With `gunzip -cf`, plain bytes pass through to stdout. Recognized compressed signatures still require valid data. The built-in decoder requires complete members and rejects trailing data, including zero padding.
 
@@ -297,6 +311,8 @@ For a FIFO path, return `FilePathKind.Fifo` from inspection and `FileSnapshotRes
 Implement `IShellHost.OpenFifoAsync` to accept explicit FIFO operands. Honor the original traversal and final-link policy, support cancellation while waiting for a writer, and return a sequential descriptor with unknown length. The command owns the descriptor until close. Hosts without FIFO support can keep the default rejection. Recursive searches skip FIFOs and never prefetch them.
 
 ## Search
+
+`rg -p` or `--pretty` enables color, headings and line numbers. Later `--color=never`, `--no-heading` and `-N` each cancel one setting.
 
 `grep -F`, `rg -F` and `rg --files` work with the default registry. For regex searches supply an [IUnixSearchRegexEngine](https://github.com/Lokad/UnixTools/blob/master/src/Lokad.UnixTools/IUnixSearchRegexEngine.cs). The example below uses the optional PCRE.NET provider.
 

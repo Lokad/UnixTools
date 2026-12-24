@@ -10,6 +10,9 @@ using B = Lokad.Bash;
 foreach (var command in new[]
 {
     "head -n 1",
+    "head --li=1",
+    "grep --fix alpha",
+    "rg --threads=1 '^a' -",
     "grep -E '^a'",
     "rg '^a' -",
     // The packaged provider must let dot see the LF without consuming the second line.
