@@ -435,22 +435,23 @@ public sealed class Join : IShellTool
                 }
 
                 var comparison = order.Compare(left.Value.Key, right.Value.Key);
-                order.SawUnpaired |= comparison != 0;
-                if (comparison < 0)
+                if (comparison != 0)
                 {
-                    if (_options.IncludeFirstUnpaired)
-                        await WriteRecordAsync(left, null, null, null).ConfigureAwait(false);
-
-                    left = await ReadRecordAsync(0).ConfigureAwait(false);
-                    continue;
-                }
-
-                if (comparison > 0)
-                {
-                    if (_options.IncludeSecondUnpaired)
-                        await WriteRecordAsync(null, right, null, null).ConfigureAwait(false);
-
-                    right = await ReadRecordAsync(1).ConfigureAwait(false);
+                    // GNU reads past the first unmatched key before enabling
+                    // automatic order diagnostics for subsequent transitions.
+                    if (comparison < 0)
+                    {
+                        if (_options.IncludeFirstUnpaired)
+                            await WriteRecordAsync(left, null, null, null).ConfigureAwait(false);
+                        left = await ReadRecordAsync(0).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        if (_options.IncludeSecondUnpaired)
+                            await WriteRecordAsync(null, right, null, null).ConfigureAwait(false);
+                        right = await ReadRecordAsync(1).ConfigureAwait(false);
+                    }
+                    order.SawUnpaired = true;
                     continue;
                 }
 

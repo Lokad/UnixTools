@@ -3,6 +3,23 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class JoinTestsEndToEnd
 {
     [Theory]
+    [InlineData("", "b\na\n", "c\n", "", "")]
+    [InlineData("-a1 -a2", "b\na\n", "c\n", "b\na\nc\n", "")]
+    [InlineData("-a1 -a2", "c\n", "b\na\n", "b\na\nc\n", "")]
+    [InlineData("--check-order", "b\na\n", "c\n", "", "join: l:2: is not sorted: a\n")]
+    [InlineData("", "c\nb\na\n", "d\n", "", "join: l:3: is not sorted: a\njoin: input is not in sorted order\n")]
+    [InlineData("--nocheck-order", "c\nb\na\n", "d\n", "", "")]
+    public async Task OrderCheckingStartsAfterTheFirstUnpairedRead(
+        string flags, string left, string right, string output, string error)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", left), ("/r", right)]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join {flags} l r", tree);
+        Assert.Equal(error.Length == 0 ? 0 : 1, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Equal(error, result.StdErr);
+    }
+
+    [Theory]
     [InlineData("", "a 1\na 2\nb 3\nb 4\n", "  a x y \nb\tz  w\n", "a 1 x y\na 2 x y\nb 3 z w\nb 4 z w\n")]
     [InlineData("-t,", "a,1\na,2\nb,3\nb,4\n", "a,,x,\nb\n", "a,1,,x,\na,2,,x,\nb,3\nb,4\n")]
     [InlineData("-t, -e X", "a,1\na,2", "a,,x,", "a,1,X,x,X\na,2,X,x,X\n")]
