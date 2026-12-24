@@ -161,7 +161,7 @@ public sealed partial class Tar
                     .ConfigureAwait(false);
                 return ExtractionResult.Kept;
             }
-            if (_detail != Detail.Silent)
+            if (_listing.Detail != Detail.Silent)
                 await diagnostics.WriteAsync($"tar: {entry.Name}: skipping existing file\n", ct).ConfigureAwait(false);
             return ExtractionResult.Processed;
         }

@@ -45,6 +45,10 @@ public partial record TarArgs
     public string[] Suffixes { get; init; } = [];
     [Argument("Extract an archive.", Short = 'x', Long = "extract", AllowRepeated = true)] public bool Extract { get; init; }
     [Argument("List an archive.", Short = 't', Long = "list", AllowRepeated = true)] public bool List { get; init; }
+    [Argument("Quote reported member names.", Long = "quoting-style", ConsumeNextValueVerbatim = true)]
+    public string[] QuotingStyles { get; init; } = [];
+    [Argument("Show detailed timestamps in UTC.", Long = "utc", AllowRepeated = true)] public bool Utc { get; init; }
+    [Argument("Report numeric owner IDs.", Long = "numeric-owner", AllowRepeated = true)] public bool NumericOwner { get; init; }
     [Argument("Show seconds in detailed listings.", Long = "full-time", AllowRepeated = true)] public bool FullTime { get; init; }
     [Argument("Use host modification times on extraction.", Short = 'm', Long = "touch", AllowRepeated = true)] public bool Touch { get; init; }
     [Argument("Use host ownership on extraction.", Long = "no-same-owner", AllowRepeated = true)] public bool NoSameOwner { get; init; }
@@ -143,6 +147,9 @@ public sealed partial class Tar : IShellTool
           -t, --list         list archive contents (repeat for details)
           -v, --verbose      report members, with details when repeated
               --full-time    include seconds in detailed reports
+              --utc          show detailed reports in UTC
+              --numeric-owner  display user and group IDs
+              --quoting-style=STYLE  escape (default), literal, shell or c
           -m, --touch        use host modification times on extraction (default)
               --no-same-owner, --no-same-permissions
                              leave ownership and permissions to the host (default)
@@ -207,7 +214,7 @@ public sealed partial class Tar : IShellTool
 
     private readonly Mode _mode;
     private readonly CreationSettings _creation;
-    private readonly Detail _detail;
+    private readonly Listing _listing;
     private readonly Extraction _extraction;
     private readonly IReadOnlyList<Source> _sources;
     private readonly ResolvedPath? _archive;
@@ -225,7 +232,7 @@ public sealed partial class Tar : IShellTool
     private Tar(
         Mode mode,
         CreationSettings creation,
-        Detail detail,
+        Listing listing,
         Extraction extraction,
         IReadOnlyList<Source> sources,
         ResolvedPath? archive,
@@ -239,7 +246,7 @@ public sealed partial class Tar : IShellTool
         _options = options;
         _mode = mode;
         _creation = creation;
-        _detail = detail;
+        _listing = listing;
         _extraction = extraction;
         _sources = sources;
         _archive = archive;
@@ -302,7 +309,7 @@ public sealed partial class Tar : IShellTool
                 textArguments = expanded;
             }
             if (!TextToolIO.TryPreserveAttachedEquals(invocation, textArguments,
-                [(null, "suffix"), ('H', "format"), (null, "mtime"), ('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
+                [(null, "quoting-style"), (null, "suffix"), ('H', "format"), (null, "mtime"), ('f', "file"), ('C', "directory"), ('T', "files-from"), ('X', "exclude-from"),
                  (null, "exclude-tag"), (null, "exclude-tag-all"), (null, "exclude-tag-under"),
                  (null, "exclude"), (null, "add-file"), (null, "sort"), (null, "strip-components")], out textArguments, out decodeError))
                 return new Error(decodeError, invocation, 2);
@@ -515,6 +522,20 @@ public sealed partial class Tar : IShellTool
             top = top.TrimEnd('/');
         }
         var extraction = new Extraction(args.ToStdout, stripComponents, existing, top, backup);
+        var style = ListingStyle.EscapeControls;
+        foreach (var value in args.QuotingStyles)
+        {
+            switch (value)
+            {
+                case "literal": style = ListingStyle.Literal; break;
+                case "escape": style = ListingStyle.EscapeControls; break;
+                case "shell": style = ListingStyle.Shell; break;
+                case "c": style = ListingStyle.Quote; break;
+                default: return Invalid(invocation, $"tar: Unknown quoting style '{value}'\n");
+            }
+        }
+        if (args.Utc)
+            verbosity = Math.Max(2, verbosity);
         var detail = verbosity switch { 0 => Detail.Silent, 1 => Detail.Name, _ => args.FullTime ? Detail.FullTime : Detail.Verbose };
         var gzip = args.Gzip;
         if (mode == Mode.Create && autoCompress && args.ArchiveFile is { } fileName)
@@ -545,7 +566,8 @@ public sealed partial class Tar : IShellTool
                 return Invalid(invocation, "tar: modification time out of range for ustar\n");
         }
         var creation = new CreationSettings(format, args.Posix || args.Formats.Length > 0, mtime, args.IgnoreFailedRead);
-        return new Tar(mode, creation, detail, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
+        var listing = new Listing(detail, style, args.NumericOwner);
+        return new Tar(mode, creation, listing, extraction, sources, archive, gzip, args.IgnoreZeros, occurrence, order, invocation, options);
     }
 
     private async Task<int> ReadArchiveAsync(

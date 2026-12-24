@@ -7,7 +7,7 @@ namespace Lokad.UnixTools.Helpers;
 
 internal enum ListingStyle
 {
-    Literal, Escape, Quote, Question, QuoteMaybe, Shell, ShellAlways, ShellEscape, ShellEscapeAlways, Locale
+    Literal, Escape, EscapeControls, Quote, Question, QuoteMaybe, Shell, ShellAlways, ShellEscape, ShellEscapeAlways, Locale
 }
 
 /// <summary>Formats path bytes for GNU-style diagnostic and listing output.</summary>
@@ -78,7 +78,8 @@ internal static class UnixPathFormatting
             or ListingStyle.ShellEscapeAlways or ListingStyle.QuoteMaybe)
         {
             var text = Utf8Text.Decode(path);
-            var control = text.AsSpan().IndexOfAnyInRange('\u0080', '\u009f') >= 0;
+            var control = text.AsSpan().ContainsAnyInRange('\0', '\u001f')
+                || text.AsSpan().ContainsAnyInRange('\u007f', '\u009f');
             if (style == ListingStyle.QuoteMaybe)
             {
                 if (!control && !text.Contains('"'))
@@ -90,6 +91,7 @@ internal static class UnixPathFormatting
                 if (control && style is ListingStyle.ShellEscape or ListingStyle.ShellEscapeAlways)
                     return Utf8Text.Encode(QuotePath(text));
                 if (style is ListingStyle.ShellAlways or ListingStyle.ShellEscapeAlways
+                    || text.AsSpan().ContainsAny("\t\n\r")
                     || text is "{" or "}" || text.StartsWith('~') || text.StartsWith('#')
                     || text.AsSpan().IndexOfAny(" !\"$&'()*;<=>?[\\^`|") >= 0)
                     path = Utf8Text.Encode(Quote(text));
