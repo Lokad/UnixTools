@@ -6,10 +6,10 @@ public sealed partial class Sort
 {
     private readonly record struct IntegerLine(ReadOnlyMemory<byte> Line, int Key, int Index);
 
-    private void OrderIntegers(List<IntegerLine> lines, CancellationToken token)
+    private IReadOnlyList<IntegerLine> OrderIntegers(List<IntegerLine> lines, CancellationToken token)
     {
         if (lines.Count < 2)
-            return;
+            return lines;
         var reverse = _keys[0].Comparison.Reverse;
         var minimum = int.MaxValue;
         var maximum = int.MinValue;
@@ -26,7 +26,7 @@ public sealed partial class Sort
         if (range > lines.Count)
         {
             lines.SortWithCancellation(Compare, token);
-            return;
+            return lines;
         }
 
         int Bucket(int key) => reverse ? maximum - key : key - minimum;
@@ -50,13 +50,8 @@ public sealed partial class Sort
             token.ThrowIfCancellationRequested();
             sorted[offsets[Bucket(line.Key)]++] = line;
         }
-        for (var i = 0; i < sorted.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            lines[i] = sorted[i];
-        }
         if (_stable || _unique)
-            return;
+            return sorted;
 
         // Equal numeric keys still require the whole-line tie break, including global -r.
         var comparer = Comparer<IntegerLine>.Create(Compare);
@@ -67,8 +62,8 @@ public sealed partial class Sort
             for (var i = start + 1; i < end; i++)
             {
                 token.ThrowIfCancellationRequested();
-                if (Compare(lines[i - 1], lines[i]) <= 0) continue;
-                try { lines.Sort(start, end - start, comparer); }
+                if (Compare(sorted[i - 1], sorted[i]) <= 0) continue;
+                try { Array.Sort(sorted, start, end - start, comparer); }
                 catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException cancelled)
                 {
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cancelled);
@@ -77,6 +72,8 @@ public sealed partial class Sort
             }
             start = end;
         }
+
+        return sorted;
 
         int Compare(IntegerLine left, IntegerLine right)
         {

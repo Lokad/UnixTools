@@ -555,6 +555,7 @@ public sealed partial class Sort : IShellTool
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
         List<KeyValuePair<ReadOnlyMemory<byte>, long>>? groups = null;
         var lines = new List<LineEntry>();
+        IReadOnlyList<IntegerLine>? orderedIntegers = null;
         var integers = _mode == SortMode.Order && _keys.Count == 1 &&
             _keys[0].Comparison.Mode == ComparisonMode.Numeric ? new List<IntegerLine>() : null;
         using var memory = new MemoryCapacity(host.MemoryBudget, 0);
@@ -630,7 +631,10 @@ public sealed partial class Sort : IShellTool
                 _reverse ? b.Key.Span.SequenceCompareTo(a.Key.Span) : a.Key.Span.SequenceCompareTo(b.Key.Span);
         }
         else if (integers != null)
-            OrderIntegers(integers, cancellationToken);
+        {
+            orderedIntegers = OrderIntegers(integers, cancellationToken);
+            integers = null;
+        }
         else
             lines.SortWithCancellation(CompareEntries, cancellationToken);
         if (_output is { } path)
@@ -658,13 +662,13 @@ public sealed partial class Sort : IShellTool
                     if (!buffer.IsOpen) break;
                 }
             }
-            if (integers != null)
+            if (orderedIntegers != null)
             {
-                for (var i = 0; i < integers.Count && buffer.IsOpen; i++)
+                for (var i = 0; i < orderedIntegers.Count && buffer.IsOpen; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var item = integers[i];
-                    if (_unique && i > 0 && integers[i - 1].Key == item.Key)
+                    var item = orderedIntegers[i];
+                    if (_unique && i > 0 && orderedIntegers[i - 1].Key == item.Key)
                         continue;
                     if (!buffer.TryWriteRecord(item.Line.Span, terminator))
                     {

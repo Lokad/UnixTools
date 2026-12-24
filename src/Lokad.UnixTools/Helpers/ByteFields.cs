@@ -91,10 +91,10 @@ internal static class ByteFields
         }
 
         start = whitespace == ByteFieldWhitespace.BlanksWithLeading ? leadingStart : cursor;
-        while (cursor < content.Length && !IsSeparator(content[cursor]))
-            cursor++;
-
-        end = cursor;
+        var separatorOffset = whitespace is ByteFieldWhitespace.BlanksWithLeading or ByteFieldWhitespace.BlanksAndLineFeed
+            ? content[cursor..].IndexOfAny((byte)' ', (byte)'\t', (byte)'\n')
+            : content[cursor..].IndexOfAny((byte)' ', (byte)'\t');
+        end = cursor = separatorOffset < 0 ? content.Length : cursor + separatorOffset;
         return true;
 
         bool IsSeparator(byte value) => whitespace is ByteFieldWhitespace.BlanksWithLeading or ByteFieldWhitespace.BlanksAndLineFeed
