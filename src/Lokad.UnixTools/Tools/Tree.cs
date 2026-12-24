@@ -40,6 +40,8 @@ public partial record TreeArgs
     public bool MatchDirectories { get; init; }
     [Argument("Reverse the sort order.", Short = 'r', AllowRepeated = true)]
     public bool Reverse { get; init; }
+    [Argument("Keep directory listing order.", Short = 'U', AllowRepeated = true)]
+    public bool Unsorted { get; init; }
     [Argument("Use version order.", Short = 'v', AllowRepeated = true)]
     public bool Version { get; init; }
     [Argument("Sort by name, version, size, mtime or none.", Long = "sort", ConsumeNextValueVerbatim = true)]
@@ -174,7 +176,7 @@ public sealed partial class Tree : IShellTool
                 if (token is ShortArgSet flags)
                 {
                     foreach (var flag in flags.Options)
-                        order = flag switch { 'v' => Order.Version, 't' => Order.Modified, _ => order };
+                        order = flag switch { 'v' => Order.Version, 't' => Order.Modified, 'U' => Order.None, _ => order };
                 }
                 if (token is LongArg { Name: "dirsfirst" or "filesfirst" } grouping)
                     filesFirst = grouping.Name == "filesfirst";
@@ -560,7 +562,7 @@ public sealed partial class Tree : IShellTool
             // Only metadata sort keys need all visible siblings before the first
             // child. Other orders keep the bounded traversal-order fallback.
             var sortMetadata = _order is Order.Size or Order.Modified;
-            if (!sortMetadata)
+            if (!sortMetadata && _order != Order.None)
                 listed.SortWithCancellation(Compare, cancellationToken);
             var order = childRequest != FilePathInfoRequest.KindOnly ? listed.Select(entry => entry.ListingIndex).ToArray() : [];
             IReadOnlyDictionary<int, FilePathResolutionResult>? batch = null;
@@ -771,7 +773,6 @@ public sealed partial class Tree : IShellTool
             Order.Version => CompareVersions(left.Name.Span, right.Name.Span),
             Order.Size => Nullable.Compare(right.Details?.Size, left.Details?.Size),
             Order.Modified => Nullable.Compare(left.Details?.ModifiedAt, right.Details?.ModifiedAt),
-            Order.None => left.ListingIndex.CompareTo(right.ListingIndex),
             _ => 0
         };
         return order != 0 ? order : ByteMemoryComparer.Compare(left.Name.Span, right.Name.Span);

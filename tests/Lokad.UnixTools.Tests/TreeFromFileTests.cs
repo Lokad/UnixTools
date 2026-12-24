@@ -7,6 +7,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed class TreeFromFileTests
 {
     [Theory]
+    [InlineData("-U", "b\na\nz\n")]
+    [InlineData("-UrU", "b\na\nz\n")]
+    [InlineData("-r --sort=none", "b\na\nz\n")]
+    [InlineData("--sort=name -U", "b\na\nz\n")]
+    [InlineData("-U --sort=name", "a\nb\nz\n")]
+    [InlineData("-tU", "b\na\nz\n")]
+    [InlineData("-Ut", "a\nb\nz\n")]
+    public async Task UnsortedKeepsListingOrderUntilAnotherSortIsSelected(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("b\na\nz\n");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["--fromfile", "-i", "--noreport", .. options.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(".\n" + expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-if --prune -P *.txt", ".\n./a\n./a/file.txt\n./b\n./b/file.txt\n\n3 directories, 2 files\n")]
     [InlineData("-iF --sort=none", "./\nb/\nfile.txt\na/\nfile.txt\nz\nempty/\nsub/\na\nabs/\npath\nspace here\n\n6 directories, 6 files\n")]
     [InlineData("-idF", ".\na\nabs\nb\nempty\nsub\n\n6 directories\n")]

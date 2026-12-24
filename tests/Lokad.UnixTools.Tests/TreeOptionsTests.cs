@@ -44,6 +44,9 @@ public sealed class TreeOptionsTests
 
     [Theory]
     [InlineData("-t", "d\nz\na\n")]
+    [InlineData("-Ut", "d\nz\na\n")]
+    [InlineData("-tU", "d\na\nz\n")]
+    [InlineData("-Ur", "d\na\nz\n")]
     [InlineData("-tr", "d\na\nz\n")]
     [InlineData("-vt", "d\nz\na\n")]
     [InlineData("-tv", "d\na\nz\n")]
@@ -62,7 +65,7 @@ public sealed class TreeOptionsTests
 
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
-        if (flags == "-tv")
+        if (flags is "-tv" or "-tU" or "-Ur")
             Assert.Single(host.PathInfoBatches);
         else
         {

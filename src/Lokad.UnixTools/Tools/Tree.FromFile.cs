@@ -107,7 +107,8 @@ public sealed partial class Tree
                     entries.Add(new TreeEntry(child.Name, directory ? FilePathKind.Directory : FilePathKind.File,
                         childIndex, null));
                 }
-                entries.SortWithCancellation(Compare, token);
+                if (_order != Order.None)
+                    entries.SortWithCancellation(Compare, token);
                 retained.Grow(64L + 192L * entries.Count);
                 branch.Visible = new List<Node>(entries.Count);
                 foreach (var entry in entries)

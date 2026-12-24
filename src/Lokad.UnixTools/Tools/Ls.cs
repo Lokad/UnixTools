@@ -23,6 +23,8 @@ public partial record LsArgs
     public bool Help { get; init; }
 
     [Argument("Long format without owner.", Short = 'g', AllowRepeated = true)] public bool OmitOwner { get; init; }
+    [Argument("Suppress group in long listings.", Short = 'G', Long = "no-group", AllowRepeated = true)]
+    public bool NoGroup { get; init; }
     [Argument("Long format without group.", Short = 'o', AllowRepeated = true)] public bool OmitGroup { get; init; }
     [Argument("Include all entries in directory order.", Short = 'f', AllowRepeated = true)] public bool AllUnsorted { get; init; }
     [Argument("Long format.", Short = 'l', AllowRepeated = true)] public bool LongFormat { get; init; }

@@ -66,6 +66,22 @@ public sealed partial class LsTests
         Assert.Equal(DirectoryMetadataRequest.None, Assert.Single(fileSystem.DirectoryMetadataRequests));
     }
 
+    [Theory]
+    [InlineData("-G -G", "a\n")]
+    [InlineData("--no-group -1", "a\n")]
+    [InlineData("-1G", "a\n")]
+    [InlineData("-lG", "-rwxrwxrwx 4 a\n")]
+    [InlineData("-G -l --no-group", "-rwxrwxrwx 4 a\n")]
+    public async Task SuppressingGroupPreservesLayout(string options, string expected)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var tool = Assert.IsType<Ls>(Ls.TryParse(BuildInvocation("ls", [.. options.Split(' '), "a"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+    }
+
     [Fact]
     public async Task Ls_LongFormatShowsSizes()
     {
