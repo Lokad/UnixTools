@@ -7,6 +7,7 @@ using Lokad.UnixTools.Helpers;
 using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
+using Lokad.UnixTools.Hosting.Memory;
 using Lokad.UnixTools.Hosting.Tools;
 
 namespace Lokad.UnixTools.Tools;
@@ -76,6 +77,15 @@ public sealed partial class Tar
                 return await ReportAsync("tar: archive file is inside an input path\n", ct).ConfigureAwait(false);
         }
 
+        // Batch headers, short payloads and padding for named archives. Keep stdout
+        // immediate so an early pipe close can stop traversal. BufferedStream can
+        // combine two blocks when a write crosses its boundary.
+        const int BlockBytes = 20 * 512;
+        IMemoryReservation? reservation = null;
+        if (_archive != null && !_gzip && !host.MemoryBudget.TryReserve(2 * BlockBytes, out reservation))
+            return await ReportAsync("tar: shared memory budget exhausted\n", ct).ConfigureAwait(false);
+        using var bufferMemory = reservation;
+
         var descriptor = _stdOut;
         if (_archive is { } archive)
         {
@@ -96,18 +106,19 @@ public sealed partial class Tar
             var completed = false;
             try
             {
-                var compressed = _gzip ? new GZipStream(output, CompressionLevel.Optimal, true) : null;
+                Stream? wrapper = _gzip ? new GZipStream(output, CompressionLevel.Optimal, true)
+                    : bufferMemory != null ? new BufferedStream(output, BlockBytes) : null;
                 try
                 {
-                    Stream target = compressed ?? output;
+                    var target = wrapper ?? output;
 
                     completed = await WriteSourcesAsync(host, groups, diagnostics, creation, () => ValueTask.FromResult<Stream?>(target), null, ct).ConfigureAwait(false);
                     return completed;
                 }
                 finally
                 {
-                    if (compressed is not null)
-                        await ResourceCleanup.DisposeAsync(compressed, operationFailed: !completed).ConfigureAwait(false);
+                    if (wrapper is not null)
+                        await ResourceCleanup.DisposeAsync(wrapper, operationFailed: !completed).ConfigureAwait(false);
                 }
             }
             catch (InvalidOperationException ex)
@@ -236,7 +247,7 @@ public sealed partial class Tar
         finally
         {
             if (writer != null)
-                ResourceCleanup.Dispose(writer, operationFailed: !entriesCompleted);
+                await ResourceCleanup.DisposeAsync(writer, operationFailed: !entriesCompleted).ConfigureAwait(false);
         }
         return true;
 

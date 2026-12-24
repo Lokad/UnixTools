@@ -6,6 +6,48 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed partial class TarTests
 {
+    [Fact]
+    public async Task NamedArchiveBatchesShortMembersAndFlushesTheTail()
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var names = Enumerable.Range(0, 27).Select(n => $"file{n}").ToArray();
+        foreach (var name in names)
+            files.AddFile("/" + name, name, DateTimeOffset.UnixEpoch);
+        var writes = 0;
+        host.BeforeAppend = (_, _) => writes++;
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", ["-cf", "t", ..names])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.InRange(writes, 2, names.Length - 1);
+        using var buffer = new MemoryStream(files.ReadFileBytes("/t"));
+        using var reader = new TarReader(buffer);
+        foreach (var name in names)
+        {
+            var entry = Assert.IsAssignableFrom<TarEntry>(reader.GetNextEntry());
+            Assert.Equal(name, entry.Name);
+            using var contents = new StreamReader(Assert.IsAssignableFrom<Stream>(entry.DataStream));
+            Assert.Equal(name, await contents.ReadToEndAsync());
+        }
+        Assert.Null(reader.GetNextEntry());
+        Assert.Equal(0, files.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task NamedArchiveReservesItsBufferBeforeTruncating()
+    {
+        var budget = new Lokad.UnixTools.Hosting.Memory.MemoryGovernor(1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/a", "data");
+        host.AddFile("/t", "original");
+        var tool = Assert.IsType<Tar>(Tar.TryParse(BuildInvocation("tar", "-cf", "t", "a")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("tar: shared memory budget exhausted\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("original", host.ReadFile("/t"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Theory]
     [InlineData("--mtime=@2", TarEntryFormat.Ustar, 2)]
     [InlineData("--mtime=@-1", TarEntryFormat.Pax, -1)]
