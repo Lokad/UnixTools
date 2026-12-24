@@ -459,11 +459,17 @@ public sealed class Du : IShellTool
             var directory = kind == FilePathKind.Directory;
             if (!_args.CountLinks && metadata?.Identity is { } identity)
             {
-                if (counted.Contains(identity))
+                // Only probe separately when admitting another identity would request more
+                // credit. A duplicate must still succeed with an exhausted budget.
+                const int identityBytes = 160;
+                if (memory.SpareBytes < identityBytes && counted.Contains(identity))
                     return new Usage(0, directory, null);
-                // Retain the host's immutable identity and allow for hash table growth.
-                memory.Grow(160);
-                counted.Add(identity);
+                memory.Grow(identityBytes);
+                if (!counted.Add(identity))
+                {
+                    memory.Resize(memory.Bytes - identityBytes);
+                    return new Usage(0, directory, null);
+                }
             }
 
             var latest = _time?.Select(metadata);

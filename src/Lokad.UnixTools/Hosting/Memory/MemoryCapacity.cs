@@ -74,6 +74,9 @@ public sealed class MemoryCapacity : IDisposable
     /// <summary>Current logical usage, excluding unused capacity still charged to the governor.</summary>
     public long Bytes { get; private set; }
 
+    /// <summary>Remaining prepaid bytes that can be used without requesting a larger reservation.</summary>
+    internal long SpareBytes => (_reservation?.Bytes ?? 0) - Bytes;
+
     public bool TryResize(long bytes)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

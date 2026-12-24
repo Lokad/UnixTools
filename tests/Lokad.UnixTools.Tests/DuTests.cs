@@ -539,6 +539,33 @@ public sealed class DuTests
     }
 
     [Fact]
+    public async Task DuplicateNeedsNoCreditBeyondTheFirstIdentity()
+    {
+        var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize + 160);
+        var host = new MockFileSystem { SupplyFileIdentities = true, MemoryBudget = memory };
+        host.AddFile("/a", "abc");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "a", "a")));
+
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\ta\n3\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task FileListRejectsInvalidUtf8WithoutResolvingAReplacementName()
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/\uFFFD", "bad");
+        host.AddFile("/ok", "abc");
+        host.SetStandardInputBytes([0xff, 0, .. "ok\0"u8]);
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", "-bc", "--files0-from=-")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("du: -:1: invalid UTF-8 in file name\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal("3\tok\n3\ttotal\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
     public async Task FileIdentityAccountingFailsCleanlyWhenOnlyOutputFits()
     {
         var files = new MockFileSystem();
