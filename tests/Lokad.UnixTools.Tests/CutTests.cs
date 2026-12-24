@@ -80,6 +80,24 @@ public sealed class CutTests
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
+    [Theory]
+    [InlineData("-nb1,3", "漢", "")]
+    [InlineData("-nb2 --complement", "漢", "")]
+    [InlineData("-nb3", "漢", "漢")]
+    [InlineData("-nb1-2,3", "aé", "aé")]
+    [InlineData("-nb1,3", "aé", "a:é")]
+    [InlineData("-nb1-2,4-", "a漢b", "ab")]
+    [InlineData("-nb1,2,3,4,5", "a🍇", "a:🍇")]
+    [InlineData("-nb1-2,3-4,5-", "a漢b", "a漢:b")]
+    public async Task Cut_NoPartialUsesContinuousCoverageWithinCharacters(string flags, string text, string expected)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = 1 };
+        host.SetStandardInput(text + "\n");
+        var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", [..flags.Split(' '), "-O:"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected + "\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
     [Fact]
     public async Task Cut_NoPartialPreservesInvalidBytesAndResetsAtNul()
     {
@@ -97,7 +115,7 @@ public sealed class CutTests
         host.SetStandardInput(new string('x', 65535) + "🙂a\n");
         var tool = Assert.IsType<Cut>(Cut.Parse(BuildInvocation("cut", "-nb65536,65539-65540", "-O_")));
         Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
-        Assert.Equal("🙂a\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("a\n", host.GetOutput(FileDescriptor.StdOut));
     }
 
     [Theory]

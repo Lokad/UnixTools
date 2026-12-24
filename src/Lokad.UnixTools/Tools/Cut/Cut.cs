@@ -398,16 +398,57 @@ public sealed partial class Cut : IShellTool
                 else
                 {
                     var wroteSpan = false;
-                    foreach (var span in _mode is CutMode.Characters or CutMode.CompleteBytes
-                                 ? GetCharacterSpans(record.Content)
-                                 : _spans)
+                    var offset = 0;
+                    var characters = 0;
+                    for (var i = 0; i < _spans.Length && output.IsOpen; i++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (!output.IsOpen || span.Start >= record.Content.Length)
+                        var span = _spans[i];
+                        if (span.Start >= record.Content.Length)
                             break;
-                        if (wroteSpan && _outputDelimiter is { } delimiter)
+
+                        var start = span.Start;
+                        var end = Math.Min(span.EndExclusive, record.Content.Length);
+                        var separate = wroteSpan;
+                        if (_mode == CutMode.Characters)
+                        {
+                            start = AdvanceTo(record.Content.Span, start, ref offset, ref characters);
+                            end = AdvanceTo(record.Content.Span, end, ref offset, ref characters);
+                        }
+                        else if (_mode == CutMode.CompleteBytes)
+                        {
+                            // A selection may begin inside a scalar. From its first
+                            // selected byte through the end, coverage must be continuous.
+                            if (start < offset)
+                            {
+                                start = offset;
+                                separate = false;
+                            }
+                            if (start >= end)
+                                continue;
+                            start = ScalarStart(record.Content.Span, start, out _);
+                            while (true)
+                            {
+                                var boundary = ScalarStart(record.Content.Span, end, out var after);
+                                if (boundary == end)
+                                    break;
+                                if (i + 1 == _spans.Length || _spans[i + 1].Start != end)
+                                {
+                                    // A gap discards this scalar even if another
+                                    // range resumes before its last byte.
+                                    offset = after;
+                                    end = boundary;
+                                    break;
+                                }
+                                cancellationToken.ThrowIfCancellationRequested();
+                                end = Math.Min(_spans[++i].EndExclusive, record.Content.Length);
+                            }
+                        }
+                        if (start >= end)
+                            continue;
+                        if (separate && _outputDelimiter is { } delimiter)
                             await output.WriteAsync(delimiter).ConfigureAwait(false);
-                        await output.WriteAsync(record.Content[span.Start..Math.Min(span.EndExclusive, record.Content.Length)]).ConfigureAwait(false);
+                        await output.WriteAsync(record.Content[start..end]).ConfigureAwait(false);
                         wroteSpan = true;
                     }
                 }
@@ -420,41 +461,34 @@ public sealed partial class Cut : IShellTool
 
             return reader.ReadFailure;
 
-            IEnumerable<CutSpan> GetCharacterSpans(ReadOnlyMemory<byte> content)
+            int AdvanceTo(ReadOnlySpan<byte> content, int position, ref int offset, ref int characters)
             {
-                var offset = 0;
-                var characters = 0;
-                var countBytes = _mode == CutMode.CompleteBytes;
-                foreach (var span in _spans)
+                while (characters < position && offset < content.Length)
                 {
-                    if (!output.IsOpen)
-                        yield break;
-                    AdvanceTo(span.Start);
-                    if (offset == content.Length)
-                        yield break;
-
-                    var start = offset;
-                    AdvanceTo(span.EndExclusive);
-                    if (offset > start)
-                        yield return new CutSpan(start, offset - start);
+                    if (characters % CancellationCheckInterval == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    var status = Rune.DecodeFromUtf8(content[offset..], out _, out var consumed);
+                    offset += status == OperationStatus.Done ? consumed : 1;
+                    characters++;
                 }
+                return offset;
+            }
 
-                void AdvanceTo(int position)
-                {
-                    while ((countBytes ? offset : characters) < position && offset < content.Length)
-                    {
-                        if (characters % CancellationCheckInterval == 0)
-                            cancellationToken.ThrowIfCancellationRequested();
-                        var status = Rune.DecodeFromUtf8(content.Span[offset..], out _, out var consumed);
-                        var size = status == OperationStatus.Done ? consumed : 1;
-                        // Round each range boundary down to the character
-                        // boundary. A range selects a scalar by its final byte.
-                        if (countBytes && size > position - offset)
-                            break;
-                        offset += size;
-                        characters++;
-                    }
-                }
+            // Only a valid continuation byte can move a byte boundary.
+            // Malformed input keeps its original one-byte positions.
+            static int ScalarStart(ReadOnlySpan<byte> content, int position, out int after)
+            {
+                after = position;
+                if (position == content.Length || (content[position] & 0xc0) != 0x80)
+                    return position;
+                var start = position;
+                while (start > 0 && position - start < 3 && (content[start] & 0xc0) == 0x80)
+                    start--;
+                if (Rune.DecodeFromUtf8(content[start..], out _, out var size) != OperationStatus.Done ||
+                    start + size <= position)
+                    return position;
+                after = start + size;
+                return start;
             }
 
             async ValueTask<bool> WriteFieldRecordAsync(ReadOnlyMemory<byte> content)
