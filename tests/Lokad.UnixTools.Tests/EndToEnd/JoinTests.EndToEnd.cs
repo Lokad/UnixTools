@@ -3,6 +3,22 @@ namespace Lokad.UnixTools.Tests.EndToEnd;
 public sealed class JoinTestsEndToEnd
 {
     [Theory]
+    [InlineData("", "a 1\na 2\nb 3\nb 4\n", "  a x y \nb\tz  w\n", "a 1 x y\na 2 x y\nb 3 z w\nb 4 z w\n")]
+    [InlineData("-t,", "a,1\na,2\nb,3\nb,4\n", "a,,x,\nb\n", "a,1,,x,\na,2,,x,\nb,3\nb,4\n")]
+    [InlineData("-t, -e X", "a,1\na,2", "a,,x,", "a,1,X,x,X\na,2,X,x,X\n")]
+    [InlineData("-z", "a 1\0a 2\0", "a x\ny\0", "a 1 x y\0a 2 x y\0")]
+    public async Task RepeatedMatchesUseEachOwnersFormattedFields(
+        string options, string left, string right, string expected)
+    {
+        var tree = EndToEndHarness.BuildTree([("/l", left), ("/r", right)]);
+        await using var result = await EndToEndHarness.RunScriptAsync($"join {options} l r", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("bad good", "KEY,H,H\na,a,z\nc,b,z\n", true)]
     [InlineData("--check-order bad good", "KEY,H,H\na,a,z\n", false)]
     [InlineData("--nocheck-order --check-order good bad", "KEY,H,H\na,z,a\n", false)]

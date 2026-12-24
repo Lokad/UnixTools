@@ -361,6 +361,7 @@ public sealed class Join : IShellTool
         var selectedFieldCount = checked(firstProjectionCount + secondProjectionCount);
         var selectedFields = Array.Empty<ReadOnlyMemory<byte>>();
         int? leftWidth = null, rightWidth = null;
+        ReadOnlyMemory<byte>? replaySuffix = null;
         var failed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
@@ -574,6 +575,8 @@ public sealed class Join : IShellTool
                     }
 
                     rightGroup = new JoinGroup(firstRight, additionalRightRecords, nextRight);
+                    if (rightGroup.Count == 1 && !_options.Automatic && _options.OutputFields.Length == 0)
+                        replaySuffix = GetReplaySuffix(firstRight);
                     while (output.IsOpen
                            && nextLeft is { } followingLeft
                            && order.Compare(groupKey, followingLeft.Key) == 0)
@@ -607,6 +610,7 @@ public sealed class Join : IShellTool
                 finally
                 {
                     retainingGroup = false;
+                    replaySuffix = null;
                     additionalRightRecords?.Clear();
                     rightFieldCache = null;
                 }
@@ -762,6 +766,35 @@ public sealed class Join : IShellTool
             return count;
         }
 
+        // A single repeated owner often already contains the exact required suffix, including
+        // separators. Borrow it from the admitted right group only for the duration of replay.
+        ReadOnlyMemory<byte>? GetReplaySuffix(JoinedRecord record)
+        {
+            if (_options.SecondField != 1 || !_options.EmptyField.IsEmpty)
+                return null;
+
+            var content = record.Content.Span;
+            var cursor = 0;
+            if (!ByteFields.TryReadNext(content, _options.Separator, _options.Whitespace,
+                    ref cursor, out _, out var keyEnd))
+                return ReadOnlyMemory<byte>.Empty;
+
+            if (_options.Separator == null)
+            {
+                var previousEnd = keyEnd;
+                while (ByteFields.TryReadNext(content, null, _options.Whitespace,
+                           ref cursor, out var start, out var end))
+                {
+                    if (start != previousEnd + 1 || content[previousEnd] != _options.OutputSeparator)
+                        return null;
+                    previousEnd = end;
+                }
+                return record.Content[keyEnd..previousEnd];
+            }
+
+            return record.Content[keyEnd..];
+        }
+
         async Task WriteRecordAsync(
             JoinedRecord? left,
             JoinedRecord? right,
@@ -774,7 +807,14 @@ public sealed class Join : IShellTool
                 await WriteFieldAsync(left?.Key ?? right?.Key ?? ReadOnlyMemory<byte>.Empty)
                     .ConfigureAwait(false);
                 await WriteNonKeyFieldsAsync(left, leftWidth, _options.FirstField).ConfigureAwait(false);
-                await WriteNonKeyFieldsAsync(right, rightWidth, _options.SecondField).ConfigureAwait(false);
+                if (replaySuffix is { } suffix)
+                {
+                    if (output.TryWriteRecord(suffix.Span, _options.Terminator))
+                        return;
+                    await output.WriteAsync(suffix).ConfigureAwait(false);
+                }
+                else
+                    await WriteNonKeyFieldsAsync(right, rightWidth, _options.SecondField).ConfigureAwait(false);
             }
             else
             {
