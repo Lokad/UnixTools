@@ -12,6 +12,23 @@ namespace Lokad.UnixTools.Tests;
 public sealed class StatTests
 {
     [Theory]
+    [InlineData("%%s\\t%n\\n", "%s\ta\n%s\tb\n", FilePathInfoRequest.Metadata)]
+    [InlineData("%s\\t%n\\n", "1\ta\n2\tb\n", FilePathInfoRequest.MetadataWithExactSize)]
+    public async Task RepeatedFormatAfterMissingInput(string format, string expected, FilePathInfoRequest request)
+    {
+        var budget = new Hosting.Memory.MemoryGovernor(256 * 1024);
+        var host = new MockFileSystem { MemoryBudget = budget };
+        host.AddFile("/a", "a");
+        host.AddFile("/b", "ab");
+        var tool = Parse("--printf", format, "missing", "a", "b");
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("missing", host.GetOutput(FileDescriptor.StdErr));
+        Assert.All(host.PathInfoBatches, batch => Assert.Equal(request, batch.Request));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("-c", "%q", "?\n")]
     [InlineData("--printf", "X%qY%04Q", "X?Y?")]
     public async Task UnknownDirectivesDoNotRequireMetadata(string option, string format, string expected)

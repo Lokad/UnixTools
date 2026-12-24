@@ -11,6 +11,7 @@ using Lokad.UnixTools.Hosting;
 using Lokad.UnixTools.Hosting.Files;
 using Lokad.UnixTools.Hosting.Helpers;
 using Lokad.UnixTools.Hosting.Tools;
+using Lokad.UnixTools.Hosting.Memory;
 
 namespace Lokad.UnixTools.Tools;
 
@@ -151,6 +152,7 @@ public sealed partial class Stat : IShellTool
         // Use the output parser to distinguish size directives from escaped literals.
         // Defer format diagnostics until after path lookup so missing operands keep theirs.
         var position = 0;
+        var partCount = 0;
         while (position < _format.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -160,10 +162,17 @@ public sealed partial class Stat : IShellTool
                 sizeRequest = FileSizeRequest.KnownOnly;
                 break;
             }
+            partCount++;
             if (part.Specifier == 's')
                 sizeRequest = FileSizeRequest.Exact;
         }
 
+        // Cache repeated formats up to one output buffer. Very long
+        // formats retain the streaming bound even with multiple operands.
+        var cacheBytes = 32L + partCount * (long)System.Runtime.CompilerServices.Unsafe.SizeOf<FormatPart>();
+        using var cache = _paths.Count > 1 && partCount > 1 && formatError == null &&
+            cacheBytes <= ShellOutputBuffer.TargetBufferSize ? new MemoryCapacity(host.MemoryBudget, 0) : null;
+        FormatPart[]? parts = null;
         foreach (var path in _paths)
         {
             if (!output.IsOpen)
@@ -198,11 +207,24 @@ public sealed partial class Stat : IShellTool
 
             var entry = new StatEntry(Utf8Text.Decode(path.Display), pathInfo.Kind, pathInfo.Metadata);
             var offset = 0;
-            while (output.IsOpen && offset < _format.Length)
+            var parsed = parts != null;
+            if (cache != null && !parsed)
+            {
+                cache.Grow(cacheBytes);
+                parts = new FormatPart[partCount];
+            }
+            for (var index = 0; output.IsOpen && index < partCount; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                // The immutable format has already passed the same parser above.
-                TryReadFormatPart(_format, interpretEscapes, ref offset, out var part, out _);
+                FormatPart part;
+                if (parsed && parts != null)
+                    part = parts[index];
+                else
+                {
+                    TryReadFormatPart(_format, interpretEscapes, ref offset, out part, out _);
+                    if (parts != null)
+                        parts[index] = part;
+                }
                 await part.WriteAsync(output, entry).ConfigureAwait(false);
             }
             if (_outputMode is OutputMode.Terse or OutputMode.Format)
