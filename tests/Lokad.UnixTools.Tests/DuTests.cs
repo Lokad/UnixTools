@@ -13,6 +13,23 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DuTests
 {
     [Theory]
+    [InlineData("-Bh", "1.6K")]
+    [InlineData("--block-size=hu", "1.6K")]
+    [InlineData("-B1 -Bs", "1.6k")]
+    [InlineData("-Bh -B1", "1600")]
+    [InlineData("-Bbad -Bh", null)]
+    [InlineData("--block-size= -B1", null)]
+    public async Task NamedBlockSizePrefixesAreOrdered(string options, string? size)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", new string('a', 1600));
+        var tool = Du.TryParse(BuildInvocation("du", ["--apparent-size", .. options.Split(' '), "a"]));
+        Assert.NotNull(tool);
+        Assert.Equal(size == null ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(size == null ? "" : size + "\ta\n", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("--inodes", "2\td/sub\n4\td\n")]
     [InlineData("--inodes --inodes -B4", "2\td/sub\n4\td\n")]
     [InlineData("-S --inodes -c", "2\td/sub\n2\td\n4\ttotal\n")]

@@ -80,9 +80,10 @@ public sealed class Du : IShellTool
         public static bool TryParse(string value, out Units units)
         {
             units = default;
-            if (value is "human-readable" or "si")
+            if (value.Length != 0 && ("human-readable".StartsWith(value, StringComparison.Ordinal)
+                || "si".StartsWith(value, StringComparison.Ordinal)))
             {
-                units = value == "si" ? Si : Human;
+                units = value[0] == 's' ? Si : Human;
                 return true;
             }
             if (!ScaledCount.TryParseDiskSize(value, out var size) || size == 0)

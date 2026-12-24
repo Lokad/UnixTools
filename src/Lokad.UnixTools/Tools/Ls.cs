@@ -109,6 +109,74 @@ public sealed partial class Ls : IShellTool
     private enum Layout { Single, Long, Commas, Vertical, Across }
     private readonly record struct Presentation(Layout Layout, ulong Width, ulong TabSize, ListingStyle Style, bool HideControls);
     private enum Indicators { None, Slash, FileType, Classify }
+    private enum Condition { Always, Never, Auto }
+
+    private static readonly (string Name, Layout Value)[] Formats =
+    [
+        ("long", Layout.Long), ("verbose", Layout.Long),
+        ("single-column", Layout.Single),
+        ("commas", Layout.Commas),
+        ("vertical", Layout.Vertical),
+        ("horizontal", Layout.Across), ("across", Layout.Across),
+    ];
+    private static readonly (string Name, ListingStyle Value)[] QuotingStyles =
+    [
+        ("literal", ListingStyle.Literal),
+        ("c", ListingStyle.Quote),
+        ("c-maybe", ListingStyle.QuoteMaybe),
+        ("escape", ListingStyle.Escape),
+        ("shell", ListingStyle.Shell),
+        ("shell-always", ListingStyle.ShellAlways),
+        ("shell-escape", ListingStyle.ShellEscape),
+        ("shell-escape-always", ListingStyle.ShellEscapeAlways),
+        ("locale", ListingStyle.Locale), ("clocale", ListingStyle.Locale),
+    ];
+    private static readonly (string Name, Order Value)[] SortOrders =
+    [
+        ("name", Order.Name),
+        ("none", Order.None),
+        ("size", Order.Size),
+        ("time", Order.Time),
+        ("width", Order.Width),
+        ("version", Order.Version),
+        ("extension", Order.Extension),
+    ];
+    private static readonly (string Name, Indicators Value)[] IndicatorStyles =
+    [
+        ("none", Indicators.None),
+        ("slash", Indicators.Slash),
+        ("file-type", Indicators.FileType),
+        ("classify", Indicators.Classify),
+    ];
+    private static readonly (string Name, Condition Value)[] Conditions =
+    [
+        ("always", Condition.Always), ("yes", Condition.Always), ("force", Condition.Always),
+        ("never", Condition.Never), ("no", Condition.Never), ("none", Condition.Never),
+        ("auto", Condition.Auto), ("tty", Condition.Auto), ("if-tty", Condition.Auto)
+    ];
+
+    // GNU accepts prefixes shared by synonyms. An exact choice such as
+    // "shell" wins even when it also prefixes other quoting styles.
+    private static bool TryChoice<T>(string text, (string Name, T Value)[] choices, out T value) where T : struct, Enum
+    {
+        value = default;
+        if (text.Length == 0)
+            return false;
+        var found = false;
+        var ambiguous = false;
+        foreach (var choice in choices)
+        {
+            if (!choice.Name.StartsWith(text, StringComparison.Ordinal))
+                continue;
+            ambiguous |= found && !EqualityComparer<T>.Default.Equals(value, choice.Value);
+            value = choice.Value;
+            if (choice.Name.Length == text.Length)
+                return true;
+            found = true;
+        }
+        return found && !ambiguous;
+    }
+
 
     private readonly ResolvedPath[] _paths;
     private readonly FileDescriptor _stdOut;
@@ -248,30 +316,12 @@ public sealed partial class Ls : IShellTool
                                     return InvalidSize(option.Name == "width", option.Value);
                                 break;
                             case "format":
-                                switch (option.Value)
-                                {
-                                    case "long" or "verbose": layout = Layout.Long; break;
-                                    case "single-column": layout = Layout.Single; break;
-                                    case "commas": layout = Layout.Commas; break;
-                                    case "vertical": layout = Layout.Vertical; break;
-                                    case "horizontal" or "across": layout = Layout.Across; break;
-                                    default: return Invalid(option);
-                                }
+                                if (!TryChoice(option.Value, Formats, out layout))
+                                    return Invalid(option);
                                 break;
                             case "quoting-style":
-                                switch (option.Value)
-                                {
-                                    case "literal": style = ListingStyle.Literal; break;
-                                    case "c": style = ListingStyle.Quote; break;
-                                    case "c-maybe": style = ListingStyle.QuoteMaybe; break;
-                                    case "escape": style = ListingStyle.Escape; break;
-                                    case "shell": style = ListingStyle.Shell; break;
-                                    case "shell-always": style = ListingStyle.ShellAlways; break;
-                                    case "shell-escape": style = ListingStyle.ShellEscape; break;
-                                    case "shell-escape-always": style = ListingStyle.ShellEscapeAlways; break;
-                                    case "locale" or "clocale": style = ListingStyle.Locale; break;
-                                    default: return Invalid(option);
-                                }
+                                if (!TryChoice(option.Value, QuotingStyles, out style))
+                                    return Invalid(option);
                                 break;
                             case "time":
                                 // The prefix "c" also names creation time on GNU.
@@ -280,39 +330,21 @@ public sealed partial class Ls : IShellTool
                                 timeField = field;
                                 break;
                             case "sort":
-                                switch (option.Value)
-                                {
-                                    case "name": order = Order.Name; break;
-                                    case "none": order = Order.None; break;
-                                    case "size": order = Order.Size; break;
-                                    case "time": order = Order.Time; break;
-                                    case "width": order = Order.Width; break;
-                                    case "version": order = Order.Version; break;
-                                    case "extension": order = Order.Extension; break;
-                                    default: return Invalid(option);
-                                }
+                                if (!TryChoice(option.Value, SortOrders, out var sortOrder))
+                                    return Invalid(option);
+                                order = sortOrder;
                                 break;
                             case "indicator-style":
-                                switch (option.Value)
-                                {
-                                    case "none": indicators = Indicators.None; break;
-                                    case "slash": indicators = Indicators.Slash; break;
-                                    case "file-type": indicators = Indicators.FileType; break;
-                                    case "classify": indicators = Indicators.Classify; break;
-                                    default: return Invalid(option);
-                                }
+                                if (!TryChoice(option.Value, IndicatorStyles, out indicators))
+                                    return Invalid(option);
                                 break;
                             case "color" or "classify" or "hyperlink":
-                                var force = option.Value is "always" or "yes" or "force";
-                                if (force)
-                                {
-                                    if (option.Name == "classify")
-                                        indicators = Indicators.Classify;
-                                }
-                                else if (option.Value is not ("never" or "no" or "none" or "auto" or "tty" or "if-tty"))
+                                if (!TryChoice(option.Value, Conditions, out var when))
                                     return Invalid(option);
+                                if (option.Name == "classify" && when == Condition.Always)
+                                    indicators = Indicators.Classify;
                                 if (option.Name == "hyperlink")
-                                    hyperlinks = force;
+                                    hyperlinks = when == Condition.Always;
                                 break;
                             case "full-time":
                                 return new Error(Utf8Text.Encode("ls: option \u0060--full-time\u0060 does not accept a value\n"), invocation, 2);

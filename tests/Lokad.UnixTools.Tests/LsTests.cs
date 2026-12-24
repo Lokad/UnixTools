@@ -15,6 +15,26 @@ namespace Lokad.UnixTools.Tests;
 public sealed partial class LsTests
 {
     [Theory]
+    [InlineData("--sort=v --format=sing --color=ne --indicator-style=sl", "a2\na10/\n")]
+    [InlineData("--sort=si --sort=v --color=n", "a2\na10\n")]
+    [InlineData("--sort=v --sort=name", "a10\na2\n")]
+    [InlineData("--format=ve", null)]
+    [InlineData("--sort=n", null)]
+    [InlineData("--sort=bad --sort=name", null)]
+    [InlineData("--sort=", null)]
+    [InlineData("--color=a --color=always", null)]
+    public async Task ValidateEveryValuePrefix(string options, string? output)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a2", "data");
+        host.AddDirectory("/a10");
+        var tool = Ls.TryParse(BuildInvocation("ls", options.Split(' ')));
+        Assert.NotNull(tool);
+        Assert.Equal(output == null ? 1 : 0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(output ?? "", host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Theory]
     [InlineData("-1", "\n")]
     [InlineData("--zero", "\0")]
     public async Task SingleColumnOutputSpansBuffersAndOrdersLateEntries(string option, string end)
