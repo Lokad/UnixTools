@@ -179,6 +179,19 @@ public sealed class LsStreamingTests
     }
 
     [Fact]
+    public async Task PlainListingReservesNameSlotsBeforeSorting()
+    {
+        var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize);
+        var host = new MockFileSystem { MemoryBudget = memory };
+        host.AddFile("/root/a", "");
+
+        Assert.Equal(1, await Parse("/root").ExecuteAsync(host, CancellationToken.None));
+        Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Contains("memory budget exhausted", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
     public async Task RefusesUnadmittedOperandStorageAndReleasesOutput()
     {
         var memory = new MemoryGovernor(ShellOutputBuffer.TargetBufferSize);

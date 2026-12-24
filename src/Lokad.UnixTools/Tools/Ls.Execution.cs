@@ -194,6 +194,19 @@ public sealed partial class Ls
                 pendingMemory.TrimExcess();
             }
 
+            // Listings may already be ordered. Check after any delayed metadata lookups.
+            void SortIfNeeded<T>(List<T> entries, Comparison<T> compare)
+            {
+                for (var index = 1; index < entries.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (compare(entries[index - 1], entries[index]) <= 0)
+                        continue;
+                    entries.SortWithCancellation(compare, cancellationToken);
+                    break;
+                }
+            }
+
             async Task WriteDirectoryAsync(ResolvedPath directory, FileMetadata directoryMetadata, DirectoryAncestor? ancestors)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -219,6 +232,12 @@ public sealed partial class Ls
                     if (!listing.HasListing || !output.IsOpen)
                         return;
                 }
+                // Single-column names need no per-entry metadata, layout labels or traversal state.
+                var namesOnly = !needsMetadata && !groupDirectories && !_args.Recursive &&
+                    !NeedsWidths && _indicators == Indicators.None;
+                var capacity = namesOnly ? checked(listing.Entries.Count + (_args.IncludeDot ? 2 : 0)) : 0;
+                using var nameMemory = new MemoryCapacity(host.MemoryBudget, 16L * capacity);
+                var names = namesOnly ? new List<ReadOnlyMemory<byte>>(capacity) : null;
                 var metadataEntries = new List<PendingEntry>();
                 for (var index = _args.IncludeDot ? -2 : 0; output.IsOpen && index < listing.Entries.Count; index++)
                 {
@@ -251,6 +270,11 @@ public sealed partial class Ls
                     var name = Utf8Text.Encode(entry.Name);
                     if (Ignored(name.Span, cancellationToken))
                         continue;
+                    if (names != null)
+                    {
+                        names.Add(name);
+                        continue;
+                    }
                     var follow = _links == LinkMode.FollowAll && entry.Kind == FilePathKind.SymbolicLink &&
                         (needsAllMetadata || _args.Recursive || _indicators != Indicators.None || groupDirectories);
                     var requiresMetadata = needsAllMetadata || followTraversal && entry.IsDirectory ||
@@ -274,6 +298,25 @@ public sealed partial class Ls
                     else
                         listed.Add(new DirectoryEntryInfo(entry, name, metadata.GetValueOrDefault(), index));
                 }
+                if (names != null)
+                {
+                    if (_order != Order.None)
+                        SortIfNeeded(names, (left, right) =>
+                            Compare(left.Span, false, default, 0, right.Span, false, default, 0));
+
+                    foreach (var name in names)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!output.IsOpen)
+                            break;
+                        var display = Display(name);
+                        var terminator = _args.Zero ? (byte)0 : (byte)'\n';
+                        if (!output.TryWriteRecord(display.Span, terminator))
+                            await output.WriteAsync(ByteLines.AppendTerminator(display, terminator)).ConfigureAwait(false);
+                    }
+                    await output.FlushAsync().ConfigureAwait(false);
+                    return;
+                }
                 if (output.IsOpen && metadataEntries.Count > 0)
                     await LoadMetadataAsync().ConfigureAwait(false);
 
@@ -293,16 +336,7 @@ public sealed partial class Ls
                         listed[index] = entry with { Label = Measure(entry.DisplayName, labels) };
                     }
                 }
-                // Listings can already be in the requested order. Check after metadata
-                // resolution, since delayed entries may have moved relative to their peers.
-                for (var index = 1; index < listed.Count; index++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (CompareEntries(listed[index - 1], listed[index]) <= 0)
-                        continue;
-                    listed.SortWithCancellation(CompareEntries, cancellationToken);
-                    break;
-                }
+                SortIfNeeded(listed, CompareEntries);
 
                 if (MultiEntry)
                 {
