@@ -273,6 +273,23 @@ public sealed class Uniq : IShellTool
                     previousKey = previous.ToMemory()[key];
                 }
                 count = same ? count + 1 : 1;
+                if (same && !emitAll)
+                {
+                    // An exact repeat also has an equal comparison key under every option.
+                    // Consume only whole records from this bounded window.
+                    var bytes = reader.BufferedBytes.Span;
+                    var representative = previous.ToMemory().Span;
+                    var consumed = 0;
+                    while (bytes.Length - consumed > representative.Length &&
+                           bytes[consumed + representative.Length] == _terminator &&
+                           bytes.Slice(consumed, representative.Length).SequenceEqual(representative))
+                    {
+                        consumed += representative.Length + 1;
+                        count++;
+                    }
+                    if (consumed != 0)
+                        reader.SkipBufferedRecords(consumed);
+                }
                 if (inputMemory.Bytes != DelimitedRecordReader.RawReadBufferMemoryBytes)
                     inputMemory.Resize(DelimitedRecordReader.RawReadBufferMemoryBytes);
             }
