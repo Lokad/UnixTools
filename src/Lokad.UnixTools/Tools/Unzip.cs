@@ -289,13 +289,13 @@ public sealed class Unzip : IShellTool
             _stdErr,
             "unzip",
             captured: null,
-            (host, archive, input, diagnostics, name, ct) => _mode is Mode.List or Mode.DetailedList
+            (archive, input, diagnostics, name, ct) => _mode is Mode.List or Mode.DetailedList
                 ? new ZipArchiveListing(new ZipinfoListingOptions(
                         _mode == Mode.List ? ZipinfoFormat.Short : ZipinfoFormat.Long,
                         ShowHeader: _quiet == 0, ShowTotals: _quiet < 2, DecimalTime: false, Comment: _quiet == 0, IgnoreCase: _ignoreCase,
                         _memberFilters, _exclusions),
-                    _stdOut, ZipArchiveListingKind.Unzip, "unzip", _lowercase)
-                    .ListAsync(host, archive, input, diagnostics, name, ct)
+                    _stdOut, zipinfoCommand: null, _lowercase)
+                    .ListAsync(archive, input, diagnostics, name, ct)
                 : ProcessMembersAsync(host, archive, input, diagnostics, name, ct),
             cancellationToken);
     }

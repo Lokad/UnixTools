@@ -9,19 +9,19 @@ using Lokad.UnixTools.Hosting.Helpers;
 
 namespace Lokad.UnixTools.Tools;
 
-internal enum ZipArchiveListingKind { Unzip, Zipinfo }
-
 /// <summary>Shared names-only and detailed listings over the bounded ZIP reader.</summary>
 internal sealed class ZipArchiveListing(
     ZipinfoListingOptions args, FileDescriptor standardOutput,
-    ZipArchiveListingKind kind, string command, UnzipConversion lowercase)
+    string? zipinfoCommand, UnzipConversion lowercase)
 {
     public async Task<int> ListAsync(
-        IShellHost host, ZipArchive archive, ZipArchiveInput input,
+        ZipArchive archive, ZipArchiveInput input,
         ShellDiagnosticWriter diagnostics, ResolvedPath? archivePath, CancellationToken ct)
     {
         await using var output = diagnostics.CreateOutputStream(standardOutput, ct);
-        var unzip = kind == ZipArchiveListingKind.Unzip;
+        // Only zipinfo-style listings diagnose individual missing patterns.
+        // They may also be invoked as unzip -Z, with that command name.
+        var unzip = zipinfoCommand == null;
         var detailed = args.Format == ZipinfoFormat.Long;
         if (args.ShowHeader)
         {
@@ -144,7 +144,7 @@ internal sealed class ZipArchiveListing(
             await WriteAsync(FormattableString.Invariant(
                 $"{count} {(count == 1 ? "file" : "files")}, {uncompressed} bytes uncompressed, {compressed} bytes compressed:  {FormatPercent(uncompressed, compressed, "0.0")}%\n"))
                 .ConfigureAwait(false);
-        if (kind == ZipArchiveListingKind.Zipinfo)
+        if (zipinfoCommand is { } command)
             await selection.ReportMissingAsync(command, diagnostics, ct).ConfigureAwait(false);
         return (args.Paths.Count != 0 || args.ExcludedPaths.Count != 0) && count == 0 ? 11 : 0;
 

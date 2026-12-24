@@ -95,7 +95,7 @@ public sealed partial class Zip
                 await pending.DiscardAsync(host, diagnostics, "zip", ct).ConfigureAwait(false);
         }
 
-        async Task<int> BuildUpdateAsync(IShellHost _, ZipArchive original, ZipArchiveInput input,
+        async Task<int> BuildUpdateAsync(ZipArchive original, ZipArchiveInput input,
             ShellDiagnosticWriter writer, ResolvedPath? openedPath, CancellationToken token)
         {
             if (prepareUpdates != null)

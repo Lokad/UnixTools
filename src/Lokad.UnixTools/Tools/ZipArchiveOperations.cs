@@ -97,7 +97,7 @@ internal static class ZipArchiveOperations
         FileDescriptor standardError,
         string errorPrefix,
         FileSnapshotResult? captured,
-        Func<IShellHost, ZipArchive, ZipArchiveInput, ShellDiagnosticWriter, ResolvedPath?, CancellationToken, Task<int>> operation,
+        Func<ZipArchive, ZipArchiveInput, ShellDiagnosticWriter, ResolvedPath?, CancellationToken, Task<int>> operation,
         CancellationToken ct)
     {
         var diagnostics = new ShellDiagnosticWriter(host, standardError);
@@ -135,7 +135,7 @@ internal static class ZipArchiveOperations
                 using var input = await ZipArchiveInput.ReadAsync(host, descriptor, allowSeeking: archive is not null, ct).ConfigureAwait(false);
                 await using var zip = await ZipArchive.CreateAsync(input.Stream, ZipArchiveMode.Read,
                     leaveOpen: true, entryNameEncoding: null, ct).ConfigureAwait(false);
-                var result = await operation(host, zip, input, diagnostics, archive, ct).ConfigureAwait(false);
+                var result = await operation(zip, input, diagnostics, archive, ct).ConfigureAwait(false);
                 if (input.Stream is HostDescriptorReadStream source)
                     source.ReadFailure.ThrowIfError();
                 completed = result == 0;

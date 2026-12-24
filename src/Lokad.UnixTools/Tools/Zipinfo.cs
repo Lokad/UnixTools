@@ -233,7 +233,7 @@ public sealed class Zipinfo : IShellTool
     public Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
     {
         var listing = new ZipArchiveListing(_options, _invocation.StdOut,
-            ZipArchiveListingKind.Zipinfo, _command, UnzipConversion.None);
+            _command, UnzipConversion.None);
         return ZipArchiveOperations.ReadArchiveAsync(host, _archive, _invocation.StdIn, _invocation.StdOut,
             _invocation.StdErr, _command, captured: null, listing.ListAsync, cancellationToken);
     }
