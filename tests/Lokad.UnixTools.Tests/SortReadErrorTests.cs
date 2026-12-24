@@ -267,16 +267,20 @@ public sealed class SortReadErrorTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task NamedOutputWaitsForSuccessfulInputReadAndClose(bool readFails)
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task NamedOutputWaitsForSuccessfulInputReadAndClose(bool readFails, bool closeFails)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
         host.EnqueueOpenFileDescriptor(3);
         host.EnqueueByteReadResult("b\na"u8.ToArray(), readFails
             ? ByteReadResult.Failure(3, new OperationError("read failed\n"), reachedEoF: true)
             : ByteReadResult.Success(3, reachedEoF: true));
-        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        if (closeFails)
+            host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        else
+            host.EnqueueCloseDescriptor();
         host.EnqueueAppendResult(DescriptorWriteResult.Open);
 
         Assert.Equal(2, await Parse(["-o", "/a", "/a"], FileDescriptor.StdErr)
@@ -287,18 +291,21 @@ public sealed class SortReadErrorTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OwnedOutputReportsFirstFailureAndCloses(bool writeFails)
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task OwnedOutputReportsFirstFailureAndCloses(bool writeFails, bool closeFails)
     {
         var host = new MockFileSystem { FailOpenFileAppends = writeFails };
         host.SetStandardInput("b\na\n");
-        host.AfterDescriptorClose = _ => new OperationError("close failed\n");
+        if (closeFails)
+            host.AfterDescriptorClose = _ => new OperationError("close failed\n");
 
         Assert.Equal(2, await Parse(["-o", "/out", "-"], FileDescriptor.StdErr)
             .ExecuteAsync(host, CancellationToken.None));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Empty(host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(writeFails ? "" : "a\nb\n", host.ReadFile("/out"));
         Assert.Equal(writeFails ? "sort: /out: Write failed\n" : "sort: /out: close failed\n",
             host.GetOutput(FileDescriptor.StdErr));
     }
