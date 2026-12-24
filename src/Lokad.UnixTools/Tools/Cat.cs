@@ -16,6 +16,10 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Concatenates files to stdout.", AllowSingleDashLongOptions = false)]
 public partial record CatArgs
 {
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
+    public bool Help { get; init; }
+
+
     [Argument("Accepted for compatibility. Output is written in host batches.", Short = 'u', AllowRepeated = true)]
     public bool Unbuffered { get; init; }
     [Argument("Number all lines.", Short = 'n', Long = "number", AllowRepeated = true)] public bool NumberLines { get; private init; }
@@ -87,6 +91,8 @@ public sealed class Cat : IShellTool
             return new Error(Utf8Text.Encode($"cat: {ex.Message}\n"), invocation, 1);
         }
 
+        if (args.Help)
+            return TextToolHelp.FromArguments<CatArgs>("cat", invocation.StdOut, failureExitCode: 1);
         var showNonPrinting = args.V || args.LowerE || args.LowerT || args.A;
         var showEnds        = args.E || args.LowerE || args.A;
         var showTabs        = args.T || args.LowerT || args.A;

@@ -81,7 +81,7 @@ internal static partial class TextToolIO
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
         out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error) =>
         invocation.TryGetTextArguments(out decoded, out error) &&
-        TryNormalizeOptions(invocation, decoded, valueOptions, null, longNames, out decoded, out error);
+        TryNormalizeOptions(invocation, decoded, valueOptions, null, longNames, out decoded, out error, out _);
 
     /// <summary>Preserves an attached '=' for options with required arguments.</summary>
     internal static bool TryGetUnixArguments(CommandInvocation invocation,
@@ -97,13 +97,15 @@ internal static partial class TextToolIO
     internal static bool TryPreserveAttachedEquals(CommandInvocation invocation, IReadOnlyList<string> words,
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
         out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error) =>
-        TryNormalizeOptions(invocation, words, valueOptions, plusCountOption: null, [], out decoded, out error);
+        TryNormalizeOptions(invocation, words, valueOptions, plusCountOption: null, [], out decoded, out error, out _);
 
     /// <summary>Normalize attached values and historical +N before tokenization removes --.</summary>
     internal static bool TryNormalizeOptions(CommandInvocation invocation, IReadOnlyList<string> words,
         IReadOnlyList<(char? Short, string? Long)> valueOptions, char? plusCountOption,
-        IReadOnlyList<string> longNames, out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
+        IReadOnlyList<string> longNames, out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error,
+        out bool help)
     {
+        help = false;
         decoded = words;
         error = default;
         // Lokad.Cli consumes an optional '=' after an attached short
@@ -136,6 +138,16 @@ internal static partial class TextToolIO
                         normalized ??= decoded.ToArray();
                         normalized[index] = string.Concat("--", full, word.AsSpan(2 + name.Length));
                         name = full;
+                    }
+                    // Help ends GNU option processing. Earlier options still
+                    // go through the ordinary parser, including value checks.
+                    if (longNames.Count > 0 && equals < 0 && name.SequenceEqual("help"))
+                    {
+                        help = true;
+                        decoded = normalized ?? decoded;
+                        if (index + 1 < decoded.Count)
+                            decoded = decoded.Take(index + 1).ToArray();
+                        return true;
                     }
                     if (equals < 0 && TakesValue(valueOptions, null, name))
                         index++;

@@ -16,6 +16,10 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Numbers lines in files.", ShortOptionSyntax = ShortOptionSyntax.AttachedValues, AllowSingleDashLongOptions = false)]
 public partial record NlArgs
 {
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
+    public bool Help { get; init; }
+
+
     [Argument("Body numbering style (a/t/n/p<regex>).", Short = 'b', Long = "body-numbering", ConsumeNextValueVerbatim = true)] public string? Body { get; init; }
     [Argument("Section delimiter characters.", Short = 'd', Long = "section-delimiter", ConsumeNextValueVerbatim = true)] public string? SectionDelimiter { get; init; }
     [Argument("Footer numbering style.", Short = 'f', Long = "footer-numbering", ConsumeNextValueVerbatim = true)] public string? Footer { get; init; }
@@ -87,16 +91,18 @@ public sealed class Nl : IShellTool
             return null;
         }
 
+        var help = false;
         var styles = new List<StyleChange>();
         var format = NlNumberFormat.RightJustified;
         try
         {
-            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames,
+            if (!invocation.TryGetTextArguments(out var words, out var decodeError)
+                || !TextToolIO.TryNormalizeOptions(invocation, words,
                 [('b', "body-numbering"), ('d', "section-delimiter"), ('f', "footer-numbering"),
                  ('h', "header-numbering"), ('i', "line-increment"), ('l', "join-blank-lines"),
                  ('n', "number-format"), ('s', "number-separator"), ('v', "starting-line-number"),
                  ('w', "number-width")],
-                out var textArguments, out var decodeError))
+                null, LongNames, out var textArguments, out decodeError, out help))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<NlArgs>(textArguments);
             var remaining = new List<ITokenizedArguments>(textArguments.Count);
@@ -140,10 +146,15 @@ public sealed class Nl : IShellTool
                 remaining.Add(token);
             }
             var args = Parser.ParseTokenized<NlArgs>(new TokenizedArguments(remaining));
+            if (args.Help)
+                return TextToolHelp.FromArguments<NlArgs>("nl", invocation.StdOut, failureExitCode: 1);
             return new Nl(invocation, args, styles, null, format, regexEngine, regexTextMode);
         }
         catch (ParseException ex)
         {
+            // GNU nl reports an unknown switch but continues parsing up to help.
+            if (help)
+                return new HelpAfterDiagnostic(invocation, ex.Message);
             return Invalid(ex.Message);
         }
 
@@ -155,6 +166,16 @@ public sealed class Nl : IShellTool
             if (styles.Exists(change => change.Style.Kind == NlStyleKind.Pattern))
                 return new Nl(invocation, new NlArgs(), styles, failure, format, regexEngine, regexTextMode);
             return failure;
+        }
+    }
+
+    private sealed class HelpAfterDiagnostic(CommandInvocation invocation, string message) : IShellTool
+    {
+        public async Task<int> ExecuteAsync(IShellHost host, CancellationToken cancellationToken)
+        {
+            await host.WriteAsync(invocation.StdErr, Utf8Text.Encode($"nl: {message}\n"), cancellationToken).ConfigureAwait(false);
+            return await TextToolHelp.FromArguments<NlArgs>("nl", invocation.StdOut, failureExitCode: 1)
+                .ExecuteAsync(host, cancellationToken).ConfigureAwait(false);
         }
     }
 

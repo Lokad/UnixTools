@@ -21,6 +21,10 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Counts lines, words, bytes, or characters in files.", AllowSingleDashLongOptions = false)]
 public partial record WcArgs
 {
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
+    public bool Help { get; init; }
+
+
     [Argument("Count lines.", Short = 'l', Long = "lines", AllowRepeated = true)]
     public bool Lines { get; init; }
 
@@ -136,6 +140,8 @@ public sealed class Wc : IShellTool
                 return new Error(Utf8Text.Encode($"wc: invalid argument '{value}' for '--total'\n"), invocation, 1);
         }
 
+        if (args.Help)
+            return TextToolHelp.FromArguments<WcArgs>("wc", invocation.StdOut, failureExitCode: 1);
         if (args.FilesFrom != null && args.Files.Length > 0)
             return new Error("wc: file operands cannot be combined with --files0-from\n"u8.ToArray(), invocation, 1);
 

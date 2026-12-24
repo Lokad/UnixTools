@@ -18,6 +18,10 @@ namespace Lokad.UnixTools.Tools;
 [Arguments("Copies standard input to standard output and files.", AllowSingleDashLongOptions = false)]
 public partial record TeeArgs
 {
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
+    public bool Help { get; init; }
+
+
     [Argument("Append instead of overwriting files.", Short = 'a', Long = "append", AllowRepeated = true)]
     public bool Append { get; init; }
 
@@ -110,6 +114,8 @@ public sealed class Tee : IShellTool
             return new Error(Utf8Text.Encode($"tee: {ex.Message}\n"), invocation, 1);
         }
 
+        if (args.Help)
+            return TextToolHelp.FromArguments<TeeArgs>("tee", invocation.StdOut, failureExitCode: 1);
         var paths = new List<ResolvedPath>(args.Files.Length);
         try
         {

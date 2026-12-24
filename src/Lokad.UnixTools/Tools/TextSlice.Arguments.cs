@@ -35,6 +35,19 @@ internal sealed partial class TextSlice
         while (parser.TryRead(out var item))
         {
             TextToolIO.ExpandLongOption(ref item, head ? HeadNames : TailNames);
+            if (item.Kind == CommandLineOptionKind.LongOption && !item.HasValue && item.LongName.Bytes.Span.SequenceEqual("help"u8))
+            {
+                var usage = $"Usage: {name} [OPTION]... [FILE]...\n"
+                    + $"Print the {(head ? "first" : "last")} 10 lines of each file, or read standard input.\n"
+                    + "  -n, --lines=N     select lines\n"
+                    + "  -c, --bytes=N     select bytes\n"
+                    + (head ? "  Use -N to omit the last N units.\n" : "  Use +N to start at unit N.\n")
+                    + "  -q, --quiet, --silent   omit headers\n"
+                    + "  -v, --verbose     always print headers\n"
+                    + "  -z, --zero-terminated   use NUL as the record delimiter\n"
+                    + "      --help        display this help\n";
+                return new TextToolHelp(Utf8Text.Encode(usage), invocation.StdOut, failureExitCode: 1);
+            }
             var initial = first;
             first = false;
             if (item.Kind == CommandLineOptionKind.Argument)

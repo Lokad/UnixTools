@@ -19,6 +19,10 @@ namespace Lokad.UnixTools.Tools;
     AllowSingleDashLongOptions = false)]
 public partial record UniqArgs
 {
+    [Argument("Display help.", Long = "help", AllowRepeated = true)]
+    public bool Help { get; init; }
+
+
     [Argument("Prefix each line with its count.", Short = 'c', Long = "count", AllowRepeated = true)]
     public bool Count { get; init; }
     [Argument("Print only duplicate lines.", Short = 'd', Long = "repeated", AllowRepeated = true)]
@@ -95,7 +99,7 @@ public sealed class Uniq : IShellTool
             if (!invocation.TryGetTextArguments(out var words, out var error)
                 || !TextToolIO.TryNormalizeOptions(invocation, words,
                     [('f', "skip-fields"), ('s', "skip-chars"), ('w', "check-chars")],
-                    plusCountOption: 's', LongNames, out var text, out error))
+                    plusCountOption: 's', LongNames, out var text, out error, out _))
                 return new Error(error, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);
@@ -148,6 +152,8 @@ public sealed class Uniq : IShellTool
             if (!TryCount(args.CheckCharacters, int.MaxValue, out var width))
                 return Invalid("invalid number of characters to compare");
 
+            if (args.Help)
+                return TextToolHelp.FromArguments<UniqArgs>("uniq", invocation.StdOut, failureExitCode: 1);
             var paths = TextToolIO.ResolveOperands(args.Files, invocation.CurrentDirectory);
             return new Uniq(paths.Count == 0 ? TextInputOperand.StandardInput : paths[0],
                 paths.Count < 2 ? null : paths[1].Path, invocation, args with { PrintDuplicates = allRepeated },
