@@ -22,6 +22,8 @@ public partial record DuArgs
     [Argument("Display help.", Long = "help", IsHelp = true, AllowRepeated = true)]
     public bool Help { get; init; }
 
+    [Argument("Count file and directory identities.", Long = "inodes", AllowRepeated = true)]
+    public bool Inodes { get; init; }
     [Argument("Count all files.", Short = 'a', Long = "all", AllowRepeated = true)] public bool All { get; init; }
     [Argument("Display sizes in bytes.", Short = 'b', Long = "bytes", AllowRepeated = true)] public bool Bytes { get; init; }
     [Argument("Round up to blocks of SIZE.", Short = 'B', Long = "block-size", ConsumeNextValueVerbatim = true)]
@@ -125,7 +127,7 @@ public sealed class Du : IShellTool
     }
 
     private readonly TimeDisplay? _time;
-    private readonly record struct Usage(long Bytes, bool IsDirectory, DateTimeOffset? Latest);
+    private readonly record struct Usage(long Count, bool IsDirectory, DateTimeOffset? Latest);
 
     private readonly IReadOnlyList<ResolvedPath> _paths;
     private readonly LinkMode _links;
@@ -298,6 +300,8 @@ public sealed class Du : IShellTool
         // Preserve the established byte default. Explicit --apparent-size,
         // like GNU du, uses 1 KiB blocks in the absence of a unit option.
         units ??= args.ApparentSize ? Units.Kibibytes : Units.Bytes;
+        if (args.Inodes && units.Value.Scale == Scale.Fixed)
+            units = Units.Bytes;
         return new Du(paths, links, invocation, exclusions, list, args, units.Value, threshold, time);
     }
 
@@ -306,6 +310,10 @@ public sealed class Du : IShellTool
         cancellationToken.ThrowIfCancellationRequested();
         using var output = new ShellOutputBuffer(host, _stdOut, cancellationToken);
         var diagnostics = new ShellDiagnosticWriter(host, _stdErr);
+        var metadataRequest = _args.Inodes ? FilePathInfoRequest.Metadata : FilePathInfoRequest.MetadataWithExactSize;
+        if (_args.Inodes && (_args.ApparentSize || _args.Bytes))
+            await diagnostics.WriteAsync("du: warning: options --apparent-size and -b are ineffective with --inodes\n",
+                cancellationToken).ConfigureAwait(false);
         if (_args.Summary && _args.MaxDepth == 0)
             await diagnostics.WriteAsync("du: warning: summarizing is the same as using --max-depth=0\n", cancellationToken)
                 .ConfigureAwait(false);
@@ -416,7 +424,7 @@ public sealed class Du : IShellTool
                 if (count == 0)
                     continue;
                 var results = await host.ResolvePathsAsync(new ArraySegment<FilePathLookup>(lookups, 0, count),
-                    FilePathInfoRequest.MetadataWithExactSize, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+                    metadataRequest, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
                 for (var index = 0; index < count && CanContinue(); index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -451,13 +459,13 @@ public sealed class Du : IShellTool
             }
             if (!_args.Total)
                 return;
-            if (usage.Value.Bytes > long.MaxValue - grandTotal)
+            if (usage.Value.Count > long.MaxValue - grandTotal)
             {
                 stopped = hadError = true;
                 await diagnostics.WriteAsync("du: total size exceeds the supported range\n", cancellationToken).ConfigureAwait(false);
                 return;
             }
-            grandTotal += usage.Value.Bytes;
+            grandTotal += usage.Value.Count;
             measured = true;
             grandLatest = Latest(grandLatest, usage.Value.Latest);
         }
@@ -493,7 +501,7 @@ public sealed class Du : IShellTool
             // information still needs a finite bound.
             if (followedLinks > DirectoryAncestor.MaximumFollowedLinks)
                 return await FailAsync(path, new OperationError("Too many levels of symbolic links\n")).ConfigureAwait(false);
-            var result = (await host.ResolvePathsAsync([path.Lookup], FilePathInfoRequest.MetadataWithExactSize,
+            var result = (await host.ResolvePathsAsync([path.Lookup], metadataRequest,
                 FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
             return await VisitResolvedAsync(path, result, depth, followedLinks, ancestors).ConfigureAwait(false);
         }
@@ -532,7 +540,7 @@ public sealed class Du : IShellTool
 
             var latest = _time?.Select(metadata);
             var directLatest = latest;
-            long total = 0;
+            long total = _args.Inodes ? 1 : 0;
             long subdirectories = 0;
             if (directory)
             {
@@ -570,19 +578,19 @@ public sealed class Du : IShellTool
                     }
 
                     Usage? result;
-                    if (follow || (_time.HasValue && entry.IsDirectory && listing.Metadata?[index] == null))
+                    if (follow || ((_time.HasValue || _args.Inodes) && entry.IsDirectory && listing.Metadata?[index] == null))
                     {
                         result = await ResolveAndVisitAsync(child, depth + 1, followedLinks + (follow ? 1 : 0), ancestors).ConfigureAwait(false);
                     }
                     else
                     {
                         var info = listing.Metadata?[index];
-                        if (!entry.IsDirectory && info?.Size == null)
+                        if (!entry.IsDirectory && (info == null || !_args.Inodes && info.Value.Size == null))
                         {
                             if (sizes == null || !sizes.TryGetValue(index, out var resolved))
                             {
                                 sizes = await DirectoryMetadataBatch.ResolveAsync(host, path, listing, order, offset,
-                                    _links == LinkMode.FollowAll, FilePathInfoRequest.MetadataWithExactSize, cancellationToken).ConfigureAwait(false);
+                                    _links == LinkMode.FollowAll, metadataRequest, cancellationToken).ConfigureAwait(false);
                                 resolved = sizes[index];
                             }
                             if (resolved.Error is { } failure)
@@ -591,6 +599,8 @@ public sealed class Du : IShellTool
                                 success = false;
                                 continue;
                             }
+                            if (resolved.Info.Kind == FilePathKind.Missing && _args.Inodes)
+                                continue;
                             info = resolved.Info.Kind == FilePathKind.Missing ? null : resolved.Info.Metadata;
                         }
                         result = await VisitAsync(child, entry.Kind, info, depth + 1, followedLinks, ancestors).ConfigureAwait(false);
@@ -600,19 +610,19 @@ public sealed class Du : IShellTool
                         success = false;
                         continue;
                     }
-                    if (childUsage.Bytes > long.MaxValue - total)
+                    if (childUsage.Count > long.MaxValue - total)
                         return await FailAsync(path, new OperationError("total size exceeds the supported range\n")).ConfigureAwait(false);
-                    total += childUsage.Bytes;
+                    total += childUsage.Count;
                     latest = Latest(latest, childUsage.Latest);
                     if (childUsage.IsDirectory)
-                        subdirectories += childUsage.Bytes;
+                        subdirectories += childUsage.Count;
                     else
                         directLatest = Latest(directLatest, childUsage.Latest);
                 }
                 if (!success)
                     return null;
             }
-            else
+            else if (!_args.Inodes)
             {
                 // A listed child can disappear before the fallback metadata request.
                 total = metadata?.GetRequiredSize() ?? 0;

@@ -163,6 +163,8 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `du` uses file lengths because the host does not expose allocated disk blocks. `-B SIZE` rounds up to whole blocks and `-m` selects MiB. `-t SIZE` filters rows by the original byte count. Negative thresholds select sizes at or below their magnitude. `-c` includes filtered entries in the total.
 
+`du --inodes` counts directories and files. Entries with the same host identity count once unless `-l` is set. Without an identity, each entry counts separately. Block sizes have no effect on inode counts.
+
 `du --files0-from=-` reads NUL-delimited paths from stdin. Each path must be valid UTF-8 for the host's string path interface. GNU du in the C locale also accepts byte names that cannot be represented this way. UnixTools reports each invalid record by number, skips it and continues without substituting a replacement character. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
 
 `du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.

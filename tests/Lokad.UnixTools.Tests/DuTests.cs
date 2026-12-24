@@ -13,6 +13,57 @@ namespace Lokad.UnixTools.Tests;
 public sealed class DuTests
 {
     [Theory]
+    [InlineData("--inodes", "2\td/sub\n4\td\n")]
+    [InlineData("--inodes --inodes -B4", "2\td/sub\n4\td\n")]
+    [InlineData("-S --inodes -c", "2\td/sub\n2\td\n4\ttotal\n")]
+    [InlineData("--inodes -t3", "4\td\n")]
+    [InlineData("--inodes -s -k", "4\td\n")]
+    public async Task InodeTotalsIncludeEachDirectoryAndIgnoreBlockSize(string flags, string expected)
+    {
+        var host = new MockFileSystem { IncludeListingMetadata = false };
+        host.AddFile("/d/a", "a long file");
+        host.AddFile("/d/sub/b", "");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [.. flags.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.All(host.PathInfoBatches, batch => Assert.Equal(FilePathInfoRequest.Metadata, batch.Request));
+    }
+
+    [Theory]
+    [InlineData("-b --inodes")]
+    [InlineData("--inodes -bb")]
+    [InlineData("--apparent-size --inodes")]
+    public async Task InodesWarnOnceAboutApparentBytes(string flags)
+    {
+        var host = new MockFileSystem();
+        host.AddFile("/a", "data");
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [.. flags.Split(' '), "a"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("1\ta\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("du: warning: options --apparent-size and -b are ineffective with --inodes\n",
+            host.GetOutput(FileDescriptor.StdErr));
+    }
+
+    [Theory]
+    [InlineData("--inodes", true, "2\td\n")]
+    [InlineData("--inodes -l", true, "3\td\n")]
+    [InlineData("--inodes", false, "3\td\n")]
+    public async Task InodeDeduplicationUsesOnlyKnownIdentities(string flags, bool known, string expected)
+    {
+        var files = new MockFileSystem();
+        var host = new TestOperationVisitor([]) { FileHost = files };
+        var file = Metadata(9, known ? new FileIdentity(host, 1) : null);
+        host.EnqueuePathInfo(new FilePathInfo(FilePathKind.Directory, Metadata(0, null)));
+        host.EnqueueDirectoryResult(DirectoryListingResult.Success(
+            [new("a", FilePathKind.File), new("b", FilePathKind.File)], [file, file]));
+        var tool = Assert.IsType<Du>(Du.TryParse(BuildInvocation("du", [.. flags.Split(' '), "d"])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, files.GetOutput(FileDescriptor.StdOut));
+        Assert.Single(host.PathInfoRequests);
+    }
+
+    [Theory]
     [InlineData("--time", "2023-11-14 22:13")]
     [InlineData("--time --time-style=iso", "2023-11-14")]
     [InlineData("--time-style=full-iso --time", "2023-11-14 22:13:20.000000000 +0000")]
