@@ -2,6 +2,12 @@
 
 ## Results from 24 December 2026
 
+The [38-case follow-up](../benchmarks/results/2026-12-24-a2a8dbc/README.md) revisits five priority workloads and related controls. **Only `split` exceeded 2× Linux time.** The 38 targeted cases included 11 above 1.3×, 24 at or below 1.3× and 3 inconclusive after a repeat. Four `split`, four `archive` and three `rewrite` cases exceeded 1.3×.
+
+Large `comm -13` improved from 1.48× to 1.04× on .NET 10 and from 1.44× to 1.05× on .NET 11. Large `du` improved from 1.46× to 1.21× on .NET 10 and from 1.36× to 1.05× on .NET 11. Both keep their default checks. All 240 standard and 30 diagnostic comparisons matched Linux. The [early-close checks](../benchmarks/results/2026-12-24-a2a8dbc/PROBES.md#early-closure) cover both Bash pipeline status policies.
+
+### Earlier run
+
 The [targeted comparison](../benchmarks/results/2026-12-24-04931d9/README.md) covers 66 cases from `c4e82d5` to `04931d9`. **4 of 66 cases took more than twice as long as Linux**, down from 12 in the fresh baseline. Across this set, 16 cases in 5 workloads exceeded 1.3×, 35 were at or below 1.3× and 15 remained inconclusive. Only `split` still exceeded 2×.
 
 All 240 standard cases and 30 additional diagnostic comparisons matched Linux in a separate verification. The [component measurements](../benchmarks/results/2026-12-24-04931d9/PROBES.md) distinguish the sample host's storage costs from command execution. That run predates the fix for early closure under Bash `pipefail`. Its early-close timings are excluded.
