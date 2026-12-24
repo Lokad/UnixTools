@@ -53,6 +53,10 @@ public partial record CpArgs
 /// <summary> A minimal implementation of the cp tool. </summary>
 public sealed class Cp : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<CpArgs>(
+        "archive", "attributes-only", "context", "copy-contents", "debug", "keep-directory-symlink",
+        "link", "no-preserve", "one-file-system", "preserve", "reflink", "remove-destination", "sparse", "symbolic-link");
+
     /// <summary> Error prefix for directory omission when recursion is disabled. </summary>
     private static readonly ReadOnlyMemory<byte> ErrorOmitDirectory = Utf8Text.Encode("cp: omitting directory ");
     private readonly TransferOperands _operands;
@@ -106,7 +110,7 @@ public sealed class Cp : IShellTool
         TransferPolicy policy;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation, [('S', "suffix"), ('t', "target-directory")],
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [('S', "suffix"), ('t', "target-directory")],
                     out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<CpArgs>(textArguments);

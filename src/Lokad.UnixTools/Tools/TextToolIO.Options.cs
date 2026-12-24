@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Reflection;
 using System.Text;
 using Lokad.Cli;
 using Lokad.UnixTools.Hosting;
@@ -36,6 +37,18 @@ internal static partial class TextToolIO
         return false;
     }
 
+    // Unsupported GNU options still participate in ambiguity checks. For
+    // example, cp --re cannot select --recursive over --reflink.
+    internal static string[] GnuOptionNames<TArgs>(params string[] unsupported) =>
+        typeof(TArgs).GetProperties().Select(p => p.GetCustomAttribute<ArgumentAttribute>()?.Long)
+            .OfType<string>().Concat(unsupported).Append("version").ToArray();
+
+    internal static bool TryGetGnuArguments(CommandInvocation invocation, IReadOnlyList<string> longNames,
+        IReadOnlyList<(char? Short, string? Long)> valueOptions,
+        out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error) =>
+        invocation.TryGetTextArguments(out decoded, out error) &&
+        TryNormalizeOptions(invocation, decoded, valueOptions, null, longNames, out decoded, out error);
+
     /// <summary>Preserves an attached '=' for options with required arguments.</summary>
     internal static bool TryGetUnixArguments(CommandInvocation invocation,
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
@@ -50,18 +63,18 @@ internal static partial class TextToolIO
     internal static bool TryPreserveAttachedEquals(CommandInvocation invocation, IReadOnlyList<string> words,
         IReadOnlyList<(char? Short, string? Long)> valueOptions,
         out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error) =>
-        TryNormalizeOptions(invocation, words, valueOptions, plusCountOption: null, out decoded, out error);
+        TryNormalizeOptions(invocation, words, valueOptions, plusCountOption: null, [], out decoded, out error);
 
     /// <summary>Normalize attached values and historical +N before tokenization removes --.</summary>
     internal static bool TryNormalizeOptions(CommandInvocation invocation, IReadOnlyList<string> words,
         IReadOnlyList<(char? Short, string? Long)> valueOptions, char? plusCountOption,
-        out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
+        IReadOnlyList<string> longNames, out IReadOnlyList<string> decoded, out ReadOnlyMemory<byte> error)
     {
         decoded = words;
         error = default;
         // Lokad.Cli consumes an optional '=' after an attached short
         // option. Unix tools keep it as the first byte of the value.
-        if (valueOptions.Count != 0)
+        if (valueOptions.Count != 0 || longNames.Count != 0)
         {
             string[]? normalized = null;
             for (var index = 0; index < decoded.Count; index++)
@@ -80,7 +93,17 @@ internal static partial class TextToolIO
                 }
                 if (word.StartsWith("--", StringComparison.Ordinal))
                 {
-                    if (!word.Contains('=') && TakesValue(valueOptions, null, word.AsSpan(2)))
+                    var equals = word.IndexOf('=');
+                    var name = word.AsSpan(2, (equals < 0 ? word.Length : equals) - 2);
+                    if (longNames.Count > 0 && !name.IsEmpty && Expand(name) is { } full)
+                    {
+                        if (!invocation.TryChargeArgumentCopies(word.Length - name.Length + (long)full.Length, out error))
+                            return false;
+                        normalized ??= decoded.ToArray();
+                        normalized[index] = string.Concat("--", full, word.AsSpan(2 + name.Length));
+                        name = full;
+                    }
+                    if (equals < 0 && TakesValue(valueOptions, null, name))
                         index++;
                     continue;
                 }
@@ -107,6 +130,20 @@ internal static partial class TextToolIO
         }
 
         return true;
+
+        string? Expand(ReadOnlySpan<char> prefix)
+        {
+            string? found = null;
+            foreach (var name in longNames)
+            {
+                if (!name.AsSpan().StartsWith(prefix, StringComparison.Ordinal))
+                    continue;
+                if (found != null || name.Length == prefix.Length)
+                    return null; // Leave ambiguous, unknown and exact names to the parser.
+                found = name;
+            }
+            return found;
+        }
     }
 
     // Empty names are missing operands for rm and file. Keep their place

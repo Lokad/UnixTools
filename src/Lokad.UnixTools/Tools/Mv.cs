@@ -46,6 +46,9 @@ public partial record MvArgs
 /// <summary> A minimal implementation of the mv tool. </summary>
 public sealed class Mv : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<MvArgs>(
+        "context", "debug", "exchange");
+
     private readonly TransferOperands _operands;
     private readonly TransferPolicy _policy;
     private readonly FileDescriptor _stdIn;
@@ -88,7 +91,7 @@ public sealed class Mv : IShellTool
         TransferPolicy policy;
         try
         {
-            if (!TextToolIO.TryGetUnixArguments(invocation, [('S', "suffix"), ('t', "target-directory")],
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [('S', "suffix"), ('t', "target-directory")],
                     out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<MvArgs>(textArguments);

@@ -93,7 +93,7 @@ public sealed class Uniq : IShellTool
             if (!invocation.TryGetTextArguments(out var words, out var error)
                 || !TextToolIO.TryNormalizeOptions(invocation, words,
                     [('f', "skip-fields"), ('s', "skip-chars"), ('w', "check-chars")],
-                    plusCountOption: 's', out var text, out error))
+                    plusCountOption: 's', [], out var text, out error))
                 return new Error(error, invocation, 1);
             var tokens = TextToolIO.TokenizeArguments<UniqArgs>(text);
             var arguments = new List<ITokenizedArguments>(text.Count);

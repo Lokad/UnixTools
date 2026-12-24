@@ -35,6 +35,9 @@ public partial record MkdirArgs
 /// </remarks>
 public sealed class Mkdir : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<MkdirArgs>(
+        "context");
+
     /// <summary> Gets the requested directory paths parsed from the command line. </summary>
     private readonly IReadOnlyList<FilePathLookup> _paths;
     /// <summary> Gets the stderr descriptor used to report errors. </summary>
@@ -77,7 +80,7 @@ public sealed class Mkdir : IShellTool
         MkdirArgs args;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [('m', "mode")], out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<MkdirArgs>(textArguments);
             if (Parser.IsHelpRequested<MkdirArgs>(tokens))

@@ -39,6 +39,9 @@ public partial record RmArgs
 /// </remarks>
 public sealed class Rm : IShellTool
 {
+    private static readonly string[] LongNames = TextToolIO.GnuOptionNames<RmArgs>(
+        "no-preserve-root", "one-file-system", "preserve-root");
+
     private readonly IReadOnlyList<ResolvedPath?> _paths;
     private enum RemovalMode { Default, Force, Once, Always }
     private readonly record struct Policy(RemovalMode Mode, bool Recursive, bool Directory, bool Verbose);
@@ -73,7 +76,7 @@ public sealed class Rm : IShellTool
         var mode = RemovalMode.Default;
         try
         {
-            if (!invocation.TryGetTextArguments(out var textArguments, out var decodeError))
+            if (!TextToolIO.TryGetGnuArguments(invocation, LongNames, [], out var textArguments, out var decodeError))
                 return new Error(decodeError, invocation, 2);
             var tokens = TextToolIO.TokenizeArguments<RmArgs>(textArguments);
             if (Parser.IsHelpRequested<RmArgs>(tokens))
