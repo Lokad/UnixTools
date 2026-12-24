@@ -1,0 +1,121 @@
+revision,runtime,pipeline,sample,stdout_bytes,managed_status,default_sigpipe_status,dotnet_launch_status,dotnet_launch_stderr,reads,pipe_reads,pipe_read_bytes,pipe_writes,pipe_write_bytes
+c4e82d5,10,direct,0,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,1,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,2,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,3,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,4,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,5,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,6,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,7,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,8,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,9,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,10,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,11,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,12,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,13,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,direct,14,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,10,cut,0,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37516,18726,1728362,18792,1734045
+c4e82d5,10,cut,1,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37498,18726,1728362,18774,1732448
+c4e82d5,10,cut,2,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37472,18726,1728362,18748,1730139
+c4e82d5,10,cut,3,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37474,18726,1728362,18750,1730317
+c4e82d5,10,cut,4,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37485,18726,1728362,18761,1731294
+c4e82d5,10,cut,5,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37482,18726,1728362,18758,1731028
+c4e82d5,10,cut,6,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37482,18726,1728362,18758,1731028
+c4e82d5,10,cut,7,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37480,18726,1728362,18756,1730850
+c4e82d5,10,cut,8,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37471,18726,1728362,18747,1730050
+c4e82d5,10,cut,9,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37478,18726,1728362,18754,1730672
+c4e82d5,10,cut,10,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37468,18726,1728362,18744,1729784
+c4e82d5,10,cut,11,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37470,18726,1728362,18746,1729962
+c4e82d5,10,cut,12,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37481,18726,1728362,18757,1730939
+c4e82d5,10,cut,13,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37495,18726,1728362,18771,1732182
+c4e82d5,10,cut,14,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37474,18726,1728362,18750,1730317
+04931d9,10,direct,0,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,1,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,2,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,3,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,4,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,5,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,6,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,7,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,8,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,9,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,10,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,11,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,12,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,13,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,direct,14,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,10,cut,0,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,1,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,2,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,3,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,4,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,5,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,517,259,3457790,263,3654392
+04931d9,10,cut,6,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,259,128,1730495,133,1770189
+04931d9,10,cut,7,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,8,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,9,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,258,128,1730495,132,1756958
+04931d9,10,cut,10,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,11,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,12,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,13,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,10,cut,14,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+c4e82d5,11,direct,0,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,1,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,2,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,3,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,4,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,5,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,6,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,7,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,8,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,9,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,10,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,11,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,12,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,13,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,direct,14,87,0,141,2,grep: write error: Broken pipe,67,1,87,66,5773
+c4e82d5,11,cut,0,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37516,18726,1728362,18792,1734045
+c4e82d5,11,cut,1,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37485,18726,1728362,18761,1731294
+c4e82d5,11,cut,2,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37472,18726,1728362,18748,1730139
+c4e82d5,11,cut,3,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37478,18726,1728362,18754,1730672
+c4e82d5,11,cut,4,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37480,18726,1728362,18756,1730850
+c4e82d5,11,cut,5,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37516,18726,1728362,18792,1734045
+c4e82d5,11,cut,6,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37482,18726,1728362,18758,1731028
+c4e82d5,11,cut,7,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37479,18726,1728362,18755,1730761
+c4e82d5,11,cut,8,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37477,18726,1728362,18753,1730584
+c4e82d5,11,cut,9,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37486,18726,1728362,18762,1731383
+c4e82d5,11,cut,10,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37481,18726,1728362,18757,1730939
+c4e82d5,11,cut,11,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37490,18726,1728362,18766,1731738
+c4e82d5,11,cut,12,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37493,18726,1728362,18769,1732004
+c4e82d5,11,cut,13,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37475,18726,1728362,18751,1730406
+c4e82d5,11,cut,14,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,37477,18726,1728362,18753,1730584
+04931d9,11,direct,0,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,1,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,2,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,3,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,4,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,5,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,6,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,7,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,8,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,9,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,10,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,11,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,12,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,13,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,direct,14,87,0,141,2,grep: write error: Broken pipe,22,1,87,21,251134
+04931d9,11,cut,0,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,263,128,1730495,137,1823024
+04931d9,11,cut,1,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,2,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,3,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,4,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,5,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,256,128,1730495,130,1730495
+04931d9,11,cut,6,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,7,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,256,128,1730495,130,1730495
+04931d9,11,cut,8,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,9,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,10,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,256,128,1730495,130,1730495
+04931d9,11,cut,11,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,256,128,1730495,130,1730495
+04931d9,11,cut,12,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
+04931d9,11,cut,13,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,256,128,1730495,130,1730495
+04931d9,11,cut,14,7,0,141,1,cut: write error: Broken pipe / grep: write error: Broken pipe,257,128,1730495,131,1743728
