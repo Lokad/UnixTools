@@ -37,7 +37,7 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
         }
     }
 
-    private sealed class PatternSet : IGrepRegex
+    private sealed class PatternSet : IGrepRegex, IGrepRecordCounter
     {
         // PCRE2 defaults to ten million backtracking steps, which is excessive for one grep match.
         private const uint PosixMatchLimit = 100_000;
@@ -323,6 +323,44 @@ public sealed partial class PcreNetSearchRegexEngine : IUnixSearchRegexEngine
                 }
             }
             return result;
+        }
+
+        public bool TryCountMatchingRecords(ReadOnlySpan<byte> window, byte terminator,
+            CancellationToken cancellationToken, out int matches)
+        {
+            matches = 0;
+            if (_literalAlternatives is not { } words || window.Length > 65536 ||
+                !window.IsEmpty && window[^1] != terminator)
+                return false;
+
+            // Remember the next occurrence of each alternative. A frequent word must
+            // not cause repeated scans of the whole remaining window for a rare one.
+            Span<int> next = stackalloc int[words.Length];
+            next.Fill(-1);
+            foreach (var word in words)
+                if (word.Length == 0 || word.AsSpan().Contains(terminator))
+                    return false;
+
+            var start = 0;
+            while (start < window.Length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var hit = window.Length;
+                for (var i = 0; i < words.Length; i++)
+                {
+                    if (next[i] < start)
+                    {
+                        var offset = window[start..].IndexOf(words[i]);
+                        next[i] = offset < 0 ? window.Length : start + offset;
+                    }
+                    hit = Math.Min(hit, next[i]);
+                }
+                if (hit == window.Length)
+                    break;
+                matches++;
+                start = hit + window[hit..].IndexOf(terminator) + 1;
+            }
+            return true;
         }
 
         public bool IsMatch(ReadOnlyMemory<byte> content, CancellationToken cancellationToken)

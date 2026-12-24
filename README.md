@@ -157,7 +157,7 @@ Use `column -t -s : -N Key,Value -l2` to split once and name the columns. `-H` h
 
 `du` uses file lengths because the host does not expose allocated disk blocks. `-B SIZE` rounds up to whole blocks and `-m` selects MiB. `-t SIZE` filters rows by the original byte count. Negative thresholds select sizes at or below their magnitude. `-c` includes filtered entries in the total.
 
-`du --files0-from=-` reads NUL-delimited paths from stdin. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
+`du --files0-from=-` reads NUL-delimited paths from stdin. Each path must be valid UTF-8 for the host's string path interface. GNU du in the C locale also accepts byte names that cannot be represented this way. Supplying a list excludes positional operands. Repeated `-X FILE` options add LF-separated exclusion patterns alongside `--exclude`.
 
 `du --time` shows the most recent modification time in each total. `--time=atime` and `--time=ctime` select optional host timestamps. A dash means no timestamp was available. Use `--time-style=iso`, `long-iso` (default), `full-iso` or `+FORMAT`. With `-S`, the directory row omits subdirectories from both size and time. The grand total includes them.
 
@@ -298,6 +298,8 @@ var options = UnixToolOptions.Default
     .WithRgMaxSearchFiles(250);
 var search = UnixToolRegistry.CreateAll(options).Select("grep", "rg");
 ```
+
+Compiled grep expressions can also implement `IGrepRecordCounter`. This optional interface counts matching records in a borrowed window of whole records. The example provider uses it for short ASCII alternatives after compilation. Expressions that can report per-record errors use the regular matching path.
 
 Both fixed strings and the example regex provider support `grep -bo`. A custom regex provider must return slices of the supplied record for this mode, since a copy cannot identify which occurrence matched. The command reports an error if it cannot recover the offset.
 

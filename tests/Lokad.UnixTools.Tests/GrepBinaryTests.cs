@@ -79,6 +79,26 @@ public sealed class GrepBinaryTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-Ec", "one|two", "3\n")]
+    [InlineData("-Evc", "one|two", "2\n")]
+    [InlineData("-Ec", "one|", "5\n")]
+    [InlineData("-Ec", "^one|two$", "2\n")]
+    public async Task CountAlternativesAcrossWindowsAndUnterminatedRows(string flags, string expression, string expected)
+    {
+        foreach (var window in new[] { 3, 17, 64 })
+        {
+            var host = new MockFileSystem { MaximumReadWindowBytes = window };
+            host.AddFile("/input", "miss\none two two\nxone\nmiss\ntwo");
+            var tool = Assert.IsType<Grep>(SearchTestTools.ParseGrep(BuildInvocation("grep", flags, expression, "input")));
+
+            Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+            Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+            Assert.Empty(host.GetOutput(FileDescriptor.StdErr));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task InvalidEarlierBinaryModeIsNotMasked()
     {

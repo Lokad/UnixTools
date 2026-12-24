@@ -1652,6 +1652,20 @@ public sealed partial class Grep : IShellTool
                     var batch = reader.BufferedBytes;
                     var consumed = 0;
                     var lines = 0;
+                    if (patternSet.Counter is { } counter && !batch.IsEmpty)
+                    {
+                        var terminator = _recordEnd.Span[0];
+                        var complete = batch.Span[..(batch.Span.LastIndexOf(terminator) + 1)];
+                        if (!complete.IsEmpty &&
+                            counter.TryCountMatchingRecords(complete, terminator, cancellationToken, out var matches))
+                        {
+                            consumed = complete.Length;
+                            lines = complete.Count(terminator);
+                            if ((uint)matches > (uint)lines)
+                                throw new UnixSearchRegexException("invalid matching record count");
+                            progress.AddMatches(_args.InvertMatch ? lines - matches : matches);
+                        }
+                    }
                     try
                     {
                         while (consumed < batch.Length)
@@ -1859,6 +1873,8 @@ public sealed partial class Grep : IShellTool
             MatchCount++;
             return true;
         }
+
+        public void AddMatches(int count) => MatchCount += count;
 
         public void Advance(int records, int bytes)
         {

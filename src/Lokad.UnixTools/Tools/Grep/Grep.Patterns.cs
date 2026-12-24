@@ -94,6 +94,8 @@ public sealed partial class Grep
                 : PatternSetBuildResult.FromError(Utf8Text.Encode($"grep: {error}\n"));
         }
 
+        public IGrepRecordCounter? Counter => _regex as IGrepRecordCounter;
+
         // Cap the needle length to keep worst-case work linear. Longer patterns use the automaton.
         public ReadOnlyMemory<byte> Literal => !_ignoreCase && !_wholeLine && !_wordMatch &&
             _patterns.Count == 1 && _patterns[0].Length is > 0 and <= 32 ? _patterns[0] : default;

@@ -9,6 +9,21 @@ namespace Lokad.UnixTools.Tests;
 
 public sealed class GrepReadErrorTests
 {
+    [Fact]
+    public async Task AlternativeCountKeepsMatchingRowsInAFailedWindow()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var bytes = "other\nxx\nxy\nx\0y\n"u8.ToArray();
+        host.EnqueueByteReadResult(bytes, ByteReadResult.Failure(bytes.Length, new OperationError("read error\n"), true));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        Assert.Equal(2, await Tool("-aEc", "x|y").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("3\n", Output(host, FileDescriptor.StdOut));
+        Assert.Equal("grep: (standard input): read error\n", Output(host, FileDescriptor.StdErr));
+        Assert.Equal(FileDescriptor.StdErr, host.Appends[^1].Descriptor);
+    }
+
     [Theory]
     [InlineData("-n", "1:x\n2:xx\n", false)]
     [InlineData("-q", "", true)]

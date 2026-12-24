@@ -43,6 +43,17 @@ public interface IGrepRegex : IDisposable
     IGrepMatches FindMatches(ReadOnlyMemory<byte> record, CancellationToken cancellationToken);
 }
 
+/// <summary>Optional acceleration for compiled grep expressions that can count a window without per-record failures.</summary>
+/// <remarks>Each record ends with the supplied byte. The window ends at a record boundary and is
+/// borrowed only for this call. Count each matching record once, excluding the terminator from its
+/// subject. Return false without side effects to request normal record processing, including when
+/// matching can fail. Honor cancellation.</remarks>
+public interface IGrepRecordCounter
+{
+    bool TryCountMatchingRecords(ReadOnlySpan<byte> window, byte terminator,
+        CancellationToken cancellationToken, out int matches);
+}
+
 /// <summary>Non-overlapping grep -o results in input order.</summary>
 public interface IGrepMatches : IDisposable
 {
