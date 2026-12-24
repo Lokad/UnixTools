@@ -423,6 +423,7 @@ public sealed partial class Find : IShellTool
                     return control;
                 descendantListingFailed = true;
             }
+            VisitCache? sibling = null;
             for (var index = 0; index < listing.Entries.Count; index++)
             {
                 var entry = listing.Entries[index];
@@ -443,6 +444,20 @@ public sealed partial class Find : IShellTool
                         == TraversalControl.Quit)
                         return TraversalControl.Quit;
                     descendantListingFailed = true;
+                    continue;
+                }
+
+                if (_setup.CanBatchNames && entry.Kind == FilePathKind.File)
+                {
+                    // Name and kind predicates never populate the metadata cache or descend.
+                    // Each sibling's evaluation finishes before its path is replaced.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    sibling ??= new VisitCache(childPath, facts);
+                    sibling.Path = childPath;
+                    var leaf = await EvaluateTermsAsync(host, output, diagnostics, sibling, rootPath,
+                        entry.Kind, depth + 1, descendantListingFailed: false, cancellationToken).ConfigureAwait(false);
+                    if (leaf.Control == TraversalControl.Quit)
+                        return TraversalControl.Quit;
                     continue;
                 }
 
@@ -1020,7 +1035,7 @@ public sealed partial class Find : IShellTool
     private sealed class VisitCache(ResolvedPath path, SearchFacts facts)
     {
         public SearchFacts Facts { get; } = facts;
-        public ResolvedPath Path { get; } = path;
+        public ResolvedPath Path { get; set; } = path;
         public FilePathResolutionResult? Target { get; set; }
         public FilePathKind? PhysicalKind { get; set; }
 
