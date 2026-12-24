@@ -65,6 +65,22 @@ public partial class GrepTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-F", true, 3)]
+    [InlineData("--line-buffered", true, 5)]
+    [InlineData("-F", false, 1)]
+    public async Task FileOutputStopsAtFirstClosureAndBatchesWithinARead(
+        string options, bool open, int writes)
+    {
+        var host = new MockFileSystem { AppendRemainsOpen = open };
+        host.AddFile("/input", "x1\nx2\nx3\nx4\nx5");
+
+        Assert.Equal(0, await Options($"{options} x /input").ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(open ? "x1\nx2\nx3\nx4\nx5\n" : "x1\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(writes, host.AppendCallCount);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task LineBufferedStopsBetweenMatchesInTheSameRecord()
     {

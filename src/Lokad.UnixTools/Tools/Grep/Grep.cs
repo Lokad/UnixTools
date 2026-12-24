@@ -181,7 +181,7 @@ public sealed partial class Grep : IShellTool
     private const int ContextArrayOverhead = 32;
     private const int ContextQueueOverhead = 64;
     private const int ContextCapacityGrowthFactor = 2;
-    private const int OnlyMatchOutputBatchBytes = 32 * 1024;
+    private const int OutputBatchBytes = 32 * 1024;
     private const string ErrorPatternLimit = "grep: patterns exceed the limit of 1MiB or 4096 patterns\n";
     private readonly ReadOnlyMemory<byte> _contextGroupSeparator;
     private readonly ReadOnlyMemory<byte> _recordEnd;
@@ -1348,6 +1348,35 @@ public sealed partial class Grep : IShellTool
             return outputResult.CanAcceptMore;
         }
 
+        // Keep stdin, streams and limited searches immediate. On sized inputs publish the
+        // first line immediately, then coalesce only within the current read window.
+        var batchLines = size.HasValue && descriptor != _stdOut && !_args.LineBuffered && !_maxMatches.HasValue;
+        var wroteLine = false;
+        var pendingBytes = 0;
+
+        ValueTask<bool> FlushLinesAsync()
+        {
+            if (pendingBytes == 0)
+                return new ValueTask<bool>(true);
+
+            var output = formattedOutput.ToMemory()[..pendingBytes];
+            pendingBytes = 0;
+            formattedOutput.Truncate(0);
+            return TryWriteAsync(output);
+        }
+
+        ValueTask<bool> WriteLineAsync(LineInfo line, byte separator)
+        {
+            AppendPrefix(formattedOutput, name, includeFilename, line.LineNumber, line.ByteOffset, separator, numberWidth);
+            formattedOutput.Append(line.Content).Append(_recordEnd);
+            pendingBytes = formattedOutput.Length;
+            if (batchLines && wroteLine && pendingBytes < OutputBatchBytes)
+                return new ValueTask<bool>(true);
+
+            wroteLine = true;
+            return FlushLinesAsync();
+        }
+
         void CheckContextMemory(long additionalBytes)
         {
             var retainedBytes = contextPayloadBytes
@@ -1397,16 +1426,13 @@ public sealed partial class Grep : IShellTool
             var separate = hasOutputGroup ? line.LineNumber > lastOutputLine + 1 : previousGroup;
             if (!_contextGroupSeparator.IsEmpty && separate)
             {
-                if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
+                if (batchLines && wroteLine)
+                    formattedOutput.Append(_contextGroupSeparator);
+                else if (!await TryWriteAsync(_contextGroupSeparator).ConfigureAwait(false))
                     return false;
             }
 
-            if (!await TryWriteAsync(FormatOutputLine(
-                    name,
-                    line,
-                    includeFilename,
-                    isMatch ? (byte)':' : (byte)'-', numberWidth, formattedOutput))
-                .ConfigureAwait(false))
+            if (!await WriteLineAsync(line, isMatch ? (byte)':' : (byte)'-').ConfigureAwait(false))
                 return false;
             lastOutputLine = line.LineNumber;
             hasOutputGroup = true;
@@ -1454,7 +1480,7 @@ public sealed partial class Grep : IShellTool
 
                 wroteMatch = true;
                 var outputLength = (long)prefixBound + onlyMatch.Length + 1;
-                if (outputLength >= OnlyMatchOutputBatchBytes)
+                if (outputLength >= OutputBatchBytes)
                 {
                     if (onlyMatchOutput is { Length: > 0 } pendingOutput)
                     {
@@ -1480,7 +1506,7 @@ public sealed partial class Grep : IShellTool
                     continue;
                 }
 
-                if (onlyMatchOutput.Length + outputLength > OnlyMatchOutputBatchBytes)
+                if (onlyMatchOutput.Length + outputLength > OutputBatchBytes)
                 {
                     if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
                         return false;
@@ -1490,7 +1516,7 @@ public sealed partial class Grep : IShellTool
                 AppendPrefix(onlyMatchOutput, name, includeFilename, progress.LineNumber, matchOffset, (byte)':', numberWidth);
                 AppendMatch(onlyMatchOutput, onlyMatch);
                 onlyMatchOutput.Append(_recordEnd);
-                if (_args.LineBuffered || onlyMatchOutput.Length >= OnlyMatchOutputBatchBytes)
+                if (_args.LineBuffered || onlyMatchOutput.Length >= OutputBatchBytes)
                 {
                     if (!await TryWriteAsync(onlyMatchOutput.ToMemory()).ConfigureAwait(false))
                         return false;
@@ -1575,7 +1601,7 @@ public sealed partial class Grep : IShellTool
                 }
                 else if (!_args.CountOnly && !_args.OnlyMatching && Printable(line))
                 {
-                    await TryWriteAsync(FormatOutputLine(name, new LineInfo(progress.LineNumber, progress.ByteOffset, line), includeFilename, (byte)':', numberWidth, formattedOutput))
+                    await WriteLineAsync(new LineInfo(progress.LineNumber, progress.ByteOffset, line), (byte)':')
                         .ConfigureAwait(false);
                 }
             }
@@ -1599,77 +1625,89 @@ public sealed partial class Grep : IShellTool
 
         var counting = _args.CountOnly && !_args.ListFilesOnly && !_args.Quiet;
         var literal = !_args.InvertMatch && beforeContext <= 32 ? patternSet.Literal : default;
-        while (_maxMatches != 0)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!literal.IsEmpty && afterRemaining == 0)
+            while (_maxMatches != 0)
             {
-                // Skip only complete nonmatching records. Keep the requested context before
-                // the first possible hit, including a hit spanning the next window.
-                var bytes = reader.BufferedBytes.Span;
-                var hit = bytes.IndexOf(literal.Span);
-                var end = hit < 0 ? bytes.Length : hit;
-                for (var i = 0; i <= beforeContext && end >= 0; i++)
-                    end = bytes[..end].LastIndexOf(_recordEnd.Span[0]);
-                if (end >= 0)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!literal.IsEmpty && afterRemaining == 0)
                 {
-                    progress.Advance(bytes[..(end + 1)].Count(_recordEnd.Span[0]), end + 1);
-                    reader.SkipBufferedRecords(end + 1);
-                }
-            }
-            else if (counting && !_maxMatches.HasValue && !_args.IgnoreBinary)
-            {
-                // A count retains no subjects. Match complete records directly in the
-                // current borrow, leaving split records and terminal errors to the reader.
-                var batch = reader.BufferedBytes;
-                var consumed = 0;
-                var lines = 0;
-                try
-                {
-                    while (consumed < batch.Length)
+                    // Skip only complete nonmatching records. Keep the requested context before
+                    // the first possible hit, including a hit spanning the next window.
+                    var bytes = reader.BufferedBytes.Span;
+                    var hit = bytes.IndexOf(literal.Span);
+                    var end = hit < 0 ? bytes.Length : hit;
+                    for (var i = 0; i <= beforeContext && end >= 0; i++)
+                        end = bytes[..end].LastIndexOf(_recordEnd.Span[0]);
+                    if (end >= 0)
                     {
-                        var end = batch.Span[consumed..].IndexOf(_recordEnd.Span[0]);
-                        if (end < 0)
-                            break;
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var subject = batch.Slice(consumed, end);
-                        consumed += end + 1;
-                        lines++;
-                        if (patternSet.IsMatch(subject, cancellationToken) != _args.InvertMatch)
-                            progress.TrySelect(null);
+                        progress.Advance(bytes[..(end + 1)].Count(_recordEnd.Span[0]), end + 1);
+                        reader.SkipBufferedRecords(end + 1);
                     }
                 }
-                finally
+                else if (counting && !_maxMatches.HasValue && !_args.IgnoreBinary)
                 {
-                    // A provider error still consumes its subject on a shared descriptor.
-                    if (consumed > 0)
-                        reader.SkipBufferedRecords(consumed);
+                    // A count retains no subjects. Match complete records directly in the
+                    // current borrow, leaving split records and terminal errors to the reader.
+                    var batch = reader.BufferedBytes;
+                    var consumed = 0;
+                    var lines = 0;
+                    try
+                    {
+                        while (consumed < batch.Length)
+                        {
+                            var end = batch.Span[consumed..].IndexOf(_recordEnd.Span[0]);
+                            if (end < 0)
+                                break;
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var subject = batch.Slice(consumed, end);
+                            consumed += end + 1;
+                            lines++;
+                            if (patternSet.IsMatch(subject, cancellationToken) != _args.InvertMatch)
+                                progress.TrySelect(null);
+                        }
+                    }
+                    finally
+                    {
+                        // A provider error still consumes its subject on a shared descriptor.
+                        if (consumed > 0)
+                            reader.SkipBufferedRecords(consumed);
+                    }
+                    progress.Advance(lines, consumed);
                 }
-                progress.Advance(lines, consumed);
-            }
-            if (!reader.TryReadBufferedRecord(out var record))
-            {
-                if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next) break;
-                record = next;
-            }
-            if (_args.IgnoreBinary && reader.HasNul)
-                break;
-            if (counting)
-            {
-                if (patternSet.IsMatch(record.Content, cancellationToken) != _args.InvertMatch)
-                    progress.TrySelect(_maxMatches);
-                if (progress.AtLimit(_maxMatches)) break;
-            }
-            else if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
-                break;
+                if (!reader.TryReadBufferedRecord(out var record))
+                {
+                    if (pendingBytes != 0 && !await FlushLinesAsync().ConfigureAwait(false))
+                        break;
+                    if (await reader.ReadNextAsync().ConfigureAwait(false) is not { } next) break;
+                    record = next;
+                }
+                if (_args.IgnoreBinary && reader.HasNul)
+                    break;
+                if (counting)
+                {
+                    if (patternSet.IsMatch(record.Content, cancellationToken) != _args.InvertMatch)
+                        progress.TrySelect(_maxMatches);
+                    if (progress.AtLimit(_maxMatches)) break;
+                }
+                else if (await ProcessLineAsync(record.Content).ConfigureAwait(false))
+                    break;
 
-            progress.Advance(record);
+                progress.Advance(record);
 
-            // Refund completed reads, allowing overlap with the previous record's backing
-            // array while assembling the next one. Split records grow geometrically.
-            contextReadBytes = DelimitedRecordReader.RawReadBufferSize + ContextArrayOverhead
-                + (long)record.Content.Length * ContextCapacityGrowthFactor + ContextArrayOverhead;
+                // Refund completed reads, allowing overlap with the previous record's backing
+                // array while assembling the next one. Split records grow geometrically.
+                contextReadBytes = DelimitedRecordReader.RawReadBufferSize + ContextArrayOverhead
+                    + (long)record.Content.Length * ContextCapacityGrowthFactor + ContextArrayOverhead;
+            }
         }
+        catch (Exception error) when (error is MemoryBudgetExceededException or UnixSearchRegexException)
+        {
+            // A formatting failure can leave a partial line after the last complete one.
+            await FlushLinesAsync().ConfigureAwait(false);
+            throw;
+        }
+        await FlushLinesAsync().ConfigureAwait(false);
 
         if (outputResult.CanAcceptMore && _args.ListWithoutMatch && progress.MatchCount == 0 && !reader.ReadFailure.IsError)
             await TryWriteAsync(FormatFileName(name)).ConfigureAwait(false);
@@ -1706,15 +1744,6 @@ public sealed partial class Grep : IShellTool
     {
         var end = _args.NullAfterFilename ? (byte)0 : (byte)'\n';
         return _args.ForceColor ? ColoredFileName(name, end) : ByteLines.AppendTerminator(name, end);
-    }
-
-    private ReadOnlyMemory<byte> FormatOutputLine(
-        ReadOnlyMemory<byte> fileName, LineInfo line, bool includeFilename,
-        byte fieldSeparator, int numberWidth, ByteMemoryBuilder output)
-    {
-        output.Truncate(0);
-        AppendPrefix(output, fileName, includeFilename, line.LineNumber, line.ByteOffset, fieldSeparator, numberWidth);
-        return output.Append(line.Content).Append(_recordEnd).ToMemory();
     }
 
     private void AppendPrefix(ByteMemoryBuilder output, ReadOnlyMemory<byte> fileName,
