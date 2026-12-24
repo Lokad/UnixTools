@@ -26,6 +26,23 @@ public sealed class TextRelationToolsTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    [InlineData(64)]
+    public async Task Comm_CheckedTransitionWithinAndAcrossBorrowedWindows(int window)
+    {
+        var host = new MockFileSystem { MaximumReadWindowBytes = window };
+        host.AddFile("/a", "a\nc\nb\nd\ne\nf\n");
+        host.AddFile("/b", "a\nc\nd\ne\nf\n");
+        var tool = Assert.IsType<Comm>(Comm.TryParse(BuildInvocation("comm", "--check-order", "/a", "/b")));
+
+        Assert.Equal(1, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal("\t\ta\n\t\tc\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal("comm: file 1 is not in sorted order\n", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Comm_SuppressedEqualPairsCrossAReadWindowBeforeFinalDifference()
     {

@@ -161,6 +161,8 @@ public sealed class Comm : IShellTool
             return 1;
         }
 
+        var sharedInput = TextToolIO.ReferToSameStandardInput(_operands);
+        var borrowed = new ReadOnlyMemory<byte>[2];
         var failed = false;
         TextInputFailure? closeFailure = null;
         int operationExitCode;
@@ -201,12 +203,21 @@ public sealed class Comm : IShellTool
                 var record = comparison > 0 ? right.GetValueOrDefault() : left.GetValueOrDefault();
                 await WriteColumnAsync(record, column).ConfigureAwait(false);
                 if (comparison <= 0 && output.IsOpen)
-                    left = await ReadRecordAsync(0).ConfigureAwait(false);
+                {
+                    if (!TryAdvance(0, out left))
+                        left = await ReadRecordAsync(0).ConfigureAwait(false);
+                    else if (order.TryReportDisorder(0))
+                        await ReportDisorderAsync(0).ConfigureAwait(false);
+                }
                 if (comparison >= 0 && output.IsOpen && !order.ShouldStop)
-                    right = await ReadRecordAsync(1).ConfigureAwait(false);
+                {
+                    if (!TryAdvance(1, out right))
+                        right = await ReadRecordAsync(1).ConfigureAwait(false);
+                    else if (order.TryReportDisorder(1))
+                        await ReportDisorderAsync(1).ConfigureAwait(false);
+                }
             }
 
-            var sharedInput = TextToolIO.ReferToSameStandardInput(_operands);
             var readFailed = TextToolIO.HasReadFailure(inputs);
             if (_args.Total && !order.ShouldStop && !sharedInput && !readFailed && output.IsOpen)
             {
@@ -235,22 +246,26 @@ public sealed class Comm : IShellTool
             return output.Result.IsError || readFailed || order.HasError || sharedInput ? 1 : 0;
         }
 
-        ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
+        bool TryAdvance(int index, out DelimitedRecord? record)
         {
-            var reader = inputs[index].GetRecordReader(DelimitedRecordStorage.Retained);
-            if (!reader.TryReadBufferedRecord(out var record))
-                return ReadNextAsync(index, reader);
-
-            // No new storage in this window. Only update the retained-size estimate
-            // for the next refill and check the incoming order transition.
-            retainedRecordBytes[index] = DelimitedRecordReader.GetRetainedMemoryBytes(record.Content);
-            return order.IsFirstDisorder(index, record.Content)
-                ? ReportDisorderAsync(index, record)
-                : ValueTask.FromResult<DelimitedRecord?>(record);
+            var window = borrowed[index];
+            var end = window.Span.IndexOf(_terminator);
+            if (end < 0)
+            {
+                record = null;
+                return false;
+            }
+            var content = window[..end];
+            order.Observe(index, content);
+            borrowed[index] = window[(end + 1)..];
+            inputs[index].GetRecordReader(DelimitedRecordStorage.Retained).SkipBufferedRecords(end + 1);
+            record = new DelimitedRecord(content, true);
+            return true;
         }
 
-        async ValueTask<DelimitedRecord?> ReadNextAsync(int index, DelimitedRecordReader reader)
+        async ValueTask<DelimitedRecord?> ReadRecordAsync(int index)
         {
+            var reader = inputs[index].GetRecordReader(DelimitedRecordStorage.Retained);
             // The two current records overlap the new read. Refund older records, but retain
             // both readers' raw buffers and the same backing-capacity estimate used by diff.
             memory.Resize((long)retainedRecordBytes.Length * DelimitedRecordReader.RawReadBufferMemoryBytes
@@ -262,19 +277,28 @@ public sealed class Comm : IShellTool
             // record is also the last, EOF checks its incoming transition.
             // Otherwise a successful read replaces that transition.
             if (record is { } current)
+            {
                 order.Observe(index, current.Content);
+                if (!sharedInput)
+                {
+                    // The preceding key must survive until the next order check. Leave one
+                    // complete record for the copying reader before it can release its borrow.
+                    var bytes = reader.BufferedBytes;
+                    var last = bytes.IsEmpty ? -1 : bytes.Span[..^1].LastIndexOf(_terminator);
+                    borrowed[index] = last > 0 ? bytes[..last] : default;
+                }
+            }
             if (order.TryReportDisorder(index))
-                return await ReportDisorderAsync(index, record).ConfigureAwait(false);
+                await ReportDisorderAsync(index).ConfigureAwait(false);
             if (record == null)
                 order.Release(index);
             return record;
         }
 
-        async ValueTask<DelimitedRecord?> ReportDisorderAsync(int index, DelimitedRecord? record)
+        async ValueTask ReportDisorderAsync(int index)
         {
             await diagnostics.WriteAsync(Utf8Text.Encode($"comm: file {index + 1} is not in sorted order\n"),
                 output, cancellationToken).ConfigureAwait(false);
-            return record;
         }
 
         ValueTask WriteColumnAsync(DelimitedRecord record, CommColumn column)

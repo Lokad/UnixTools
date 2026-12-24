@@ -265,9 +265,10 @@ public sealed class DelimitedRecordReader : IDisposable
 
     internal void SkipBufferedRecords(int bytes)
     {
-        if (bytes <= 0 || bytes > BufferedBytes.Length || BufferedBytes.Span[bytes - 1] != _terminator)
+        var window = BufferedBytes.Span;
+        if (bytes <= 0 || bytes > window.Length || window[bytes - 1] != _terminator)
             throw new ArgumentOutOfRangeException(nameof(bytes));
-        if (bytes == BufferedBytes.Length)
+        if (bytes == window.Length)
             _reachedEnd = _borrow.Result.IsError || _borrow.Result.ReachedEoF;
         Advance(bytes);
     }
