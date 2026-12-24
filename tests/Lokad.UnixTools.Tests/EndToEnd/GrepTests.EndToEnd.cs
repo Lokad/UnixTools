@@ -21,6 +21,18 @@ public sealed class GrepTestsEndToEnd
     }
 
     [Fact]
+    public async Task DenseFileOutputStopsWhenHeadClosesThePipe()
+    {
+        var content = string.Concat(Enumerable.Repeat("x matched row\n", 100_000));
+        var tree = EndToEndHarness.BuildTree([("/input", content)]);
+        await using var result = await EndToEndHarness.RunScriptAsync("grep -F x input | head -n1", tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("x matched row\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task Grep_QuietWorksInPipeline()
     {
         await using var result = await EndToEndHarness.RunScriptAsync("echo hello world | grep -q world", EndToEndHarness.BuildTree([]));
