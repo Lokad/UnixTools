@@ -149,14 +149,18 @@ public sealed class Seq : IShellTool
     // A more precise last operand affects the bound but never adds trailing zeros to the output.
     private readonly record struct Sequence(Int128 First, Int128 Increment, Int128 Last, int Precision, long Divisor, bool StartsAtNegativeZero);
 
-    // GNU evaluates first + index * step in extended precision. Hexadecimal
-    // output exposes both roundings. Decimal iteration still owns the bounds.
-    private readonly record struct HexProgression(ExtendedFloatingPoint First, ExtendedFloatingPoint Step)
+    // GNU evaluates first + index * step in extended precision. The rounded
+    // product affects both hexadecimal output and decimal rounding ties.
+    private readonly record struct FormattedProgression(ExtendedFloatingPoint First,
+        ExtendedFloatingPoint Step, ExtendedFloatingPoint Last)
     {
-        public static HexProgression Create(Sequence range, long divisor)
+        public static FormattedProgression? Create(Sequence range, long divisor)
         {
             var scale = range.Divisor * divisor;
-            return new(Convert(range.First, range.StartsAtNegativeZero), Convert(range.Increment, false));
+            if (range.First % scale == 0 && range.Increment % scale == 0)
+                return null;
+            return new FormattedProgression(Convert(range.First, range.StartsAtNegativeZero),
+                Convert(range.Increment, false), Convert(range.Last, false));
 
             ExtendedFloatingPoint Convert(Int128 value, bool negativeZero) =>
                 ExtendedFloatingPoint.FromRational((BigInteger)Int128.Abs(value), scale, value < 0 || negativeZero, out _);
@@ -350,8 +354,7 @@ public sealed class Seq : IShellTool
         var number = _format == null ? new byte[39] : Array.Empty<byte>();
         using var field = _format == null ? null : new BoundedByteMemoryBuilder(0, PrintfFormatting.FloatingField.MaximumLength, host.MemoryBudget);
         var divisor = PowerOfTen(_range.Precision);
-        HexProgression? hex = _format?.Field.Conversion is 'a' or 'A' && divisor != 1
-            ? HexProgression.Create(_range, divisor) : null;
+        var progression = _format == null ? null : FormattedProgression.Create(_range, divisor);
         Int128 index = 0;
         var emitted = false;
         for (var value = _range.First;
@@ -361,23 +364,31 @@ public sealed class Seq : IShellTool
             cancellationToken.ThrowIfCancellationRequested();
             var negativeZero = !emitted && _range.StartsAtNegativeZero;
             var scaled = _range.Divisor == 1 ? value : value / _range.Divisor;
-            if (emitted)
-            {
-                await output.WriteAsync(_separator).ConfigureAwait(false);
-                if (!output.IsOpen)
-                    break;
-            }
-            emitted = true;
-
             if (_format is { } format && field != null)
             {
                 field.Reset(PrintfFormatting.FloatingField.MaximumLength);
                 bool formatted;
                 try
                 {
-                    formatted = hex is { } sequence
-                        ? format.Field.TryFormat(sequence.At(index++), field)
-                        : format.Field.TryFormat(scaled, divisor, negativeZero, field);
+                    if (progression is { } sequence)
+                    {
+                        var term = sequence.At(index++);
+                        formatted = format.Field.TryFormat(term, field);
+                        // If binary rounding just crossed the endpoint, GNU
+                        // includes it only when the printed number reads back
+                        // as the requested limit, without trailing padding.
+                        if (formatted && value == _range.Last &&
+                            (sequence.Step.Negative ? term.CompareTo(sequence.Last) < 0 : term.CompareTo(sequence.Last) > 0))
+                        {
+                            using var memory = new MemoryCapacity(host.MemoryBudget, 0);
+                            var text = field.ToMemory();
+                            if (text.Span.EndsWith(" "u8) ||
+                                ExtendedFloatingPoint.ParseGeneral(text.Span, memory.Grow, cancellationToken).CompareTo(sequence.Last) != 0)
+                                break;
+                        }
+                    }
+                    else
+                        formatted = format.Field.TryFormat(scaled, divisor, negativeZero, field);
                 }
                 catch (MemoryBudgetExceededException)
                 {
@@ -391,9 +402,21 @@ public sealed class Seq : IShellTool
                         .ConfigureAwait(false);
                     return 1;
                 }
-                await output.WriteAsync(format.Prefix).ConfigureAwait(false);
+            }
+
+            if (emitted)
+            {
+                await output.WriteAsync(_separator).ConfigureAwait(false);
+                if (!output.IsOpen)
+                    break;
+            }
+            emitted = true;
+
+            if (_format is { } display && field != null)
+            {
+                await output.WriteAsync(display.Prefix).ConfigureAwait(false);
                 await output.WriteAsync(field.ToMemory()).ConfigureAwait(false);
-                await output.WriteAsync(format.Suffix).ConfigureAwait(false);
+                await output.WriteAsync(display.Suffix).ConfigureAwait(false);
                 continue;
             }
 

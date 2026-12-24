@@ -12,6 +12,24 @@ namespace Lokad.UnixTools.Tests;
 public sealed class SeqTests
 {
     [Theory]
+    [InlineData("%a", "-0.1", "-0.3", "-1.9", 6, "-0xc.ccccccccccccccdp-3")]
+    [InlineData("%.2f", "-0.1", "-0.3", "-1.9", 7, "-1.90")]
+    [InlineData("%.2f", "1.23", "0.321", "2.835", 6, "2.84")]
+    [InlineData("%#.3g", "98", "1", "100", 3, "100.")]
+    [InlineData("%08.2f", "1.00", "1.00", "2.00", 2, "00002.00")]
+    [InlineData("%.2g", "99", "1", "100", 2, "1e+02")]
+    public async Task FractionalStepsAndIntegerFormatsKeepGnuRounding(
+        string format, string first, string step, string last, int count, string final)
+    {
+        var host = new MockFileSystem();
+        var tool = Assert.IsType<Seq>(Seq.TryParse(BuildInvocation("seq", "-f", format, first, step, last)));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        var lines = host.GetOutput(FileDescriptor.StdOut).Split('\n');
+        Assert.Equal(count + 1, lines.Length);
+        Assert.Equal(final, lines[^2]);
+    }
+
+    [Theory]
     [InlineData("-2", "0.3", "2", 7, "0xc.cccccccccccccep-7", 14)]
     [InlineData("1", "0.1", "2.45", 13, "0x9.333333333333334p-2", 15)]
     [InlineData("0.3", "-0.1", "-0.2", 3, "0x0p+0", 6)]

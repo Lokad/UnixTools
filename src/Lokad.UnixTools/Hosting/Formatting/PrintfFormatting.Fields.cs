@@ -46,16 +46,24 @@ public static partial class PrintfFormatting
             var magnitude = Int128.Abs(scaled);
             var negative = scaled < 0 || negativeZero;
             var alternate = (field.Flags & FormatFlags.Alternate) != 0;
-            // Every supported integer is exactly representable in extended precision.
-            if (divisor == 1 && field.Conversion is 'f' or 'F' && field.Precision == 0)
+            // Exact integers need no rounding for fixed point, or for general
+            // format when they already fit in the requested significant digits.
+            var precision = field.Precision ?? 6;
+            if (field.Conversion is 'f' or 'F' or 'g' or 'G' && precision <= 18 && magnitude % divisor == 0)
             {
-                Span<char> digits = stackalloc char[21];
-                if (!magnitude.TryFormat(digits, out var length, provider: Culture))
+                Span<char> digits = stackalloc char[39];
+                if (!(magnitude / divisor).TryFormat(digits, out var length, provider: Culture))
                     return false;
-                if (alternate)
-                    digits[length++] = '.';
-                return TryAppendNumber(output, field.Flags, field.Width, digits[..length], "",
-                    negative ? FormattedNumberSign.Negative : FormattedNumberSign.Positive, FormattedNumberPadding.ZeroAllowed);
+                var general = field.Conversion is 'g' or 'G';
+                if (!general || length <= Math.Max(1, precision))
+                {
+                    var zeros = general ? alternate ? Math.Max(1, precision) - length : 0 : precision;
+                    if (alternate || zeros > 0)
+                        digits[length++] = '.';
+                    digits.Slice(length, zeros).Fill('0');
+                    return TryAppendNumber(output, field.Flags, field.Width, digits[..(length + zeros)], "",
+                        negative ? FormattedNumberSign.Negative : FormattedNumberSign.Positive, FormattedNumberPadding.ZeroAllowed);
+                }
             }
             var value = ExtendedFloatingPoint.FromRational((BigInteger)magnitude, divisor, negative, out _);
             return TryFormatExtended(field, value, output);
