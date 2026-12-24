@@ -4,6 +4,13 @@ namespace Lokad.UnixTools.Hosting.Helpers;
 
 public static class AsciiByte
 {
+    /// <summary>ASCII word boundaries for byte-oriented fixed string searches.</summary>
+    internal static bool IsWord(byte value) =>
+        value is >= (byte)'0' and <= (byte)'9'
+            or >= (byte)'A' and <= (byte)'Z'
+            or >= (byte)'a' and <= (byte)'z'
+            or (byte)'_';
+
     public static bool IsWhitespace(byte value) =>
         value is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r';
 

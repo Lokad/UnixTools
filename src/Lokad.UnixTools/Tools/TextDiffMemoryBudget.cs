@@ -42,9 +42,6 @@ internal sealed class TextDiffMemoryBudget(IMemoryBudget budget) : IDisposable
     public void ReserveRecords(int count) =>
         Reserve(SequenceDiff.EstimateTextWorkspaceBytes(count) - SequenceDiff.EstimateTextWorkspaceBytes(0));
 
-    public void ReserveExistingRecord(DelimitedRecord record) =>
-        Reserve(DelimitedRecordReader.GetRetainedMemoryBytes(record.Content));
-
     public void ResetForStreamingPrefix(long retainedBytes, int retainedRecordCount)
     {
         // Preserve readers, records and context in one resize: another consumer can

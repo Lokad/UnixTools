@@ -182,7 +182,7 @@ public sealed partial class Grep
                 Poll(lineIndex);
                 nodeIndex = Advance(nodeIndex, line[lineIndex]);
                 var matchEnd = lineIndex + 1;
-                if (wordMatch && matchEnd < line.Length && IsWordByte(line[matchEnd]))
+                if (wordMatch && matchEnd < line.Length && AsciiByte.IsWord(line[matchEnd]))
                 {
                     continue;
                 }
@@ -214,7 +214,7 @@ public sealed partial class Grep
                 if (node.TerminalIndex < 0)
                     return false;
                 var matchStart = matchEnd - GetPatternLength(node);
-                return !wordMatch || matchStart == 0 || !IsWordByte(candidateLine[matchStart - 1]);
+                return !wordMatch || matchStart == 0 || !AsciiByte.IsWord(candidateLine[matchStart - 1]);
             }
         }
 
@@ -225,7 +225,7 @@ public sealed partial class Grep
                 return false;
             }
 
-            if (!wordMatch || line.IsEmpty || !IsWordByte(line[0]) || !IsWordByte(line[^1]))
+            if (!wordMatch || line.IsEmpty || !AsciiByte.IsWord(line[0]) || !AsciiByte.IsWord(line[^1]))
             {
                 return true;
             }
@@ -233,7 +233,7 @@ public sealed partial class Grep
             for (var index = 1; index < line.Length; index++)
             {
                 Poll(index);
-                if (!IsWordByte(line[index - 1]) && !IsWordByte(line[index]))
+                if (!AsciiByte.IsWord(line[index - 1]) && !AsciiByte.IsWord(line[index]))
                 {
                     return true;
                 }
@@ -276,12 +276,6 @@ public sealed partial class Grep
 
             return target;
         }
-
-        internal static bool IsWordByte(byte value) =>
-            value is >= (byte)'0' and <= (byte)'9'
-                or >= (byte)'A' and <= (byte)'Z'
-                or >= (byte)'a' and <= (byte)'z'
-                or (byte)'_';
 
         internal int GetPatternLength(AhoCorasickNode node) => _terminals[node.TerminalIndex].Length;
 
@@ -424,7 +418,7 @@ public sealed partial class Grep
                     var matchEnd = lineIndex + 1;
                     if (wordMatch
                         && matchEnd < candidateLine.Length
-                        && FixedStringSearchPlan.IsWordByte(candidateLine[matchEnd]))
+                        && AsciiByte.IsWord(candidateLine[matchEnd]))
                     {
                         continue;
                     }
@@ -445,7 +439,7 @@ public sealed partial class Grep
                         var matchStart = matchEnd - patternLength;
                         if (wordMatch
                             && matchStart > 0
-                            && FixedStringSearchPlan.IsWordByte(candidateLine[matchStart - 1]))
+                            && AsciiByte.IsWord(candidateLine[matchStart - 1]))
                         {
                             continue;
                         }
@@ -557,7 +551,7 @@ public sealed partial class Grep
                 _scanIndex++;
                 if (_wordMatch
                     && _scanIndex < line.Length
-                    && FixedStringSearchPlan.IsWordByte(line[_scanIndex]))
+                    && AsciiByte.IsWord(line[_scanIndex]))
                 {
                     continue;
                 }
@@ -593,7 +587,7 @@ public sealed partial class Grep
                     if (matchStart < _minimumStart
                         || _wordMatch
                         && matchStart > 0
-                        && FixedStringSearchPlan.IsWordByte(line[matchStart - 1]))
+                        && AsciiByte.IsWord(line[matchStart - 1]))
                     {
                         continue;
                     }

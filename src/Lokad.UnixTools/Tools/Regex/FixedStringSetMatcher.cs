@@ -110,8 +110,8 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                 return true;
             var end = matchEndIndex + 1;
             var start = end - _terminalPatterns[terminalIndex].Length;
-            return (start == 0 || !FixedStringMatcher.IsWordByte(searchInput[start - 1]))
-                   && (end == searchInput.Length || !FixedStringMatcher.IsWordByte(searchInput[end]));
+            return (start == 0 || !AsciiByte.IsWord(searchInput[start - 1]))
+                   && (end == searchInput.Length || !AsciiByte.IsWord(searchInput[end]));
         }
     }
 
@@ -197,8 +197,8 @@ internal sealed partial class FixedStringSetMatcher : IDisposable
                     return;
                 if (_boundary == LiteralBoundary.Word)
                 {
-                    if ((start > 0 && FixedStringMatcher.IsWordByte(input[start - 1]))
-                        || (end < input.Length && FixedStringMatcher.IsWordByte(input[end])))
+                    if ((start > 0 && AsciiByte.IsWord(input[start - 1]))
+                        || (end < input.Length && AsciiByte.IsWord(input[end])))
                     {
                         return;
                     }
