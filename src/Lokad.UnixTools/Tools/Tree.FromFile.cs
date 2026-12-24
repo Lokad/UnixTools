@@ -65,6 +65,9 @@ public sealed partial class Tree
             var root = new Branch(path.Display, path.Display, false) { Children = new(ByteMemoryComparer.Instance) };
             var branches = new List<Branch> { root };
             using var line = new ByteMemoryBuilder(0, host.MemoryBudget);
+            // Slash filters borrow one normalized prefix. Only -f needs to
+            // retain full displays after the current input line is consumed.
+            using var prefix = _matchPaths && !_args.FullPath ? new ByteMemoryBuilder(0, host.MemoryBudget) : null;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -131,6 +134,8 @@ public sealed partial class Tree
                     text = text[..nul];
                 if (!text.IsEmpty && text.Span[^1] == '\r')
                     text = text[..^1];
+                prefix?.Truncate(0);
+                prefix?.Append(path.Display);
                 var parent = root;
                 var depth = 0;
                 var all = false;
@@ -146,6 +151,7 @@ public sealed partial class Tree
                     if (!_args.IncludeDot && part.Span[0] == '.' || _args.DirsOnly && !directory)
                         break;
                     depth++;
+                    prefix?.Append((byte)'/').Append(part);
                     if (parent.Children == null)
                     {
                         memory.Grow(256);
@@ -153,14 +159,15 @@ public sealed partial class Tree
                     }
                     if (!parent.Children.TryGetValue(part, out var item))
                     {
-                        using var temporary = _args.FullPath || _matchPaths
+                        using var temporary = _args.FullPath
                             ? host.MemoryBudget.Reserve(32L + parent.Display.Length + part.Length) : null;
-                        var display = _args.FullPath || _matchPaths ? Append(parent.Display, part) : default;
-                        if (Matches(_exclude, directory, part.Span, display.Span, token) ||
-                            !directory && !all && _include.Length > 0 && !Matches(_include, false, part.Span, display.Span, token))
+                        var display = _args.FullPath ? Append(parent.Display, part) : default;
+                        var candidate = prefix?.ToMemory() ?? display;
+                        if (Matches(_exclude, directory, part.Span, candidate.Span, token) ||
+                            !directory && !all && _include.Length > 0 && !Matches(_include, false, part.Span, candidate.Span, token))
                             break;
 
-                        var matched = directory && _args.MatchDirectories && Matches(_include, true, part.Span, display.Span, token);
+                        var matched = directory && _args.MatchDirectories && Matches(_include, true, part.Span, candidate.Span, token);
                         memory.Grow(512);
                         retained.Grow(32L + part.Length + display.Length);
                         var copy = part.ToArray();

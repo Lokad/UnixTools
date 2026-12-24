@@ -305,6 +305,10 @@ public sealed partial class Tree : IShellTool
         using var standard = new ShellOutputBuffer(host, _stdOut, storage, cancellationToken);
         var output = standard;
         using var retained = new MemoryCapacity(host.MemoryBudget, 0);
+        // Filters never retain a path. Share this buffer across siblings and
+        // recursive visits instead of allocating another full path per test.
+        using var filterPath = !_args.FromFile && (_matchPaths || _args.GitIgnore)
+            ? new ByteMemoryBuilder(0, host.MemoryBudget) : null;
         var prune = Prune;
         List<Node>? roots = _args.FromFile || prune || _args.Json || _destination.HasValue ? [] : null;
         var errors = 0;
@@ -532,7 +536,15 @@ public sealed partial class Tree : IShellTool
                     continue;
 
                 var name = Utf8Text.Encode(entry.Name);
-                var full = _matchPaths || ignore != null ? Utf8Text.AppendPath(path.Display.Span, entry.Name) : default;
+                if (filterPath != null)
+                {
+                    filterPath.Truncate(0);
+                    filterPath.Append(path.Display);
+                    if (!path.Display.IsEmpty && path.Display.Span[^1] != '/')
+                        filterPath.Append((byte)'/');
+                    filterPath.Append(name);
+                }
+                var full = filterPath?.ToMemory() ?? default;
                 if (Ignored(ignore, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
                     Matches(_exclude, entry.IsDirectory, name.Span, full.Span, cancellationToken) ||
                     !entry.IsDirectory && !includeAll && _include.Length > 0 &&

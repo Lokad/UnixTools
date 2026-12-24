@@ -7,6 +7,49 @@ namespace Lokad.UnixTools.Tests;
 public sealed class TreeFromFileTests
 {
     [Theory]
+    [InlineData("-P a/*.txt", ".\na\none.txt\n")]
+    [InlineData("-I a/tmp", ".\na\none.txt\nx.bin\nb\ntwo.txt\n")]
+    [InlineData("--matchdirs -P a/tmp", ".\na\ntmp\nkeep\nskip\n")]
+    [InlineData("-f -P a/*.txt", ".\n./a\n./a/one.txt\n")]
+    public async Task SlashPatternsUseTheWholeNormalizedPrefixAcrossSharedBranches(string flags, string expected)
+    {
+        var host = new MockFileSystem();
+        host.SetStandardInput("a/one.txt\na/x.bin\na/tmp/skip\na/tmp/keep\nb/two.txt\n");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", ["--fromfile", "-i", "--noreport", "--prune", .. flags.Split(' ')])));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(expected, host.GetOutput(FileDescriptor.StdOut));
+    }
+
+    [Fact]
+    public async Task DeepSlashFilteringRetainsComponentsWithinLinearBudget()
+    {
+        var governor = new MemoryGovernor(3 * 1024 * 1024);
+        var host = new MockFileSystem { MemoryBudget = governor };
+        var parts = Enumerable.Repeat("abcdefghijklmnop", 2048).Append("leaf");
+        host.SetStandardInput(string.Join('/', parts) + "\n");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "--fromfile", "-i", "--noreport", "-I", "none/*")));
+        Assert.Equal(0, await tool.ExecuteAsync(host, CancellationToken.None));
+        Assert.Equal(".\n" + string.Join('\n', parts) + "\n", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task CancellingFilteredListsReleasesScratchAndClosesInput()
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var cancel = new CancellationTokenSource();
+        var host = new MockFileSystem { MemoryBudget = governor, BeforeRead = cancel.Cancel };
+        host.AddFile("/list", "a/b\n");
+        var tool = Assert.IsType<ShellTreeTool>(ShellTreeTool.TryParse(
+            BuildInvocation("tree", "--fromfile", "-I", "none/*", "list")));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(host, cancel.Token));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("-U", "b\na\nz\n")]
     [InlineData("-UrU", "b\na\nz\n")]
     [InlineData("-r --sort=none", "b\na\nz\n")]
